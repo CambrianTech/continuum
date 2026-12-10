@@ -226,7 +226,7 @@ use super::*;
             wm: memory.snapshot(),
             mind: None,
         };
-        let bytes = serde_json::to_vec(&snapshot).expect("test: actual snapshot serializes");
+        let bytes = encode_checkpoint(&snapshot).expect("test: actual snapshot serializes");
         let path = root.join(persona.to_string()).join("volatile.json");
         std::fs::create_dir_all(path.parent().expect("test: fixture parent"))
             .expect("test: fixture directory");

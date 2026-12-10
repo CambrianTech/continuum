@@ -64,52 +64,31 @@ fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
     );
 }
 
-// what this catches: the deploy that ships the inline part strands a resident whose checkpoint was
-// written by the sidecar builds (717cefbd07..40a15a9a93): the checkpoint names a sidecar file with
-// JSON inside the seal. The one-release migration reads it and merges it; the file goes only once her
-// next checkpoint, carrying it inline, has replaced the one naming it, so a crash between restore and
-// save never leaves a checkpoint naming a file that is gone (Cormac on #6334: deleted at load, every
-// later respawn refused her). Remove with the migration.
+// what this catches (M5 2026-12-10, 2234fddb76): a checkpoint written before a saved field changed type (a
+// receipt's request id, text then 16 bytes) refused every resident's seat for 4.5 h, because the checkpoint named no
+// format and its private part failed to decode. One of another format is removed, with what sits beside it, and she
+// starts without it; one of this format still loads.
 #[test]
-fn a_sidecar_from_the_previous_builds_is_merged_and_deleted_only_once_superseded() {
+fn a_checkpoint_of_another_format_is_removed_and_she_starts_without_it() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
     let persona = Uuid::new_v4();
-    let her_room = crate::cognition::mind_room::mind_room_id(persona);
     crate::cognition::mind_seal::seat(persona, std::sync::Arc::new(XorSeal(0x33)));
     let memory = WorkingMemory::new(8);
     memory.record_action_statement("I will review the PR", Uuid::from_u128(1));
-    memory.record_action_statement("a doubt from before", her_room);
-    let mut snapshot = memory.snapshot();
-    let part = snapshot.split_private(|room| room == her_room).expect("test: private");
-    let sealed = crate::cognition::mind_seal::seal(persona, PRIVATE_BINDING, &serde_json::to_vec(&part).expect("test: old JSON")).expect("test: seal");
-    let digest: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(&sealed).into() };
     let path = volatile_path(persona).expect("test: path");
     std::fs::create_dir_all(path.parent().expect("test: dir")).expect("test: dir");
-    let mut old = serde_json::to_value(&PersistedVolatile { wm: snapshot, mind: None }).expect("test: old checkpoint");
-    old["wm"]["private_part"] = serde_json::to_value(digest).expect("test: digest");
-    std::fs::write(&path, serde_json::to_vec(&old).expect("test: bytes")).expect("test: write");
-    let sidecar = path.parent().expect("test: dir").join(format!(
-        "{}.private.{}",
-        path.file_name().expect("test: name").to_string_lossy(),
-        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    std::fs::write(&sidecar, &sealed).expect("test: sidecar");
+    let unstamped = serde_json::to_vec(&PersistedVolatile { wm: memory.snapshot(), mind: None }).expect("test: older checkpoint");
+    std::fs::write(&path, unstamped).expect("test: write");
+    let sidecar = path.with_file_name("volatile.json.private.00");
+    std::fs::write(&sidecar, b"sealed").expect("test: sidecar");
+    crate::cognition::result_store::checkpoint_handles::write(&path, &std::iter::once("h".to_owned()).collect()).expect("test: list");
 
-    let restored = load_volatile(persona).expect("test: load").expect("test: a checkpoint");
-    assert!(
-        restored.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")),
-        "the sidecar's private part is merged"
-    );
-    assert!(sidecar.exists(), "kept while the checkpoint on disk still names it");
-    // the process dies after the migration and before her first ordinary save: she reopens, twice
-    let _first_reopen = load_volatile(persona).expect("test: a reopen before her save still loads").expect("test: a checkpoint");
-    let again = load_volatile(persona).expect("test: and again").expect("test: a checkpoint");
-    assert!(again.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")), "each reopen merges her private part");
-    let memory = WorkingMemory::new(8);
-    memory.restore(again.wm);
-    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: the checkpoint that carries it inline");
-    assert!(!sidecar.exists(), "deleted once a checkpoint without it replaced the one naming it");
-    let carried = load_volatile(persona).expect("test: load").expect("test: a checkpoint");
-    assert!(carried.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")), "her private part, inline now");
+    assert!(load_volatile(persona).expect("test: an older checkpoint is not an error").is_none(), "she starts without it");
+    assert!(!path.exists() && !sidecar.exists(), "the older checkpoint and its sidecar are gone");
+    assert_eq!(crate::cognition::result_store::checkpoint_handles::listed(&path).expect("test: list"), None, "its handle list protects nothing now");
+
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: a checkpoint of this format");
+    let restored = load_volatile(persona).expect("test: load").expect("test: this format loads");
+    assert!(restored.wm.action_statements.iter().any(|(_, e)| e.text.contains("I will review the PR")));
 }

@@ -182,24 +182,6 @@ impl PrivatePart {
     }
 }
 
-/// MIGRATION, ONE RELEASE (remove once no node holds a checkpoint written by 717cefbd07..40a15a9a93,
-/// card in the commit): those builds placed the private part in a sidecar file named by the SHA-256 of
-/// its sealed bytes, JSON inside the seal, and the checkpoint named it here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-pub struct SidecarRef([u8; 32]);
-
-impl SidecarRef {
-    /// Its file beside the checkpoint named `checkpoint`: `<checkpoint>.private.<sha256>`.
-    pub fn file_name(&self, checkpoint: &std::ffi::OsStr) -> std::ffi::OsString {
-        let mut name = checkpoint.to_os_string();
-        name.push(".private.");
-        for byte in self.0 {
-            name.push(format!("{byte:02x}"));
-        }
-        name
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::WorkingMemory;

@@ -461,10 +461,6 @@ pub struct VolatileSnapshot {
     /// same file. `None` when she held nothing private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_private: Option<SealedPrivate>,
-    /// MIGRATION, ONE RELEASE: a checkpoint from 717cefbd07..40a15a9a93 named a sidecar file here.
-    /// Read once at load, never written.
-    #[serde(default, rename = "private_part", skip_serializing)]
-    pub(crate) private_sidecar: Option<SidecarRef>,
 }
 
 impl VolatileSnapshot {
@@ -660,7 +656,7 @@ pub(crate) use perception::ActRendering;
 mod residency;
 mod private_part;
 pub(crate) use private_part::PrivatePart;
-pub use private_part::{SealedPrivate, SidecarRef};
+pub use private_part::SealedPrivate;
 mod thought_log;
 
 pub use action_log::{ActOutputRefusal, ActRef};

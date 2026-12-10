@@ -234,7 +234,6 @@ impl WorkingMemory {
             held_tools: self.held_tools.lock().clone(),
             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
             sealed_private: None,
-            private_sidecar: None,
         }
     }
 

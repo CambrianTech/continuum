@@ -293,7 +293,8 @@ use super::*;
         assert!(load_volatile(persona).unwrap().is_none());
         let current = registry.register_from_cfg(cfg_for(persona)).unwrap();
         let path = volatile_path(persona).unwrap();
-        std::fs::write(&path, br#"{"wm":{}}"#).unwrap();
+        let unreadable = format!(r#"{{"format":{FORMAT},"wm":{{}}}}"#); // this format, unreadable
+        std::fs::write(&path, &unreadable).unwrap();
         let mut replacement = cfg_for(persona);
         replacement.persona_name = "must not replace the resident".into();
         let error = match registry.register_from_cfg(replacement) {
@@ -307,10 +308,7 @@ use super::*;
             current.live(),
             &registry.get_or_build(cfg_for(persona)).unwrap()
         ));
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            br#"{"wm":{}}"#
-        );
+        assert_eq!(std::fs::read(&path).unwrap(), unreadable.as_bytes());
     }
 
     // 9f160b78: cold lazy registration must preserve lock/read/schema errors;

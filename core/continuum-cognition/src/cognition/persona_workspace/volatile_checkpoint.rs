@@ -30,14 +30,6 @@ struct Mark {
 }
 
 /// The mark of each persona's last written checkpoint, one row per resident.
-/// MIGRATION, ONE RELEASE: each persona's sidecar file her restored memory merged, deleted only once a checkpoint
-/// that carries her private part inline has replaced the one naming it (Cormac on #6334, 6fd550ebdc: deleted at
-/// load, a crash before her first save left a checkpoint naming a file that was gone, and every respawn refused her).
-fn superseded_sidecars() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, std::path::PathBuf>> {
-    static SIDECARS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, std::path::PathBuf>>> = std::sync::OnceLock::new();
-    SIDECARS.get_or_init(Default::default)
-}
-
 fn last_marks() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>> {
     static MARKS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>>> = std::sync::OnceLock::new();
     MARKS.get_or_init(Default::default)
@@ -126,11 +118,14 @@ pub(super) fn save_volatile(
         snapshot.sealed_private = Some(crate::cognition::working_memory::SealedPrivate(sealed));
     }
     let persisted = PersistedVolatile { wm: snapshot, mind: None };
-    let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
+    let bytes = encode_checkpoint(&persisted)?;
     let before = match handles::listed(&path)? {
         Some(listed) => listed,
-        // No list yet (a checkpoint from before lists): the old checkpoint's own handles.
-        None => read_volatile(&path).ok().flatten().map(|old| named_handles(&old)).unwrap_or_default(), // JUSTIFIED: an unreadable old checkpoint names nothing a restore could reach
+        // No list yet: the checkpoint on disk names its own handles (none when there is none, or it was older).
+        None => match take_current(persona_id, &path)? {
+            Some(old) => named_handles(&old),
+            None => std::collections::HashSet::new(),
+        },
     };
     // The list is rewritten only when the handles it names change: two staged writes per checkpoint
     // were file churn even when nothing moved (Joel 2026-12-01, the fsevents incident).
@@ -144,14 +139,6 @@ pub(super) fn save_volatile(
     let mut staging = continuum_host::durable::Staging::new(&root)?;
     staging.write_all(&bytes)?;
     staging.replace(std::path::Path::new(name))?;
-    // the checkpoint just placed carries her private part inline: the sidecar it superseded goes now, never before
-    if let Some(file) = superseded_sidecars().lock().remove(&persona_id) {
-        match std::fs::remove_file(&file) {
-            Ok(()) => continuum_base::probe!(class = "persona.volatile.sidecar_migrated", persona = %persona_id, "her private part moved from its sidecar file into her checkpoint"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
     if list_moves {
         handles::write(&path, &names)?;
     }
@@ -168,15 +155,19 @@ pub(super) fn named_handles(persisted: &PersistedVolatile) -> std::collections::
     persisted.wm.reachable_handles()
 }
 
-/// MIGRATION, ONE RELEASE: write the handle list beside a checkpoint written before lists existed, from the
-/// checkpoint's own handles, under the lock its saves take. Installed into the result store at boot
-/// (`checkpoint_handles::list_with`), which calls it the first time eviction meets such a checkpoint.
+/// Write the handle list beside a checkpoint that has none (her first save named no handle), from the checkpoint's
+/// own handles, under the lock its saves take; a checkpoint of an older format is removed and protects nothing.
+/// Installed into the result store at boot (`checkpoint_handles::list_with`), which calls it the first time
+/// eviction meets such a checkpoint, including a dormant persona's.
 pub(super) fn list_unlisted_checkpoint(path: &std::path::Path) -> std::io::Result<()> {
     let _lock = checkpoint_adoption::lock_checkpoint(path, true)?;
     if handles::listed(path)?.is_some() {
         return Ok(()); // a save listed it while this waited for the lock
     }
-    let Some(old) = read_volatile(path)? else { return Ok(()) }; // gone since it was seen: it protects nothing
+    let Some(persona_id) = persona_of(path) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not under a persona directory", path.display())));
+    };
+    let Some(old) = take_current(persona_id, path)? else { return Ok(()) }; // gone, or older and removed: it protects nothing
     let named = named_handles(&old);
     handles::write(path, &named)?;
     continuum_base::probe!(class = "persona.volatile.handles_listed", checkpoint = %path.display(), handles = named.len(), "a checkpoint from before handle lists now has its list");
@@ -184,12 +175,12 @@ pub(super) fn list_unlisted_checkpoint(path: &std::path::Path) -> std::io::Resul
 }
 
 /// Load the previous life's volatile tier under the same owner lock as saves
-/// and adoption. Only an absent checkpoint permits a fresh resident; inability
-/// to read or decode an existing one must reach the registration caller.
+/// and adoption. An absent checkpoint, or one of an older format (removed), permits a fresh resident;
+/// inability to read or decode one of this format must reach the registration caller.
 pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<PersistedVolatile>> {
     let path = volatile_path(persona_id)?;
     let _lock = checkpoint_adoption::lock_checkpoint(&path, true)?;
-    let Some(mut persisted) = read_volatile(&path)? else {
+    let Some(mut persisted) = take_current(persona_id, &path)? else {
         return Ok(None);
     };
     // Her private part, opened under her seal and put back where it was taken from. A part that will
@@ -200,31 +191,11 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
         persisted.mind = part.take_mind();
         persisted.wm.merge_private(part);
     }
-    // MIGRATION, ONE RELEASE: a checkpoint written by 717cefbd07..40a15a9a93 named a sidecar file (JSON
-    // inside the seal). Read it and merge it; it is deleted once her next checkpoint, which carries it inline,
-    // has replaced this one (`save_volatile`). A checkpoint that names none leaves no sidecar of its own: any
-    // beside it is one a crash left between that replacement and its deletion.
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
-    };
-    let Some(sidecar) = persisted.wm.private_sidecar.take() else {
-        remove_orphan_sidecars(dir, name)?;
-        return Ok(Some(persisted));
-    };
-    {
-        let file = dir.join(sidecar.file_name(name));
-        let sealed = std::fs::read(&file)?;
-        let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed)?;
-        let part: crate::cognition::working_memory::PrivatePart =
-            serde_json::from_slice(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // disk boundary: the one-release sidecar's format
-        persisted.wm.merge_private(part);
-        superseded_sidecars().lock().insert(persona_id, file);
-    }
     Ok(Some(persisted))
 }
 
-/// Delete the sidecar files beside checkpoint `name` in `dir` (`<checkpoint>.private.<sha256>`): called only for a
-/// checkpoint that names none, so each is one its replacement superseded.
+/// Delete the sidecar files beside checkpoint `name` in `dir` (`<checkpoint>.private.<sha256>`), which only
+/// checkpoints of an older format named.
 fn remove_orphan_sidecars(dir: &std::path::Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
     let mut prefix = name.to_os_string();
     prefix.push(".private.");
@@ -241,13 +212,77 @@ fn remove_orphan_sidecars(dir: &std::path::Path, name: &std::ffi::OsStr) -> std:
 /// What her seal binds her checkpoint's private part to, so it never opens as any other state of hers.
 pub(super) const PRIVATE_BINDING: &[u8] = b"volatile-checkpoint/private";
 
-fn read_volatile(path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {
+/// Her checkpoint's format. A field of what it holds changing its saved type bumps it; a checkpoint of another
+/// format is removed at its next read and she starts without it (Joel 2026-12-10: "There is no legacy").
+/// 2: request ids are their 16 bytes in her sealed private part (991b6e3082, 2234fddb76), and no sidecar.
+pub(super) const FORMAT: u32 = 2;
+
+/// Her checkpoint as written: its format beside what it holds.
+#[derive(serde::Serialize)]
+struct Stamped<'a> {
+    format: u32,
+    #[serde(flatten)]
+    checkpoint: &'a PersistedVolatile,
+}
+
+/// The format a checkpoint names; absent on one written before formats.
+#[derive(serde::Deserialize)]
+struct Stamp {
+    format: Option<u32>,
+}
+
+/// Her checkpoint's bytes: the one encoder, so every writer (tests included) stamps the format.
+pub(super) fn encode_checkpoint(checkpoint: &PersistedVolatile) -> std::io::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&Stamped { format: FORMAT, checkpoint })?) // file on disk: her checkpoint, read back at her next spawn
+}
+
+/// The persona whose directory holds `checkpoint` (`personas/<id>/volatile.json`).
+fn persona_of(checkpoint: &std::path::Path) -> Option<Uuid> {
+    checkpoint.parent()?.file_name()?.to_str()?.parse().ok()
+}
+
+/// Her checkpoint when it is of this format. Absent: `None`. Of another format: removed, with the handle list and
+/// sidecars beside it, and `None`, so she starts without it. Called under the checkpoint lock. Unreadable bytes
+/// of this format refuse.
+fn take_current(persona_id: Uuid, path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    let invalid = |error: serde_json::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+    let found = match decode_checkpoint(&bytes).map_err(invalid)? {
+        Decoded::Current(persisted) => return Ok(Some(persisted)),
+        Decoded::Other(found) => found,
+    };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
+    };
+    std::fs::remove_file(path)?;
+    handles::clear(path)?;
+    remove_orphan_sidecars(dir, name)?;
+    continuum_base::probe!(
+        class = "persona.volatile.older_removed",
+        persona = %persona_id,
+        found = ?found,
+        format = FORMAT,
+        "her checkpoint was of another format: removed, she starts without it"
+    );
+    Ok(None)
+}
+
+/// A checkpoint's bytes, decoded when they are of this format.
+pub(super) enum Decoded {
+    Current(PersistedVolatile),
+    /// The format it names; `None` when written before formats.
+    Other(Option<u32>),
+}
+
+/// The one decoder of her checkpoint's bytes (load and offline adoption).
+pub(super) fn decode_checkpoint(bytes: &[u8]) -> Result<Decoded, serde_json::Error> {
+    let stamp: Stamp = serde_json::from_slice(bytes)?; // disk boundary: her checkpoint's format
+    if stamp.format != Some(FORMAT) {
+        return Ok(Decoded::Other(stamp.format));
+    }
+    serde_json::from_slice(bytes).map(Decoded::Current) // disk boundary: her checkpoint
 }

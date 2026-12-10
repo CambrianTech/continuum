@@ -274,7 +274,6 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         act_times: Default::default(),
         held_tools: None,
         sealed_private: None,
-        private_sidecar: None,
     });
     assert!(quiet.recent().is_empty(), "an empty snapshot restores an empty window");
     let q = quiet.pinned_facts();
