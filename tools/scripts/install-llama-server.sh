@@ -5,7 +5,7 @@
 # gateway). That binary is OURS now, not a borrowed one: a third-party
 # llama-server would make our inference hostage to a tool we do not ship. This script builds llama-server from the llama.cpp
 # submodule we already vendor and build for the in-process FFI lib
-# (core/vendor/llama.cpp — our fork, github.com/CambrianTech/llama.cpp), into a
+# (core/vendor/llama.cpp — our fork, github.com/CambrianTech/sage), into a
 # continuum-owned path. ONE llama.cpp source of truth for both the lib and the
 # server; no external dependency.
 #

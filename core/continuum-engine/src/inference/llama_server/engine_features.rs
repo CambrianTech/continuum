@@ -1,7 +1,7 @@
 //! What the RUNNING engine can do beyond a stock llama-server, decided from the build the lane
 //! itself reports (`/props` `build_info`): never a table, an env var or a constant `true`.
 //!
-//! `tail_tools` (CambrianTech/llama.cpp#75) is a request field only: the fork's server names it
+//! `tail_tools` (CambrianTech/sage#75) is a request field only: the fork's server names it
 //! in no `/props` key and no `--help` flag, so nothing about the engine says it outright. The
 //! evidence is the revision. A lane whose reported commit IS the commit this tree pins runs the
 //! pinned source, and source-hygiene's `vendor_pin` proves that source parses `tail_tools`. Any

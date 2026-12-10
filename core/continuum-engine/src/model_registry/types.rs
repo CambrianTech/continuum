@@ -254,7 +254,7 @@ pub struct ProviderCapabilities {
     #[serde(default)]
     pub llamacpp_sampling_extensions: bool,
     /// The endpoint is our fork's server, whose pinned build accepts `tail_tools`
-    /// (CambrianTech/llama.cpp#75): verbs callable through its tool-call parser and grammar
+    /// (CambrianTech/sage#75): verbs callable through its tool-call parser and grammar
     /// without rendering them in the head. A declaration of the family only: the adapter offers a
     /// mind's learned tool head (goal 10) while the RUNNING lane reports that build, since a verb
     /// outside the head must stay callable. Cloud and stock servers leave it `false`.
