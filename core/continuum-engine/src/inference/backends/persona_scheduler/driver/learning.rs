@@ -196,7 +196,7 @@ impl Driver<'_, '_> {
         let kind = self.learning.waiting.front().map(Job::kind);
         self.work_next(go_on, turns_wait);
         let took = started.elapsed();
-        self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn });
+        self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn, frame: self.lane.frame() });
         let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: self.learning.optimized.take() };
         self.lane.learned(job);
         // each job's engine-thread time, by kind and by what it went to: how much of a slow turn was learning

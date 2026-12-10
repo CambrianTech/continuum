@@ -39,7 +39,8 @@ pub(super) fn whole_ms(span: Duration) -> u64 {
 /// What the engine reports.
 pub(super) enum Fact {
     /// The engine worked on `work` from `started` to `ended`.
-    Busy { started: Instant, ended: Instant, work: crate::inference::engine_time::Work },
+    /// `frame` is the engine's frame when it ended (`LaneCore::frame`, the one count of steps).
+    Busy { started: Instant, ended: Instant, work: crate::inference::engine_time::Work, frame: u64 },
     /// A turn reached a transition (admitted, frame started, first progress, refused).
     Transition(super::transition::Transition),
     /// A mind's blocks moved (a swap), as the engine timed it.
@@ -123,8 +124,8 @@ impl Stage for Record {
                 crate::inference::engine_swap::say(swapped.into());
                 self.say_time(self.last_end.max(self.time_from));
             }
-            Fact::Busy { started, ended, work } => {
-                self.steps += u64::from(matches!(work, crate::inference::engine_time::Work::Decode | crate::inference::engine_time::Work::Prefill));
+            Fact::Busy { started, ended, work, frame } => {
+                self.steps = frame;
                 let started = started.max(self.last_end); // spans arrive in order; an overlap counts once
                 self.longest_idle = self.longest_idle.max(started.saturating_duration_since(self.last_end));
                 let took = ended.saturating_duration_since(started);

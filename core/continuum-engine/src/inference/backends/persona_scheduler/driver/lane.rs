@@ -193,6 +193,11 @@ impl Lanes {
             .filter_map(|other| other.deadline.map(|bound| bound.saturating_sub(other.waited))).min()
     }
 
+    /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
+    pub(super) fn frame(&self) -> u64 {
+        self.core.frame()
+    }
+
     /// How many tokens the step just picked may move.
     pub(super) fn step_tokens(&self) -> usize {
         self.tokens

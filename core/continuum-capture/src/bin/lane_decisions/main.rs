@@ -43,7 +43,11 @@ fn mind(role: &str, m: &Mind<PersonaId>) -> String {
     };
     let id = m.mind.0.to_string();
     let remaining = known(m.remaining, |left| left.to_string());
-    format!("    {role} {} waited {} of {} ms, step {} us/token + {} ms fixed, switch-in {} ms, {phase}, {remaining} left", id, ms(m.waited), deadline, known(m.step, micros), known(m.overhead, ms), known(m.switch_in, ms))
+    let unserved = match m.unserved {
+        Measured::Value(frames) => format!("{frames} frames unserved"),
+        Measured::Unmeasured => "never stepped".to_owned(),
+    };
+    format!("    {role} {} waited {} of {} ms ({unserved}), step {} us/token + {} ms fixed, switch-in {} ms, {phase}, {remaining} left", id, ms(m.waited), deadline, known(m.step, micros), known(m.overhead, ms), known(m.switch_in, ms))
 }
 
 fn verdict(v: &RecordedVerdict<Action>) -> String {

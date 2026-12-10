@@ -81,6 +81,10 @@ pub struct Mind<K> {
     pub depth: Known<f64>,
     /// Her prefix cache's hit rate: how much of her work reuses what is warm.
     pub prefix_hit: Measured<f64>,
+    /// Engine frames since she last stepped (`LaneHistory::frame`, one a step of any mind): her wait on the engine's
+    /// own clock, the one number the lane and the block layer's pager age her by. A decision or a move in is not a
+    /// step. Unmeasured: she has not stepped in this incarnation.
+    pub unserved: Measured<u64>,
 }
 
 impl<K> Mind<K> {
