@@ -12,11 +12,24 @@ impl Driver<'_, '_> {
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
     /// refused copy-out keeps the occupant's stream bound: the next mind waits, and the copy-out is
     /// retried at the start of the next turn.
+    ///
+    /// Every bind tells the lane who now holds the Core, whatever bound her (a turn's step or a learning job): the
+    /// lane prices a switch away from her by how long she has held it. A learning job's bind once went unheard, so
+    /// the mind it bound read zero service for her whole next turn and every waiter's switch stayed unpaid (the M5
+    /// on 02df4d8c55, 2026-12-10 10:14:23-10:14:37Z: Atlas decoded 14 s alone, 846 decisions past the 1 s bound).
     pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
         self.retire_previous()?;
         if self.engine.active() == Some(id) {
             return Ok(());
         }
+        let switching = Instant::now();
+        self.bind(id, one_off)?;
+        self.lane.observe(Observation::SwitchedIn { mind: id, took: switching.elapsed() });
+        Ok(())
+    }
+
+    /// Bind `id`, who is not the active mind: beside, from her parked state, or new.
+    fn bind(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
         // bound beside already: she becomes the active mind with nothing moved (her stream is hers)
         if self.engine.beside().any(|bound| bound == id) {
             self.engine.swap_active(id)?;
