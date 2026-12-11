@@ -103,6 +103,8 @@ enum StartError {
     WindowTimesStreams { window: u32, streams: u32 },
     #[error("the pool refused a mind's window as her storage: {0}")]
     MindRows(llama::PoolRowsRefused),
+    #[error("the pool refused the minds a step carries: {0}")]
+    StepMinds(llama::PoolMindsRefused),
     #[error("no home for minds' KV and preserved state: {0}")]
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
@@ -319,7 +321,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             return;
         }
     };
-    let Some(batch) = usize::try_from(ctx.n_batch()).ok().and_then(NonZeroUsize::new) else {
+    // the minds one step carries: never more than the pool holds whole windows for, the width its compute was reserved
+    // at (`context`)
+    let Some(batch) = usize::try_from(ctx.n_batch().min(config.streams.get())).ok().and_then(NonZeroUsize::new) else {
         refuse(&StartError::ZeroBatch);
         refuse_all(StartError::ZeroBatch.to_string());
         return;
@@ -566,6 +570,12 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
     // A mind's storage holds her window, never the pool's width (the M5, 2026-12-10: at the pool's width each
     // mind's file mapped 3,091 MiB where her stream's mapped 787). The node's one memory budget sets this per
     // mind from her measured need once it owns it (speed path S4); until then every mind's is her window.
+    // The minds one step carries, said BEFORE the rows (a reserve never shrinks, llama-context-persona.cpp): at most the
+    // pool's streams, the whole windows its cells hold, so no step needs more rows than the pool has. Unsaid, the
+    // compute was reserved for every sequence of the roster at her rows: 12,416,887,008 bytes of Metal compute on the
+    // M5 (core.held device_compute, 2026-12-11 08:05:35Z) outside the core's RSS, and every start from 07:57Z took the
+    // host to the memory guard (host available 3.1 GB at 11:11:53Z and 11:16:30Z, exits at 11:12:46Z and 11:17Z).
+    llama::PersonaBlocks::set_pool_minds(&mut context, streams).map_err(StartError::StepMinds)?;
     llama::PersonaBlocks::set_pool_rows(&mut context, config.n_ctx).map_err(StartError::MindRows)?;
     Ok(context)
 }

@@ -37,7 +37,8 @@ impl Driver<'_, '_> {
     /// so a prefill no longer stalls every decoding mind behind it. A chunk that samples (her prompt's last) or learns
     /// goes alone: its row and its lesson are hers only. The lead's outcome is among those returned.
     pub(super) fn prefill_beside(&mut self, turns: &mut [Turn], lead: usize, pos: usize) -> Vec<Stepped> {
-        let riders: Vec<usize> = self.bound_decoding(turns).into_iter().filter(|&index| index != lead).collect();
+        // the lead is one of the minds the step carries: her riders are the rest
+        let riders: Vec<usize> = self.bound_decoding(turns).into_iter().filter(|&index| index != lead).take(self.batch.get() - 1).collect();
         let chunk = match self.plan_chunk(&turns[lead], pos, riders.len()) {
             Ok(chunk) => chunk,
             Err(refused) => return vec![(lead, Err(refused))],
