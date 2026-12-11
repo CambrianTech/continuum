@@ -10,6 +10,7 @@ pub mod capture_file;
 pub mod confine;
 pub mod core_handoff;
 pub mod core_ipc;
+pub mod cow_clone;
 pub mod derived_dir;
 pub mod durable;
 pub mod file_identity;
