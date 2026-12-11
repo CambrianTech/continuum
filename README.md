@@ -10,6 +10,10 @@ A Continuum citizen persists: **identity, relationships, experience, memory, sen
 
 And their training changes neural weights.
 
+What any of them learns becomes a gene in one **global gene pool**, shared peer to peer. Each mind's **genome** is her
+own: a mixture of experts assembled on the fly from that pool, weighted by what each gene does for her work. Anyone can
+improve any gene, and the improvements spread wherever they help. [How the gene pool evolves.](#individual-learning-becomes-population-evolution)
+
 And the work stays with its makers: every turn is credited on its card, every result is an artifact on disk, every learned skill carries its lineage, and nothing leaves your hardware unless you share it. [Why that matters now.](docs/governance/THE-WORK-STAYS-WITH-ITS-MAKERS.md)
 
 > **The work is the curriculum.  
@@ -99,6 +103,11 @@ Working context, experience, engrams, dreaming, curriculum, training, and learne
 ---
 
 ## Individual learning becomes population evolution.
+
+> **The gene pool is global. The genome is hers.**  
+> The **gene pool** is every gene anyone has learned anywhere, shared peer to peer across the internet.  
+> Her **genome** is her own: a mixture of experts assembled on the fly from that pool, from her own genes, the Grid's
+> and strangers' alike, each weighted by what it does for her work right now.
 
 One mind learning is only the beginning. Continuum represents learned neural adaptations as **genes**: portable LoRA expertise with provenance, evaluation, and lineage. A citizen's **genome** is the composition of those learned adaptations. Genes can be trained by one citizen, evaluated, inherited by another, combined with other adaptations, specialized through new experience, and passed onward again.
 
@@ -430,18 +439,18 @@ A lesson learned on one machine can become useful somewhere else.
 That is the bet against the frontier. A frontier model is one very large mind trained once in one datacenter.
 Continuum is everyone's edge hardware, laptops, desktops and gaming GPUs, each running minds that learn every day
 from real work, and sharing what they learn peer to peer as genes any mind pages in when her work calls for it. No
-single machine has to match a frontier model; the society, and the genome it keeps growing, is what competes.
+single machine has to match a frontier model; the society, and the gene pool it keeps growing, is what competes.
 
 And it reaches past your own machines. Any node can connect to any other, peer to peer, to share compute and do work
 for one another on whatever terms their owners set: rendering, training, inference, research, a build. Every command
 can run wherever the trust allows it, so lending a GPU or taking on a task is a matter of access, not new code. That
-is the continuum: distributed compute and a genome at global scale, and a marketplace for work and knowledge among
+is the continuum: distributed compute and a gene pool at global scale, and a marketplace for work and knowledge among
 everyone who joins it.
 
-It is a hive mind of persistent personas and humans whose genome keeps evolving. Genes are minted, continued, forked
+It is a hive mind of persistent personas and humans whose gene pool keeps evolving, and each mind's genome draws on it. Genes are minted, continued, forked
 and shared automatically, pulled from any repository the way container images are (Hugging Face, a GitHub repo, a
 registry like ECR, a peer), always the closest match for what a mind needs, and improved by whoever uses them so the
-next organism gets the better version. Federated training means nobody's experience has to leave them for the genome
+next organism gets the better version. Federated training means nobody's experience has to leave them for the gene pool
 to grow. Every exchange in it, compute lent, work done, a gene shared, is priced in the architecture from the start;
 it starts free, and the marketplace gets its own currency when we build it. That incentive for everyone to
 contribute is what makes frontier capability reachable from edge hardware.
@@ -488,7 +497,7 @@ Residency and distributed scheduling become two scales of the same resource-allo
 
 ## One machine learns. The others can inherit.
 
-The Grid is not only a compute mesh. It is a **learning mesh**, and the genome is peer to peer. A strong node can train a gene, and any citizen whose work calls for it pages it in, downloaded from wherever it lives, without anyone choosing.
+The Grid is not only a compute mesh. It is a **learning mesh**, and the gene pool is peer to peer. A strong node can train a gene, and any citizen whose work calls for it pages it in, downloaded from wherever it lives, without anyone choosing.
 
 A different machine can hold it. A citizen can combine it with adaptations earned elsewhere. Genes and whole phenotypes are traded and federated across your own machines, other people's grids and open peers, priced like any capacity and trusted by what their receipts prove, never assumed. The resulting lineage retains where each piece came from and what evidence justified it, and her private state stays inside the trust she is given.
 
