@@ -72,7 +72,13 @@ impl LlamaCppBackend {
             ModelParams {
                 n_gpu_layers: config.n_gpu_layers,
                 load: llama::WeightLoad::ByDevice,
-                purpose: llama::Purpose::Serves,
+                // An engine whose minds learn inside generations (`in_work`) holds its weights in the
+                // layout the backward reads: on a CPU-only node, under the expert pager, or with partial
+                // offload, a repacked CPU weight refuses the lesson step (Purpose::Learns).
+                purpose: match config.in_work {
+                    Some(_) => llama::Purpose::Learns,
+                    None => llama::Purpose::Serves,
+                },
             },
         )?;
         let weights = model.weight_allocation();
