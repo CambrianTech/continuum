@@ -48,7 +48,7 @@ fn main() -> Result<(), String> {
     };
     let step = arg(&args, 7, "minds a step")?;
     let cells = window.checked_mul(windows).ok_or("the windows exceed a context")?;
-    let model = Model::load(path, ModelParams { n_gpu_layers: 99, load: WeightLoad::ByDevice }).map_err(|e| e.to_string())?;
+    let model = Model::load(path, ModelParams { n_gpu_layers: 99, load: WeightLoad::ByDevice, purpose: llama::Purpose::Serves }).map_err(|e| e.to_string())?;
     read(&model, "streams", cells, windows, ubatch, KvLayout::Streams, kv_type, None)?;
     read(&model, "pool", cells, minds, ubatch, KvLayout::Pool, kv_type, Some((window, step)))
 }
