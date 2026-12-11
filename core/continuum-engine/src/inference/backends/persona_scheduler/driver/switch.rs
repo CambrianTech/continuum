@@ -73,9 +73,29 @@ impl Driver<'_, '_> {
                 return Err(refused);
             }
         }
-        if let Err(refused) = self.engine.stage(mind) {
-            self.parked.insert(refused.returned.id(), refused.returned);
-            return Err(refused.reason.into());
+        // The active mind's cells alone may not hold her rows: minds beside then go out through `give_room`, one at a
+        // time, until her blocks fit or nobody is left beside. Without it her bind was refused for want of cells on
+        // every retry, forever (the M5 #7863, 2026-12-11 17:34-18:49Z: 75ece751 retried 2,145 times with zero acts).
+        let mut mind = mind;
+        loop {
+            let refused = match self.engine.stage(mind) {
+                Ok(()) => break,
+                Err(refused) => refused,
+            };
+            let no_room = refused.reason.no_room();
+            mind = refused.returned;
+            let given = if no_room { self.give_room(id) } else { Ok(false) };
+            match given {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.parked.insert(id, mind);
+                    return Err(refused.reason.into());
+                }
+                Err(moving) => {
+                    self.parked.insert(id, mind);
+                    return Err(moving);
+                }
+            }
         }
         self.engine.settle()?;
         match self.engine.handoff() {
