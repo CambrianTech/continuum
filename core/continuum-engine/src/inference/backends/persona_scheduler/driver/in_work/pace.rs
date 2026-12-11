@@ -146,20 +146,27 @@ impl LearnPace {
 mod tests {
     use super::*;
 
-    /// Serve `rows`-row chunks of `ms` each until a step learns, then learn it at `cost(labelled)` ms: the rows learned.
-    fn cycle(pace: &mut LearnPace, rows: u32, ms: u64, cost: impl Fn(u32) -> u64) -> u32 {
-        cycle_allowed(pace, rows, ms, None, cost)
+    /// One serving chunk: its rows and how long it held the Core.
+    #[derive(Clone, Copy)]
+    struct Chunk {
+        rows: u32,
+        ms: u64,
+    }
+
+    /// Serve `chunk`s until a step learns, then learn it at `cost(labelled)` ms: the rows learned.
+    fn cycle(pace: &mut LearnPace, chunk: Chunk, cost: impl Fn(u32) -> u64) -> u32 {
+        cycle_allowed(pace, chunk, None, cost)
     }
 
     /// As `cycle`, with a step allowed to hold the Core for `allowed`.
-    fn cycle_allowed(pace: &mut LearnPace, rows: u32, ms: u64, allowed: Option<Duration>, cost: impl Fn(u32) -> u64) -> u32 {
+    fn cycle_allowed(pace: &mut LearnPace, chunk: Chunk, allowed: Option<Duration>, cost: impl Fn(u32) -> u64) -> u32 {
         loop {
             match pace.this_step(allowed) {
                 Some(newest) => {
                     pace.learned(newest.get(), newest.get(), Duration::from_millis(cost(newest.get())));
                     return newest.get();
                 }
-                None => pace.served(rows, Duration::from_millis(ms)),
+                None => pace.served(chunk.rows, Duration::from_millis(chunk.ms)),
             }
         }
     }
@@ -184,7 +191,7 @@ mod tests {
     #[test]
     fn a_step_of_fixed_cost_learns_many_rows_once_its_serving_pays_for_them() {
         let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
-        let learned: Vec<u32> = (0..10).map(|_| cycle(&mut pace, 512, 1_000, m5)).collect();
+        let learned: Vec<u32> = (0..10).map(|_| cycle(&mut pace, Chunk { rows: 512, ms: 1_000 }, m5)).collect();
         assert!(learned[6..].iter().all(|&rows| rows >= 64), "priced, a step learns many rows: {learned:?}");
         let price = pace.price().expect("test: priced");
         assert!((price.fixed_ms - 2_700.0).abs() < 300.0 && (price.per_row_ms - 80.0).abs() < 10.0, "the line is found: {price:?}");
@@ -215,7 +222,7 @@ mod tests {
     #[test]
     fn a_cycle_that_cannot_pay_for_a_step_serves_on() {
         let mut pace = LearnPace::within(NonZeroU32::MAX);
-        cycle(&mut pace, 4, 20, |_| 60_000);
+        cycle(&mut pace, Chunk { rows: 4, ms: 20 }, |_| 60_000);
         let mut served = 0;
         while pace.this_step(None).is_none() {
             pace.served(4, Duration::from_millis(20));
@@ -228,7 +235,7 @@ mod tests {
     #[test]
     fn rows_grow_by_at_most_a_doubling_and_never_past_the_ceiling() {
         let mut pace = LearnPace::within(NonZeroU32::new(64).expect("test: nonzero"));
-        let learned: Vec<u32> = (0..10).map(|_| cycle(&mut pace, 512, 60_000, |_| 1)).collect();
+        let learned: Vec<u32> = (0..10).map(|_| cycle(&mut pace, Chunk { rows: 512, ms: 60_000 }, |_| 1)).collect();
         assert!(learned.windows(2).all(|pair| pair[1] <= pair[0] * 2), "at most a doubling a step: {learned:?}");
         assert_eq!(learned.last(), Some(&64), "up to one ubatch and no further: {learned:?}");
     }
@@ -238,16 +245,16 @@ mod tests {
     #[test]
     fn a_step_shrinks_while_minds_wait_and_grows_back() {
         let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
-        let idle: Vec<u32> = (0..10).map(|_| cycle(&mut pace, 512, 1_000, m5)).collect();
+        let idle: Vec<u32> = (0..10).map(|_| cycle(&mut pace, Chunk { rows: 512, ms: 1_000 }, m5)).collect();
         let roomy = *idle.last().expect("test: steps");
         // a waiting mind with 4 s of slack left: room for ~16 rows at 2.7 s + 80 ms a row
-        let waited = cycle_allowed(&mut pace, 512, 1_000, Some(Duration::from_secs(4)), m5);
+        let waited = cycle_allowed(&mut pace, Chunk { rows: 512, ms: 1_000 }, Some(Duration::from_secs(4)), m5);
         assert!(waited < roomy && (1..=20).contains(&waited), "{waited} rows while a mind waits, {roomy} idle");
         // a lane that allows less than the fixed part: she serves, and learns nothing that step
         for _ in 0..100 {
             assert_eq!(pace.this_step(Some(Duration::from_millis(900))), None, "a step whose fixed part does not fit waits");
             pace.served(512, Duration::from_millis(1_000));
         }
-        assert_eq!(cycle(&mut pace, 512, 1_000, m5), roomy, "nobody waiting: the step grows back");
+        assert_eq!(cycle(&mut pace, Chunk { rows: 512, ms: 1_000 }, m5), roomy, "nobody waiting: the step grows back");
     }
 }

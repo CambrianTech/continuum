@@ -721,9 +721,10 @@ fn a_restart_follows_her_generated_turn_with_its_span() {
     let next = resumed.prompt_view_within(&ws, 200_000);
     let mut request = request_of(&next);
     let sent = request.messages.len();
-    let at = request.messages.iter().position(|message| message.generated.as_ref().is_some_and(|span| span.generation() == act));
-    assert!(at.is_some(), "restored, her turn is sent as her ids");
+    let Some(at) = request.messages.iter().position(|message| message.generated.as_ref().is_some_and(|span| span.generation() == act)) else {
+        panic!("restored, her turn is sent as her ids");
+    };
     let terms = resumed.follow_generated(next.activity, true, &mut request, DispatchTerms::thinking(crate::ai::types::Think::ModelDefault));
     assert_eq!(terms.after, Some(act), "restored, her next act follows her turn");
-    assert_eq!(request.messages.len(), sent - at.map_or(0, |at| at + 1), "only what came after her turn is sent");
+    assert_eq!(request.messages.len(), sent - (at + 1), "only what came after her turn is sent");
 }
