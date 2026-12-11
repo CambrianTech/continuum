@@ -309,7 +309,7 @@ fn settle_step_to_json(
         SettleStep::DeferredBeforeDispatch => serde_json::json!({
             "outcome": "deferredBeforeDispatch",
         }),
-        SettleStep::Passed { reason } => serde_json::json!({
+        SettleStep::Passed { reason, .. } => serde_json::json!({
             "outcome": "passed", "reason": reason,
         }),
         // The model call FAILED — surface it LOUD and NAMED, never as a serene
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(spoke["metrics"]["tokensPerSecond"], 14.0);
 
         // No metrics ⇒ no metrics key (never a fabricated zero-cost row).
-        let passed = settle_step_to_json(&SettleStep::Passed { reason: None }, None);
+        let passed = settle_step_to_json(&SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her }, None);
         assert_eq!(passed["outcome"], "passed");
         assert!(
             passed.get("metrics").is_none(),

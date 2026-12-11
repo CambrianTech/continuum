@@ -140,7 +140,7 @@ pub enum SettleStep {
     /// `reason` carries her OWN words for why (from `Decision::Pass`), so the
     /// held-work edge can tell a gradeable *done* from a *blocker* from a
     /// substrate-gap *nothing*; `None` for a bare pass.
-    Passed { reason: Option<String> },
+    Passed { reason: Option<String>, by: crate::cognition::workspace::PassBy },
     /// No generation or action occurred; the admitted input remains pending.
     DeferredBeforeDispatch,
     /// Required input exceeds the prompt budget. Prior acts remain committed;
@@ -230,7 +230,7 @@ impl SettleStep {
                 SettleStep::Spoke(text)
             }
             Decision::Act { calls, intent, .. } => SettleStep::Acted { calls, intent },
-            Decision::Pass { reason } => SettleStep::Passed { reason },
+            Decision::Pass { reason, by } => SettleStep::Passed { reason, by },
         };
         (step, metrics, generation_receipts)
     }
@@ -325,17 +325,15 @@ mod tests {
 
         // Pass → Passed (chosen silence, honored) — reason carried through.
         let (step, _, _) = SettleStep::from_settled(outcome_with(Decision::pass(), None));
-        assert!(matches!(step, SettleStep::Passed { reason: None }));
+        assert!(matches!(step, SettleStep::Passed { reason: None, .. }));
 
         // A reasoned pass carries her words through the projection.
         let (step, _, _) = SettleStep::from_settled(outcome_with(
-            Decision::Pass {
-                reason: Some("done — patch ready".into()),
-            },
+            Decision::her_pass(Some("done — patch ready".into())),
             None,
         ));
         assert!(
-            matches!(step, SettleStep::Passed { reason: Some(r) } if r == "done — patch ready")
+            matches!(step, SettleStep::Passed { reason: Some(r), .. } if r == "done — patch ready")
         );
 
         // inference_error present → InferenceFailed, REGARDLESS of decision — a
