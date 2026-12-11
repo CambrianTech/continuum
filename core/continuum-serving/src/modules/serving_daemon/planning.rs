@@ -135,28 +135,6 @@ impl ServingDaemonModule {
         Some(ServedArtifact { model_id, tier: held.tier })
     }
 
-    /// The artifact the engine serves, for the swap gate to compare with `desired`. A serving model whose
-    /// file is none of its row's held tiers (a copy on a faster volume) has a tier nobody can read: that
-    /// is not a difference, so it compares as `desired` when the model is the same.
-    pub(super) fn live_artifact(&self, desired: ArtifactId<'_>) -> Option<ServedArtifact> {
-        let model_id = self.serving_tx.borrow().active_model.clone()?;
-        self.served_artifact().or_else(|| {
-            let tier = if model_id == desired.model_id { desired.tier } else { None };
-            Some(ServedArtifact { model_id, tier })
-        })
-    }
-
-    /// Is `artifact`'s tier on disk now? Read through the row's own owner (`Model::serve_tier`), on a copy.
-    /// An artifact that names no tier has none to lose: its launch resolves it as before.
-    pub(super) fn still_held(&self, artifact: ArtifactId<'_>) -> Result<(), String> {
-        if artifact.tier.is_none() {
-            return Ok(());
-        }
-        let catalog = self.catalog.snapshot();
-        let row = catalog.models.get(artifact.model_id).ok_or_else(|| format!("{} is no longer in the catalog", artifact.model_id))?;
-        row.model.clone().serve_tier(artifact.tier).map_err(|lost| lost.to_string())
-    }
-
     fn publish_plan_with_leases(
         &self, planned: &PlanBudget, candidates: &[ModelFootprint],
         on_disk: &[ModelFootprint], intent_revision: u64,

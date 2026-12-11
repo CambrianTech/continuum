@@ -62,47 +62,55 @@ async fn a_ready_lane_is_never_relaunched_for_its_window_or_lanes() {
 // the count, and recovery (no ready incumbent) must never wait.
 #[test]
 fn model_swap_on_a_ready_lane_needs_a_sustained_streak() {
-    use super::{model_change_gate, ArtifactId, ModelChangeGate, ServedArtifact};
-    use crate::model_registry::artifacts::tiers::QuantTier;
+    use super::{model_change_gate, ModelChangeGate};
     use std::sync::atomic::AtomicU32;
     let streak = AtomicU32::new(0);
-    let mut pending: Option<ServedArtifact> = None;
-    let at = |model_id, tier: u32| ArtifactId { model_id, tier: Some(QuantTier(tier)) };
-    let live = Some(at("27b", 15));
-    let gate = |ready, live, desired, pending: &mut Option<ServedArtifact>| model_change_gate(ready, live, desired, pending, &streak, 3);
+    let mut pending = None;
     // One bogus tick wanting the 0.5B: deferred, never actuates.
-    assert_eq!(gate(true, live, at("0.5b", 15), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    // Next tick the sample healed and the plan wants the incumbent again: pending clears, nothing happened.
-    assert_eq!(gate(true, live, at("27b", 15), &mut pending), ModelChangeGate::NotAChange);
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "0.5b", &mut pending, &streak, 3),
+        ModelChangeGate::Defer { streak: 1 }
+    );
+    // Next tick the sample healed and the plan wants the incumbent again:
+    // pending clears, nothing happened.
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "27b", &mut pending, &streak, 3),
+        ModelChangeGate::NotAChange
+    );
     assert!(pending.is_none());
     // Sustained genuine disagreement commits on the Nth consecutive tick.
-    assert_eq!(gate(true, live, at("48b", 15), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    assert_eq!(gate(true, live, at("48b", 15), &mut pending), ModelChangeGate::Defer { streak: 2 });
-    assert_eq!(gate(true, live, at("48b", 15), &mut pending), ModelChangeGate::Commit { streak: 3 });
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "48b", &mut pending, &streak, 3),
+        ModelChangeGate::Defer { streak: 1 }
+    );
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "48b", &mut pending, &streak, 3),
+        ModelChangeGate::Defer { streak: 2 }
+    );
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "48b", &mut pending, &streak, 3),
+        ModelChangeGate::Commit { streak: 3 }
+    );
     // A flapping target restarts the count — 0.5b/48b alternation never commits.
-    assert_eq!(gate(true, live, at("0.5b", 15), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    assert_eq!(gate(true, live, at("48b", 15), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    // ANOTHER TIER OF THE SERVING MODEL is a swap of its weights, under the same rule (card 94104306):
-    // two tiers alternating never trip, a return to the served tier clears the count, and one tier named
-    // for the whole streak trips once and starts again at one.
-    let mut pending = None;
-    for _ in 0..4 {
-        assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Defer { streak: 1 });
-        assert_eq!(gate(true, live, at("27b", 7), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    }
-    assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Defer { streak: 2 });
-    assert_eq!(gate(true, live, at("27b", 15), &mut pending), ModelChangeGate::NotAChange);
-    assert!(pending.is_none(), "the plan returned to the tier served: nothing is pending");
-    assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Defer { streak: 2 });
-    assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Commit { streak: 3 });
-    assert!(pending.is_none(), "a committed swap is consumed");
-    assert_eq!(gate(true, live, at("27b", 18), &mut pending), ModelChangeGate::Defer { streak: 1 });
-    // No ready incumbent (boot / post-wedge): commit immediately — recovery must not wait out a streak.
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "0.5b", &mut pending, &streak, 3),
+        ModelChangeGate::Defer { streak: 1 }
+    );
+    assert_eq!(
+        model_change_gate(true, Some("27b"), "48b", &mut pending, &streak, 3),
+        ModelChangeGate::Defer { streak: 1 }
+    );
+    // No ready incumbent (boot / post-wedge): commit immediately — recovery
+    // must not wait out a streak.
     let mut p2 = None;
-    assert_eq!(gate(false, live, at("48b", 15), &mut p2), ModelChangeGate::NotAChange);
-    assert_eq!(gate(true, None, at("48b", 15), &mut p2), ModelChangeGate::NotAChange);
+    assert_eq!(
+        model_change_gate(false, Some("27b"), "48b", &mut p2, &streak, 3),
+        ModelChangeGate::NotAChange
+    );
+    assert_eq!(
+        model_change_gate(true, None, "48b", &mut p2, &streak, 3),
+        ModelChangeGate::NotAChange
+    );
 }
 
 // what this catches: a launch pool sized from anything but the published plan's LIVE budget. One

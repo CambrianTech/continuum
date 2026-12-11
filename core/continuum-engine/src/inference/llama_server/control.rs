@@ -536,13 +536,6 @@ pub trait LlamaServerControl: Send + Sync {
         None
     }
 
-    /// The quant tier of the weights the RUNNING engine was launched on, from its lane record: with the
-    /// model id, the artifact it serves. Outer `None` = unknown (no live lane, a fake): an absence is
-    /// not a mismatch. Inner `None` = weights that declare no tier.
-    fn launch_tier(&self) -> Option<Option<crate::model_registry::artifacts::tiers::QuantTier>> {
-        None
-    }
-
     /// How the RUNNING engine was launched, read off its own argv ([`super::PoolLaunch`]): whether
     /// its KV is one shared pool, and whether that launch is the one a launch would make now. An
     /// engine on fixed slots, or on the pool still clearing idle slots, is moved by one relaunch.

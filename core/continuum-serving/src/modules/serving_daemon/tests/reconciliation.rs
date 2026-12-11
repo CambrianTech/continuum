@@ -403,7 +403,7 @@ async fn reconcile_brings_planned_model_up() {
     let mut incumbent = ready_snapshot();
     incumbent.active_model = Some("previous-model".into());
     let _ = cancelled.serving_tx.send_replace(incumbent);
-    *cancelled.pending_model_change.lock().unwrap() = Some(ServedArtifact { model_id: "coder-14b".into(), tier: None });
+    *cancelled.pending_model_change.lock().unwrap() = Some("coder-14b".into());
     cancelled
         .model_change_streak
         .store(MODEL_CHANGE_SUSTAINED_TICKS, Ordering::Relaxed);

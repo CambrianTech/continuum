@@ -380,7 +380,7 @@ pub struct ServingDaemonModule {
     /// [`MODEL_CHANGE_SUSTAINED_TICKS`] — a one-tick nothing-fits fallback (bogus
     /// usable_bytes sample) must never actuate a swap.
     model_change_streak: Arc<std::sync::atomic::AtomicU32>,
-    pending_model_change: Arc<std::sync::Mutex<Option<ServedArtifact>>>,
+    pending_model_change: Arc<std::sync::Mutex<Option<String>>>,
     /// Consecutive ticks the fresh plan has wanted a LESS capable base model
     /// than the incumbent (a DOWNSHIFT). Reset the moment it stops. See
     /// [`DOWNSHIFT_SUSTAINED_TICKS`] — #368's second occurrence: a ~6-second

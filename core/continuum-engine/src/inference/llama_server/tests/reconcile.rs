@@ -84,29 +84,6 @@ async fn an_engine_on_fixed_slots_moves_to_the_shared_pool_once() {
     assert!(matches!(outcome, EnsureOutcome::Spawned { .. }), "got {outcome:?}");
 }
 
-// what this catches (card 94104306): a plan that moved to another quant tier of the SERVING model, held
-// for the swap gate's streak and then launched, adopted the running engine because its model id matched:
-// the tier named was never served. The same id at another tier is other weights and relaunches once; the
-// tier it runs, an engine whose tier nobody recorded, and a target that names none are all adopted.
-#[tokio::test]
-async fn another_tier_of_the_serving_model_is_other_weights() {
-    use crate::model_registry::artifacts::tiers::{HeldTier, QuantTier};
-    let at_tier = |tier: u32| {
-        let mut t = target("coder-14b");
-        let first = PathBuf::from(format!("/models/coder-14b-{tier}.gguf"));
-        t.model.held_tiers = vec![HeldTier { tier: Some(QuantTier(tier)), first: first.clone(), bytes: 1 }];
-        t.model.gguf_local_path = Some(first);
-        t
-    };
-    let running_q4 = || FakeControl::probe(Ok(Some("coder-14b".into()))).owned().launched_at_tier(15);
-    assert_eq!(ensure_model_serving(&running_q4(), &at_tier(15), false).await, EnsureOutcome::AlreadyServing);
-    let swapped = ensure_model_serving(&running_q4(), &at_tier(18), false).await;
-    assert!(matches!(swapped, EnsureOutcome::Spawned { .. }), "got {swapped:?}");
-    assert_eq!(ensure_model_serving(&running_q4(), &target("coder-14b"), false).await, EnsureOutcome::AlreadyServing, "a target that names no tier");
-    let unrecorded = FakeControl::probe(Ok(Some("coder-14b".into()))).owned();
-    assert_eq!(ensure_model_serving(&unrecorded, &at_tier(18), false).await, EnsureOutcome::AlreadyServing, "an engine whose tier is unknown");
-}
-
 // what this catches: an orphan that answers /v1/models with the RIGHT model
 // but is COMPUTE-WEDGED (every llama_decode 500s "Compute error" — observed
 // live in a 47-min-old orphan reclaimed from a SIGKILLed core). Trusting
