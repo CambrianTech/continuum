@@ -18,7 +18,7 @@
 //! no restart.
 //!
 //! The host's own rate-limit headers are honored through `continuum_fetch::rate_limit` (the
-//! one primitive): a `CatalogError::RateLimited` carries HF's `Retry-After`, the module
+//! one primitive): a `HfError::RateLimited` carries HF's `Retry-After`, the module
 //! records it, and [`should_fetch_floor`] refuses to hit the network again until it
 //! elapses — never a retry loop that earns a ban (Joel: "they give these for your own
 //! good"). Between attempts a cooldown keeps a genuinely-cannot-host node (even the 1.5B
@@ -241,7 +241,7 @@ async fn fetch_floor(
                 return;
             }
             Err(ProvisionModelError::Catalog(
-                crate::provisioning::model_catalog::CatalogError::RateLimited { repo: r, wait_ms },
+                crate::provisioning::model_catalog::CatalogError::Hf(continuum_fetch::hf::HfError::RateLimited { repo: r, wait_ms }),
             )) => {
                 // Honor the host's own signal — record it so `should_fetch_floor` sits out
                 // the window and we never earn a ban.

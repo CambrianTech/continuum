@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 continuum-kernel = { workspace = true }
 continuum-base = { workspace = true }
+continuum-fetch = { workspace = true } # hf: the one repo parser and token reader
 continuum-engine = { workspace = true }
 tokio.workspace = true
 serde.workspace = true

@@ -28,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-fetch = { workspace = true } # hf::token: the one HF token reader
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # the exam help arm is a worker on the one feed
 continuum-context = { workspace = true }
