@@ -339,14 +339,9 @@ fn held_tiers_of(model_id: &str, hint: Option<&str>) -> Vec<tiers::HeldTier> {
     match tiers::held_tiers(&main_ggufs(model_id, hint)) {
         Ok(held) => held,
         Err(unread) => {
-            // a model directory with a file whose header cannot be read holds nothing servable until it can;
-            // said when it changes, since a row is resolved on every plan
-            static SAID: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
-            let why = unread.to_string();
-            if SAID.get_or_init(Default::default).lock().insert(model_id.to_owned(), why.clone()).as_ref() != Some(&why) {
-                continuum_base::probe!(class = "serving.tier.unread", model_id = model_id, error = %why,
-                    "a model's GGUF could not be placed in a tier: the model is held at no tier");
-            }
+            // a model directory with a file whose header cannot be read holds nothing servable until it can
+            continuum_base::probe!(class = "serving.tier.unread", model_id = model_id, error = %unread,
+                "a model's GGUF could not be placed in a tier: the model is held at no tier");
             Vec::new()
         }
     }
@@ -556,8 +551,7 @@ fn main_ggufs_in_dir(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    // a file that is there: a link whose target is gone (a model moved off this drive) holds nothing
-    entries.flatten().map(|entry| entry.path()).filter(|path| is_main_model_gguf(path) && path.is_file()).collect()
+    entries.flatten().map(|entry| entry.path()).filter(|path| is_main_model_gguf(path)).collect()
 }
 
 fn is_gguf(path: &Path) -> bool {
