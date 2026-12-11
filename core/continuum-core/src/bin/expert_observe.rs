@@ -187,7 +187,7 @@ fn main() -> Result<(), String> {
 
     let model = Model::load(
         PathBuf::from(model_path),
-        ModelParams { n_gpu_layers: -1, load: llama::WeightLoad::ByDevice },
+        ModelParams { n_gpu_layers: -1, load: llama::WeightLoad::ByDevice, purpose: llama::Purpose::Serves },
     )
     .map_err(|e| format!("load model: {e:?}"))?;
     println!("Loaded {model_path} (vocab={})", model.n_vocab());

@@ -56,7 +56,7 @@ impl ActReport {
             },
             SettleStep::ActUnfulfilled { calls, .. } => Self::Unfulfilled { verbs: verbs(calls) },
             SettleStep::WouldAct { .. } => Self::Withheld,
-            SettleStep::Passed { reason } => Self::Passed { reason: reason.clone() },
+            SettleStep::Passed { reason, .. } => Self::Passed { reason: reason.clone() },
             SettleStep::DeferredBeforeDispatch => Self::Deferred,
             SettleStep::CapacityRefused { .. } => Self::CapacityRefused,
             SettleStep::InferenceFailed { .. } => Self::InferenceFailed,

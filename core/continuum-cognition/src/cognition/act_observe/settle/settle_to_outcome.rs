@@ -735,10 +735,10 @@ pub(super) async fn settle_to_outcome<'c>(
                     turn_acts: turn_acts.clone(),
                 };
             }
-            SettleStep::Passed { reason } => {
+            SettleStep::Passed { reason, by } => {
                 return SettleOutcome {
                     room: room_id,
-                    decision: Decision::Pass { reason },
+                    decision: Decision::Pass { reason, by },
                     spoken: None,
                     acts,
                     world_state: burst.rendered.clone(),

@@ -361,7 +361,7 @@ mod tests {
             &newer,
             None,
             TurnAttention::HumanOpportunity,
-            &SettleStep::Passed { reason: None },
+            &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
         );
         assert_eq!(pending.message(), Some(&original));
         assert_eq!(pending.wake_engram_for(&original), engram);
@@ -387,7 +387,7 @@ mod tests {
         let mut elsewhere = newer.clone();
         elsewhere.room_id = Uuid::new_v4();
         pending.payload_changed(&elsewhere);
-        pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None });
+        pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her });
         assert!(
             pending.self_refusals.contains_key(&original.room_id),
             "unrelated room input and a turn elsewhere cannot unpark the original continuation"
@@ -465,6 +465,7 @@ mod tests {
             TurnAttention::HumanOpportunity,
             &SettleStep::Passed {
                 reason: Some("chosen silence".into()),
+                by: crate::cognition::workspace::PassBy::Her,
             },
         );
         assert!(
@@ -503,7 +504,7 @@ mod tests {
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &deferred);
         assert!(pending.keep_obligation(&original, None), "another refusal is not completion");
         assert_eq!(pending.obligation_for(&original), row, "a refusal never forgets the row");
-        let pass = SettleStep::Passed { reason: Some("chosen silence".into()) };
+        let pass = SettleStep::Passed { reason: Some("chosen silence".into()), by: crate::cognition::workspace::PassBy::Her };
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &pass);
         assert!(!pending.keep_obligation(&original, row), "a terminal settle releases it to close");
     }

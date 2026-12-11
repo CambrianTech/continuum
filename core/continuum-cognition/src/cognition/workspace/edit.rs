@@ -99,7 +99,65 @@ pub enum Decision {
     /// reads this to tell a gradeable *done* from a *blocker* from a substrate-gap
     /// *nothing* ([[a-citizen-saying-i-have-nothing-to-contribute-is-a-substrate-gap-report]]),
     /// and any consumer can surface WHY a turn produced no utterance.
-    Pass { reason: Option<String> },
+    ///
+    /// `by` says whose decision it was: hers, or a gate's at the Speak seam that refused her draft.
+    Pass { reason: Option<String>, by: PassBy },
+}
+
+/// Who decided a pass: her own judgment, or a mechanical gate at the Speak seam that refused her draft. A gate's
+/// pass is the substrate's, never her rest and never her choice of silence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PassBy {
+    Her,
+    Gate { gate: Gate, marker: String },
+}
+
+/// The gates at the Speak seam that can turn her draft into a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    /// The response reflects the turn's own prompt.
+    FramingEcho,
+    /// The response claims a present peer's name in the first person.
+    IdentityClaim,
+    /// The response is a tool envelope or another peer's voice.
+    NotSpeech,
+    /// The draft reproduced a fact she was handed.
+    ParrotedPerception,
+    /// The draft near-duplicated a peer's line in the same burst.
+    PeerEcho,
+}
+
+impl Gate {
+    /// The gate's name, for probes and the glass box.
+    pub fn name(self) -> &'static str {
+        match self {
+            Gate::FramingEcho => "framing_echo",
+            Gate::IdentityClaim => "identity_claim",
+            Gate::NotSpeech => "not_speech",
+            Gate::ParrotedPerception => "parroted_perception",
+            Gate::PeerEcho => "peer_echo",
+        }
+    }
+}
+
+impl PassBy {
+    /// Who decided, as a probe reads it: `her`, or the gate's name.
+    pub fn decided_by(&self) -> &'static str {
+        match self {
+            PassBy::Her => "her",
+            PassBy::Gate { gate, .. } => gate.name(),
+        }
+    }
+
+    /// The gate that decided this pass; `None` when it was hers.
+    pub fn gate(&self) -> Option<Gate> {
+        match self {
+            PassBy::Her => None,
+            PassBy::Gate { gate, .. } => Some(*gate),
+        }
+    }
 }
 
 impl Decision {
@@ -107,7 +165,12 @@ impl Decision {
     /// token or an empty generation resolves to. Convenience so the common
     /// construction stays terse and every reasoned pass is visibly the exception.
     pub fn pass() -> Self {
-        Decision::Pass { reason: None }
+        Decision::Pass { reason: None, by: PassBy::Her }
+    }
+
+    /// Her own pass, in her own words when she gave them.
+    pub fn her_pass(reason: Option<String>) -> Self {
+        Decision::Pass { reason, by: PassBy::Her }
     }
 
     /// A pass the SUBSTRATE decided, not her: a mechanical gate at the Speak seam
@@ -116,31 +179,23 @@ impl Decision {
     /// [`Self::gate_refusal`] is the one reader — the mindless receipt (card aed15611)
     /// and the gate-as-lesson (card 657e74de) decide on this, never on a prose prefix
     /// written for the glass box (Cormac's block on #4081).
-    pub fn gate_refused(
-        gate: &'static str,
-        marker: &'static str,
-        why: impl std::fmt::Display,
-    ) -> Self {
+    pub fn gate_refused(gate: Gate, marker: &'static str, why: impl std::fmt::Display) -> Self {
         Decision::Pass {
-            reason: Some(format!("{GATE_REFUSAL_PREFIX}{gate}:{marker}: {why}")),
+            reason: Some(format!("{}:{marker}: {why}", gate.name())),
+            by: PassBy::Gate { gate, marker: marker.to_string() },
         }
     }
 
     /// `Some((gate, marker))` iff this pass was a gate refusal. Her own `PASS`, a
     /// narrated blocker, a yield — every pass that was HER decision — reads `None`.
-    pub fn gate_refusal(&self) -> Option<(&str, &str)> {
-        let Decision::Pass { reason: Some(r) } = self else {
-            return None;
-        };
-        let rest = r.strip_prefix(GATE_REFUSAL_PREFIX)?;
-        let (gate, tail) = rest.split_once(':')?;
-        let (marker, _) = tail.split_once(':')?;
-        Some((gate, marker))
+    pub fn gate_refusal(&self) -> Option<(Gate, &str)> {
+        match self {
+            Decision::Pass { by: PassBy::Gate { gate, marker }, .. } => Some((*gate, marker.as_str())),
+            _ => None,
+        }
     }
 }
 
-/// The typed head of a gate-refusal reason (see [`Decision::gate_refused`]).
-pub const GATE_REFUSAL_PREFIX: &str = "gate-refused/";
 
 /// The cost of producing ONE deliberation verdict: how long the model took and
 /// how many tokens it moved. Stamped by the deliberation faculty onto the verdict
@@ -470,7 +525,7 @@ impl Contribution {
             // The mind's narration of WHY it's acting — surfaced/audited like any
             // contribution content; the calls themselves live on the decision.
             Decision::Act { intent, .. } => intent.clone(),
-            Decision::Pass { reason } => reason.clone().unwrap_or_default(), // unwrap_or_default: a pass that gave no reason says none
+            Decision::Pass { reason, .. } => reason.clone().unwrap_or_default(), // unwrap_or_default: a pass that gave no reason says none
         };
         Self {
             faculty: FacultyId::Deliberation,

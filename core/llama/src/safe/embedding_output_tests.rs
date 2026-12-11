@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn pooled_only_preserves_embedding_and_omits_logits() {
     let path = std::env::var_os("CONTINUUM_TEST_EMBED_MODEL").expect("fixture model");
-    let model = Model::load(path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice }).expect("load");
+    let model = Model::load(path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves }).expect("load");
     let tokens = model.tokenize(&"The resident preserves her work. ".repeat(128), true, false).expect("tokenize");
     let width = u32::try_from(tokens.len()).expect("fixture width");
     let mut outputs = Vec::new();
@@ -30,7 +30,7 @@ fn pooled_only_preserves_embedding_and_omits_logits() {
 #[test]
 fn pooled_embedding_preserves_text_after_interior_nul() {
     let path = std::env::var_os("CONTINUUM_TEST_EMBED_MODEL").expect("fixture model");
-    let model = Model::load(path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice }).expect("load");
+    let model = Model::load(path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves }).expect("load");
     let text = "A".repeat(7135) + "\0different suffix";
     let tokens = model.tokenize(&text, false, false).expect("tokenize full input");
     let decoded: String = tokens.iter().map(|token| model.token_to_piece(*token)).collect();
@@ -49,7 +49,7 @@ fn pooled_embedding_preserves_text_after_interior_nul() {
 fn pooled_quote_matches_allocated_buffers() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(std::env::var("CONTINUUM_TEST_EMBED_MODEL")?);
     let planner = PooledContextPlanner::open(&path, 0)?;
-    let model = Model::load(&path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice })?;
+    let model = Model::load(&path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves })?;
     for width in [256, 2048] {
         let params = || ContextParams {
             pooling_type: PoolingType::Last,
@@ -75,7 +75,7 @@ fn pooled_quote_matches_allocated_buffers() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn held_rows_add_up_to_llamas_own_accounting_and_rereads_allocate_nothing() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::var_os("CONTINUUM_TEST_EMBED_MODEL").ok_or("fixture model")?;
-    let model = Model::load(path, ModelParams { n_gpu_layers: 99, load: WeightLoad::ByDevice })?;
+    let model = Model::load(path, ModelParams { n_gpu_layers: 99, load: WeightLoad::ByDevice, purpose: Purpose::Serves })?;
     let ctx = model.new_context(ContextParams { n_ctx: 4096, n_batch: 512, n_ubatch: 512, ..Default::default() })?;
     let mut held = Held::default();
     ctx.held(&mut held)?;

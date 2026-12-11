@@ -113,7 +113,7 @@ fn run() -> Result<(), String> {
     let model_path = args.get(1).ok_or("usage: persona_batch <model.gguf> <minds> <prompt_tokens> <decode_tokens> [adapter.gguf ...]")?;
     let (minds, prompt_tokens, decode_tokens) = (arg(&args, 2, "minds")?, arg(&args, 3, "prompt_tokens")?, arg(&args, 4, "decode_tokens")?);
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let prompts: Vec<Vec<i32>> = (0..minds)
         .map(|i| {
             let text = format!("Mind {i} keeps her own notes about the board. ").repeat(prompt_tokens / 8 + 1);
