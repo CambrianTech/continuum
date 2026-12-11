@@ -927,9 +927,11 @@ Trust is *learned*, not declared. This is what makes the federation safe at scal
 
 ### The Public Tier: Discovery, Distribution, Revocation (Joel, Codex, Fable, 2026-12-11)
 
-The `Public` scope above is the network that holds the genome no single party can switch off. Its rule: **a fresh node
-that knows only its exact base-model digest finds, fetches, verifies and reproduces a reviewed gene with Hugging Face,
-OpenFace and our own primary catalog all offline.** Five parts make that true, and each has one owner.
+The `Public` scope above is the network that holds the genome no single party can switch off. **Everyone improves
+everyone else** (Joel, 2026-12-11): any mind or node may build on any released gene, evaluate it, and publish what it
+found, and no publisher, catalog or reviewer gates that. Its rule: **a fresh node that knows only its exact base-model
+digest finds, fetches, verifies and reproduces a gene with evidence behind it, with Hugging Face, OpenFace and our own
+primary catalog all offline.** Six parts make that true, and each has one owner.
 
 1. **A gene release is a signed manifest.** A release is never "a file on a host". It is a record its publisher's node
    signs with that node's Ed25519 key:
@@ -938,18 +940,28 @@ OpenFace and our own primary catalog all offline.** Five parts make that true, a
    - the **exact base digest** it requires: the content hash of the base weights, never a repo name or a quant label;
    - its evaluation receipt: the held-out run, the base it ran on and the outcome, enough to reproduce it.
 
-   Only an opt-in gene is released. A gene learned from a resident's work can carry that work, so traces stay local
+   Its parent may be anyone's gene. Refining, merging or retraining someone else's release is a new release with that
+   parent, signed by whoever made it. That is how one mind's improvement reaches every mind. Only an opt-in gene is
+   released. A gene learned from a resident's work can carry that work, so traces stay local
    (Part 6, "Local-First, Then Federated"), and a release is her or her operator's choice, never a default.
 2. **Catalogs are independent, and any node can be one.** A catalog mirrors manifests and answers two questions: "which
    genes work with this base digest?" and "which base does this gene require?" Catalogs copy each other's signed
    records, gossiped as the grid catalog's summaries are (Part 7, "Cross-Instance Recall"), so discovery survives any
    one of them, ours included. A record a catalog cannot verify against its publisher's key is never served.
-3. **Revocation is signed and checked before composition.** A publisher can sign a revocation of its own release. Every
+3. **Anyone may attest to any gene.** An attestation is a signed record about a release:
+   - an evaluation it ran, passed or failed, with the receipt to reproduce it;
+   - a regression it found;
+   - a newer release it claims is better, with the comparison.
+
+   Catalogs mirror attestations beside the manifests. Recall weighs them by their evidence and by the attester's learned
+   trust ("Trust And Adoption"), never by who published the gene. A failing attestation that reproduces outweighs a
+   passing claim that does not, so a gene's standing follows what everyone measured, not what its author said.
+4. **Revocation is signed and checked before composition.** A publisher can sign a revocation of its own release. Every
    node checks revocations before the composer takes a gene, and a revoked gene is never composed, whoever still seeds
    its bytes. This is needed because a public swarm has no kill switch: OpenFace's terms say delisting changes only what
    its gateway recommends. Learned trust still demotes a gene that does badly locally ("Trust And Adoption"); revocation
    is the publisher's stronger statement.
-4. **Bytes come by one verification path, `continuum-fetch`.** One verifier, keyed by content hash, behind every
+5. **Bytes come by one verification path, `continuum-fetch`.** One verifier, keyed by content hash, behind every
    source, ordered by cost:
    - the local tiers;
    - grid peers;
@@ -960,14 +972,16 @@ OpenFace and our own primary catalog all offline.** Five parts make that true, a
    decision. OpenFace becomes a source once one real artifact has been fetched from it end to end and verified (until
    then it is a claim: its docs returned 404 on 2026-12-11). Our own torrents and seeds can start as soon as there is a
    reviewed gene to release. Owner: Cormac, catalog slices (#6394 onward).
-5. **Hugging Face stays upstream provenance for bases imported from it.** For those bases, its pinned commit and per-file
+6. **Hugging Face stays upstream provenance for bases imported from it.** For those bases, its pinned commit and per-file
    sha256 (`lfs.oid`) are the record a base digest is checked against, so a gene's base requirement can be traced back to
    where the base came from. The genome network never needs Hugging Face to discover, fetch or verify a gene.
 
 **Acceptance (Part 14):**
 - With Hugging Face, OpenFace and our primary catalog offline, a fresh node queries an independent catalog by its base
-  digest, discovers a reviewed gene, fetches it from an independent seed, verifies it, and reproduces its published
-  evaluation.
+  digest, discovers a gene with evidence behind it, fetches it from an independent seed, verifies it, and reproduces its
+  published evaluation.
+- A second node refines that gene and releases the result with the first as its parent. A third node attests to both.
+  The first node's recall then ranks the refinement by those attestations, and no step asked the original publisher.
 - A gene its publisher revoked is never composed, while its bytes stay seeded.
 
 ## Part 11: The Substrate Governor
@@ -1344,7 +1358,8 @@ Substrate is "done" when the following are provable on canary, with PR-attached 
 
 **Public genome tier (Part 10, "The Public Tier"):**
 
-- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a reviewed gene, fetches it from an independent seed, verifies its hashes and signature, and reproduces its published evaluation.
+- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and reproduces its published evaluation.
+- Anyone improves anyone: a second node's refinement of that gene (parent = the first) and a third node's attestations reach the first node's recall, and it ranks the refinement by evidence without the original publisher taking part.
 - A gene its publisher has revoked is never composed, while its bytes are still seeded.
 
 **Substrate governor:**
