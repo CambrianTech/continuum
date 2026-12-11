@@ -513,7 +513,6 @@ fn to_row(
 fn summarize(scan: &Scan, limit: u32, since_ms: Option<u64>) -> String {
     let files = scan.sources.len();
 
-    // NOT_COVERED: we scanned everything but no row reaches the caller's watermark.
     // NOT_COVERED: we scanned everything but no row reaches the caller's watermark. If
     // since_ms was set and nothing matched, check whether the scan window predates it.
     if let Some(since) = since_ms {
