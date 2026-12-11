@@ -124,7 +124,7 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     lesson_rows: LessonRows,
     /// Core time learning jobs took since the last decision: the background class's service.
     learning_served: Duration,
-    /// A learning job may run now although turns wait: the background class is owed, and the queue's room holds one.
+    /// One learning job is owed at the next generation boundary.
     learning_owed: bool,
     chunk: Calibration,
     sizing: Decider<chunk::Chunk>,
@@ -203,7 +203,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.situation.batch_width = streams.get();
     }
 
-    /// A learning job may run now (the background class is owed and the queue has room for one).
+    /// Whether one learning job may run at the next generation boundary.
     pub fn learning_owed(&self) -> bool {
         self.learning_owed
     }
@@ -217,6 +217,8 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     /// A learning job ran: the background class's service, and its measured cost a job. `job` says what the
     /// time went to (a lesson's context prefill and the rows it has left, the optimizer's step, the rest control).
     pub fn learned(&mut self, job: Learned) {
+        // The driver checks again before it asks the lane for another decision.
+        self.learning_owed = false;
         self.lesson_rows.observe(job);
         self.learning_served += job.took;
         self.learning_job.observe(job.took.as_secs_f64());
@@ -297,9 +299,10 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let dreams: Duration = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_none()).filter_map(|mind| mind.remaining.measured().zip(mind.step.measured()).map(|(left, step)| step.mul_f64(left as f64))).sum();
         served_background += std::mem::take(&mut self.learning_served);
         situation.background_owed = self.history.background(dreams + learning_backlog, served_background);
-        // learning first in its class, when the queue's room holds one job so no act is carried past her bound by it
-        let fits = lane::room(situation, situation.running.as_ref().map(|running| &running.mind)).is_none_or(|room| room >= job.unwrap_or(Duration::ZERO)); // unwrap_or: a job not yet measured is a cost not yet seen
-        let owed = learning_waiting > 0 && (situation.background_owed || job.is_none()) && fits;
+        // The driver can spend a grant only between generations. Keep it across
+        // decisions until then. The mean job prices backlog, not admission: a
+        // lesson can yield after the rows that fit even when a whole job cannot.
+        let owed = learning_waiting > 0 && (self.learning_owed || situation.background_owed || job.is_none());
         if owed && !self.learning_owed && !(situation.ready.is_empty() && situation.running.is_none()) {
             continuum_base::probe!(class = "persona.lane.learning_owed", waiting_jobs = learning_waiting as u64, backlog_ms = (dreams + learning_backlog).as_millis() as u64,
                 job_ms = ?job.map(|job| job.as_millis()), "learning is owed a step while turns wait: its queue would grow"); // job_ms: None until a job is measured
@@ -401,6 +404,37 @@ fn calibrate(chunk: &mut Calibration, predicted: f64, took: Duration) {
 #[cfg(test)]
 mod lesson_row_tests {
     use super::*;
+
+    #[test]
+    fn an_owed_slice_survives_a_generation_and_is_spent_once() {
+        let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane");
+        let sizing = chunk::algorithms().expect("chunk policies").create(chunk::RACE).expect("chunk race");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS), Decider::new(sizing, chunk::DECISIONS));
+        let job = Learned {
+            took: Duration::from_millis(1863),
+            prefill: Some(Prefilled { rows: 2048, remaining: 7000, took: Duration::from_millis(1200) }),
+            optimizer: None,
+        };
+        core.learned(job);
+        let turn = Seen { mind: 1, urgency: crate::component::Urgency::Want, waited: Duration::ZERO,
+            deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: Duration::ZERO };
+        assert!(core.offer(turn, false));
+        let decide = |core: &mut LaneCore<u8>, seconds, waiting| {
+            let _ = core.decide(Duration::from_secs(seconds), std::num::NonZeroU64::MIN, waiting);
+        };
+        decide(&mut core, 1, 8);
+        assert!(core.learning_owed(), "a full job costs more than the bound, a slice fits");
+        assert_eq!(core.learning_rows().get(), 1706);
+        decide(&mut core, 2, 1);
+        assert!(core.learning_owed(), "a shrinking queue cannot lose the pending boundary");
+        core.learned(job);
+        assert!(!core.learning_owed(), "the driver loops before another lane decision");
+        decide(&mut core, 3, 8);
+        assert!(core.learning_owed());
+        decide(&mut core, 4, 0);
+        assert!(!core.learning_owed(), "an empty queue cancels the grant");
+    }
+
 
     #[test]
     fn only_the_prefill_phase_prices_rows() {
