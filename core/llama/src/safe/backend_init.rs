@@ -376,6 +376,16 @@ impl Default for ModelParams {
 pub struct WeightAllocation {
     pub device: u64,
     pub host: u64,
+    /// The part of `host` the loader maps and reads from the file as it is used: its pages come and go, never resident
+    /// as a whole (Qwen4's per-layer n-gram table, 11.5 GB of its 12.1 GB host share on the M5, 2026-12-11).
+    pub on_demand: u64,
+}
+
+impl WeightAllocation {
+    /// The weight bytes that stay resident while the model serves: device and host, less what is read on demand.
+    pub fn resident(&self) -> u64 {
+        (self.device + self.host).saturating_sub(self.on_demand)
+    }
 }
 
 /// The native allocator refused the requested context.
@@ -446,6 +456,11 @@ impl PooledContextPlanner {
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
+    /// What the weights would allocate if this model were loaded to serve, read without allocating them.
+    pub fn weights(&self) -> WeightAllocation {
+        self.0.weight_allocation()
+    }
+
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
         let context = self.0.new_pooled_context(params)?;
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
@@ -462,7 +477,9 @@ impl Model {
     pub fn weight_allocation(&self) -> WeightAllocation {
         // SAFETY: the model stays loaded throughout this immutable allocation query.
         let allocation = unsafe { sys::llama_model_weight_allocation(self.ptr.as_ptr()) };
-        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64 }
+        // SAFETY: as above; the count is a field of the loaded model.
+        let on_demand = unsafe { sys::llama_model_lazy_weight_bytes(self.ptr.as_ptr()) };
+        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64, on_demand }
     }
 
     /// Load a GGUF model from disk.

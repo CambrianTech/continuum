@@ -28,9 +28,7 @@ pub fn resolve_model_artifacts(model: &mut Model) {
 /// exists to prevent. Callers that resolve a path by another route (`attach_local_artifact`
 /// after a pull) call this too, so a row never carries a path without its size.
 pub fn hydrate_artifact_sizes(model: &mut Model) {
-    model.weights_bytes = resolve_gguf_for_model(model)
-        .map(|p| total_gguf_bytes(&p))
-        .filter(|n| *n > 0);
+    model.weights_bytes = resolve_gguf_for_model(model).and_then(|p| resident_weight_bytes(&p));
     // `Some(0)` when the model HAS NO PROJECTOR — that is a real, known fact, not a
     // missing measurement. `None` is reserved for "we could not resolve it", so a
     // consumer can tell "this model holds no projector bytes" apart from "nobody has
@@ -40,6 +38,36 @@ pub fn hydrate_artifact_sizes(model: &mut Model) {
         None => Some(0),
         Some(path) => fs::metadata(path).ok().map(|md| md.len()),
     };
+}
+
+/// The weight bytes a model keeps resident while it serves, measured by the engine without allocating them
+/// (`llama::PooledContextPlanner`: device and host, less what its loader reads from the file on demand). The file size
+/// is not it: Qwen4 35B A3B Q4_K_M is 32.9 GB of files and 21.4 GB resident (its per-layer n-gram table, 11.5 GB, is
+/// read on demand; the M5, 2026-12-11), so the planner sized it at the files and never chose it on a 32.5 GB budget.
+/// Measured once per artifact path. `None` when the engine cannot load it, said loudly (the footprint then reads the files).
+fn resident_weight_bytes(first: &Path) -> Option<u64> {
+    static MEASURED: std::sync::OnceLock<dashmap::DashMap<PathBuf, Option<u64>>> = std::sync::OnceLock::new();
+    let measured = MEASURED.get_or_init(dashmap::DashMap::new);
+    if let Some(hit) = measured.get(first) {
+        return *hit;
+    }
+    let started = std::time::Instant::now();
+    let resident = match llama::PooledContextPlanner::open(first, -1) {
+        Ok(planner) => {
+            let weights = planner.weights();
+            continuum_base::probe!(class = "serving.weights.measured", path = %first.display(), device = weights.device, host = weights.host,
+                on_demand = weights.on_demand, resident = weights.resident(), files = total_gguf_bytes(first), ms = started.elapsed().as_millis() as u64,
+                "a model's resident weight bytes, measured by the engine without allocating them");
+            Some(weights.resident()).filter(|n| *n > 0)
+        }
+        Err(refused) => {
+            continuum_base::probe!(class = "serving.weights.refused", path = %first.display(), error = %refused,
+                "the engine could not measure a model's weights: the planner sizes it by its files");
+            None
+        }
+    };
+    measured.insert(first.to_path_buf(), resident);
+    resident
 }
 
 /// Total on-disk weight bytes for a GGUF artifact — SUMS ALL SHARDS of a split
