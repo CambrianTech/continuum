@@ -6,6 +6,7 @@
 
 mod history;
 mod reads;
+mod remake;
 mod worth;
 
 use std::fmt::Debug;
@@ -13,6 +14,7 @@ use std::hash::Hash;
 
 pub use history::{Cost, Entry, History};
 pub use reads::{Reads, Usage};
+pub use remake::Remake;
 pub use worth::{of as worth_of, NextRead, Worth};
 
 /// The forms a consumer's block can hold: its own enum (context: bytes, tokens, embedding; her KV: rows and the

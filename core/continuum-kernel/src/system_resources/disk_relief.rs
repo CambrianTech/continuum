@@ -19,6 +19,11 @@ use continuum_sage::component::{node, Component, Ctx, Key, Owner, Source, Urgenc
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
 
+mod holder;
+mod rank;
+
+pub use holder::{Holder, Kept, Pinned, Stored};
+
 use super::disk_pressure::DiskPressureLevel;
 use super::drives::{drive_holding, DriveInfo};
 use crate::paging::pool::ResourcePool;
@@ -45,6 +50,14 @@ pub struct Relief {
 }
 
 static POOLS: parking_lot::RwLock<Vec<Arc<dyn ResourcePool>>> = parking_lot::RwLock::new(Vec::new());
+static HOLDERS: parking_lot::RwLock<Vec<Arc<dyn Holder>>> = parking_lot::RwLock::new(Vec::new());
+
+/// A holder of bytes on a drive joins relief (a second one under its name replaces it).
+pub fn hold(holder: Arc<dyn Holder>) {
+    let mut holders = HOLDERS.write();
+    holders.retain(|h| h.name() != holder.name());
+    holders.push(holder);
+}
 
 /// A pool whose bytes live on a disk joins relief (a second registration under its name replaces it).
 pub fn register(pool: Arc<dyn ResourcePool>) {
@@ -55,7 +68,7 @@ pub fn register(pool: Arc<dyn ResourcePool>) {
 
 /// The relief each pressured volume in `drives` needs, asking `pools` (a whole model's worth of file
 /// work: call it off the async runtime).
-pub fn relieve(drives: &[DriveInfo], pools: &[Arc<dyn ResourcePool>]) -> Vec<Relief> {
+pub fn relieve(drives: &[DriveInfo], holders: &[Arc<dyn Holder>], pools: &[Arc<dyn ResourcePool>], now: u64) -> Vec<Relief> {
     let mut reliefs = Vec::new();
     for drive in drives {
         if drive.total_bytes == 0 {
@@ -68,12 +81,28 @@ pub fn relieve(drives: &[DriveInfo], pools: &[Arc<dyn ResourcePool>]) -> Vec<Rel
         }
         let target = (drive.total_bytes as f64 * DiskPressureLevel::WARNING_AT) as u64;
         let want = used.saturating_sub(target);
+        let on_volume = |path: &std::path::Path| drive_holding(drives, path).is_some_and(|holder| holder.mount == drive.mount);
+        let mut asked = Vec::new();
+        let mut freed = 0u64;
+        // Every holder's entries on this volume, ranked together: the least worth leaves first, whoever keeps it.
+        let entries: Vec<(usize, Stored)> = holders.iter().enumerate().flat_map(|(at, holder)| holder.stored().into_iter().map(move |stored| (at, stored))).collect();
+        for entry in rank::droppable(entries, now, on_volume) {
+            if freed >= want {
+                break;
+            }
+            let holder = &holders[entry.holder];
+            match holder.release(&entry.stored.key) {
+                Ok(gave) => {
+                    continuum_base::probe!(class = "disk.relief.dropped", holder = holder.name(), key = %entry.stored.key, gave, remake = ?entry.stored.remake, worth = entry.worth.0, "relief dropped the least worth entry on a pressured volume");
+                    asked.push((holder.name().to_owned(), gave));
+                    freed = freed.saturating_add(gave);
+                }
+                Err(kept) => continuum_base::probe!(class = "disk.relief.kept", holder = holder.name(), key = %entry.stored.key, kept = ?kept, "a ranked entry stayed"),
+            }
+        }
         let mut here: Vec<&Arc<dyn ResourcePool>> = pools
             .iter()
-            .filter(|pool| {
-                pool.root()
-                    .is_some_and(|root| drive_holding(drives, &root).is_some_and(|holder| holder.mount == drive.mount))
-            })
+            .filter(|pool| pool.root().is_some_and(|root| on_volume(&root)))
             .collect();
         // Pools that delete their own files before any that waits on a drain, and within each the most to give
         // first (the fewest pools disturbed for the room). On the M5 (2026-12-11) the pass sat 5 to 14 minutes in
@@ -82,8 +111,6 @@ pub fn relieve(drives: &[DriveInfo], pools: &[Arc<dyn ResourcePool>]) -> Vec<Rel
         let sizing = std::time::Instant::now();
         here.sort_by_cached_key(|pool| (pool.frees_by(), std::cmp::Reverse(pool.usage_bytes())));
         continuum_base::probe!(class = "disk.relief.sized", mount = %drive.mount.display(), pools = here.len() as u64, took_ms = sizing.elapsed().as_millis() as u64, "relief read the size of every pool on a pressured volume");
-        let mut asked = Vec::new();
-        let mut freed = 0u64;
         for pool in here {
             if freed >= want {
                 break;
@@ -163,7 +190,8 @@ impl DiskRelief {
             return;
         }
         let pools: Vec<Arc<dyn ResourcePool>> = POOLS.read().clone();
-        let names: Arc<[String]> = pools.iter().map(|pool| pool.tier_name().to_owned()).collect();
+        let holders: Vec<Arc<dyn Holder>> = HOLDERS.read().clone();
+        let names: Arc<[String]> = holders.iter().map(|holder| holder.name().to_owned()).chain(pools.iter().map(|pool| pool.tier_name().to_owned())).collect();
         // A volume under pressure, unless the last pass on it came up short and nothing moved since.
         let drives: Vec<DriveInfo> = volumes
             .0
@@ -182,7 +210,7 @@ impl DiskRelief {
         ctx.need(Urgency::Urgent);
         self.relieving = true;
         let available: HashMap<PathBuf, u64> = drives.iter().map(|d| (d.mount.clone(), d.available_bytes)).collect();
-        ctx.off(move || relieve(&drives, &pools), move |reliefs| Frame::Relieved { reliefs, available, pools: names });
+        ctx.off(move || relieve(&drives, &holders, &pools, continuum_base::time::EpochMs::now().millis() / 1000), move |reliefs| Frame::Relieved { reliefs, available, pools: names });
     }
 
     /// A handed-off pass came back: say what it freed, and remember a volume it could not bring back.
@@ -300,7 +328,7 @@ mod tests {
         let archive = held("archive", "/Volumes/cold/models", 400);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![builds.clone(), worktrees.clone(), archive.clone()];
 
-        let reliefs = relieve(&drives, &pools);
+        let reliefs = relieve(&drives, &[], &pools, 0);
         assert_eq!(reliefs.len(), 1, "only the pressured volume");
         let relief = &reliefs[0];
         assert_eq!((relief.level, relief.want), (DiskPressureLevel::High, 120), "920 used, 800 is Warning: 120 back");
@@ -310,11 +338,11 @@ mod tests {
 
         let short = held("worktrees", "/home/.continuum/worktrees", 100);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![short.clone(), builds.clone()];
-        let relief = &relieve(&drives, &pools)[0];
+        let relief = &relieve(&drives, &[], &pools, 0)[0];
         assert_eq!(relief.asked, vec![("worktrees".to_owned(), 100), ("build-output".to_owned(), 20)], "the next pool gives the rest");
         assert_eq!(relief.freed, 120);
 
-        assert!(relieve(&[drive("/", 1_000, 300)], &pools).is_empty(), "70% used asks nothing");
+        assert!(relieve(&[drive("/", 1_000, 300)], &[], &pools, 0).is_empty(), "70% used asks nothing");
     }
 
     // what this catches (the M5 2026-12-11): the pool with the most bytes is a drain that takes minutes, asked
@@ -327,13 +355,13 @@ mod tests {
         let builds = held("build-output", "/home/.continuum/cache/cargo-target", 50);
         let logs = held("logs", "/home/.continuum/logs", 30);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![drain.clone(), logs.clone(), builds.clone()];
-        let relief = &relieve(&drives, &pools)[0];
+        let relief = &relieve(&drives, &[], &pools, 0)[0];
         assert_eq!(relief.asked, vec![("build-output".to_owned(), 50), ("logs".to_owned(), 30), ("card-worktrees".to_owned(), 40)]);
 
         let enough = held("build-output", "/home/.continuum/cache/cargo-target", 200);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![drain.clone(), enough.clone()];
         drain.asked.store(0, Ordering::Relaxed);
-        assert_eq!(relieve(&drives, &pools)[0].asked, vec![("build-output".to_owned(), 120)]);
+        assert_eq!(relieve(&drives, &[], &pools, 0)[0].asked, vec![("build-output".to_owned(), 120)]);
         assert_eq!(drain.asked.load(Ordering::Relaxed), 0, "own files gave the room: the drain never runs");
     }
 
