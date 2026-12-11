@@ -88,6 +88,11 @@ pub fn status_line(status: Status, tool: &str, input: &Value, cause: Option<&str
 
 /// The whole result as she reads it: line 1, the body, and the footer line when the call became
 /// a task (`wake:`), so she never polls for an end that is delivered to her.
+/// The line of [`render`]'s text where its body begins (0-based): the status line comes first.
+pub fn body_line(status: Status, tool: &str, input: &Value, cause: Option<&str>) -> usize {
+    status_line(status, tool, input, cause).lines().count()
+}
+
 pub fn render(status: Status, tool: &str, input: &Value, cause: Option<&str>, body: &str, task: Option<&str>) -> String {
     let mut out = status_line(status, tool, input, cause);
     if !body.is_empty() {

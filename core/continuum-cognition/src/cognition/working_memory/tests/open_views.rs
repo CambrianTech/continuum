@@ -24,7 +24,7 @@ fn read(start: u32, end: u32, total: u32, stored_head: Option<(usize, &str)>) ->
         error: None,
     })
     .expect("test: encode");
-    let full = crate::cognition::result_store::result_text(&value);
+    let full = crate::cognition::result_store::result_text(&value).text;
     let (content, custody) = match stored_head {
         None => (full, ResultCustody::Whole { handle: "small".into() }),
         Some((lines, handle)) => {
@@ -48,6 +48,7 @@ fn read(start: u32, end: u32, total: u32, stored_head: Option<(usize, &str)>) ->
             verb: ToolVerb::classify("code/read"),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     }
@@ -255,6 +256,7 @@ fn edit(path: &str) -> Observation {
             verb: ToolVerb::classify("code/edit"),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     }
@@ -271,6 +273,7 @@ fn commit() -> Observation {
             verb: ToolVerb::classify("code/git/commit"),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     }

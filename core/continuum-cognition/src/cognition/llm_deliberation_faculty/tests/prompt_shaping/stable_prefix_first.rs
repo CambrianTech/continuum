@@ -212,6 +212,7 @@ fn acted(wm: &crate::cognition::working_memory::WorkingMemory, room: Uuid, seq: 
         verb: ToolVerb::classify("code/read"),
         paths: Vec::new(),
         verdict: Default::default(),
+        parts: Vec::new(),
     };
     let observation = Observation { call, output, status: ActStatus::Executed };
     let rendered = observation.render_recency();

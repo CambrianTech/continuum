@@ -201,6 +201,10 @@ pub struct CallVerdict {
     /// refusal's typed next calls (never its text): what her tool head loads for her next act.
     #[serde(default)]
     pub next_commands: Vec<String>,
+    /// Each output the result carries, where it lies in the whole that was saved (empty for a
+    /// result of one output): her summary keeps each one's own ends and reopens it by its lines.
+    #[serde(skip)]
+    pub parts: Vec<crate::cognition::result_store::ResultPart>,
 }
 
 /// Output of `parse_response` — tool calls extracted, clean text the
