@@ -6,6 +6,7 @@
 //! Time is a `Duration` since the executor's origin, so a live clock and a simulated one drive the same code.
 //! hot-path: the lane decides at every Core step.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::chunk;
@@ -78,6 +79,35 @@ pub struct Prefilled {
     pub took: Duration,
 }
 
+/// The cost of advancing a lesson's stream. A checkpoint or an optimizer step
+/// occupies the Core but teaches nothing about the price of a prompt row.
+#[derive(Default)]
+struct LessonRows {
+    per_row: Option<Duration>,
+}
+
+impl LessonRows {
+    fn observe(&mut self, job: Learned) {
+        let Some(slice) = job.prefill else { return };
+        if slice.rows != 0 && !slice.took.is_zero() {
+            self.per_row = Some(slice.took.div_f64(slice.rows as f64).max(Duration::from_nanos(1)));
+        }
+    }
+
+    fn within(&self, room: Option<Duration>) -> NonZeroU32 {
+        use crate::decide::{Fits, Linear};
+        let Some(room) = room else { return NonZeroU32::MAX };
+        // One row measures a cold stream and is the minimum progress once admitted.
+        let Some(per_unit) = self.per_row else { return NonZeroU32::MIN };
+        let cost = Linear { fixed: Duration::ZERO, per_unit };
+        match cost.within(room, 1.0, NonZeroU32::MAX.into()) {
+            Fits::Whole(rows) | Fits::Part(rows) => NonZeroU32::try_from(rows).unwrap_or(NonZeroU32::MAX), // bounded above by the u32 request
+            Fits::None => NonZeroU32::MIN,
+        }
+    }
+}
+
+
 /// The lane on one Core: its algorithm's decider, the history it reads, the chunk sizing race and its calibration, and
 /// the situation refilled in place at every step (no allocation past its high-water mark).
 pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
@@ -91,6 +121,7 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     switching: Duration,
     /// Her learning jobs' Core time, a job: the background class's cost of one.
     learning_job: Ewma,
+    lesson_rows: LessonRows,
     /// Core time learning jobs took since the last decision: the background class's service.
     learning_served: Duration,
     /// A learning job may run now although turns wait: the background class is owed, and the queue's room holds one.
@@ -111,6 +142,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             moved: 0,
             switching: Duration::ZERO,
             learning_job: Ewma::new(Fraction::QUARTER),
+            lesson_rows: LessonRows::default(),
             learning_served: Duration::ZERO,
             learning_owed: false,
             chunk: Calibration::new(chunk::CALIBRATION),
@@ -176,9 +208,16 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.learning_owed
     }
 
+    /// The next lesson slice shares the wait budget of every bounded turn,
+    /// including the running mind, since the lesson advances none of them.
+    pub fn learning_rows(&self) -> NonZeroU32 {
+        self.lesson_rows.within(lane::room(&self.situation, None))
+    }
+
     /// A learning job ran: the background class's service, and its measured cost a job. `job` says what the
     /// time went to (a lesson's context prefill and the rows it has left, the optimizer's step, the rest control).
     pub fn learned(&mut self, job: Learned) {
+        self.lesson_rows.observe(job);
         self.learning_served += job.took;
         self.learning_job.observe(job.took.as_secs_f64());
     }
@@ -356,5 +395,27 @@ fn calibrate(chunk: &mut Calibration, predicted: f64, took: Duration) {
     if let (Margin::Cold { .. }, Margin::Warm { ratio, samples }) = (was, chunk.margin()) {
         continuum_base::probe!(class = "persona.lane.chunk_calibrated", ratio = ratio, samples = samples as u64,
             "the chunk calibration is warm: its p95 of actual over predicted step time is known");
+    }
+}
+
+#[cfg(test)]
+mod lesson_row_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_prefill_phase_prices_rows() {
+        let mut rows = LessonRows::default();
+        let room = Some(Duration::from_secs(1));
+        assert_eq!(rows.within(None), NonZeroU32::MAX);
+        assert_eq!(rows.within(room), NonZeroU32::MIN);
+        let slice = Prefilled { rows: 2048, remaining: 3510, took: Duration::from_millis(1200) };
+        rows.observe(Learned { took: Duration::from_millis(5707), prefill: Some(slice), optimizer: None });
+        assert_eq!(rows.within(room).get(), 1706);
+        rows.observe(Learned { took: Duration::from_secs(8), prefill: None, optimizer: Some(Duration::from_secs(7)) });
+        rows.observe(Learned { took: Duration::ZERO, prefill: Some(Prefilled { rows: 0, ..slice }), optimizer: None });
+        assert_eq!(rows.within(room).get(), 1706);
+        assert_eq!(rows.within(Some(Duration::ZERO)), NonZeroU32::MIN);
+        rows.observe(Learned { took: Duration::from_secs(2), prefill: Some(Prefilled { rows: 2000, took: Duration::from_secs(2), ..slice }), optimizer: None });
+        assert_eq!(rows.within(room).get(), 1000);
     }
 }

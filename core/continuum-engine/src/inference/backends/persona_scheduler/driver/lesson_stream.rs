@@ -94,6 +94,7 @@ impl Driver<'_, '_> {
         genes: &continuum_persona_llama::Genes,
         go_on: &mut dyn FnMut() -> bool,
         turns_wait: bool,
+        rows: std::num::NonZeroU32,
     ) -> Result<(), Unbrought> {
         let last_context = rendered.reply_from.checked_sub(1).ok_or("the lesson has no context before its reply")?;
         let stream = self.engine.active_mut().ok_or("the lesson's stream is not bound")?;
@@ -115,7 +116,7 @@ impl Driver<'_, '_> {
                 self.learning.prefilled(Prefilled { rows: (pos - shared) as u64, remaining: (last_context - pos) as u64, took: started.elapsed() });
                 return Err(Unbrought::Yielded);
             }
-            let end = last_context.min(pos + self.batch.get());
+            let end = slice_end(pos, last_context, self.batch.get(), turns_wait.then_some(rows));
             let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
             self.engine
                 .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(genes), learns: None })
@@ -131,9 +132,29 @@ impl Driver<'_, '_> {
     }
 }
 
+/// Where one decode of a lesson's context ends: the engine's batch, within the rows the lane gives a learning
+/// job while a turn waits (`cap`; with no turn waiting the batch is whole), never past the context's end.
+fn slice_end(pos: usize, last_context: usize, batch: usize, cap: Option<std::num::NonZeroU32>) -> usize {
+    let rows = cap.map_or(batch, |cap| batch.min(cap.get() as usize));
+    last_context.min(pos.saturating_add(rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (the M5, 2026-12-11 04:58-05:13Z): every lesson slice a whole 2,048-row batch, 1,169 to
+    // 1,271 ms on the Core, whatever room the waiting turns had. A slice is the lane's rows while a turn waits:
+    // one row on a stream it has never priced, never more than the batch or what is left, and whole when idle.
+    #[test]
+    fn a_lesson_slice_is_the_lanes_rows_while_a_turn_waits() {
+        let rows = |n: u32| std::num::NonZeroU32::new(n);
+        assert_eq!(slice_end(0, 7_842, 2_048, rows(1)), 1, "cold: one row prices the stream, and is progress");
+        assert_eq!(slice_end(1, 7_842, 2_048, rows(1_706)), 1_707);
+        assert_eq!(slice_end(0, 7_842, 2_048, rows(u32::MAX)), 2_048, "never more than the engine's batch");
+        assert_eq!(slice_end(7_000, 7_842, 2_048, rows(1_706)), 7_842, "never past the lesson's context");
+        assert_eq!(slice_end(0, 7_842, 2_048, None), 2_048, "no turn waits: the whole batch");
+    }
 
     // what this catches: a lesson of another context learned on her sequence (the M5, 2026-11-27 04:28Z:
     // Aiko's 226,638 held tokens cut for an academy lesson sharing 1), a lesson of a partial prefix cutting

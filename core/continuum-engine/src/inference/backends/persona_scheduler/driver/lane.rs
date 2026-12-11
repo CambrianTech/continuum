@@ -171,6 +171,11 @@ impl Lanes {
         self.core.learning_owed()
     }
 
+    /// The rows one decode of a learning job may take: the background class's share now, by rows.
+    pub(super) fn learning_rows(&self) -> std::num::NonZeroU32 {
+        self.core.learning_rows()
+    }
+
     /// A learning job ran: the background class's service, its measured cost, and what the time went to.
     pub(super) fn learned(&mut self, job: Learned) {
         self.core.learned(job);
