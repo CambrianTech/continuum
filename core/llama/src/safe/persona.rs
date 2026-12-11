@@ -34,12 +34,15 @@ pub struct PoolMindsRefused {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("persona move refused: {name}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default())]
+#[error("persona move refused: {name}{}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default(), record.as_ref().map(|why| format!(": {why}")).unwrap_or_default())]
 pub struct PersonaRefusal {
     pub status: i32,
     pub name: String,
     /// For a file write or read that failed in the OS: the step and the OS's error (`llama_persona_last_io_failure`).
     pub io: Option<IoFailure>,
+    /// For a record the fork read and refused: which of its checks refused it (`llama_persona_last_file_refusal`).
+    /// `file_mismatch` alone names none of fourteen causes (the M5, 2026-12-10: 56 refused resumes, one status).
+    pub record: Option<String>,
 }
 
 impl PersonaRefusal {
@@ -86,6 +89,13 @@ fn io_failure(persona: std::ptr::NonNull<sys::llama_persona>) -> Option<IoFailur
     Some(IoFailure { step, os_error: receipt.os_error })
 }
 
+/// Which check refused the record her last read named, when one did.
+fn record_refusal(persona: std::ptr::NonNull<sys::llama_persona>) -> Option<String> {
+    // SAFETY: `persona` is live; the fork returns a static NUL-terminated string, empty when no check refused.
+    let why = unsafe { std::ffi::CStr::from_ptr(sys::llama_persona_last_file_refusal(persona.as_ptr())) };
+    (!why.is_empty()).then(|| why.to_string_lossy().into_owned())
+}
+
 /// A file call's status, carrying the OS's failure when there was one.
 fn file_status(code: i32, persona: std::ptr::NonNull<sys::llama_persona>) -> Result<(), PersonaRefusal> {
     status(code).map_err(|refusal| PersonaRefusal { io: io_failure(persona), ..refusal })
@@ -119,13 +129,13 @@ fn status(code: i32) -> Result<(), PersonaRefusal> {
     let name = unsafe { std::ffi::CStr::from_ptr(sys::llama_persona_status_name(code)) }
         .to_string_lossy()
         .into_owned();
-    Err(PersonaRefusal { status: code, name, io: None })
+    Err(PersonaRefusal { status: code, name, io: None, record: None })
 }
 
 /// A file path as the fork takes it; a path with an interior NUL is refused by name.
 fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
     std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()), io: None })
+        .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()), io: None, record: None })
 }
 
 /// What her last save or load copied, as the fork counted it when it queued the copies (`llama_persona_last_move`).
@@ -326,7 +336,9 @@ impl PersonaBlocks {
     pub fn read_file(&mut self, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: `self.ptr` is live; the fork checks the whole record before committing anything.
+        // only this read sets the reason: any other file call would carry an earlier read's
         file_status(unsafe { sys::llama_persona_read_file(self.ptr.as_ptr(), path.as_ptr(), generation) }, self.ptr)
+            .map_err(|refusal| PersonaRefusal { record: record_refusal(self.ptr), ..refusal })
     }
 
     /// The owner stamped by the last completed save; `None` before one.
