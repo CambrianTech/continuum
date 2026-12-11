@@ -17,15 +17,15 @@ fn deferred() -> (Arc<ResourceDaemon>, LeaseGuard, AskTicket, ShrinkDue) {
     let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
     let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
     let daemon = ResourceDaemon::start(vec![src], vec![], config);
-    let optimizer = daemon.acquire_guarded(&req("learning:her", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the optimizer fits");
+    let optimizer = daemon.acquire_guarded(&req("learning:her", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the optimizer fits"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
-    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: elastic");
+    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: elastic"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     let Ok(Ask::Waiting { ticket: turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
     turn.prioritize(200);
     daemon.deliver_resizes();
     let asked = holder.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
     assert_eq!(asked.len(), 1, "the law asked once");
-    let due = asked.into_iter().next().expect("test: asked once");
+    let due = asked.into_iter().next().expect("test: asked once"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     (daemon, optimizer, turn, due)
 }
 
@@ -37,10 +37,10 @@ async fn a_completed_shrink_settles_at_its_resident_bytes_once() {
     let (daemon, mut optimizer, mut turn, due) = deferred();
     assert_eq!((due.held, due.to), (600, 300));
     assert!(turn.granted().is_none(), "deferred: nothing given back yet");
-    assert_eq!(optimizer.complete_shrink(&due, 250).expect("test: standing"), Completed::Settled { remaining: 250 });
+    assert_eq!(optimizer.complete_shrink(&due, 250).expect("test: standing"), Completed::Settled { remaining: 250 }); // JUSTIFIED: test fixture; a refusal here is the failure under test
     assert_eq!(optimizer.bytes(), 250, "the lease holds what is still resident");
-    let _granted = turn.granted().expect("test: the turn is granted from what the fence freed");
-    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: still held"), Completed::Outdated, "answered already: nothing freed twice");
+    let _granted = turn.granted().expect("test: the turn is granted from what the fence freed"); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: still held"), Completed::Outdated, "answered already: nothing freed twice"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     assert_eq!(optimizer.bytes(), 250);
     drop(daemon);
 }
@@ -50,9 +50,9 @@ async fn a_completed_shrink_settles_at_its_resident_bytes_once() {
 #[tokio::test]
 async fn a_shrink_completed_at_nothing_releases_the_lease() {
     let (daemon, mut optimizer, mut turn, due) = deferred();
-    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: standing"), Completed::Released);
-    let _granted = turn.granted().expect("test: the turn is granted");
-    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: the guard answers"), Completed::Outdated, "a repeat after the release settles nothing");
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: standing"), Completed::Released); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    let _granted = turn.granted().expect("test: the turn is granted"); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: the guard answers"), Completed::Outdated, "a repeat after the release settles nothing"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     drop(optimizer);
     assert_eq!(vram_free(&daemon), Some(300), "the turn's 700 held, the optimizer's 600 back whole");
 }
@@ -63,10 +63,10 @@ async fn a_shrink_completed_at_nothing_releases_the_lease() {
 #[tokio::test]
 async fn a_duplicate_completion_never_settles_a_later_shrink_to_the_same_target() {
     let (daemon, mut optimizer, mut turn, first) = deferred();
-    assert_eq!(optimizer.complete_shrink(&first, 300).expect("test: standing"), Completed::Settled { remaining: 300 });
+    assert_eq!(optimizer.complete_shrink(&first, 300).expect("test: standing"), Completed::Settled { remaining: 300 }); // JUSTIFIED: test fixture; a refusal here is the failure under test
     drop(turn.granted().expect("test: the first turn is granted")); // and done: its room is free again
     let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
-    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: declared anew");
+    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: declared anew"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     let Ok(Ask::Waiting { ticket: mut second_turn, .. }) = daemon.ask(&req("serving", 850, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the second turn waits") };
     second_turn.prioritize(200);
     daemon.deliver_resizes();
@@ -74,9 +74,9 @@ async fn a_duplicate_completion_never_settles_a_later_shrink_to_the_same_target(
     assert_eq!((second.held, second.to), (300, 150));
     assert_ne!(second.issue, first.issue, "a new issue");
     let stale = ShrinkDue { held: second.held, to: second.to, ..first.clone() };
-    assert_eq!(optimizer.complete_shrink(&stale, 0).expect("test: held"), Completed::Outdated, "the first issue's duplicate, even at the second's numbers");
+    assert_eq!(optimizer.complete_shrink(&stale, 0).expect("test: held"), Completed::Outdated, "the first issue's duplicate, even at the second's numbers"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     assert_eq!(optimizer.bytes(), 300, "nothing in use released");
-    assert_eq!(optimizer.complete_shrink(&second, 150).expect("test: standing"), Completed::Settled { remaining: 150 });
+    assert_eq!(optimizer.complete_shrink(&second, 150).expect("test: standing"), Completed::Settled { remaining: 150 }); // JUSTIFIED: test fixture; a refusal here is the failure under test
 }
 
 // what this catches (Codex): a late completion landing after the lease was declared anew (its holder asked to grow
@@ -85,8 +85,8 @@ async fn a_duplicate_completion_never_settles_a_later_shrink_to_the_same_target(
 async fn a_completion_after_the_lease_was_declared_anew_is_outdated() {
     let (daemon, mut optimizer, _turn, due) = deferred();
     let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Refused, detail: None } });
-    daemon.hold_elastic(&optimizer, Elastic { floor: 600, want: 600, priority: 10 }, holder).expect("test: declared anew");
-    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: held"), Completed::Outdated);
+    daemon.hold_elastic(&optimizer, Elastic { floor: 600, want: 600, priority: 10 }, holder).expect("test: declared anew"); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: held"), Completed::Outdated); // JUSTIFIED: test fixture; a refusal here is the failure under test
     assert_eq!(optimizer.bytes(), 600, "the regrown lease keeps what it holds");
 }
 
@@ -95,7 +95,7 @@ async fn a_completion_after_the_lease_was_declared_anew_is_outdated() {
 #[tokio::test]
 async fn a_shrink_whose_fence_freed_nothing_is_kept() {
     let (_daemon, mut optimizer, mut turn, due) = deferred();
-    assert_eq!(optimizer.complete_shrink(&due, 600).expect("test: standing"), Completed::Kept);
+    assert_eq!(optimizer.complete_shrink(&due, 600).expect("test: standing"), Completed::Kept); // JUSTIFIED: test fixture; a refusal here is the failure under test
     assert_eq!(optimizer.bytes(), 600);
     assert!(turn.granted().is_none());
 }
@@ -106,7 +106,7 @@ async fn a_shrink_whose_fence_freed_nothing_is_kept() {
 #[tokio::test]
 async fn a_completion_between_a_redeclaration_and_the_next_collection_is_outdated() {
     let (daemon, mut optimizer, _turn, due) = deferred();
-    daemon.governor.lock().make_elastic(optimizer.lease_id(), Elastic { floor: 0, want: 0, priority: 10 }).expect("test: declared anew, nothing collected yet");
-    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: held"), Completed::Outdated);
+    daemon.governor.lock().make_elastic(optimizer.lease_id(), Elastic { floor: 0, want: 0, priority: 10 }).expect("test: declared anew, nothing collected yet"); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: held"), Completed::Outdated); // JUSTIFIED: test fixture; a refusal here is the failure under test
     assert_eq!(optimizer.bytes(), 600, "nothing given back on a superseded ask");
 }
