@@ -9,6 +9,10 @@
 //! It exits when the authority says the host is at `Critical` and the core holds most of the memory in use:
 //! then the core is the cause and its exit is the relief, before the OS kills it ungracefully. No threshold
 //! of its own (it had 80% of RAM): the authority owns the levels, and "most" is the majority of what is used.
+//!
+//! The exit is `continuum_host::self_exit`: it says when and why on stderr and runs no destructor. This guard
+//! called `std::process::exit`, and on the M5 (2026-12-10 23:33Z) the engine's static destructors logged
+//! through a thread-local already destroyed: a panic inside the panic hook, an abort, and no line naming the guard.
 
 use super::*;
 use crate::system_resources::PressureLevel;
@@ -30,9 +34,7 @@ pub(super) fn spawn_memory_guard(state: &Arc<ServerState>, monitor: &crate::syst
             if level != PressureLevel::Critical || rss <= used / 2 {
                 continue;
             }
-            tracing::error!(rss_mb = rss >> 20, used_mb = used >> 20, total_mb = total >> 20,
-                "the host is at critical memory pressure and the core holds most of it: exiting before the OS kills it");
-            std::process::exit(1);
+            continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::MemoryCritical { rss_bytes: rss, used_bytes: used, total_bytes: total });
         }
     });
 }

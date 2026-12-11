@@ -116,7 +116,7 @@ crate::action_command! {
         continuum_sentinel::shutdown_all_sentinels();
         // Match the signal path: save/join is already complete, and native static
         // destructors are deliberately skipped. No await between validation and exit.
-        unsafe { libc::_exit(0) }
+        continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::ShutdownCommit)
     }
 }
 

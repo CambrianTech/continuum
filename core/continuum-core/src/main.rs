@@ -46,7 +46,8 @@ use tracing::info;
 /// Install signal handlers that kill all sentinel process groups on shutdown.
 /// This prevents orphaned training processes from eating memory after npm stop.
 ///
-/// Exit semantics: we use `libc::_exit` (the syscall) instead of
+/// Exit semantics: every exit is `continuum_host::self_exit::end` (one line saying when and why,
+/// then the syscall) instead of
 /// `std::process::exit` (which runs C++ static destructors via
 /// `__cxa_finalize_ranges`). Reason: the process holds raw pointers to
 /// llama.cpp objects (Model, Context, LoraAdapter, MtmdContext) whose Rust
@@ -63,7 +64,6 @@ use tracing::info;
 /// The `Drop` impls remain correct for normal lifetime — model unload,
 /// context swap, etc. We're only short-circuiting the process-exit path.
 fn install_shutdown_handlers() {
-    // `libc::_exit` exists on windows-msvc too.
     // One stop for every OS edge (continuum_host::shutdown_signal names them): the CBAR stop
     // (2026-09-02), every module saving and joining in parallel under a bound, replacing a flat 2 s
     // sleep during which nothing saved. The Windows arm ran that flat sleep long after Unix was
@@ -76,7 +76,7 @@ fn install_shutdown_handlers() {
                 eprintln!("[continuum-core] {} — save-and-join broadcast, then exit", edge.name());
                 continuum_core::runtime::run_signal_shutdown().await;
                 continuum_sentinel::shutdown_all_sentinels();
-                unsafe { libc::_exit(0) };
+                continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Stop(edge.name()));
             }
             Err(e) => eprintln!("[continuum-core] no shutdown edge could be installed, so only a kill stops this process: {e}"),
         }
@@ -575,7 +575,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
             // operator's repair is in the error message. Exit non-zero
             // so init systems / orchestrators see the failure instead
             // of an idle-but-alive process.
-            unsafe { libc::_exit(1) };
+            continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Boot(&format!("the IPC server refused to start: {e}")));
         }
     });
 
@@ -609,15 +609,9 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         loop {
             if ipc_ready_rx.changed().await.is_err() {
                 // Sender dropped pre-bind → the IPC thread is going down; its own
-                // _exit(1) may be in flight. Exit non-zero too — never fall through
+                // exit may be in flight. Exit non-zero too — never fall through
                 // alive (the old `return Ok(())` here masked a boot failure).
-                // eprintln! too: libc::_exit(1) does NOT flush the async tracing
-                // appender, so the raw unbuffered stderr write is what the operator
-                // actually sees.
-                let m = "❌ IPC ready watch closed before bind — IPC thread died; exiting 1";
-                tracing::error!("{m}");
-                eprintln!("{m}");
-                unsafe { libc::_exit(1) };
+                continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Boot("the IPC ready watch closed before the bind: the IPC thread died"));
             }
             if *ipc_ready_rx.borrow_and_update() {
                 break;
@@ -628,17 +622,13 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         .await
         .is_err()
     {
-        // eprintln! alongside tracing: libc::_exit(1) skips the async appender
-        // flush, so the raw stderr write is what the operator/service log sees.
         let m = format!(
-            "❌ core did not bind its IPC socket within {}s — boot is wedged before the bind \
+            "the IPC socket was not bound within {}s: boot is wedged before the bind \
              (a pre-bind panic, a hung module constructor or registry load, or the bind itself; \
-             module initialize runs after the bind). Exiting non-zero so the service restarts.",
+             module initialize runs after the bind)",
             boot_deadline.as_secs()
         );
-        tracing::error!("{m}");
-        eprintln!("{m}");
-        unsafe { libc::_exit(1) };
+        continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Boot(&m));
     }
 
     // The node's learning parts: the trainer (handed over by start_server) and the engine-train
