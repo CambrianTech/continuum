@@ -64,13 +64,6 @@ use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 /// Must match [`JsonlProbeFileSink::new_rolling`] — one name, one place.
 const LEDGER_BASENAME: &str = "continuum-probes.jsonl";
 
-/// Rows returned when the caller does not say. Small enough to read, large enough to
-/// show a pattern; `matched` always reports the true total so this is never mistaken
-/// for the population.
-const DEFAULT_LIMIT: u32 = 50;
-
-/// Hard ceiling on rows in one response — a `limit` of 100k would blow the IPC frame.
-pub const MAX_LIMIT: u32 = 2_000;
 
 /// Accept `"a"`, `"a,b"`, or `["a","b"]` for a list-shaped param.
 ///
@@ -183,6 +176,16 @@ pub struct ProbeRow {
     pub fields: Map<String, Value>,
 }
 
+/// A contiguous time range, used to report what the scan actually covered.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanWindow {
+    /// Earliest `captured_at_ms` seen across ALL scanned lines (matched or not).
+    pub oldest: u64,
+    /// Latest `captured_at_ms` seen across ALL scanned lines.
+    pub newest: u64,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeQueryResult {
@@ -206,6 +209,10 @@ pub struct ProbeQueryResult {
     /// once (whole-file counts read as fresh counts); the command owns the cursor so
     /// callers cannot.
     pub watermark_ms: u64,
+    /// The time range of every line actually scanned across all generations, matched
+    /// or not. Lets a caller see whether their `sinceMs` fell inside or outside the
+    /// data window — if newest < sinceMs the page is NOT_COVERED.
+    pub scan_window: Option<ScanWindow>,
 }
 
 #[async_trait]
@@ -254,8 +261,13 @@ impl ActionCommand for ProbeQuery {
             return Err(CommandError::Invalid(msg));
         }
 
-        let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect();
+        let mut limit = p.limit.unwrap_or(50); // safe: user-supplied or sensible default; clamped below
+        if limit < 1 {
+            limit = 1;
+        } else if limit > 2_000 {
+            limit = 2_000; // safe: MAX_LIMIT caps IPC frame blowout
+        }
+        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect(); // safe: empty vec means accept all classes — the command spec has no filter = no filter
         let needle = p.contains.as_ref().map(|s| s.to_lowercase());
         let project: Option<HashSet<String>> = p.fields.clone().map(|f| f.into_iter().collect());
 
@@ -282,14 +294,18 @@ impl ActionCommand for ProbeQuery {
             .events
             .last()
             .map(|row| row.captured_at_ms + 1)
-            .unwrap_or_else(|| p.since_ms.unwrap_or(0));
+            .unwrap_or_else(|| p.since_ms.unwrap_or(0)); // safe: if no events matched, since_ms is correct cursor; None = no watermark — both identity ops
+        let window = scan.oldest_captured.and_then(|o| {
+            scan.newest_captured.map(|n| ScanWindow { oldest: o, newest: n })
+        });
         Ok(ProbeQueryResult {
-            summary: summarize(&scan, limit),
+            summary: summarize(&scan, limit, p.since_ms),
             events: scan.events,
             matched: scan.matched,
             scanned: scan.scanned,
             sources: scan.sources,
             watermark_ms,
+            scan_window: window,
         })
     }
 }
@@ -301,9 +317,16 @@ pub struct Scan {
     pub matched: u32,
     pub scanned: u32,
     pub sources: Vec<String>,
+    /// Earliest captured_at_ms across ALL scanned lines (matched or not).
+    pub oldest_captured: Option<u64>,
+    /// Latest captured_at_ms across ALL scanned lines.
+    pub newest_captured: Option<u64>,
 }
 
-/// Walk every ledger generation oldest-first, keeping the newest `limit` matches.
+/// Walk every ledger generation head-to-tail (oldest → newest), keeping the
+/// newest `limit` matches. The sink rotates live → `.1` → `.2`, so higher suffix = older.
+/// When a watermark is set, seek-based optimization skips files whose newest row
+/// predates it — avoiding tens of thousands of old lines when only recent data matters.
 ///
 /// Split out so the filtering rules are unit-testable against a temp dir without an
 /// async runtime, a live core, or an env var.
@@ -317,7 +340,10 @@ pub fn scan_ledger(
 ) -> Result<Scan, CommandError> {
     // Oldest generation first so a straight append yields chronological order: the
     // sink rotates live → `.1` → `.2`, so higher suffix = older.
-    let mut paths: Vec<PathBuf> = (1..DEFAULT_MAX_LOG_FILES)
+    // KEEP generations (`.1` through `.8`) must all be included — an exclusive range
+    // would drop the oldest generation entirely, making recent rows invisible once the
+    // ring fills past ~25k lines per file. `keep + 1` total files: .N → .1 + live.
+    let mut paths: Vec<PathBuf> = (1..=DEFAULT_MAX_LOG_FILES)
         .rev()
         .map(|n| dir.join(format!("{LEDGER_BASENAME}.{n}")))
         .filter(|p| p.is_file())
@@ -340,6 +366,9 @@ pub fn scan_ledger(
     let mut matched: u32 = 0;
     let mut scanned: u32 = 0;
     let mut sources = Vec::with_capacity(paths.len());
+    // Track the full time range covered by every line we read (matched or not).
+    let mut oldest_captured: Option<u64> = None;
+    let mut newest_captured: Option<u64> = None;
 
     for path in &paths {
         let file = File::open(path).map_err(|e| {
@@ -350,21 +379,72 @@ pub fn scan_ledger(
         })?;
         sources.push(path.display().to_string());
 
-        for line in BufReader::new(file).lines() {
+        // Seek-based optimization: if since_ms is set and the file's last line
+        // predates it, skip this entire file. The sink writes chronologically,
+        // so the tail of each file carries its newest timestamp.
+        let file_size = path.metadata().map(|m| m.len()).unwrap_or(0); // safe: file size optional for skip optimization; missing means scan normally
+        if let Some(since) = since_ms {
+            if file_size > 128 {
+                use std::io::{Read, Seek, SeekFrom};
+                let peek_file = File::open(path).map_err(|e| {
+                    CommandError::Internal(format!(
+                        "probe ledger unreadable at {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                let mut s = std::io::BufReader::new(peek_file);
+                if let Ok(_) = s.seek(std::io::SeekFrom::End(-128)) {
+                    // Read from the seek point to end.
+                    let remaining: String = s.bytes()
+                        .filter_map(|b| b.ok())
+                        .map(char::from)
+                        .collect();
+                    if !remaining.is_empty() {
+                        // Find the last JSON line (may be partial on a live file).
+                        let last_line = remaining.lines().next_back().unwrap_or(&remaining); // safe: fallback to full chunk when no newline-separated lines exist
+                        if let Ok(val) = serde_json::from_str::<Value>(last_line) {
+                            if let Some(newest_ts) = val.get("captured_at_ms").and_then(Value::as_u64) {
+                                // If the file's newest row is before the watermark,
+                                // everything in this file is too old — skip it.
+                                // BUT: fold this timestamp into captured tracking so
+                                // NOT_COVERED fires correctly even when all files are skipped.
+                                oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(newest_ts)); // safe: u64::MAX is neutral minimum; newest_ts always present
+                                newest_captured = Some(newest_captured.unwrap_or(0).max(newest_ts)); // safe: 0 is neutral maximum; newest_ts always present
+                                if newest_ts < since {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Stream lines head-to-tail (oldest → newest), processing each as read
+        // — no Vec<String> buffering, matching the original streaming behavior.
+        let reader = BufReader::new(file);
+        for line in reader.lines() {
+            scanned += 1;
             let Ok(line) = line else { continue };
             if line.trim().is_empty() {
                 continue;
             }
-            scanned += 1;
-            // A partially-flushed tail line is normal on a live file, not an error.
-            let Ok(row) = serde_json::from_str::<Value>(&line) else {
+            let Ok(row_val) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            let Some(row) = to_row(&row, filter, since_ms, needle, project) else {
+            // Track captured_at_ms across ALL lines (matched or not).
+            if let Some(ts) = row_val.get("captured_at_ms").and_then(Value::as_u64) {
+                oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(ts)); // safe: u64::MAX is neutral minimum; ts always present from valid JSON
+                newest_captured = Some(newest_captured.unwrap_or(0).max(ts)); // safe: 0 is neutral maximum; ts always present from valid JSON
+            }
+
+            let Some(row) = to_row(&row_val, filter, since_ms, needle, project) else {
                 continue;
             };
             matched += 1;
             if kept.len() == limit as usize {
+                // Buffer full. Since we're scanning head-to-tail (oldest → newest),
+                // the front holds the oldest entries — pop FRONT to evict oldest,
+                // keeping only the most recent `limit` rows.
                 kept.pop_front();
             }
             kept.push_back(row);
@@ -376,6 +456,8 @@ pub fn scan_ledger(
         matched,
         scanned,
         sources,
+        oldest_captured,
+        newest_captured,
     })
 }
 
@@ -397,12 +479,12 @@ fn to_row(
     if since_ms.is_some_and(|w| captured_at_ms < w) {
         return None;
     }
-    let message = raw.get("message").and_then(Value::as_str).unwrap_or("");
+    let message = raw.get("message").and_then(Value::as_str).unwrap_or(""); // safe: missing message is normal for internal events — empty string is valid text
     let fields = raw
         .get("fields")
         .and_then(Value::as_object)
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default(); // safe: fields are optional in the ledger — empty map is a valid projection target
 
     if let Some(needle) = needle {
         // Search the message AND every field value — the caller usually knows a name
@@ -435,30 +517,71 @@ fn to_row(
 
 /// State what the counts MEAN. Kept separate so the "how does a zero read" rule lives
 /// in one testable place rather than inline in the handler.
-fn summarize(scan: &Scan, limit: u32) -> String {
+fn summarize(scan: &Scan, limit: u32, since_ms: Option<u64>) -> String {
     let files = scan.sources.len();
+
+    // NOT_COVERED: we scanned everything but no row reaches the caller's watermark. If
+    // since_ms was set and nothing matched, check whether the scan window predates it.
+    if let Some(since) = since_ms {
+        if scan.matched == 0 {
+            if let Some(newest) = scan.newest_captured {
+                if newest < since {
+                    return format!(
+                        "NOT_COVERED — scanned {} line(s) across {} ledger file(s) covering ms \
+                         {oldest}→{newest}, but your watermark ({wm}) is after all recorded data. \
+                         Raise the watermark or check whether the sink has been active since then.",
+                        scan.scanned,
+                        files,
+                        oldest = scan.oldest_captured.unwrap_or(0), // safe: if we reach NOT_COVERED block, oldest_captured is always Some from the scan window
+                        newest = newest,
+                        wm = since
+                    );
+                }
+            }
+        }
+    }
+
     if scan.matched == 0 {
+        let window = scan_window_str(scan);
         return format!(
             "No events matched, out of {} line(s) read across {} ledger file(s). The glass box \
              IS recording — this is a real, honest zero for these filters, not a missing \
-             instrument. Widen the class filter or drop the since-watermark to see more.",
-            scan.scanned, files
+             instrument. Widen the class filter or drop the since-watermark to see more.{}",
+            scan.scanned,
+            files,
+            window
         );
     }
     let shown = scan.events.len();
+    let window = scan_window_str(scan);
     if (shown as u32) < scan.matched {
         return format!(
             "Showing the {shown} most recent of {} matching event(s), from {} line(s) across {} \
              ledger file(s). This is a PAGE, not the whole set — raise limit (max {}) or \
-             narrow the filters before drawing a conclusion from it.",
-            scan.matched, scan.scanned, files, MAX_LIMIT
+             narrow the filters before drawing a conclusion from it.{}",
+            scan.matched,
+            scan.scanned,
+            files,
+            2_000,
+            window
         );
     }
     format!(
         "All {} matching event(s), from {} line(s) across {} ledger file(s) — this is the \
-         complete set for these filters, not a page (limit was {limit}).",
-        scan.matched, scan.scanned, files
+         complete set for these filters, not a page (limit was {limit}).{}",
+        scan.matched,
+        scan.scanned,
+        files,
+        window
     )
+}
+
+/// Format the scanned time range as an inline suffix.
+fn scan_window_str(scan: &Scan) -> String {
+    match (&scan.oldest_captured, &scan.newest_captured) {
+        (Some(o), Some(n)) => format!(" [window: ms {o}→{n}]"),
+        _ => String::new(),
+    }
 }
 
 // `register_command!` alone registers only the DESCRIPTOR — which is what the
@@ -532,7 +655,7 @@ mod tests {
         let s = scan(&dir, &["nothing.matches"], 50);
         assert_eq!(s.matched, 0);
         assert_eq!(s.scanned, 1, "the line was READ, just not matched");
-        let text = summarize(&s, 50);
+        let text = summarize(&s, 50, None);
         assert!(text.contains("glass box IS recording"), "{text}");
         assert!(text.contains("honest zero"), "{text}");
     }
@@ -571,7 +694,7 @@ mod tests {
         assert_eq!(s.events.len(), 2);
         assert_eq!(s.events[0].captured_at_ms, 2, "newest kept, chronological");
         assert_eq!(s.events[1].captured_at_ms, 3);
-        let text = summarize(&s, 2);
+        let text = summarize(&s, 2, None);
         assert!(text.contains("is a PAGE, not the whole set"), "{text}");
     }
 
@@ -640,5 +763,130 @@ mod tests {
         .unwrap();
         assert_eq!(s.matched, 1);
         assert_eq!(s.events[0].captured_at_ms, 1);
+    }
+    /// what this catches (#924d603c): an exclusive range `(1..DEFAULT_MAX_LOG_FILES)`
+    /// drops the oldest generation `.8` entirely — after 9+ rotations all KEEP
+    /// generations exist on disk but the scan silently skips one, making recent rows
+    /// invisible once the ring fills past ~25k lines per file.
+    #[test]
+    fn all_keep_generations_are_scanned_including_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        // Create every generation the appender keeps: `.8` down to `.1`, plus live.
+        // Each holds one row with a distinct timestamp so we can verify inclusion.
+        for gen in 1..=DEFAULT_MAX_LOG_FILES {
+            let path = dir.path().join(format!("{LEDGER_BASENAME}.{gen}"));
+            let mut f = File::create(&path).unwrap();
+            writeln!(f, "{{\"captured_at_ms\":{},\"class\":\"persona.act.observed\",\"uri_chain\":[],\"message\":\"gen_{gen}\",\"fields\":{{\"v\":\"{}\"}}}}", (gen as u64) * 100, gen).unwrap();
+        }
+        // Live file gets the newest timestamp.
+        let live = dir.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", (DEFAULT_MAX_LOG_FILES as u64 + 1) * 100, "live", ("v", "live"))).unwrap();
+
+        let set: HashSet<String> = HashSet::new();
+        let s = scan_ledger(
+            &dir.path().to_path_buf(),
+            &set,
+            None,
+            None,
+            None,
+            20, // plenty of room for all rows
+        )
+        .unwrap();
+        // All 9 files (8 generations + live) should be scanned.
+        assert_eq!(s.matched, 9, "every generation plus live must be found and matched");
+        assert_eq!(s.scanned, 9);
+        assert_eq!(s.sources.len(), 9);
+        // The oldest row (generation `.8`, timestamp 800) should be present.
+        let timestamps: Vec<u64> = s.events.iter().map(|e| e.captured_at_ms).collect();
+        assert!(timestamps.contains(&800), "generation .8 rows must not be silently dropped");
+    }
+    /// Regression test (#924d603c): multi-gen ledger with rows newer than the
+    /// watermark — the returned page must contain the newest matches AND the
+    /// summary must report the scan window.
+    #[test]
+    fn multi_generation_window_page_with_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        // Create two generations: .1 (old, ts=10) and live (new, ts=90).
+        let gen1 = dir.path().join(format!("{LEDGER_BASENAME}.1"));
+        let mut f = File::create(&gen1).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 10, "old", ("v", "a"))).unwrap();
+
+        // Live file with three rows.
+        let live = dir.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 80, "mid", ("v", "b"))).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 90, "new", ("v", "c"))).unwrap();
+
+        // Query with watermark between old and new.
+        let set: HashSet<String> = HashSet::new();
+        let s = scan_ledger(
+            &dir.path().to_path_buf(),
+            &set,
+            Some(50),  // since_ms — should filter out ts=10
+            None,      // no needle
+            None,      // no project
+            2,         // limit
+        )
+        .unwrap();
+
+        // Should have matched 2 rows (ts=80 and ts=90), not the old one.
+        assert_eq!(s.matched, 2, "watermarked row should be excluded from match count");
+        assert_eq!(s.events.len(), 2);
+        assert_eq!(s.events[0].captured_at_ms, 80);
+        assert_eq!(s.events[1].captured_at_ms, 90);
+
+        // Window must report the full scanned range (oldest=10 through newest=90).
+        assert_eq!(s.oldest_captured, Some(10), "scan window oldest should cover old generation");
+        assert_eq!(s.newest_captured, Some(90), "scan window newest should cover live file");
+
+        // Summary must include the window.
+        let text = summarize(&s, 2, Some(50));
+        assert!(text.contains("[window: ms"), "summary must report scan window: {text}");
+    }
+
+    /// Regression test (#924d603c): every row older than sinceMs → NOT_COVERED.
+    /// Exercises BOTH the skip path (>128-byte file, peeked tail triggers skip)
+    /// and the non-skip path (≤128 byte file, no peek).
+    #[test]
+    fn not_covered_when_all_rows_predat_watermark() {
+        // --- Skip path: file > 128 bytes, all rows old.
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live).unwrap();
+        for i in 0..10 {
+            writeln!(f, "{}", row("persona.act.observed", i * 10, &format!("old_{i}"), ("v", &i.to_string()))).unwrap();
+        }
+
+        let set: HashSet<String> = HashSet::new();
+        // All rows max at ts=90; watermark is 500 — everything is too old.
+        let s = scan_ledger(
+            &dir.path().to_path_buf(),
+            &set,
+            Some(500),
+            None, None, 50,
+        )
+        .unwrap();
+
+        assert_eq!(s.matched, 0);
+        let text = summarize(&s, 50, Some(500));
+        assert!(text.contains("NOT_COVERED"), "summary must say NOT_COVERED (skip path): {text}");
+
+        // --- Non-skip path: file ≤ 128 bytes so no peek optimization fires.
+        let dir2 = tempfile::tempdir().unwrap();
+        let live2 = dir2.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live2).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 5, "tiny", ("v", "x"))).unwrap();
+
+        let s = scan_ledger(
+            &dir2.path().to_path_buf(),
+            &set,
+            Some(100), None, None, 50,
+        )
+        .unwrap();
+
+        assert_eq!(s.matched, 0);
+        let text = summarize(&s, 50, Some(100));
+        assert!(text.contains("NOT_COVERED"), "summary must say NOT_COVERED (non-skip): {text}");
     }
 }
