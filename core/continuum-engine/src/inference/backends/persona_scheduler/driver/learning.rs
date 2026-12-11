@@ -4,8 +4,9 @@
 //!
 //! A seat goes Measure (a dry run: nothing allocated) → Load (its weights, then its optimizer and
 //! workspace measured) → Seat (retained under the optimizer lease) → Learn / Checkpoint → Release.
-//! A lesson binds her and learns on her own sequence from the longest prefix she holds, asking
-//! between chunks whether a turn is waiting; one waiting drains it, so a turn waits at most one chunk.
+//! A lesson learns on her own sequence when she holds its whole context and on its own stream otherwise
+//! (`lesson_stream`), asking between chunks whether a turn is waiting; one waiting drains it, so a turn
+//! waits at most one chunk.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -17,6 +18,7 @@ use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
 use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk};
 
+use super::lesson_stream::Place;
 use super::Driver;
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
@@ -396,6 +398,7 @@ impl Driver<'_, '_> {
     }
 
     fn release(&mut self, seat: SeatId) {
+        self.end_lesson_stream(seat);
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return say(Said::Seat { seat, state: SeatState::Released });
         };
@@ -454,7 +457,7 @@ impl Driver<'_, '_> {
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
+        let (outcome, quarantined) = self.learn_seated(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
         let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
         self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
         if let Some(why) = quarantined {
@@ -463,30 +466,64 @@ impl Driver<'_, '_> {
         say(Said::Step { seat, step, outcome });
     }
 
-    /// Bind her, attach her shadow, learn one rendered lesson, and take the shadow off: the step's
-    /// outcome, and why the seat is quarantined when native code could not confirm her restoration or
-    /// the shadow's detach.
+    /// Learn one rendered lesson into her shadow where it belongs (`lesson_stream::place_of`): on her own
+    /// sequence when she holds its whole context, otherwise on the seat's lesson stream, which is done with
+    /// unless the lesson is told again (`Unchanged`). The step's outcome, and why the seat is quarantined
+    /// when native code could not confirm the restoration or the shadow's detach.
     fn learn_seated(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
+        let seat = seated.seat;
+        let learned = self.learn_placed(seated, admission, go_on, turns_wait);
+        if !matches!(learned.0, StepOutcome::Unchanged) {
+            self.end_lesson_stream(seat);
+        }
+        learned
+    }
+
+    fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
         if let Err(unbound) = self.switch_to(seated.mind, false) {
             return refused(format!("she could not be bound to learn: {unbound}"));
         }
-        let mind = mind_of(seated.mind);
-        // native learning begins only when her state ends at the lesson's context: what she holds of it
-        // is reused, the rest prefilled forward-only (no shadow, no gradient)
-        match self.bring_to_lesson_context(seated.rendered, go_on, turns_wait) {
-            Ok(()) => {}
-            // a turn waits: what was prefilled is hers (appended to her history), so the lesson told again starts there
+        // her genes and what she holds, read while she is the active mind: a resumed mind's adapters are loaded again
+        // from the files kept with her blocks, so she learns whether or not a turn of hers has handed them back
+        let Some(her) = self.engine.active_mut() else {
+            return refused("she was not bound to learn".into());
+        };
+        let place = match super::lesson_stream::place_of(her.parts().tokens.tokens(), seated.rendered) {
+            Ok(place) => place,
+            Err(why) => return refused(why.into()),
+        };
+        let brought = match place {
+            // her cache: her state ends at the lesson's context, nothing prefilled
+            Place::HerCache => {
+                let context = seated.rendered.reply_from.saturating_sub(1);
+                self.reposition_to_served_prefix(context).map(|()| seated.mind).map_err(|why| Unbrought::Refused(format!("her held prefix: {why}")))
+            }
+            Place::ItsOwnStream { shared, context, held } => {
+                let reply = seated.rendered.tokens.len().saturating_sub(seated.rendered.reply_from);
+                continuum_base::probe!(class = "learning.lesson.own_stream", seat = %seated.seat.0, persona = %seated.mind.0,
+                    shared = shared as u64, context = context as u64, held = held as u64, reply = reply as u64,
+                    "a lesson of another context learns on its own stream: her sequence is not cut");
+                match her.parts_mut().genome.held_or_loaded(self.model) {
+                    Ok(genes) => match self.bind_lesson_stream(seated.seat) {
+                        Ok(stream) => self.prefill_lesson_stream(seated.rendered, &genes, go_on, turns_wait).map(|()| stream),
+                        Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
+                    },
+                    Err(why) => Err(Unbrought::Refused(why)),
+                }
+            }
+        };
+        let mind = match brought {
+            Ok(on) => mind_of(on),
+            // a turn waits: what was prefilled stays on the lesson's stream, so the lesson told again starts there
             Err(Unbrought::Yielded) => return (StepOutcome::Unchanged, None),
-            Err(Unbrought::WouldCut(cut)) => return (cut, None),
-            Err(Unbrought::Refused(why)) => return refused(format!("she could not be brought to the lesson's context: {why}")),
-        }
-        // her history read where it lies (130k tokens is 520 KB): never cloned to be read; it now ends at
-        // the lesson's context, so the reply is her reply rows alone and restores no tail (her next turn
-        // rewinds to the checkpoint kept where her own history and the lesson part)
+            Err(Unbrought::Refused(why)) => return refused(format!("the lesson's context could not be reached: {why}")),
+        };
+        // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
+        // end at the lesson's context, so the reply is the reply rows alone
         let reply = match self.engine.active_mut() {
-            Some(her) => reply_for(mind, her.parts().tokens.tokens(), seated.rendered, seated.tile),
-            None => return refused("she was not bound after reaching the lesson's context".into()),
+            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, seated.tile),
+            None => return refused("nothing was bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
             return refused("the lesson has no reply past its context".into());
@@ -518,86 +555,9 @@ impl Driver<'_, '_> {
     }
 }
 
-impl Driver<'_, '_> {
-    /// Her lesson's context, forward only: what she does not already hold of it is prefilled into her
-    /// KV under her own genes with no shadow attached (plain KV, no gradient), after a checkpoint where
-    /// her own history and the lesson part, so her next turn rewinds there. The step then trains only
-    /// her reply against that KV, so its workspace is her reply against her context, never the whole
-    /// lesson from scratch (the 5090, 2026-11-26: seats quoted 244 GB to 48.8 TB of workspace, a
-    /// 100k-token lesson measured as a 100k-row training graph). Gradients do not reach the context's
-    /// own keys and values: the frozen-prefix approximation that makes learning a small addition.
-    ///
-    /// A turn waiting between two batches ends it there (the Core yields at every step, Joel 2026-12-08: "A long
-    /// wait seems like a segfault"): each batch prefilled is already appended to her history, so nothing is lost
-    /// and the lesson told again starts from what she holds. Before this a cold lesson prefilled its whole
-    /// context in one job (the M5 2026-12-07 07:21Z: 79.6 s on the engine thread while a turn waited).
-    fn bring_to_lesson_context(&mut self, rendered: &Rendered, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> Result<(), Unbrought> {
-        let her = self.engine.active_mut().ok_or("she is not bound")?;
-        let prefix = lesson_prefix(her.parts().tokens.tokens(), rendered)?;
-        let LessonPrefix { shared, last_context } = prefix;
-        // before anything of hers moves (Codex on #6286): a lesson of another context would cut her
-        // whole history for its own
-        if let Some(cut) = would_cut_her_context(her.parts().tokens.tokens(), prefix, rendered) {
-            return Err(Unbrought::WouldCut(cut));
-        }
-        // a resumed mind's adapters are loaded again from the files kept with her blocks, so she learns
-        // whether or not a turn of hers has handed them back (the M5, 2026-11-26)
-        let genes = her.parts_mut().genome.held_or_loaded(self.model)?;
-        let basis = her.parts().genome.clone();
-        self.reposition_to_served_prefix(shared).map_err(|why| format!("she could not be brought to her held prefix: {why}"))?;
-        if shared == last_context {
-            return Ok(());
-        }
-        // what she holds past the shared prefix is not the lesson's: her history ends there
-        self.record(|her| her.tokens.cut(shared)).map_err(|why| why.to_string())?;
-        // a resume point where her history and the lesson part, for every model (a rewind needs one):
-        // her KV must end exactly there when it is taken (the native rewind checks it). A hybrid's state
-        // stands there after reposition; an attention-only mind's KV still runs past it, so her last
-        // shared token is decoded again at its own position, which truncates her KV there (one token).
-        if shared > 0 {
-            if !self.model.has_recurrent_state() {
-                let last = *rendered.tokens.get(shared - 1).ok_or("the shared prefix is past the lesson")?;
-                let at = llama::Pos::try_from(shared - 1).map_err(|_| "a prefix past what a sequence can address".to_string())?;
-                self.engine
-                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes), learns: None })
-                    .map_err(|why| why.to_string())?;
-                self.engine.settle().map_err(|why| why.to_string())?;
-            }
-            let history = &mut self.engine.active_mut().ok_or("she is not bound")?.parts_mut().tokens;
-            if let Some(mut blocks) = history.capture_buffer(super::history::Boundary::Learned, shared) {
-                if matches!(self.engine.checkpoint_active(&mut blocks), Ok(pos) if pos as usize + 1 == shared) {
-                    self.record(|her| her.tokens.save(super::history::Boundary::Learned, blocks, shared, &basis)).map_err(|why| why.to_string())?;
-                }
-            }
-        }
-        let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
-        let mut pos = shared;
-        while pos < last_context {
-            // every slice moves her lesson at least one batch, then gives the Core back to a waiting turn: a share that
-            // always progresses (the M5 12-08: yielding before any batch left lessons at at == from, released unlearned)
-            if pos > shared && (!go_on() || turns_wait) {
-                continuum_base::probe!(class = "learning.lesson.yielded", at = pos, of = last_context, from = shared,
-                    "a turn waits: the lesson's context prefill yields between batches, what it prefilled kept as hers");
-                return Err(Unbrought::Yielded);
-            }
-            let end = last_context.min(pos + self.batch.get());
-            let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
-            self.engine
-                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes), learns: None })
-                .map_err(|why| why.to_string())?;
-            self.engine.settle().map_err(|why| why.to_string())?;
-            self.record(|her| her.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?;
-            pos = end;
-        }
-        Ok(())
-    }
-}
-
-/// Why she was not brought to a lesson's context: the lesson would cut hers (a typed step outcome the
-/// trainer holds the lesson off on, Cormac on #6286), a turn waited between two batches of its prefill, or
-/// the engine refused a step of it.
-enum Unbrought {
-    WouldCut(StepOutcome),
+/// Why a lesson's context was not reached: a turn waited between two batches of its prefill, or the
+/// engine refused a step of it.
+pub(super) enum Unbrought {
     Yielded,
     Refused(String),
 }
@@ -614,34 +574,9 @@ impl From<&str> for Unbrought {
     }
 }
 
-/// How much of a lesson's context she holds: `shared` tokens of the `last_context` the lesson needs.
-#[derive(Clone, Copy)]
-struct LessonPrefix {
-    shared: usize,
-    last_context: usize,
-}
-
-/// What she holds of a lesson's context: the prefix ends one token before
-/// her reply, so the reply's first token is sampled from a re-decoded context token.
-fn lesson_prefix(held: &[i32], rendered: &Rendered) -> Result<LessonPrefix, &'static str> {
-    let last_context = rendered.reply_from.checked_sub(1).ok_or("the lesson has no context before its reply")?;
-    Ok(LessonPrefix { shared: common_prefix(held, &rendered.tokens).min(last_context), last_context })
-}
-
-/// The lesson's outcome when learning it on her own sequence would discard more of the `held` tokens
-/// she holds than its reply replaces. A lesson holding her whole context (`shared == last_context`)
-/// takes the existing restore path and is never refused here (Codex on #6286).
-fn would_cut_her_context(held: &[i32], LessonPrefix { shared, last_context }: LessonPrefix, rendered: &Rendered) -> Option<StepOutcome> {
-    if shared >= last_context {
-        return None;
-    }
-    let discarded = held.len().saturating_sub(shared);
-    let reply = rendered.tokens.len().saturating_sub(rendered.reply_from);
-    (discarded > reply).then(|| StepOutcome::WouldCutHerContext { shared: shared as u64, held: held.len() as u64, reply: reply as u64 })
-}
-
 /// A seated lesson's inputs: whose, how long a lesson it was measured for, its shadow and its tokens.
 struct Seated<'a> {
+    seat: SeatId,
     mind: PersonaId,
     rows: LessonRows,
     /// The reply rows a tile learns at once, as the trainer sized it from what her lease holds now.
@@ -689,33 +624,6 @@ mod tests {
         assert_eq!(smaller_tile(rows(3059), 1.5), Some(rows(1529)), "at most half the last");
         assert_eq!(smaller_tile(rows(3059), 4.0), Some(rows(764)), "scaled by the overshoot");
         assert_eq!(smaller_tile(rows(1), f64::INFINITY), None, "one row is terminal");
-    }
-
-    // what this catches (the M5, 2026-11-27 04:28Z): a lesson of another context cutting her whole held
-    // history for its own (Aiko: 226,638 held, 1 shared, her next turn prefilled all of it), while a
-    // lesson of her latest act, which replaces only her reply, still learns.
-    #[test]
-    fn a_lesson_may_discard_only_what_its_reply_replaces() {
-        // through the caller's own prefix (capped one token before her reply), as bring_to_lesson_context
-        // computes it (Codex and Cormac on #6286: the capped prefix once refused her own latest act)
-        let check = |held: &[i32], lesson: &Rendered| {
-            would_cut_her_context(held, lesson_prefix(held, lesson).expect("the lesson has a context"), lesson)
-        };
-        let context: Vec<i32> = (0..1_000).collect();
-        let act: Vec<i32> = context.iter().copied().chain(5_000..5_200).collect();
-        let latest = Rendered { tokens: act.clone(), reply_from: context.len() };
-        // her latest act: she holds her context and her reply, the lesson is the same tokens
-        assert_eq!(check(&act, &latest), None);
-        // she holds only the context (her reply not yet held)
-        assert_eq!(check(&context, &latest), None);
-        // she holds a suffix past the lesson (a newer act of hers): the lesson's context is still hers whole
-        let newer: Vec<i32> = act.iter().copied().chain(7_000..7_400).collect();
-        assert_eq!(check(&newer, &latest), None);
-        // an academy lesson sharing one token of her long history, with a 300-token reply
-        let history: Vec<i32> = (0..226_638).collect();
-        let academy: Vec<i32> = std::iter::once(0).chain(900_000..902_836).collect();
-        let lesson = Rendered { tokens: academy, reply_from: 2_537 };
-        assert_eq!(check(&history, &lesson), Some(StepOutcome::WouldCutHerContext { shared: 1, held: 226_638, reply: 300 }));
     }
 
     // what this catches: a reply that labels her context (teaching her what she was told), misses

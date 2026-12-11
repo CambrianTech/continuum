@@ -1238,9 +1238,9 @@ lessons:
 **Teacher-of-self already shares, on her own sequence.** The validator frames each captured call as learning does
 (`learn_messages`) and renders it with the engine's `lesson::render`. In all 186 lessons (2.72M context tokens, the
 M5, 2026-12-06, 2.1 h), the lesson's context is token-for-token the strand she was served. The engine already
-learns on her own sequence from the prefix she still holds (`driver/learning.rs`, `n_cached = common_prefix(held,
-lesson)`). So a lesson learned while her strand is resident re-prefills only what her later acts changed, which is
-her act-to-act reuse. The cross-mind index adds nothing there.
+learns on her own sequence when she still holds the lesson's whole context (`driver/lesson_stream.rs`, `place_of`),
+and on the lesson's own stream otherwise, which prefills that context once (her prefix is not yet forked into it).
+So a lesson learned while her strand is resident prefills nothing. The cross-mind index adds nothing there.
 
 **Decision: the fork's paged cross-stream layout waits for students.** What remains for a cross-mind index is many
 minds on one lesson's head (an academy section with several students). No such sessions exist in today's captures.
