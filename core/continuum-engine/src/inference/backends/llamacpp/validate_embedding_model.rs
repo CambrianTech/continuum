@@ -12,6 +12,7 @@ pub fn validate_embedding_model(
         ModelParams {
             n_gpu_layers: 0,
             load: llama::WeightLoad::ByDevice,
+            purpose: llama::Purpose::Serves,
         },
     )?;
     let load_ms = started.elapsed().as_millis() as u64;

@@ -89,7 +89,7 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
 /// Arc<Model>. Returns (per-thread token counts, wall-clock ms).
 fn run_concurrent(n_streams: usize, prompt: &str, max_tokens: usize) -> Option<(Vec<usize>, u128)> {
     let path = test_model()?;
-    let model = Arc::new(Model::load(&path, ModelParams::default()).ok()?);
+    let model = Arc::new(Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).ok()?);
 
     // Warm up: solo run primes Metal kernels so concurrent timing isn't
     // polluted by first-call overhead.
@@ -124,7 +124,7 @@ fn no_corruption_two_streams() {
             return;
         }
     };
-    let model = Arc::new(Model::load(&path, ModelParams::default()).expect("load"));
+    let model = Arc::new(Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load"));
 
     let p1 = "fn add(a: u32, b: u32) -> u32 {\n";
     let p2 = "fn multiply(a: u32, b: u32) -> u32 {\n";
@@ -144,7 +144,7 @@ fn no_corruption_two_streams() {
 #[test]
 #[ignore]
 fn no_corruption_four_streams() {
-    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::default()).ok()) {
+    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::all_layers(llama::Purpose::Serves)).ok()) {
         Some(m) => Arc::new(m),
         None => {
             eprintln!("no model — skipping");
@@ -188,7 +188,7 @@ fn solo_throughput_baseline() {
             return;
         }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let _ = generate_once(&model, "warm", 4); // warmup
     let (n, ms) = generate_once(&model, "fn add(a: u32, b: u32) -> u32 {\n", 32);
     let tok_s = (n as f64) * 1000.0 / (ms as f64);
@@ -221,7 +221,7 @@ fn concurrent_streams_match_solo_throughput() {
             return;
         }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let _ = generate_once(&model, "warm", 4);
     let (solo_n, solo_ms) = generate_once(&model, "fn add(a: u32, b: u32) -> u32 {\n", 32);
     let solo_tok_s = (solo_n as f64) * 1000.0 / (solo_ms as f64);
@@ -261,7 +261,7 @@ fn concurrent_streams_match_solo_throughput() {
 fn concurrent_does_not_panic_or_segv() {
     // Pure stress: 8 concurrent threads, tiny outputs. Catches data
     // races, double-frees in shared Model, batch buffer aliasing.
-    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::default()).ok()) {
+    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::all_layers(llama::Purpose::Serves)).ok()) {
         Some(m) => Arc::new(m),
         None => {
             eprintln!("no model — skipping");

@@ -27,7 +27,7 @@ fn test_model() -> Option<PathBuf> {
 
 fn load() -> Option<(Model, ContextParams)> {
     let path = test_model()?;
-    let model = Model::load(&path, ModelParams::default()).ok()?;
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).ok()?;
     Some((model, ContextParams::default()))
 }
 

@@ -50,7 +50,7 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
         eprintln!("SKIPPED: no qwen2.5-0.5b-instruct gguf under ~/.continuum/genome/models");
         return;
     };
-    let model = Model::load(&path, ModelParams::default()).expect("test: the 0.5B loads");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Learns)).expect("test: the 0.5B loads");
     let dir = ScratchDir::new();
     let shadow_path = dir.path().join("shadow.gguf");
     let targets = vec!["attn_q".to_string(), "attn_v".to_string()];

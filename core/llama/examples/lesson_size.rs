@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect::<Result<_, Box<dyn std::error::Error>>>()?;
 
-    let model = Model::load(&path, ModelParams::default())?;
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Learns))?;
     let scratch = std::env::temp_dir().join(format!("lesson-size-{}.gguf", std::process::id()));
     let targets = vec!["attn_q".to_string(), "attn_v".to_string()];
     model.write_fresh_shadow(&scratch, &FreshGeometry { rank: 8, alpha: 16.0, targets: &targets, seed: 42, top_layers: 0 })?;

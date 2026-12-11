@@ -87,7 +87,7 @@ fn run() -> Result<(), String> {
     let model_path = args.get(1).ok_or("usage: persona_handoff <model.gguf> <prompt_tokens> <decode_tokens>")?;
     let (prompt_tokens, decode_tokens) = (arg(&args, 2, "prompt_tokens")?, arg(&args, 3, "decode_tokens")?);
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let window = (prompt_tokens + 2 * decode_tokens + 64) as u32;
     let params = || ContextParams { n_ctx: window, n_batch: BATCH as u32, n_ubatch: BATCH as u32, n_seq_max: 1, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let text = "She keeps her own notes, and picks up exactly where she left off. ".repeat(prompt_tokens / 12 + 1);

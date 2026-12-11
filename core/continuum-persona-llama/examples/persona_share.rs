@@ -71,7 +71,7 @@ fn run() -> Result<(), String> {
     let model_path = args.get(1).ok_or("usage: persona_share <model.gguf> <head_tokens> <tail_tokens> <decode_tokens>")?;
     let (head_tokens, tail_tokens, steps) = (arg(&args, 2, "head_tokens")?, arg(&args, 3, "tail_tokens")?, arg(&args, 4, "decode_tokens")?);
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let text = |what: &str, n: usize| -> Result<Vec<i32>, String> {
         let mut tokens = model.tokenize(&what.repeat(n / 6 + 1), false, false)?;
         tokens.truncate(n);
