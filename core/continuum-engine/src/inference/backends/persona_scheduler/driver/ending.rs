@@ -167,6 +167,9 @@ pub(super) async fn settle<E, R>(
     record.send(barrier(processed));
     record.drain().await;
     if answered.await.is_ok() {
+        // the ledger's writer runs on its own thread: every line handed to it is written or counted before the count
+        // is read (a barrier wait, off this runtime's workers)
+        let _ = tokio::task::spawn_blocking(continuum_kernel::routing::probe_file_sink::settled).await;
         let now = Reading::now();
         Records::Processed { write_failures: now.since(std::mem::replace(seen, now)) }
     } else {

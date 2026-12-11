@@ -61,23 +61,22 @@
 //!
 //! ## Performance
 //!
-//! Single `Mutex<BufWriter<File>>` per sink. Probes are not on the
-//! hot path of cognition (the LLM call dominates by 4-5 orders of
-//! magnitude); the lock contention from N persona loops writing
-//! one line per turn is dwarfed by the inference cost. If the
-//! substrate ever needs lock-free sink the right shape is per-class
-//! channels + dedicated writer task — same pattern
-//! `ProbeRouterLayer` already uses. Not load-bearing today.
+//! A probe serializes its line and hands it to the ledger's one writer thread (`writer.rs`): no lock, no
+//! syscall and no rotation on the caller's thread, the engine's included.
 
 use std::collections::HashSet;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 use tracing::field::{Field, Visit};
 use tracing::{span::Attributes, Event, Id, Subscriber};
 use tracing_subscriber::{layer::Context, registry::LookupSpan, Layer};
+
+mod writer;
+
+pub use writer::LineWriter;
 
 use super::current_uri_chain;
 use super::probe_router::ProbeEvent;
@@ -107,6 +106,15 @@ pub use crate::routing::capped_appender::KEEP as DEFAULT_MAX_LOG_FILES;
 /// The live probe ledger; the rotation pool that governs its generations names it too.
 pub const PROBE_LEDGER_FILE: &str = "continuum-probes.jsonl";
 
+/// The process's probe ledger, once opened.
+static LEDGER: OnceLock<Arc<LineWriter>> = OnceLock::new();
+
+/// Wait until every probe line handed to the process's ledger is written, or counted as failed. `true` when no
+/// ledger is open (nothing is owed). A stop's settle calls it before it reports how many writes failed.
+pub fn settled() -> bool {
+    LEDGER.get().is_none_or(|ledger| ledger.settled())
+}
+
 /// JSONL-on-disk consumer for `probe!` events.
 ///
 /// Composes with [`ProbeRouterLayer`](super::probe_router::ProbeRouterLayer)
@@ -116,9 +124,9 @@ pub const PROBE_LEDGER_FILE: &str = "continuum-probes.jsonl";
 pub struct JsonlProbeFileSink {
     /// On-disk target: the directory holding the dated rotation files.
     target: PathBuf,
-    /// `Box<dyn Write + Send>`: `BufWriter<RollingFileAppender>` in
-    /// production, any writer in tests (a disk that refuses writes).
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// The ledger's writer thread: a size-rotated appender in production, any writer in tests (a disk that refuses
+    /// writes).
+    writer: Arc<LineWriter>,
     /// Empty set = no filter (all classes pass). Non-empty = only
     /// classes in this set get persisted.
     allowed_classes: HashSet<String>,
@@ -208,11 +216,13 @@ impl JsonlProbeFileSink {
             path: dir.clone(),
             source,
         })?;
-        Ok(Self {
-            target: dir,
-            writer: Mutex::new(Box::new(BufWriter::new(appender))),
-            allowed_classes,
-        })
+        // A backlog of one generation's bytes: past it the disk is not keeping up, and a line is counted, not waited on.
+        let writer = Arc::new(LineWriter::spawn(Box::new(BufWriter::new(appender)), crate::routing::capped_appender::MAX_LOG_BYTES).map_err(|source| {
+            ProbeFileSinkError::OpenFailed { path: dir.clone(), source }
+        })?);
+        // the first ledger opened is the process's: a stop's settle waits on it (`settled`)
+        let _ = LEDGER.set(Arc::clone(&writer));
+        Ok(Self { target: dir, writer, allowed_classes })
     }
 
     /// Construct from `CONTINUUM_PROBE_DIR` + `CONTINUUM_PROBE_CLASSES`.
@@ -237,14 +247,20 @@ impl JsonlProbeFileSink {
         Self::new_rolling(dir, allowed_classes, DEFAULT_MAX_LOG_FILES)
     }
 
+    /// Its writer, so a test can wait for what it handed over before reading the ledger.
+    #[cfg(test)]
+    pub(crate) fn ledger(&self) -> Arc<LineWriter> {
+        Arc::clone(&self.writer)
+    }
+
     /// The directory the sink rolls its dated files in. Useful for
     /// tests + boot logging.
     pub fn target(&self) -> &Path {
         &self.target
     }
 
-    /// Write one ProbeEvent as a JSONL line. Flushes immediately so
-    /// `tail -f` works. A line it cannot write never fails its caller (a
+    /// Hand one ProbeEvent to the ledger's writer as a JSONL line; the writer flushes each burst, so `tail -f`
+    /// works. A line it cannot write never fails its caller (a
     /// probe is telemetry); it is counted in `continuum_base::probe_writes`,
     /// so a reader that claims records reached the log says how many did not.
     fn write_one(&self, captured_at_ms: u64, ev: &ProbeEvent) {
@@ -253,7 +269,7 @@ impl JsonlProbeFileSink {
         }
     }
 
-    /// Whether the line was serialized, written and flushed.
+    /// Whether the line was serialized and handed to the writer (which counts its own failures).
     fn wrote(&self, captured_at_ms: u64, ev: &ProbeEvent) -> bool {
         #[derive(Serialize)]
         struct OnDiskEnvelope<'a> {
@@ -273,13 +289,19 @@ impl JsonlProbeFileSink {
             fields: &ev.fields,
         };
 
-        let Ok(line) = serde_json::to_string(&envelope) else { // disk format: the JSONL line this sink exists to write
+        let Ok(mut line) = serde_json::to_vec(&envelope) else { // disk format: the JSONL line this sink exists to write
             return false;
         };
-        let Ok(mut guard) = self.writer.lock() else {
-            return false; // poisoned lock — sink is effectively dead; don't crash callers
-        };
-        writeln!(guard, "{line}").and_then(|()| guard.flush()).is_ok()
+        line.push(b'\n');
+        self.writer.line(line); // counts its own failures: a backlog past its bound, a refused write
+        true
+    }
+}
+
+/// A sink that goes has written what it was handed: its lines are on disk, or counted as failed, before it is gone.
+impl Drop for JsonlProbeFileSink {
+    fn drop(&mut self) {
+        self.writer.settled();
     }
 }
 
