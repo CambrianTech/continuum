@@ -27,9 +27,8 @@
 /// span the executor establishes).
 ///
 /// Implemented as a tracing event at `Level::INFO` so it composes
-/// with the existing tracing pipeline. Future commits gate per-class
-/// emission on a cargo feature so production builds compile out
-/// disabled classes entirely.
+/// with the existing tracing pipeline. The `logs-off` feature compiles
+/// it out with every other event (tracing's static `max_level_off`).
 #[macro_export]
 macro_rules! probe {
     // Preserve an established tracing target when a responsibility moves modules.
@@ -189,4 +188,33 @@ macro_rules! time_probe {
         )
         .await
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use tracing::{Event, Subscriber};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    struct Counts(Arc<AtomicU64>);
+
+    impl<S: Subscriber> Layer<S> for Counts {
+        fn on_event(&self, _event: &Event<'_>, _ctx: Context<'_, S>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // what this catches: `logs-off` that leaves a probe reaching a subscriber, or a build without it that drops one.
+    #[test]
+    fn a_probe_reaches_a_subscriber_exactly_when_logs_are_compiled_in() {
+        let seen = Arc::new(AtomicU64::new(0));
+        let subscriber = tracing_subscriber::registry().with(Counts(Arc::clone(&seen)));
+        tracing::subscriber::with_default(subscriber, || {
+            crate::probe!(class = "logs.test", value = 1u64, "one probe");
+        });
+        let expected = if cfg!(feature = "logs-off") { 0 } else { 1 };
+        assert_eq!(seen.load(Ordering::Relaxed), expected);
+    }
 }

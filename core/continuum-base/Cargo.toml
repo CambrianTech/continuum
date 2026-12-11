@@ -12,6 +12,15 @@ dirs = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true
 
+[features]
+# Every log, probe and timing span compiled out, in every crate of the build (Joel, 2026-12-11: "an ability to turn off
+# entirely easily, at macro level so compiled in"). tracing's own static level: each event macro becomes dead code
+# behind a constant, its arguments still type-checked, so nothing is formatted, sent or written. Cargo unifies the
+# feature, so one crate naming it silences all of them. A node turns it on in its profile:
+# CONTINUUM_NODE_FEATURES=logs-off in ~/.continuum/config.env, then `continuum reboot`.
+logs-off = ["tracing/max_level_off"]
+
 [dev-dependencies]
+tracing-subscriber = { workspace = true } # probe: a test subscriber counts what a probe delivers
 serde_json = { workspace = true } # non_empty_list: the empty list is refused at the parse
 tempfile = { workspace = true }
