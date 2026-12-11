@@ -950,7 +950,9 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
 
 1. **A gene release is a signed manifest.** A release is never "a file on a host". It is a record its publisher's node
    signs with that node's Ed25519 key:
-   - the gene's own content hash and the hash of every artifact file it carries;
+   - the gene's own content hash and, for every artifact file it carries, its per-piece SHA-256 merkle root (BitTorrent
+     v2, BEP 52), so each piece is verified as it lands, a bad piece names the source that sent it, and that source is
+     demoted (Cormac, 2026-12-11: a whole-file hash over many sources lets one poisoning peer fail every fetch anonymously);
    - its parent, as `Provenance.supersedes`;
    - the **exact base digest** it requires: the content hash of the base weights, never a repo name or a quant label;
    - its evaluation receipt: the held-out run, the base it ran on and the outcome, enough to reproduce it.
