@@ -336,9 +336,8 @@ pub(super) fn git_in(repo: &Path, args: &[&str]) -> Result<String, String> {
     let repo_str = repo.to_string_lossy();
     // NO_RECURSION must come AFTER -C <repo> but BEFORE the subcommand.
     // `git fetch --quiet origin -c submodule.recurse=false` fails (unknown switch 'c').
-    let mut all: Vec<&str> = vec!["-C", repo_str.as_ref(), "-c",
-        continuum_git::submodules::NO_RECURSION[0],
-        continuum_git::submodules::NO_RECURSION[1]];
+    let mut all: Vec<&str> = vec!["-C", repo_str.as_ref()];
+    all.extend_from_slice(&continuum_git::submodules::NO_RECURSION);
     all.extend_from_slice(args);
     let out = continuum_core::system_resources::bounded_command::capture(
         "git",
@@ -425,9 +424,8 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
         );
         if let Some(out) = head.stdout_if_ok() {
             let current_head = out.trim().to_string();
-            // Compare short SHA (7+ chars is enough for equality check).
-            let tip_short = &tip[..=10];
-            if current_head == tip_short || current_head.starts_with(tip) {
+            // Compare against rev-parse --short HEAD (7+ chars).
+            if tip.starts_with(&current_head) || current_head == &tip[..current_head.len()] {
                 return Ok(worktree);
             }
         }
@@ -448,7 +446,7 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
         &[
             "-C", repo.to_string_lossy().as_ref(),
             "worktree", "add", "--detach",
-            "-b", &format!("deploy-{tip}"), "-q"
+            "-q"
         ]
             .iter()
             .copied()
@@ -516,7 +514,7 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
                 .collect::<Vec<_>>(),
             std::time::Duration::from_secs(60),
         );
-                out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output".into())
+                out.stdout_if_ok().ok_or_else(|| "no output from submodule align".into())
     })?;
 
     Ok(worktree)
