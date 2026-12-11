@@ -191,16 +191,6 @@ design. Restoring a checkpoint, rewinding or replaying a mind, corrupting or del
 are ordinary tools there, with no grant to ask for. They act on the same state, frames and pages as runtime, so a
 captured failure replays faithfully and one thing can be varied at a time.
 
-**Where a lesson learns today** (`driver/lesson_stream.rs`, 2026-12-11). Until `LivedSpan` exists, one rule in the
-driver keeps her live tail untouched: a lesson whose whole context she holds learns on her own sequence (her cache,
-nothing prefilled); every other lesson learns on a stream of its own, a pool sequence bound beside her as a one-off
-under its seat's id, with her genes and her shadow. Its context is prefilled there, forward only, in batches that
-yield to a waiting turn and keep what they decoded on that stream. Her history is never cut for a lesson, so the
-refusal `WouldCutHerContext` (#6286; 7 of every 8 seated corrections on the M5, 2026-12-11) is deleted. Open: the
-stream prefills its whole context once, because her prefix is not forked into it (a hybrid needs a recurrent
-checkpoint at the fork point and the pool has no prefix-copy verb of ours), and it is not preserved across a stop.
-`learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
-
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
 

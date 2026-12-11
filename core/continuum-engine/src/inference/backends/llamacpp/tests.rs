@@ -198,7 +198,7 @@
         fn lesson() -> Lesson {
             Lesson {
                 // her framing is the system message her prompt carries: with none, the template adds its own default
-                // and the lesson would share one token with what she holds (so it would learn on its own stream, never her cache)
+                // and the lesson would share one token with what she holds (WouldCutHerContext since #6286)
                 messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
                 tools: None,
             }
