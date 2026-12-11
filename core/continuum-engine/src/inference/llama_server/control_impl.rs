@@ -384,6 +384,11 @@ impl LlamaServerControl for LlamaServerProcess {
         Some(crate::inference::lane_process::launch_kv_in(&argv))
     }
 
+    fn launch_tier(&self) -> Option<Option<crate::model_registry::artifacts::tiers::QuantTier>> {
+        let (_host, port) = split_host_port(&self.root);
+        crate::inference::lane_registry::live_lane().filter(|r| r.port == port).map(|record| record.tier)
+    }
+
     fn pool_launch(&self) -> Option<super::PoolLaunch> {
         let (_host, port) = split_host_port(&self.root);
         let record = crate::inference::lane_registry::live_lane().filter(|r| r.port == port)?;

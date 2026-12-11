@@ -279,19 +279,28 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                      onto the installed binary"
                 );
             }
-            if !engine_ok || !sight_ok || !kv_ok || !pool_ok {
+            // THE WEIGHTS ARE AN ARTIFACT (card 94104306): the same model id at another quant tier is
+            // other weights, and the daemon's swap gate has already held the change for its streak.
+            // A target that resolves to no tier, or an engine whose launch tier is unknown, is not a
+            // mismatch.
+            let weights_ok = match (ctrl.launch_tier(), target.model.served_tier()) {
+                (Some(Some(running)), Some(wanted)) => running == wanted,
+                _ => true,
+            };
+            if !engine_ok || !sight_ok || !kv_ok || !pool_ok || !weights_ok {
                 continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.relaunch",
                     model = target.model_id(),
                     engine_ok,
                     sight_ok,
                     kv_ok,
                     pool_ok,
+                    weights_ok,
                     planned_kv = %planned_kv.cache_type,
                     planned_flash_attn = planned_kv.flash_attn,
                     running_kv = running_kv.as_ref().map(|r| r.cache_type_or_default().to_string()).unwrap_or_default(), // unwrap_or_default: "" = the running decision is unknown (no live argv); kv_ok is then true
                     running_flash_attn = running_kv.as_ref().map(|r| r.flash_attn).unwrap_or(false), // unwrap_or: unknown reads false alongside the empty type above
                     "the running engine is not the one a launch would start now (its binary, its \
-                     sight, its KV decision, or a cache not yet on the shared pool) — relaunching \
+                     sight, its KV decision, its weights' tier, or a cache not yet on the shared pool) — relaunching \
                      once; a window or lane change never relaunches",
                 );
                 // fall through to relaunch on the installed binary, with eyes, on the decided

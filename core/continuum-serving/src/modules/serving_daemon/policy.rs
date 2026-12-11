@@ -48,10 +48,11 @@ pub(super) fn incumbent_for_plan(
     published.or_else(|| inherited.map(|rec| ServedArtifact { model_id: rec.model.clone(), tier: rec.tier }))
 }
 
-/// L10 (#438) pure gate: may the reconcile commit a BASE-MODEL swap this tick?
+/// L10 (#438) pure gate: may the reconcile commit a swap of the served WEIGHTS this tick?
 ///
-/// A swap tears down the lane and re-homes every persona to different weights, so a
-/// plan that names a different model than the READY incumbent must persist for
+/// The weights are an artifact: a model and its quant tier. A swap to another model, or to another
+/// tier of the serving one, tears down the lane and re-homes every persona to different weights, so a
+/// plan that names a different artifact than the READY incumbent must persist for
 /// `needs` consecutive ticks. Changing the *target* mid-streak restarts the count
 /// (a plan flapping 0.5B->27B->0.5B never accumulates); a tick where plan == live
 /// clears any pending change. Boot / wedge-recovery (no ready incumbent) commits
@@ -68,22 +69,22 @@ pub(super) enum ModelChangeGate {
 
 pub(super) fn model_change_gate(
     live_ready: bool,
-    live_model: Option<&str>,
-    desired: &str,
-    pending: &mut Option<String>,
+    live: Option<ArtifactId<'_>>,
+    desired: ArtifactId<'_>,
+    pending: &mut Option<ServedArtifact>,
     streak: &std::sync::atomic::AtomicU32,
     needs: u32,
 ) -> ModelChangeGate {
     use std::sync::atomic::Ordering;
-    if !(live_ready && live_model.is_some() && live_model != Some(desired)) {
+    if !(live_ready && live.is_some() && live != Some(desired)) {
         streak.store(0, Ordering::Relaxed);
         *pending = None;
         return ModelChangeGate::NotAChange;
     }
-    let n = if pending.as_deref() == Some(desired) {
+    let n = if pending.as_ref().map(ServedArtifact::id) == Some(desired) {
         streak.fetch_add(1, Ordering::Relaxed).saturating_add(1)
     } else {
-        *pending = Some(desired.to_string());
+        *pending = Some(ServedArtifact { model_id: desired.model_id.to_string(), tier: desired.tier });
         streak.store(1, Ordering::Relaxed);
         1
     };

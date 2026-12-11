@@ -303,6 +303,10 @@ impl ServingDaemonModule {
             .collect();
         desired_adapter_paths.sort();
 
+        // The weights are an artifact: the plan's model at the plan's tier, against the tier the engine serves.
+        let planned_tier = planned.plan.as_ref().and_then(|plan| plan.base_model.tier);
+        let desired_artifact = ArtifactId { model_id: desired.as_str(), tier: planned_tier };
+        let live_artifact = self.live_artifact(desired_artifact);
         {
             let live = self.serving_tx.borrow();
             // Already serving the right model AND the right genome set: nothing relaunches.
@@ -314,27 +318,11 @@ impl ServingDaemonModule {
             if live.ready
                 && live.active_model.as_deref() == Some(desired.as_str())
                 && live.adapters == desired_adapter_paths
+                && live_artifact.as_ref().map(ServedArtifact::id) == Some(desired_artifact)
             {
                 // The lanes this hour served: the health window's maximum (the lane-bound rest
                 // stands on it).
                 crate::cognition::health_ledger::note_lanes(live.lanes as u64);
-                // A plan naming ANOTHER TIER of the serving model is a swap of its weights. This guard keeps
-                // the serving tier: the swap is not actuated here, and the plan's incumbent stays the tier
-                // served (`served_artifact`), so the two are named until the swap has its gate.
-                let planned_tier = planned.plan.as_ref().and_then(|plan| plan.base_model.tier);
-                if let Some(served) = self.served_artifact().filter(|served| served.tier != planned_tier) {
-                    static NAMED: std::sync::Mutex<Option<(String, Option<u32>, Option<u32>)>> = std::sync::Mutex::new(None);
-                    let now = (desired.clone(), served.tier.map(|tier| tier.0), planned_tier.map(|tier| tier.0));
-                    let mut named = NAMED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a poisoned lock still holds the last naming
-                    if named.as_ref() != Some(&now) {
-                        continuum_base::probe!(
-                            target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.tier",
-                            decision = "kept", model = desired.as_str(), served = ?served.tier, planned = ?planned_tier,
-                            "the plan names another tier of the serving model; the serving tier is kept",
-                        );
-                        *named = Some(now);
-                    }
-                }
                 // Remember the shape each mind is served for the next boot's plan: the engine's
                 // own generation and sequences, at the share published from its pool (its
                 // `/props` window is the whole pool on the shared engine). Settlement is
@@ -386,8 +374,8 @@ impl ServingDaemonModule {
                 .unwrap_or_else(|p| p.into_inner()); // unwrap_or_else: a poisoned lock still holds the pending change; recover it
             let verdict = model_change_gate(
                 live.ready,
-                live.active_model.as_deref(),
-                desired.as_str(),
+                live_artifact.as_ref().map(ServedArtifact::id),
+                desired_artifact,
                 &mut pending,
                 &self.model_change_streak,
                 MODEL_CHANGE_SUSTAINED_TICKS,
@@ -399,11 +387,13 @@ impl ServingDaemonModule {
                         decision = "deferred",
                         live_model = live.active_model.as_deref().unwrap_or("<none>"), // probe field: no live model
                         plan_model = desired.as_str(),
+                        live_tier = ?live_artifact.as_ref().and_then(|live| live.tier),
+                        plan_tier = ?desired_artifact.tier,
                         streak = streak as u64,
                         needs_streak = MODEL_CHANGE_SUSTAINED_TICKS as u64,
-                        "plan wants a DIFFERENT model on a ready lane — the swap must \
-                         persist across ticks before it re-homes minds (#438: a one-tick \
-                         bogus-sample fallback once served citizens a 0.5B)",
+                        "plan wants DIFFERENT weights on a ready lane (another model, or another tier of \
+                         this one) — the swap must persist across ticks before it re-homes minds (#438: a \
+                         one-tick bogus-sample fallback once served citizens a 0.5B)",
                     );
                     return None;
                 }
@@ -413,9 +403,21 @@ impl ServingDaemonModule {
                         decision = "swapping",
                         live_model = live.active_model.as_deref().unwrap_or("<none>"), // probe field: no live model
                         plan_model = desired.as_str(),
+                        live_tier = ?live_artifact.as_ref().and_then(|live| live.tier),
+                        plan_tier = ?desired_artifact.tier,
                         streak = streak as u64,
-                        "sustained plan disagreement — committing the model swap",
+                        "sustained plan disagreement — committing the swap of the served weights",
                     );
+                    // The swap is of weights on disk: the tier is read again now, since the plan that named
+                    // it is `streak` ticks old. A tier no longer held keeps the serving engine and its minds.
+                    if let Err(lost) = self.still_held(desired_artifact) {
+                        continuum_base::probe!(
+                            target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.tier_not_held",
+                            model = desired.as_str(), tier = ?desired_artifact.tier, error = %lost,
+                            "the tier the plan swaps to is no longer on disk: the serving weights are kept",
+                        );
+                        return None;
+                    }
                 }
                 ModelChangeGate::NotAChange => {}
             }

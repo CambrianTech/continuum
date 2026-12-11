@@ -1564,6 +1564,14 @@ pool.
   each stream's window down to native alignment within the fitted pool and the model's trained ceiling. After
   launch, admission and prompt fitting read the geometry the running engine reports.
 - **Launch flags carry startup facts only.** A context resizes live; a relaunch happens only for a dead engine.
+- **Built: the weights are an artifact, a model and its quant tier** (card 94104306; `model_registry/artifacts/tiers.rs`).
+  A tier is the file type the GGUF header declares (`QuantTier`), never a file name or date. A row lists every tier
+  the node holds (`held_tiers`); the plan gets one candidate per tier and chooses by fit; incumbent, promotion, credit
+  and the allocator's choice match on `(model, tier)`. The node's one serving choice (`tiers::serve`) is what a row
+  with several tiers resolves to. A plan that names other weights than a ready engine serves, another model or
+  another tier of the same one, passes the one swap gate (`model_change_gate`: the same artifact for a sustained
+  run of plans, the tier read from disk again before the swap), and the engine's adopt check treats the same model
+  id at another tier as other weights. A tier no longer held is a typed `TierNotHeld` and the serving weights stay.
 
 - **Proposed: one `EngineConfig`**, resolved once under `inference/planning` from what the engine reports about the
   device (a typed query: `ggml_backend_dev_get_props`, `_supports_op`, `_supports_buft`; never a parsed log or a chip

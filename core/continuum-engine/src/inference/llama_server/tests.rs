@@ -24,6 +24,8 @@ struct FakeControl {
     launched_kv: Option<crate::inference::lane_process::LaunchKv>,
     /// Launched with fixed slots (no `--kv-unified`).
     partitioned: bool,
+    /// The tier the running engine's weights were launched at, when a test says one.
+    launched_tier: Option<Option<crate::model_registry::artifacts::tiers::QuantTier>>,
     /// Whether the fake "owns" the running child (we spawned it). `false` =
     /// an adopted orphan (the conservative default that exercises the
     /// smoke-probe gate).
@@ -62,6 +64,7 @@ impl FakeControl {
             slots_busy: None,
             launched_kv: None,
             partitioned: false,
+            launched_tier: None,
             owns: false,
             served_lanes: 0,
             served_window: 32768,
@@ -124,6 +127,11 @@ impl FakeControl {
     /// Model an engine launched with this KV decision (read off its argv in production).
     fn launched_with(mut self, cache_type: Option<&str>, flash_attn: bool) -> Self {
         self.launched_kv = Some(crate::inference::lane_process::LaunchKv { cache_type: cache_type.map(str::to_string), flash_attn, cache_ram_mib: None });
+        self
+    }
+    /// Model an engine whose lane record says its weights were launched at `tier`.
+    fn launched_at_tier(mut self, tier: u32) -> Self {
+        self.launched_tier = Some(Some(crate::model_registry::artifacts::tiers::QuantTier(tier)));
         self
     }
     /// Model an engine launched with fixed slots, no shared pool.
@@ -235,6 +243,9 @@ impl LlamaServerControl for FakeControl {
     }
     fn pool_launch(&self) -> Option<super::PoolLaunch> {
         self.partitioned.then_some(super::PoolLaunch::FixedSlots)
+    }
+    fn launch_tier(&self) -> Option<Option<crate::model_registry::artifacts::tiers::QuantTier>> {
+        self.launched_tier
     }
     fn owns_child(&self) -> bool {
         self.owns
