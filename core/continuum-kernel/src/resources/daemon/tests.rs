@@ -843,7 +843,7 @@
         let window = daemon.acquire_guarded(&req("embed", 300, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the window fits");
         let free = vram_free(&daemon).expect("test: vram is told");
         let holder = Arc::new(TakesHalf { held: 300, offers: std::sync::Mutex::new(Vec::new()) });
-        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 300 + free, priority: 10 }, holder.clone()).expect("test: elastic");
+        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 300 + free, priority: 10 }, Arc::<TakesHalf>::clone(&holder)).expect("test: elastic");
         daemon.deliver_resizes();
         let offers = holder.offers.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
         assert_eq!(offers.iter().map(|offer| offer.to).collect::<Vec<_>>(), vec![300 + free], "offered all the room, once");

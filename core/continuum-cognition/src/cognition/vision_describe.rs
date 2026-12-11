@@ -431,20 +431,15 @@ fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provi
     let finish_reason: Option<crate::ai::types::FinishReason> = response_value
         .get("finishReason")
         .and_then(|v| v.as_str())
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
-    let response_text = response_value
-        .get("text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    if matches!(finish_reason, Some(crate::ai::types::FinishReason::Error))
-        || response_text.trim().is_empty()
-    {
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok()); // ai/generate's JSON response wire names it as text
+    let text = response_value.get("text").and_then(|v| v.as_str());
+    let usable = text.filter(|t| !t.trim().is_empty() && !matches!(finish_reason, Some(crate::ai::types::FinishReason::Error)));
+    let Some(response_text) = usable else {
         return Err(format!(
-            "vision-describe: selected model {model} (provider {provider}) returned no usable description; finish_reason={finish_reason:?}, text_bytes={}. Model selection succeeded; inspect generation before retrying",
-            response_text.len()
+            "vision-describe: selected model {model} (provider {provider}) returned no usable description; finish_reason={finish_reason:?}, text_bytes={:?}. Model selection succeeded; inspect generation before retrying",
+            text.map(str::len)
         ));
-    }
+    };
     // The frame cache and non-vision projections retain prose, not the provider
     // envelope. Keep the limitation attached to that prose so every consumer
     // sees it, while preserving useful partial observations and avoiding a retry.
@@ -502,7 +497,7 @@ fn build_frame_request(
 ) -> VisionDescribeRequest {
     use base64::Engine;
     VisionDescribeRequest {
-        base64_data: base64::engine::general_purpose::STANDARD.encode(source),
+        base64_data: base64::engine::general_purpose::STANDARD.encode(source), // the image crosses ai/generate's JSON wire as base64
         mime_type: mime.to_string(),
         options,
     }
