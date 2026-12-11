@@ -705,7 +705,7 @@ worth and history govern a model shard and a mind's KV alike.
 
 What it replaced (the M5, 2026-12-11 17:50Z, the data volume 815 of 926 GB):
 - 172 GB of airc card checkouts in 437 directories. airc's own drain would have removed one of the 326 it classified,
-  and continuum's `AircWorktreePool` never once ran it;
+  so relief, asking at 90% per volume, had nothing to take;
 - 100 GB of models placed by hand;
 - unbounded event stores (6.9 GB and 2.0 GB `events.sqlite`, plus a 1.4 GB archive);
 - per-directory `ResourcePool`s with `evict_at_least` (cargo targets, dev and airc worktrees, tool output, logs),
