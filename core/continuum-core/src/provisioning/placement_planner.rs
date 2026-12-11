@@ -216,7 +216,6 @@ mod tests {
 
     fn footprint(weights_gb: u64) -> ModelFootprint {
         ModelFootprint {
-            tier: None,
             model_id: "test-model".into(),
             weights_bytes: weights_gb * GB,
             kv_per_token: 1024, // ~2 MiB KV at the 2048 MIN_SERVE_CTX — weights dominate

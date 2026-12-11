@@ -183,17 +183,11 @@ impl LlamaServerControl for FakeServer {
     }
 }
 
-/// A model named with no tier: the identity of a candidate whose artifact declares none.
-pub(super) fn untiered(model_id: &str) -> ArtifactId<'_> {
-    ArtifactId { model_id, tier: None }
-}
-
 pub(super) fn fake_model(id: &str) -> Model {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     Model {
         weights_bytes: None,
         mmproj_bytes: None,
-        held_tiers: Vec::new(),
         id: id.to_string(),
         name: None,
         provider: "llamacpp-local".to_string(),
@@ -520,7 +514,6 @@ pub(super) fn boot_squeeze() -> (HostBudget, Vec<ModelFootprint>) {
 
 pub(super) fn inherited_27b() -> LaneRecord {
     LaneRecord {
-        tier: None,
         pid: 11341,
         port: 58057,
         role: crate::inference::lane_registry::LaneRole::Live,

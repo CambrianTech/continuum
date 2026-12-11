@@ -335,7 +335,6 @@ pub(super) fn model(spec: ModelSpec) -> Model {
         // byte count is a fact that silently goes stale the moment a quant is re-pulled.
         weights_bytes: None,
         mmproj_bytes: None,
-        held_tiers: Vec::new(),
         chat_template: spec.chat_template.map(str::to_string),
         multi_party_strategy: spec.multi_party_strategy,
         stop_sequences: spec.stop_sequences.iter().map(|s| s.to_string()).collect(),

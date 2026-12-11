@@ -22,7 +22,6 @@ fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_t
     let credited = 36_051_076_408u64;
     let requirement = 16_521u32;
     let engine = ModelFootprint {
-        tier: None,
         model_id: "ggml-org/Qwen3.6-35B-A3B-GGUF".into(),
         weights_bytes: 20_419_565_568,
         kv_per_token: 8_317, // the M5 fixture's per-token cost (one_launch.rs)
@@ -39,7 +38,7 @@ fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_t
     let demand = ServingDemand::new(4, Some(requirement));
     let plan_at = |mode: PowerMode| {
         let budget = HostBudget { usable_bytes: plan_fill(credited, mode.serving_fraction()), perf_cores: 10 };
-        plan_by_credit(credit, &budget, std::slice::from_ref(&engine), Some(untiered(&engine.model_id)), &demand)
+        plan_by_credit(credit, &budget, std::slice::from_ref(&engine), Some(&engine.model_id), &demand)
             .map(|t| t.plan)
     };
 
@@ -77,7 +76,6 @@ fn owned_bytes_are_never_credited_twice() {
     use crate::gpu::monitor::MemoryMode;
     use super::own_credit::{own_bytes_in_system_memory, plan_by_credit};
     let m = ModelFootprint {
-        tier: None,
         model_id: "qwen3.8-27b".into(),
         weights_bytes: 17 * GB,
         kv_per_token: 65_536,
@@ -91,7 +89,7 @@ fn owned_bytes_are_never_credited_twice() {
     assert_eq!(included, OwnCredit::Included { own_bytes: m.weights_bytes });
     assert_eq!(OwnCredit::of_own_bytes(0), OwnCredit::ToApply, "nothing reported is nothing credited");
 
-    let once = plan_by_credit(included, &at_rest, std::slice::from_ref(&m), Some(untiered(&m.model_id)), &demand)
+    let once = plan_by_credit(included, &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
         .expect("an at-rest plan") // expect: the assertion under test
         .plan;
     assert_eq!(
@@ -99,7 +97,7 @@ fn owned_bytes_are_never_credited_twice() {
         m.window_within(at_rest.usable_bytes, once.lanes),
         "a budget that holds the credit plans its own fit"
     );
-    let applied = plan_by_credit(OwnCredit::ToApply, &at_rest, std::slice::from_ref(&m), Some(untiered(&m.model_id)), &demand)
+    let applied = plan_by_credit(OwnCredit::ToApply, &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
         .expect("a stable plan") // expect: the assertion under test
         .plan;
     assert!(
@@ -162,7 +160,6 @@ async fn until_the_board(
 /// The M5's engine model, as `a_core_restart_over_an_engine_larger_than_free_memory_...` sizes it.
 fn m5_engine_footprint() -> ModelFootprint {
     ModelFootprint {
-        tier: None,
         model_id: "ggml-org/Qwen3.6-35B-A3B-GGUF".into(),
         weights_bytes: 20_419_565_568,
         kv_per_token: 8_317,
@@ -229,7 +226,7 @@ async fn the_credit_lands_once_through_the_budget_owner_and_the_uncredited_histo
         after.credit,
         &after.host,
         std::slice::from_ref(&m),
-        Some(untiered(&m.model_id)),
+        Some(&m.model_id),
         &ServingDemand::new(4, Some(16_521)),
     )
     .expect("the credited budget holds the engine's model") // expect: the assertion under test
@@ -284,7 +281,7 @@ async fn a_fully_leased_pool_budgets_nothing_and_the_credit_resurrects_nothing()
     );
     let m = m5_engine_footprint();
     assert!(
-        !plan_by_credit(budget.credit, &budget.host, std::slice::from_ref(&m), Some(untiered(&m.model_id)), &ServingDemand::new(4, Some(16_521)))
+        !plan_by_credit(budget.credit, &budget.host, std::slice::from_ref(&m), Some(&m.model_id), &ServingDemand::new(4, Some(16_521)))
             .is_some_and(|t| t.plan.fits_on_gpu),
         "no plan is built on bytes a lease holds"
     );

@@ -10,13 +10,6 @@
  */
 export type ModelFootprint = { modelId: string, 
 /**
- * Which quant tier of the model this is (`general.file_type`): with `model_id`, the identity of a
- * candidate. A node can hold several tiers of one model, each its own candidate, so the incumbent,
- * a promotion and an equality all compare both ([`Self::is_artifact`]). `None` for a model whose
- * artifact declares no file type, and for a row that holds no tier list.
- */
-tier: number | null, 
-/**
  * On-device weight bytes (the GGUF quant resident on GPU/UMA).
  */
 weightsBytes: bigint, 

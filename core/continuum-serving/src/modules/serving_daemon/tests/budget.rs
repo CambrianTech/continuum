@@ -12,7 +12,6 @@ fn a_refused_demotion_with_no_plan_adopts_the_inherited_engine_at_its_geometry()
     use crate::inference::planning::serving_plan::{HostBudget, ModelFootprint, ServingDemand};
     const GB: u64 = 1_000_000_000;
     let qwen27b = ModelFootprint {
-        tier: None,
         model_id: "ggml-org/Qwen3.8-27B-GGUF".into(),
         weights_bytes: 17 * GB,
         kv_per_token: 55_000,
@@ -21,7 +20,6 @@ fn a_refused_demotion_with_no_plan_adopts_the_inherited_engine_at_its_geometry()
         fixed_per_lane_bytes: 0,
     };
     let small = ModelFootprint {
-        tier: None,
         model_id: "continuum-ai/qwen2.5-coder-14b-instruct-GGUF".into(),
         weights_bytes: 9 * GB,
         kv_per_token: 30_000,
@@ -37,7 +35,7 @@ fn a_refused_demotion_with_no_plan_adopts_the_inherited_engine_at_its_geometry()
     let plan = incumbent_adoption_plan(
         &physical,
         &[small.clone(), qwen27b.clone()],
-        untiered(&qwen27b.model_id),
+        &qwen27b.model_id,
         &demand,
         Some((41_728, 2)),
     )
@@ -48,7 +46,7 @@ fn a_refused_demotion_with_no_plan_adopts_the_inherited_engine_at_its_geometry()
     );
     assert!(plan.lanes >= 1 && plan.served_context_window >= 8_192);
     assert!(
-        incumbent_adoption_plan(&physical, &[small], untiered(&qwen27b.model_id), &demand, None).is_none(),
+        incumbent_adoption_plan(&physical, &[small], &qwen27b.model_id, &demand, None).is_none(),
         "an incumbent that is not a candidate is a named None"
     );
 }
@@ -98,7 +96,6 @@ fn pin_swap_down_credits_the_evicted_incumbents_weights() {
         perf_cores: 10,
     };
     let footprint = |id: &str, weights_gb: u64, rank: u8| ModelFootprint {
-        tier: None,
         model_id: id.into(),
         weights_bytes: weights_gb * GB,
         kv_per_token: 100_000, // ~0.2GB KV at 2048 ctx — small, not the binding term
@@ -439,12 +436,12 @@ async fn a_transient_six_gigabytes_on_a_big_card_refuses_to_sink_below_the_floor
 #[test]
 fn a_published_plan_outranks_an_inherited_lane() {
     assert_eq!(
-        incumbent_for_plan(Some(ServedArtifact { model_id: "coder-14b".into(), tier: None }), Some(&inherited_27b())).map(|served| served.model_id).as_deref(),
+        incumbent_for_plan(Some("coder-14b".into()), Some(&inherited_27b())).as_deref(),
         Some("coder-14b"),
     );
     // …and with nothing published, the inherited lane speaks.
     assert_eq!(
-        incumbent_for_plan(None, Some(&inherited_27b())).map(|served| served.model_id).as_deref(),
+        incumbent_for_plan(None, Some(&inherited_27b())).as_deref(),
         Some("qwen3-27b"),
     );
     // …and a true cold boot still has no incumbent at all.
@@ -462,7 +459,6 @@ fn a_published_plan_outranks_an_inherited_lane() {
 #[test]
 fn a_host_never_sinks_below_what_its_physical_capacity_serves() {
     let footprint = |id: &str, weights_gb: u64, rank: u8| ModelFootprint {
-        tier: None,
         model_id: id.into(),
         weights_bytes: weights_gb * GB,
         kv_per_token: 100_000,
@@ -541,7 +537,6 @@ fn a_host_never_sinks_below_what_its_physical_capacity_serves() {
 #[test]
 fn downshift_gate_classifies_the_transient_lobotomy() {
     let footprint = |id: &str, weights_gb: u64, rank: u8| ModelFootprint {
-        tier: None,
         model_id: id.into(),
         weights_bytes: weights_gb * GB,
         kv_per_token: 100_000,
@@ -565,24 +560,24 @@ fn downshift_gate_classifies_the_transient_lobotomy() {
 
     // The incident shape: incumbent Devstral, fresh wants the 0.5B → HOLD.
     assert_eq!(
-        downshift_gate(&plan_for("qwen-0.5b"), Some(untiered("devstral-24b")), &both),
+        downshift_gate(&plan_for("qwen-0.5b"), Some("devstral-24b"), &both),
         DownshiftVerdict::Downshift,
     );
     // Same model → nothing to debounce.
     assert_eq!(
-        downshift_gate(&plan_for("devstral-24b"), Some(untiered("devstral-24b")), &both),
+        downshift_gate(&plan_for("devstral-24b"), Some("devstral-24b"), &both),
         DownshiftVerdict::NotADownshift,
     );
     // UPSHIFT (0.5B incumbent, fresh wants Devstral) must adopt immediately —
     // holding it would have kept the citizens lobotomized on purpose.
     assert_eq!(
-        downshift_gate(&plan_for("devstral-24b"), Some(untiered("qwen-0.5b")), &both),
+        downshift_gate(&plan_for("devstral-24b"), Some("qwen-0.5b"), &both),
         DownshiftVerdict::NotADownshift,
     );
     // Incumbent vanished from disk → holding a plan naming a ghost is worse
     // than any downshift; adopt what is actually present.
     assert_eq!(
-        downshift_gate(&plan_for("qwen-0.5b"), Some(untiered("devstral-24b")), &[tiny]),
+        downshift_gate(&plan_for("qwen-0.5b"), Some("devstral-24b"), &[tiny]),
         DownshiftVerdict::NotADownshift,
     );
     // No incumbent (boot) → plain adoption.

@@ -387,7 +387,6 @@ impl LlamaServerProcess {
                 started_s: crate::inference::engine_residency::process_start_s(pid).unwrap_or(0), // unwrap_or: 0 never matches a live process, so an unreadable start time holds nothing
                 placement: Some(target.placement),
                 weights,
-                tier: target.model.served_tier(),
             };
             // Record + release under the page-dir guard (one critical section); a
             // failed write keeps the reservation for the lane's lifetime.

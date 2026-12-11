@@ -155,7 +155,7 @@ impl ServingDaemonModule {
         if self.intent.snapshot().revision != planned.intent_revision {
             return None;
         }
-        let Some(mut model) = resolved else {
+        let Some(model) = resolved else {
             continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.reconcile",
                 desired = desired.as_str(),
@@ -174,21 +174,6 @@ impl ServingDaemonModule {
             }
             return None;
         };
-        // The plan chose among the tiers this node holds: the row in hand becomes that tier, so every
-        // reader below (placement, the resident override, the launch) reads the one file.
-        let tier = planned.plan.as_ref().and_then(|plan| plan.base_model.tier);
-        if let Err(not_held) = model.serve_tier(tier) {
-            continuum_base::probe!(
-                target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.tier_not_held",
-                desired = desired.as_str(), error = %not_held,
-                "the plan named a tier this node no longer holds: nothing is launched in its place",
-            );
-            let flipped = ServingSnapshot::degraded(not_held.to_string());
-            Self::emit_serving(self.bus.get(), &flipped);
-            let _ = self.serving_tx.send_replace(flipped);
-            return None;
-        }
-        crate::model_registry::artifacts::tiers::serve(&model.id, tier);
         // K3 expert placement: for a MoE model, the ServingExpertPager plans which expert
         // LAYERS fit the governed VRAM budget and attaches them; the launcher `-ot`s the
         // cold complement to CPU. Computed BEFORE the struct literal moves `model`. `None`

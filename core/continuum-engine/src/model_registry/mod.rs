@@ -28,7 +28,8 @@ pub mod types;
 
 pub use arch_config::ModelArchConfig;
 pub use artifacts::{
-    expand_user_path, resolve_gguf_for_model, resolve_gguf_for_model_id,
+    expand_user_path, find_first_local_gguf, resolve_gguf_for_model, resolve_gguf_for_model_id,
+    resolve_local_model_dir_for_model_id,
 };
 pub use catalog::{models as catalog_models, providers as catalog_providers};
 pub use registry::{Registry, RegistryError};

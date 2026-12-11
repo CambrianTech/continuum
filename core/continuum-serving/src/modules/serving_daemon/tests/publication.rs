@@ -74,7 +74,6 @@ fn a_boot_before_any_lane_reports_its_model_reads_the_remembered_models_knee() {
         plan_serving_at_rest, HostBudget, ModelFootprint, ServingDemand,
     };
     let model = ModelFootprint {
-        tier: None,
         model_id: remembered.clone().unwrap(),
         weights_bytes: 19 << 30,
         kv_per_token: 33_000,
@@ -95,7 +94,7 @@ fn a_boot_before_any_lane_reports_its_model_reads_the_remembered_models_knee() {
     let settled = plan_serving_at_rest(
         &host,
         std::slice::from_ref(&model),
-        Some(untiered(&model.model_id)),
+        Some(&model.model_id),
         &demand,
     )
     .unwrap();

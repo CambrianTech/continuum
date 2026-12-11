@@ -125,16 +125,6 @@ impl ServingDaemonModule {
         self.publish_plan_with_leases(&budget, candidates, on_disk, intent_revision)
     }
 
-    /// The artifact the engine serves now: the live model at the held tier its active file is. `None`
-    /// with no model live, or when the active file is none of the tiers its row holds.
-    pub(super) fn served_artifact(&self) -> Option<ServedArtifact> {
-        let model_id = self.serving_tx.borrow().active_model.clone()?;
-        let active = self.active_artifact.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?; // unwrap_or_else: a poisoned lock still holds the path
-        let catalog = self.catalog.snapshot();
-        let held = catalog.models.get(&model_id)?.model.held_tiers.iter().find(|held| held.first == active)?;
-        Some(ServedArtifact { model_id, tier: held.tier })
-    }
-
     fn publish_plan_with_leases(
         &self, planned: &PlanBudget, candidates: &[ModelFootprint],
         on_disk: &[ModelFootprint], intent_revision: u64,
@@ -153,17 +143,20 @@ impl ServingDaemonModule {
         // successor sampled `usable_gb=6`, downshifted to a 14B at MIN_SERVE_CTX, and reclaimed
         // the 27B 1.2s later — freeing 45 GB it could no longer use. An inherited lane is not an
         // external squeeze; it is a past form of ourself, and it is the incumbent.
-        // The incumbent is the ARTIFACT: the tier the engine serves, which the published plan may no
-        // longer name (a plan that moved to another tier of the serving model has not swapped it).
-        let planned = self.plan_tx.borrow().plan.as_ref().map(|p| p.base_model.served());
-        let incumbent = incumbent_for_plan(self.served_artifact().or(planned), (self.inherited_lane)().as_ref());
+        let incumbent = incumbent_for_plan(
+            self.plan_tx
+                .borrow()
+                .plan
+                .as_ref()
+                .map(|p| p.base_model.model_id.clone()),
+            (self.inherited_lane)().as_ref(),
+        );
         // Remembered geometry is a cache preference, never capacity or demand.
         // The current roster, knee and admission budget decide lanes and width.
         let remembered = crate::inference::served_window_store::load_geometry()
             .filter(|g| candidates.iter().any(|c| c.model_id == g.model_id));
         let seat_model = incumbent
-            .as_ref()
-            .map(|served| served.model_id.as_str())
+            .as_deref()
             .or(remembered.as_ref().map(|g| g.model_id.as_str()));
         let mut demand = self
             .serving_demand()
@@ -200,7 +193,7 @@ impl ServingDaemonModule {
         // reading the guards that prevent them (#232's `apply_kv_quantization`, and the
         // credit-back-exactly-once ledger above). Nobody could say which arm had run, because
         // nothing said so. This says it.
-        let traced = super::own_credit::plan_by_credit(credit, &budget, candidates, incumbent.as_ref().map(ServedArtifact::id), &demand);
+        let traced = super::own_credit::plan_by_credit(credit, &budget, candidates, incumbent.as_deref(), &demand);
         // The chosen plan's training growth decision, reported by the change-gated
         // serving.plan probe below instead of by the planner on every call.
         let training_growth = traced.as_ref().and_then(|t| t.training_growth.clone());
@@ -357,7 +350,7 @@ impl ServingDaemonModule {
                                 target: "continuum_core::modules::serving_daemon", class = "serving.plan.demotion_refused",
                                 floor = floor.as_str(),
                                 wanted = wanted.as_str(),
-                                incumbent = incumbent.as_ref().map_or("<none>", |served| served.model_id.as_str()), // Diagnostic label for an empty incumbent.
+                                incumbent = incumbent.as_deref().unwrap_or("<none>"), // Diagnostic label for an empty incumbent.
                                 usable_gb = (budget.usable_bytes / 1_000_000_000),
                                 physical_usable_gb =
                                     (self.physical_budget().usable_bytes / 1_000_000_000),
@@ -378,9 +371,9 @@ impl ServingDaemonModule {
                         // is ours to reclaim, so the plan that ADOPTS it is planned against the
                         // PHYSICAL budget at the geometry it is running. Adopt, or say why not.
                         if self.plan_tx.borrow().plan.is_none() {
-                            if let Some(inc) = incumbent.as_ref().map(ServedArtifact::id) {
+                            if let Some(inc) = incumbent.as_deref() {
                                 let geometry = crate::inference::served_window_store::load_geometry()
-                                    .filter(|g| g.model_id == inc.model_id)
+                                    .filter(|g| g.model_id == inc)
                                     .and_then(|g| g.cache_geometry());
                                 match incumbent_adoption_plan(
                                     &self.physical_budget(),
@@ -392,7 +385,7 @@ impl ServingDaemonModule {
                                     Some(plan) => {
                                         continuum_base::probe!(
                                             target: "continuum_core::modules::serving_daemon", class = "serving.plan.incumbent_adopted",
-                                            model = inc.model_id,
+                                            model = inc,
                                             lanes = plan.lanes as u64,
                                             window = plan.served_context_window as u64,
                                             usable_gb = (budget.usable_bytes / 1_000_000_000),
@@ -406,7 +399,7 @@ impl ServingDaemonModule {
                                     }
                                     None => continuum_base::probe!(
                                         target: "continuum_core::modules::serving_daemon", class = "serving.plan.incumbent_unplannable",
-                                        model = inc.model_id,
+                                        model = inc,
                                         physical_usable_gb =
                                             (self.physical_budget().usable_bytes / 1_000_000_000),
                                         "a demotion was refused with no plan to retain and the \
@@ -448,7 +441,7 @@ impl ServingDaemonModule {
                 // then the previous plan simply stands. Same shape as the rehome
                 // streak guard above — sustained-ness separates capacity change
                 // from jitter. Upshifts and same-model replans are never held.
-                match downshift_gate(&plan, incumbent.as_ref().map(ServedArtifact::id), candidates) {
+                match downshift_gate(&plan, incumbent.as_deref(), candidates) {
                     DownshiftVerdict::NotADownshift => {
                         self.downshift_streak.store(0, Ordering::Relaxed);
                     }
@@ -461,7 +454,7 @@ impl ServingDaemonModule {
                             continuum_base::probe!(
                                 target: "continuum_core::modules::serving_daemon", class = "serving.plan",
                                 decision = "downshift-held",
-                                incumbent = incumbent.as_ref().map_or("<none>", |served| served.model_id.as_str()), // Diagnostic label for an empty incumbent.
+                                incumbent = incumbent.as_deref().unwrap_or("<none>"), // Diagnostic label for an empty incumbent.
                                 wanted = plan.base_model.model_id.as_str(),
                                 streak,
                                 needs_streak = DOWNSHIFT_SUSTAINED_TICKS,
@@ -732,7 +725,6 @@ mod training_lease_tests {
             lease("d", "embedding".into(), 1000),
         ];
         let model = ModelFootprint {
-            tier: None,
             model_id: "fixture".into(), weights_bytes: 19 * (1 << 30), kv_per_token: 33_000,
             context_window: 262_144, capability_rank: 1, fixed_per_lane_bytes: 0,
         };
@@ -754,7 +746,6 @@ mod training_lease_tests {
     fn a_training_growth_change_changes_the_plan_key_and_an_unchanged_one_does_not() {
         use crate::inference::planning::serving_plan::LanesBound;
         let model = ModelFootprint {
-            tier: None,
             model_id: "fixture".into(), weights_bytes: 1 << 30, kv_per_token: 33_000,
             context_window: 32_768, capability_rank: 1, fixed_per_lane_bytes: 0,
         };

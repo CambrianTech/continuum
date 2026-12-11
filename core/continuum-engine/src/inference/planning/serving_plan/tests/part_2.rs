@@ -431,7 +431,7 @@ use super::*;
         let stable = plan_serving_stable(
             &host,
             &models,
-            Some(untiered("small")),
+            Some("small"),
             &ServingDemand::new(1, None))
         .unwrap();
         assert_eq!(
@@ -488,7 +488,7 @@ use super::*;
         let stable = plan_serving_stable(
             &live,
             &models,
-            Some(untiered("big")),
+            Some("big"),
             &ServingDemand::new(MAX_LANES, None))
         .expect("incumbent still servable");
         assert_eq!(stable.base_model.model_id, "big");
@@ -516,7 +516,7 @@ use super::*;
         // Demand 1: the roster fits either model, so this test isolates the HEADROOM
         // rule. (With MAX_LANES the bigger model would leave minds cold that were warm
         // on the small one, and the switch-up guard refuses — its own test below.)
-        let stable = plan_serving_stable(&host, &pair(), Some(untiered("small")), &ServingDemand::new(1, None))
+        let stable = plan_serving_stable(&host, &pair(), Some("small"), &ServingDemand::new(1, None))
             .unwrap();
         assert_eq!(
             stable.base_model.model_id, "big",
@@ -562,7 +562,7 @@ use super::*;
         );
 
         let oversubscribed =
-            plan_serving_stable(&host, &both, Some(untiered("moe")), &ServingDemand::new(12, None))
+            plan_serving_stable(&host, &both, Some("moe"), &ServingDemand::new(12, None))
                 .expect("a plan");
         assert_eq!(
             oversubscribed.base_model.model_id, "moe",
@@ -570,7 +570,7 @@ use super::*;
              — not an upgrade"
         );
 
-        let roster_fits = plan_serving_stable(&host, &both, Some(untiered("moe")), &ServingDemand::new(1, None))
+        let roster_fits = plan_serving_stable(&host, &both, Some("moe"), &ServingDemand::new(1, None))
             .expect("a plan");
         assert_eq!(
             roster_fits.base_model.model_id, "dense",
@@ -588,7 +588,7 @@ use super::*;
         let stable = plan_serving_stable(
             &host,
             &only_small,
-            Some(untiered("big")),
+            Some("big"),
             &ServingDemand::new(MAX_LANES, None))
         .unwrap();
         assert_eq!(
@@ -626,7 +626,7 @@ use super::*;
         let stable = plan_serving_stable(
             &dipped,
             &pair(),
-            Some(untiered("big")),
+            Some("big"),
             &ServingDemand::new(MAX_LANES, None))
         .unwrap();
         assert_eq!(
@@ -672,7 +672,7 @@ use super::*;
         let plan = plan_serving_stable(
             &live,
             &models,
-            Some(untiered("devstral-24b")),
+            Some("devstral-24b"),
             &ServingDemand::new(2, None))
         .expect("a plan exists");
         assert_eq!(

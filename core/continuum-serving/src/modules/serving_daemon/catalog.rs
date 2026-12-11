@@ -139,7 +139,7 @@ pub fn candidates_from_snapshot(snapshot: &CatalogSnapshot) -> Vec<ModelFootprin
             }
             ok
         })
-        .flat_map(|live| footprints_for(&live.model))
+        .filter_map(|live| footprint_for(&live.model))
         .collect()
 }
 

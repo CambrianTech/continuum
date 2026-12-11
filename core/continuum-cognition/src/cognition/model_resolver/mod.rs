@@ -274,7 +274,6 @@ mod tests {
         Model {
             weights_bytes: None,
             mmproj_bytes: None,
-            held_tiers: Vec::new(),
             id: id.into(),
             name: None,
             provider: provider.into(),

@@ -542,11 +542,6 @@ pub struct Model {
     /// path that must not block. `None` means "not resolved yet", never "zero bytes".
     #[serde(default)]
     pub weights_bytes: Option<u64>,
-    /// The quant tiers of this model on this node's disk, largest first: a Held fact, listed where the
-    /// artifacts are discovered ([`held_tiers_for`](crate::model_registry::artifacts::held_tiers_for)).
-    /// One tier is the model's `gguf_local_path`; among several the serving plan chooses and stamps it.
-    #[serde(default)]
-    pub held_tiers: Vec<crate::model_registry::artifacts::tiers::HeldTier>,
     /// Size on disk of the resolved multimodal projector, in bytes. Same hydration and
     /// the same reason as [`weights_bytes`](Self::weights_bytes) — and it is a REAL
     /// residency term the weights alone omit: a vision lane loads the projector

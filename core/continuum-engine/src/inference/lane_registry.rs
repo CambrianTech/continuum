@@ -118,10 +118,6 @@ pub struct LaneRecord {
     /// were trained.
     #[serde(default)]
     pub weights: Option<crate::inference::weights_stamp::WeightsStamp>,
-    /// The quant tier of `model` the lane serves: with it, the artifact a successor core treats as its
-    /// incumbent. `None` when the artifact declares none.
-    #[serde(default)]
-    pub tier: Option<crate::model_registry::artifacts::tiers::QuantTier>,
 }
 
 impl LaneRecord {

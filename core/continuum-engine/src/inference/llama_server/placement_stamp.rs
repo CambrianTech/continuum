@@ -119,7 +119,6 @@ mod tests {
 
     fn rec(placement: Option<LanePlacement>) -> LaneRecord {
         LaneRecord {
-            tier: None,
             pid: 52415,
             port: 58057,
             role: crate::inference::lane_registry::LaneRole::Live,

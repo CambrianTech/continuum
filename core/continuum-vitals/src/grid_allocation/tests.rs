@@ -619,7 +619,6 @@
     fn a_real_serving_plan_reads_as_a_lane_plan() {
         use continuum_engine::inference::planning::serving_plan::{plan_serving, HostBudget, ModelFootprint, ServingDemand};
         let model = ModelFootprint {
-            tier: None,
             model_id: "coder-27b".into(),
             weights_bytes: 19_000_000_000,
             kv_per_token: 32_768,

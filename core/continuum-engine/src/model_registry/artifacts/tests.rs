@@ -74,7 +74,6 @@
         Model {
             weights_bytes: None,
             mmproj_bytes: None,
-            held_tiers: Vec::new(),
             id: id.to_string(),
             name: None,
             provider: "llamacpp-local".into(),
@@ -116,16 +115,19 @@
         std::fs::create_dir_all(&model_dir).unwrap();
         let main = model_dir.join("Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf");
         write_empty_gguf(&main);
+        // Written SECOND → newer mtime, the exact live download ordering.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let mmproj = model_dir.join("mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf");
         write_empty_gguf(&mmproj);
 
-        assert_eq!(main_ggufs_under_snapshots(snap.path()), vec![main.clone()], "the projector is no main-model file");
+        let picked = find_ggufs_under_snapshots(snap.path()).expect("main model resolves");
+        assert_eq!(picked, main, "projector must not out-mtime the model");
         let proj = find_mmproj_beside(&model_dir).expect("projector still discoverable");
         assert_eq!(proj, mmproj);
         // A directory holding ONLY a projector resolves no main model — blind
         // beats serving CLIP as a mind.
         std::fs::remove_file(&main).unwrap();
-        assert!(main_ggufs_under_snapshots(snap.path()).is_empty());
+        assert!(find_ggufs_under_snapshots(snap.path()).is_none());
     }
 
     // what this catches: #440 — the ggml-org Qwen3.8 snapshot ships main + `mtp-*.gguf`
@@ -142,10 +144,13 @@
         std::fs::create_dir_all(&model_dir).unwrap();
         let main = model_dir.join("Qwen3.8-27B-Q4_K_M.gguf");
         write_empty_gguf(&main);
+        // Written SECOND → newer mtime, the exact live download ordering.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let draft = model_dir.join("mtp-Qwen3.8-27B-Q4_0.gguf");
         write_empty_gguf(&draft);
 
-        assert_eq!(main_ggufs_under_snapshots(snap.path()), vec![main.clone()], "the draft head is no main-model file");
+        let picked = find_ggufs_under_snapshots(snap.path()).expect("main model resolves");
+        assert_eq!(picked, main, "draft head must not out-mtime the model");
         let found = find_mtp_draft_beside(&model_dir).expect("draft head still discoverable");
         assert_eq!(found, draft);
         // A directory with no mtp sibling resolves no draft — the spawn adds no
@@ -331,57 +336,4 @@
         assert_eq!(total_gguf_bytes(&s1), 600, "split must sum every shard");
         assert_eq!(total_gguf_bytes(&single), 42, "single file is its own size");
         std::fs::remove_dir_all(&dir).ok();
-
-    mod tiers {
-        use super::*;
-        use crate::model_registry::artifacts::tiers::{serve, QuantTier, TierNotHeld};
-
-        /// A GGUF header declaring `general.file_type`, followed by `pad` bytes so tiers differ in size.
-        fn write_tiered_gguf(path: &Path, file_type: u32, pad: usize) {
-            let key = b"general.file_type";
-            let mut bytes = Vec::new();
-            bytes.extend_from_slice(b"GGUF");
-            bytes.extend_from_slice(&3u32.to_le_bytes());
-            bytes.extend_from_slice(&0u64.to_le_bytes()); // tensor_count
-            bytes.extend_from_slice(&1u64.to_le_bytes()); // metadata_kv_count
-            bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
-            bytes.extend_from_slice(key);
-            bytes.extend_from_slice(&4u32.to_le_bytes()); // UINT32
-            bytes.extend_from_slice(&file_type.to_le_bytes());
-            bytes.resize(bytes.len() + pad, 0);
-            fs::write(path, bytes).unwrap();
-        }
-
-        // what this catches (card 94104306): a node holding two quants of one model served whichever file was
-        // written last (`pick_best_candidate`, by mtime). Two tiers are a choice: unchosen the row has no file,
-        // the plan's choice resolves it for every reader, and a chosen tier that left the disk is a typed miss.
-        #[test]
-        fn two_held_tiers_resolve_only_to_the_tier_the_node_serves() {
-            let home = tempfile::tempdir().unwrap();
-            with_test_home(home.path(), || {
-                let id = "tiers-test/Two-Tier-35B-GGUF";
-                let dir = home.path().join(".cache/huggingface/hub/models--tiers-test--Two-Tier-35B-GGUF/snapshots/abc");
-                fs::create_dir_all(&dir).unwrap();
-                let q8 = dir.join("Two-Tier-35B-Q8_0.gguf");
-                let q4 = dir.join("Two-Tier-35B-Q4_K_M.gguf");
-                write_tiered_gguf(&q4, 15, 100); // written first: the newest file is the larger tier
-                write_tiered_gguf(&q8, 7, 900);
-                let mut row = model(id, Some("huggingface.co/tiers-test/two-tier-35b-gguf"), None);
-                resolve_model_artifacts(&mut row);
-                let held: Vec<_> = row.held_tiers.iter().map(|held| (held.tier, held.first.clone())).collect();
-                assert_eq!(held, vec![(Some(QuantTier(7)), q8.clone()), (Some(QuantTier(15)), q4.clone())], "largest first, each by its declared file type");
-                assert_eq!(row.gguf_local_path, None, "two tiers and no choice: no file, never the newest");
-
-                serve(id, Some(QuantTier(15)));
-                assert_eq!(resolve_gguf_for_model(&row).as_deref(), Some(q4.as_path()), "every reader resolves the tier served");
-                row.serve_tier(Some(QuantTier(15))).unwrap();
-                assert_eq!((row.gguf_local_path.as_deref(), row.served_tier()), (Some(q4.as_path()), Some(QuantTier(15))));
-
-                // the selected tier leaves the disk: it is not held, and nothing is served in its place
-                fs::remove_file(&q4).unwrap();
-                row.gguf_local_path = None;
-                assert_eq!(row.serve_tier(Some(QuantTier(15))), Err(TierNotHeld { model: id.into(), tier: Some(QuantTier(15)), held: vec![Some(QuantTier(7))] }));
-            });
-        }
     }
-}

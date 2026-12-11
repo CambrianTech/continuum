@@ -210,7 +210,6 @@ mod tests {
     fn plan(fits: bool) -> ServingPlan {
         ServingPlan {
             base_model: crate::inference::planning::serving_plan::ModelFootprint {
-                tier: None,
                 model_id: "x".into(),
                 weights_bytes: 0,
                 kv_per_token: 0,

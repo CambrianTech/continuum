@@ -92,7 +92,6 @@ mod tests {
     async fn returns_the_published_plan() {
         let plan = ServingPlan {
             base_model: crate::inference::planning::serving_plan::ModelFootprint {
-                tier: None,
                 model_id: "qwen3-coder".into(),
                 weights_bytes: 0,
                 kv_per_token: 0,

@@ -42,10 +42,10 @@ pub(super) const DOWNSHIFT_SUSTAINED_TICKS: u32 = 3;
 /// (falling straight through to a plain plan), so a stale record degrades to today's behaviour
 /// instead of pinning a model that no longer exists.
 pub(super) fn incumbent_for_plan(
-    published: Option<ServedArtifact>,
+    published: Option<String>,
     inherited: Option<&LaneRecord>,
-) -> Option<ServedArtifact> {
-    published.or_else(|| inherited.map(|rec| ServedArtifact { model_id: rec.model.clone(), tier: rec.tier }))
+) -> Option<String> {
+    published.or_else(|| inherited.map(|rec| rec.model.clone()))
 }
 
 /// L10 (#438) pure gate: may the reconcile commit a BASE-MODEL swap this tick?
@@ -186,11 +186,11 @@ pub const COLD_BOOT_BELOW_FLOOR_GRACE: std::time::Duration = std::time::Duration
 pub(super) fn incumbent_adoption_plan(
     physical: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: ArtifactId<'_>,
+    incumbent: &str,
     demand: &ServingDemand,
     geometry: Option<(u32, u32)>,
 ) -> Option<ServingPlan> {
-    let footprint = candidates.iter().find(|c| c.is_artifact(incumbent))?;
+    let footprint = candidates.iter().find(|c| c.model_id == incumbent)?;
     let demand = demand
         .clone()
         .with_sticky_window(geometry.map(|(window, _)| window));
@@ -208,18 +208,20 @@ pub(super) fn below_floor_refuses(
 
 pub(super) fn downshift_gate(
     plan: &ServingPlan,
-    incumbent: Option<ArtifactId<'_>>,
+    incumbent: Option<&str>,
     candidates: &[ModelFootprint],
 ) -> DownshiftVerdict {
     let Some(inc_id) = incumbent else {
         return DownshiftVerdict::NotADownshift;
     };
-    if plan.base_model.is_artifact(inc_id) {
+    if plan.base_model.model_id == inc_id {
         return DownshiftVerdict::NotADownshift;
     }
     let (Some(inc), Some(new)) = (
-        candidates.iter().find(|m| m.is_artifact(inc_id)),
-        candidates.iter().find(|m| m.is_artifact(plan.base_model.artifact())),
+        candidates.iter().find(|m| m.model_id == inc_id),
+        candidates
+            .iter()
+            .find(|m| m.model_id == plan.base_model.model_id),
     ) else {
         return DownshiftVerdict::NotADownshift;
     };
