@@ -333,20 +333,33 @@ pub(super) fn build_key_in(repo: &Path, tip: &str) -> Option<String> {
 /// Git in the deploy tree, never recursing into a submodule by itself
 /// ([`continuum_git::submodules::NO_RECURSION`]: `align` alone moves them).
 pub(super) fn git_in(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git")
-        .current_dir(repo)
-        .args(continuum_git::submodules::NO_RECURSION)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let repo_str = repo.to_string_lossy();
+    // NO_RECURSION must come AFTER -C <repo> but BEFORE the subcommand.
+    // `git fetch --quiet origin -c submodule.recurse=false` fails (unknown switch 'c').
+    let mut all: Vec<&str> = vec!["-C", repo_str.as_ref()];
+    all.extend_from_slice(&continuum_git::submodules::NO_RECURSION);
+    all.extend_from_slice(args);
+    let out = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &all,
+        std::time::Duration::from_secs(30),
+    );
+    match out {
+        continuum_core::system_resources::bounded_command::Captured::Exited { code, stdout: out_stdout, stderr: out_stderr, .. } => {
+            if code != Some(0) {
+                return Err(format!(
+                    "git {} failed: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(out_stderr.as_bytes()).trim()
+                ));
+            }
+            Ok(String::from_utf8_lossy(out_stdout.as_bytes()).trim().to_string())
+        }
+        continuum_core::system_resources::bounded_command::Captured::TimedOut => {
+            Err(format!("git {} timed out", args.join(" ")))
+        }
+        _ => Err("git: unstartable or error".into()),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The deploy tree's `index.lock`, judged and (when stale) removed. `Ok(true)` = the tree
@@ -389,4 +402,167 @@ pub(super) async fn running_build_sha() -> Option<String> {
     .ok()?
     .ok()?;
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
+}
+
+/// Ensure a detached worktree exists at [`super::tracked_checkout::deploy_worktree_path`] for the given `tip`.
+/// Creates it via `git worktree add --detach` from `repo`, or refreshes an existing one
+/// if the tip changed. Returns the worktree path (which is always [`super::tracked_checkout::deploy_worktree_path`]).
+pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, String> {
+    let worktree = super::tracked_checkout::deploy_worktree_path()
+        .ok_or_else(|| "deploy-consume: no continuum home to create the deploy worktree".to_string())?;
+
+    // Check if a valid worktree already exists for this tip.
+    if worktree.is_dir() {
+        // Verify it's actually a git worktree and points at the right commit.
+        let head = continuum_core::system_resources::bounded_command::probe(
+            "git",
+            &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false", "rev-parse", "--short", "HEAD"]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(30),
+        );
+        if let Some(out) = head.stdout_if_ok() {
+            let current_head = out.trim().to_string();
+            // Compare against rev-parse --short HEAD (7+ chars).
+            if tip.starts_with(&current_head) || current_head == &tip[..current_head.len()] {
+                return Ok(worktree);
+            }
+        }
+        // Existing worktree points at a different commit — remove it to recreate.
+        let _ = continuum_core::system_resources::bounded_command::capture(
+            "git",
+            &["-C", repo.to_string_lossy().as_ref(), "worktree", "remove", "--force", worktree.to_string_lossy().as_ref()]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(30),
+        );
+    }
+
+    // Create the detached worktree.
+    let result = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &[
+            "-C", repo.to_string_lossy().as_ref(),
+            "worktree", "add", "--detach",
+            "-q"
+        ]
+            .iter()
+            .copied()
+            .chain(std::iter::once(worktree.to_string_lossy().as_ref()))
+            .chain(std::iter::once(tip))
+            .collect::<Vec<_>>(),
+        std::time::Duration::from_secs(60),
+    );
+    match result {
+                continuum_core::system_resources::bounded_command::Captured::Exited { code, .. } if code == Some(0) => {}
+        _ => return Err("deploy-consume: cannot create the deploy worktree at {}; check git logs"
+            .to_string()),
+    }
+
+    // Freshly created detached worktrees have empty submodule directories (no .git files).
+    // `submodule update --init` alone only initializes already-registered submodules whose
+    // .git file exists; it does not clone. We need sync to register all URLs from .gitmodules
+    // into .git/config, then init+update to clone every submodule (including ones that were
+    // present but never registered — the enrico case documented in card a1e1af51).
+    let _ = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &[
+            "-C", worktree.to_string_lossy().as_ref(),
+            "submodule", "sync",
+        ]
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        std::time::Duration::from_secs(60),
+    );
+
+    // Clone + checkout every registered submodule (quiet, recursive). This handles both:
+    // - Fresh directories that need cloning (the enrico unregistered case)
+    // - Directories whose .git file exists but point at the wrong commit
+    let result = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &[
+            "-C", worktree.to_string_lossy().as_ref(),
+            "submodule", "update", "--quiet", "--recursive", "--init"
+        ]
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        std::time::Duration::from_secs(120),
+    );
+    if let continuum_core::system_resources::bounded_command::Captured::Exited { code, .. } = &result {
+        if *code != Some(0) {
+            return Err("deploy-consume: cannot init submodules in the new worktree at {}; check git logs"
+                .to_string());
+        }
+    }
+
+    // Align submodules in the new worktree (they share `.git/modules` with the main repo,
+    // but the working trees need to be initialized).
+    continuum_git::submodules::align(&worktree, &|args: &[&str]| {
+        let out = continuum_core::system_resources::bounded_command::probe(
+            "git",
+            &[
+                "-C", worktree.to_string_lossy().as_ref(),
+                "-c", "submodule.recurse=false"
+            ]
+                .iter()
+                .copied()
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(60),
+        );
+                out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output from submodule align".into())
+    })?;
+
+    Ok(worktree)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    /// Fixture test for git_in: creates a temp repo, makes one commit,
+    /// calls git_in(repo, &["log", "-1", "--format=%H"]), asserts Ok and non-empty.
+    #[test]
+    fn test_git_in_fixture() {
+        let tmp = std::env::temp_dir().join("deploy_ledger_git_in_test");
+        // Clean up any leftover from prior runs
+        let _ = fs::remove_dir_all(&tmp);
+        
+        // Create temp dir and init repo
+        fs::create_dir_all(&tmp).unwrap();
+        run_cmd(&tmp, "git", &["init"]);  // -q to suppress output
+        run_cmd(&tmp, "git", &["config", "user.email", "test@test.com"]);
+        run_cmd(&tmp, "git", &["config", "user.name", "Test User"]);
+        
+        // Create a file and commit it (one commit)
+        let filepath = tmp.join("README.md");
+        let mut f = fs::File::create(&filepath).unwrap();
+        writeln!(f, "# Test repo for git_in fixture").unwrap();
+        drop(f);
+        run_cmd(&tmp, "git", &["add", "README.md"]);
+        run_cmd(&tmp, "git", &["commit", "-m", "initial commit"]);
+        
+        // Now call git_in and verify it returns Ok with non-empty stdout
+        let result = git_in(&tmp, &["log", "-1", "--format=%H"]);
+        assert!(result.is_ok(), "git_in should succeed: {:?}", result.err());
+        let sha = result.unwrap();
+        assert!(!sha.is_empty(), "git log --format=%H should return non-empty SHA");
+        assert_eq!(sha.len(), 40, "full git hash should be 40 chars");
+        
+        // Clean up
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn run_cmd<C: AsRef<std::ffi::OsStr>>(cwd: &PathBuf, cmd: C, args: &[&str]) {
+        Command::new(cmd).current_dir(cwd).args(args).status().expect("command failed");
+    }
 }

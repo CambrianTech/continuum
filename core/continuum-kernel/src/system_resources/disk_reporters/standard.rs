@@ -224,6 +224,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // Written for months without a row (docs/architecture/SAVED-STATE.md, inventory 1a/1c).
         kept(continuum, "state"),
         TrackedDir::new("training-demand", continuum.join("genome/training-demand")),
+        // The deploy consumer's own checkout: a detached worktree the substrate creates
+        // via `git worktree add --detach`, so the main tracked tree is never moved by deploys.
+        // Every deploy builds from this worktree; the main checkout stays clean for agents.
+        cached(continuum, "deploy-checkout"),
         TrackedDir::with_companions("training-rate", continuum.join("genome/training-rate.json"), &[]),
     ];
     // Present only when its real location is KNOWN (see the warn above). Kept

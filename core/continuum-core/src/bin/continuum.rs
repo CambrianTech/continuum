@@ -33,6 +33,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+// The deploy worktree resolver — one canonical path for every owner (deploy_ledger,
+// deploy_consume, install). Deployed deploys never touch the main checkout.
+pub use continuum_kernel::runtime::tracked_checkout;
+
 use continuum_client::{ClientError, Connection};
 use continuum_cli_lifecycle::core_bind_guard::BindDecision;
 use continuum_client::core_ipc::CoreIpcTransport;
