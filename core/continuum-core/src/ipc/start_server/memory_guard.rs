@@ -10,9 +10,12 @@
 //! then the core is the cause and its exit is the relief, before the OS kills it ungracefully. No threshold
 //! of its own (it had 80% of RAM): the authority owns the levels, and "most" is the majority of what is used.
 //!
-//! The exit is `continuum_host::self_exit`: it says when and why on stderr and runs no destructor. This guard
-//! called `std::process::exit`, and on the M5 (2026-12-10 23:33Z) the engine's static destructors logged
-//! through a thread-local already destroyed: a panic inside the panic hook, an abort, and no line naming the guard.
+//! The exit is the core's one saved stop (`crate::self_stop::save_then_end`): every module saves and joins under
+//! the shutdown operation's own bound, then `continuum_host::self_exit` says when and why on stderr and runs no
+//! destructor. This guard called `std::process::exit`, and on the M5 (2026-12-10 23:33Z) the engine's static
+//! destructors logged through a thread-local already destroyed: a panic inside the panic hook, an abort, and no
+//! line naming the guard. Then it called `self_exit::end` directly, with nothing saved: the 5090's residents
+//! started cold after a guard exit (2026-12-11 01:49Z).
 
 use super::*;
 use crate::system_resources::PressureLevel;
@@ -34,7 +37,8 @@ pub(super) fn spawn_memory_guard(state: &Arc<ServerState>, monitor: &crate::syst
             if level != PressureLevel::Critical || rss <= used / 2 {
                 continue;
             }
-            continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::MemoryCritical { rss_bytes: rss, used_bytes: used, total_bytes: total });
+            eprintln!("[continuum-core] memory critical ({} MiB held of {} MiB in use): save-and-join, then exit", rss >> 20, used >> 20);
+            crate::self_stop::save_then_end(continuum_host::self_exit::Cause::MemoryCritical { rss_bytes: rss, used_bytes: used, total_bytes: total }).await;
         }
     });
 }

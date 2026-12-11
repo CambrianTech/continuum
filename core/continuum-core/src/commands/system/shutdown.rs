@@ -113,10 +113,8 @@ crate::action_command! {
     output: SystemQuery,
     run(_this, _ctx, p) => {
         validate_commit(&p, shutdown_target(), crate::runtime::shutdown_receipt().as_ref())?;
-        continuum_sentinel::shutdown_all_sentinels();
-        // Match the signal path: save/join is already complete, and native static
-        // destructors are deliberately skipped. No await between validation and exit.
-        continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::ShutdownCommit)
+        // Save/join is already complete (the receipt just validated). No await between validation and exit.
+        crate::self_stop::end_saved(continuum_host::self_exit::Cause::ShutdownCommit)
     }
 }
 

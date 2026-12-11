@@ -51,6 +51,7 @@ pub mod interface;
 pub mod ipc;
 pub mod modules;
 pub mod provisioning;
+pub mod self_stop;
 #[cfg(test)]
 pub(crate) mod test_env;
 

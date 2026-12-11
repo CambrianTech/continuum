@@ -74,9 +74,7 @@ fn install_shutdown_handlers() {
         match continuum_host::shutdown_signal::first_edge().await {
             Ok(edge) => {
                 eprintln!("[continuum-core] {} — save-and-join broadcast, then exit", edge.name());
-                continuum_core::runtime::run_signal_shutdown().await;
-                continuum_sentinel::shutdown_all_sentinels();
-                continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Stop(edge.name()));
+                continuum_core::self_stop::save_then_end(continuum_host::self_exit::Cause::Stop(edge.name())).await;
             }
             Err(e) => eprintln!("[continuum-core] no shutdown edge could be installed, so only a kill stops this process: {e}"),
         }
