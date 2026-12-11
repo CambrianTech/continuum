@@ -479,7 +479,7 @@ fn to_row(
         .get("fields")
         .and_then(Value::as_object)
         .cloned()
-        .unwrap_or_default(); // safe: fields are optional in the ledger — empty map is a valid projection target
+        .unwrap_or_default();
 
     if let Some(needle) = needle {
         // Search the message AND every field value — the caller usually knows a name
