@@ -4,7 +4,7 @@
 //! window's reverse with its gradient carried into the windows before it, and the last reverse commits one optimizer
 //! step, the same step as the whole lesson in one graph (`test-walk-exact`, any windows). Between steps the context
 //! serves every other sequence: the walk holds no borrow of it, only its own buffers, and is lent the context per step.
-//! Nothing is admitted or reserved: her shadow is selected in place ([`Learner::select`]).
+//! Her shadow is selected in place ([`Learner::select`]); its optimizer allocations ask its lease.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ptr::NonNull;

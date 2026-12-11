@@ -1,8 +1,8 @@
 //! A lesson riding ordinary decodes (MIND-PARTS.md §8c; the fork's `llama_opt_lesson`): her shadow is the
 //! context's trainable adapter, and her labelled rows ride the serving batch beside every other mind's rows
 //! ([`Batch::push_labelled`]). Each labelled step adds its share of the lesson's gradient; the step that completes
-//! the lesson commits one optimizer step. Nothing is admitted or reserved here: the step's graph is the serving
-//! graph's, and her optimizer moments are her shadow's own.
+//! the lesson commits one optimizer step. The graph shares serving compute. The retained lease covers
+//! native optimizer allocations, while the gene block owns its mapped moments.
 
 use std::num::NonZeroU32;
 
@@ -14,13 +14,16 @@ impl Learner<'_, '_> {
     pub fn select(&mut self, shadow: &Shadow) -> Result<(), LearnRefusal> {
         let data = {
             let holder = self.holder();
+            let key = ShadowKey::of(&shadow.adapter);
+            if holder.shadows.get(key).is_none() {
+                return Err(LearnRefusal { step: "select_shadow", message: "the shadow is not retained on this context".into() });
+            }
+            holder.selected = Some(key);
             holder.optimizer = optimizer_params(shadow.optimizer);
             std::ptr::from_mut(holder).cast::<c_void>()
         };
         let mut params = shadow_params(shadow, data);
-        // in place: no admission stands between her step and the serving arena it shares
-        params.static_admission = None;
-        params.static_admission_data = std::ptr::null_mut();
+        // Only the serving arena is shared. Native optimizer growth still asks this shadow's lease.
         params.workspace_admission = None;
         params.workspace_admission_data = std::ptr::null_mut();
         // exact, so a lesson longer than one window can walk ([`super::Walking`]); the per-step lesson never reads it
