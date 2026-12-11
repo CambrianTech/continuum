@@ -242,14 +242,11 @@ impl ServingDaemonModule {
             lanes: sequences,
             // a llama-server lane seats a mind per slot; the Core's pool holds the whole roster as sequences
             resident_minds: match self.server.stream_layout() {
-                // The Core's pool holds every mind as a sequence, and a sequence takes no cells, so its sequences are a
-                // capacity and never a head count read at launch. Two head counts failed on the M5, 2026-12-10: the live
-                // roster (4 of 6 residents up at 18:36Z) and the demand's requirements (still 4 at 18:55Z) each built 5
-                // sequences, and the sixth mind copied the active one out on every switch (312 `persona.engine.beside_full`
-                // in four minutes). TRIAL (fable/pool-trial only, card 854f9202 owns the rule): four sequences a whole
-                // window the roster asks for, until the planner prices a sequence (19.3 MiB each measured on qwen35-0.8b,
-                // 8,192 x 4 Q4_0 Metal; compute flat from 5 to 64) and sizes the capacity from the fit.
-                StreamLayout::PersonaScheduler => roster.max(sequences).saturating_mul(4),
+                // One Core serves one mind, who has all of it; the rest are swapped, never divided (Joel, 2026-12-11).
+                // The pool's sequences are the minds seated here, one arriving and those leased in: a mind past them
+                // is swapped in, never given a slot in advance. The 12-10 trial's x4 (card 854f9202) made 20 sequences
+                // for 5 residents, and Qwen4's indexer priced each (fork c1250f958).
+                StreamLayout::PersonaScheduler => roster,
                 StreamLayout::Roster => sequences,
             },
             adapters: desired_adapters,
