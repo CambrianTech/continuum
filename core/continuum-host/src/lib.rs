@@ -35,6 +35,7 @@ pub mod process_usage;
 pub mod read_pin;
 pub mod redirect;
 pub mod sandbox;
+pub mod install;
 pub mod shutdown_signal;
 pub mod stack_sample;
 pub mod system_volume;
