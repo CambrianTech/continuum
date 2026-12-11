@@ -121,9 +121,15 @@ impl Driver<'_, '_> {
         // exact through her last token (mid-prefill too), and her next turn's reuse rewinds to the checkpoint handed
         // over only when her prompt no longer holds them. The rewind cost Atlas a 31-minute prefill at the M5's 03:54Z
         // stop and his whole 175k context at 03:16Z: he resumed at his 11,246-token head both times.
-        self.switch_to(id, false)?;
-        if self.engine.retire_active()?.is_some() {
-            self.retire_previous()?;
+        // A parked mind is already as a swap leaves her, so she is handed over from where she waits. Binding her first
+        // cost two whole copies at every stop, and a pool with no room for her refused the bind, so she was not saved,
+        // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
+        // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
+        if !self.parked.contains_key(&id) {
+            self.switch_to(id, false)?;
+            if self.engine.retire_active()?.is_some() {
+                self.retire_previous()?;
+            }
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
