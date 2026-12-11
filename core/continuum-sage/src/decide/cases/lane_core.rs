@@ -126,6 +126,8 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     learning_served: Duration,
     /// One learning job is owed at the next generation boundary.
     learning_owed: bool,
+    /// Jobs waiting when this step was offered. Never carried across a restart.
+    queued_at_step: usize,
     chunk: Calibration,
     sizing: Decider<chunk::Chunk>,
 }
@@ -145,6 +147,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             lesson_rows: LessonRows::default(),
             learning_served: Duration::ZERO,
             learning_owed: false,
+            queued_at_step: 0,
             chunk: Calibration::new(chunk::CALIBRATION),
             sizing,
         }
@@ -224,6 +227,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     pub fn learned(&mut self, job: Learned) {
         // The driver checks again before it asks the lane for another decision.
         self.learning_owed = false;
+        self.queued_at_step = 0;
         self.lesson_rows.observe(job);
         self.learning_served += job.took;
         self.learning_job.observe(job.took.as_secs_f64());
@@ -233,6 +237,14 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
             Observation::Stepped { tokens, .. } => self.moved += tokens,
+            // Growth alone cannot detect a steady backlog. A completed generation
+            // gives one waiting job a slice. Several completions coalesce, and
+            // the driver still owns the boundary and checks the live queue.
+            Observation::TurnEnded { .. } if self.queued_at_step > 0 && !self.learning_owed => {
+                self.learning_owed = true;
+                continuum_base::probe!(class = "persona.lane.learning_boundary", waiting_jobs = self.queued_at_step as u64,
+                    "a completed turn yielded a slice to a waiting lesson");
+            }
             Observation::SwitchedIn { took, .. } => self.switching += took,
             _ => {}
         }
@@ -313,6 +325,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                 job_ms = ?job.map(|job| job.as_millis()), "learning is owed a step while turns wait: its queue would grow"); // job_ms: None until a job is measured
         }
         self.learning_owed = owed;
+        self.queued_at_step = learning_waiting;
         let (id, action) = match self.decider.decide(&self.situation, &[]) {
             Decided::Act(id, action) => (id, action),
             Decided::Defer(..) | Decided::Full { .. } => {
@@ -409,6 +422,37 @@ fn calibrate(chunk: &mut Calibration, predicted: f64, took: Duration) {
 #[cfg(test)]
 mod lesson_row_tests {
     use super::*;
+
+    // A queue can stay nonempty without growing. A shrinking backlog followed by a
+    // constant one can leave a seat waiting through completed turns.
+    #[test]
+    fn a_steady_lesson_queue_gets_one_slice_when_a_turn_finishes() {
+        let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane");
+        let sizing = chunk::algorithms().expect("chunk policies").create(chunk::RACE).expect("chunk race");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS), Decider::new(sizing, chunk::DECISIONS));
+        let job = Learned { took: Duration::from_millis(900), prefill: None, optimizer: None };
+        let turn = Seen { mind: 1, urgency: crate::component::Urgency::Want, waited: Duration::ZERO,
+            deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: Duration::ZERO };
+        let warm = 2 * lane::DECISIONS.get() as u64;
+        for second in 1..=warm + 4 {
+            let waiting = if second <= warm { 8 } else { 1 };
+            core.begin();
+            assert!(core.offer(turn, false));
+            let _ = core.decide(Duration::from_secs(second), std::num::NonZeroU64::MIN, waiting);
+            if second <= warm && core.learning_owed() { core.learned(job); }
+        }
+        assert!(!core.learning_owed());
+        core.observe(Observation::TurnEnded { mind: 1, decoded: 128 });
+        assert!(core.learning_owed(), "a completed turn must let the waiting lesson advance");
+        core.learned_in_work(Duration::from_millis(10));
+        assert!(core.learning_owed());
+        core.learned(job);
+        assert!(!core.learning_owed(), "the driver loops before the next decision");
+        core.begin();
+        let _ = core.decide(Duration::from_secs(warm + 5), std::num::NonZeroU64::MIN, 0);
+        core.observe(Observation::TurnEnded { mind: 1, decoded: 1 });
+        assert!(!core.learning_owed(), "no grant banked for a future queue");
+    }
 
     #[test]
     fn an_owed_slice_survives_a_generation_and_is_spent_once() {
