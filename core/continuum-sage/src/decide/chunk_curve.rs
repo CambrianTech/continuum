@@ -145,12 +145,10 @@ impl ChunkCurve {
     }
 
     /// The chunk to step her by, at most `most` and her `remaining` tokens, when the waiters beside her have `room`
-    /// before their bounds: the size whose cost to everyone else, per token it moves, is least. A step costs the
-    /// waiters what it overruns their room by (each waits that much longer) and what it wastes (its time past what its
-    /// tokens cost at the cheapest measured rate at this depth: engine time every waiter waits through). Both are each
-    /// waiter's seconds, so their count cancels and nothing is weighed by a chosen constant. At 150k with a 170 ms room
-    /// (the M5, 2026-12-03) this is about 64 tokens, 4.0 ms a token to the others, where the room alone fit 3 at 38;
-    /// with a second of room it fills the room in its cheapest range. Time rises with tokens within a range but can fall
+    /// before their bounds. Charge wasted time per token and scale any overrun by the number of
+    /// wait budgets the step spans. A linear overrun per token approaches a constant as a batch
+    /// grows, letting a cheap token hide seconds of blocked service. With no room left, minimize
+    /// time to the next decision. Time rises with tokens within a range but can fall
     /// across a range's edge (64 tokens cost less than 16 at depth), so every range is searched. `margin` scales the
     /// predicted time, as the lane's calibration does. `None` while nothing is measured.
     pub fn choose(&self, ask: ChunkAsk) -> Option<u64> {
@@ -162,7 +160,9 @@ impl ChunkCurve {
             Measured::Value(seconds) => {
                 let took = seconds * margin;
                 let waste = (took - tokens as f64 * best * margin).max(0.0);
-                Some(((took - room).max(0.0) + waste) / tokens as f64)
+                if room == 0.0 { return Some(took); }
+                let overrun = (took - room).max(0.0) * (took / room);
+                Some((overrun + waste) / tokens as f64)
             }
             Measured::Unmeasured => None,
         };
@@ -240,5 +240,21 @@ mod tests {
         assert!(roomy.is_some_and(|n| n >= 64 && matches!(curve.seconds(n, 150_000), Measured::Value(s) if s <= 1.0)), "{roomy:?}");
         // an unmeasured range above is bounded by the measured below it, never cheaper than the data says nor unpriced
         assert!(matches!(curve.seconds(2_000, 150_000), Measured::Value(s) if (s / 2_000.0 - 0.0049).abs() < 0.0015));
+    }
+    // M5 2026-12-11, chunk decision 424: a 2048-token step took 7067 ms beside a 207 ms waiter.
+    // A fast average token must not buy an arbitrarily long interval without another decision.
+    #[test]
+    fn a_deep_prefill_yields_before_a_whole_batch_when_others_wait() {
+        let mut curve = ChunkCurve::new(Fraction::QUARTER);
+        for _ in 0..3 {
+            curve.observe(chunk(1, 210_000, 39.0));
+            curve.observe(chunk(128, 210_000, 5.625));
+            curve.observe(chunk(2048, 210_000, 7067.0 / 2048.0));
+        }
+        let ask = ChunkAsk { room: Duration::from_millis(207), at: 210_000, margin: 1.0, most: 2048, remaining: 13471 };
+        let selected = curve.choose(ask);
+        assert!(selected.is_some_and(|n| n <= 128), "{selected:?}");
+        assert_eq!(curve.choose(ChunkAsk { room: Duration::ZERO, ..ask }), Some(1));
+        assert_eq!(curve.choose(ChunkAsk { room: Duration::from_secs(8), ..ask }), Some(2048));
     }
 }
