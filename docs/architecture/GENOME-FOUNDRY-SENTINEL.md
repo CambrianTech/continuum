@@ -930,7 +930,8 @@ Trust is *learned*, not declared. This is what makes the federation safe at scal
 **Status: design. Nothing below is demonstrated yet.** Each part says what exists today.
 
 **The goal is a global gene pool that evolves through recursive self-improvement** (Joel, 2026-12-11), and it is the
-purpose of the system. The gene pool is global; a genome is each mind's own. Her genome is assembled dynamically, like a
+purpose of the system. A gene pool is local and private, global, or both: the genes learned on your machines stay
+there, and a gene joins the public pool only when it is seeded. A genome is each mind's own. Her genome is assembled dynamically, like a
 mixture of experts, by the composer (Part 8), from genes drawn from every source: her own, our grid, and the public
 swarm. A gene from a stranger on the internet enters her genome exactly as her own does, weighted by what it does for
 her work. A resident anywhere on the internet discovers a gene, tests it on her own work, improves it and
