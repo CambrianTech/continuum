@@ -7,6 +7,7 @@ description = "Verified fetch, the one owner: bytes downloaded only into place w
 
 [dependencies]
 chrono = { workspace = true }
+continuum-host = { workspace = true } # positioned writes: ranged streams write disjoint offsets of one file
 futures-util = { workspace = true }
 reqwest = { workspace = true, features = ["stream"] }
 sha2 = { workspace = true }

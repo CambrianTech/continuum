@@ -3257,6 +3257,7 @@ name = "continuum-fetch"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "continuum-host",
  "futures-util",
  "reqwest",
  "sha2",

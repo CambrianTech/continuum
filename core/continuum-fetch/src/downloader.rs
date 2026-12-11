@@ -26,6 +26,10 @@ pub enum DownloadError {
         #[source]
         source: std::io::Error,
     },
+    #[error("{url} answered a range request with HTTP {status}, not 206: its ranges cannot be assembled")]
+    RangeRefused { url: String, status: u16 },
+    #[error("{url} sent {got} bytes for chunk {chunk}, which is {expected} bytes")]
+    ShortRange { url: String, chunk: usize, expected: u64, got: u64 },
     #[error("checksum mismatch for {url}: expected {expected}, got {actual}")]
     Checksum {
         url: String,
@@ -49,7 +53,7 @@ impl ProgressSink for NoopProgress {
 
 /// One resumable, verified fetch primitive shared by every `ArtifactSource`.
 pub struct Downloader {
-    client: reqwest::Client,
+    pub(crate) client: reqwest::Client,
 }
 
 impl Default for Downloader {
@@ -71,6 +75,7 @@ impl Downloader {
     /// - otherwise streams into `dest.part`, resuming from any partial via Range;
     /// - verifies sha256 (if given) before committing;
     /// - atomically renames `.part` → `dest` only on success.
+    ///
     /// Returns the on-disk byte count. Fails LOUD — never leaves a verified-wrong or
     /// half-written file in `dest`.
     pub async fn fetch(
@@ -212,14 +217,14 @@ impl Downloader {
 }
 
 /// `<dest>.part` — the in-flight file; renamed to `dest` only after verify.
-fn part_path(dest: &Path) -> PathBuf {
+pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut s = dest.as_os_str().to_os_string();
     s.push(".part");
     PathBuf::from(s)
 }
 
 /// File length in bytes, or 0 if it doesn't exist.
-async fn file_len(path: &Path) -> u64 {
+pub(crate) async fn file_len(path: &Path) -> u64 {
     tokio::fs::metadata(path)
         .await
         .map(|m| m.len())
@@ -227,7 +232,7 @@ async fn file_len(path: &Path) -> u64 {
 }
 
 /// Stream-hash a file (1 MB chunks — safe for multi-GB weights). Lowercase hex.
-async fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub(crate) async fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
