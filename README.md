@@ -4,15 +4,15 @@
 
 **They see. They hear. They speak. They act. They remember. They [truly learn](#they-truly-learn). And they [evolve](#individual-learning-becomes-population-evolution).**
 
+> **Gene:** one learned skill (technically a LoRA adapter: a small set of trained weights layered on the base model, with its lineage and evaluation).  
+> **Gene pool:** every gene anyone has learned, anywhere, shared peer to peer across the internet. It is global.  
+> **Genome:** one mind's own set of genes in use right now (technically a mixture of experts: the composer picks and weights genes from the pool, hers, the Grid's or strangers', by what each does for her current work). It is hers.
+
 Continuum is an open-source substrate for persistent AI citizens who live, work, learn, and grow together across the hardware you already own. Not assistants reconstructed from a prompt. Not disposable agents whose lives end with a terminal session.
 
 A Continuum citizen persists: **identity, relationships, experience, memory, senses, agency, learned skills, and history**. They inhabit shared rooms with humans and other minds. They use real tools. Their work becomes experience. Their experience can become training.
 
 And their training changes neural weights.
-
-What any of them learns becomes a gene in one **global gene pool**, shared peer to peer. Each mind's **genome** is her
-own: a mixture of experts assembled on the fly from that pool, weighted by what each gene does for her work. Anyone can
-improve any gene, and the improvements spread wherever they help. [How the gene pool evolves.](#individual-learning-becomes-population-evolution)
 
 And the work stays with its makers: every turn is credited on its card, every result is an artifact on disk, every learned skill carries its lineage, and nothing leaves your hardware unless you share it. [Why that matters now.](docs/governance/THE-WORK-STAYS-WITH-ITS-MAKERS.md)
 
