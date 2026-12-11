@@ -26,6 +26,9 @@ pub enum DownloadError {
         #[source]
         source: std::io::Error,
     },
+    /// The host asked us to wait, by its own Retry-After / rate-limit headers.
+    #[error("{url} asked us to wait {wait_ms} ms (the host's own Retry-After)")]
+    RateLimited { url: String, wait_ms: u64 },
     #[error("{url} answered a range request with HTTP {status}, not 206: its ranges cannot be assembled")]
     RangeRefused { url: String, status: u16 },
     #[error("{url} sent {got} bytes for chunk {chunk}, which is {expected} bytes")]

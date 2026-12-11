@@ -7,12 +7,17 @@ description = "Verified fetch, the one owner: bytes downloaded only into place w
 
 [dependencies]
 chrono = { workspace = true }
+continuum-base = { workspace = true } # the one clock (EpochMs) the host's rate-limit windows are read against
+continuum-proving-types = { workspace = true } # closed Sha256 / GitSha: a file's digest and its repo's commit
+dirs = { workspace = true } # hf::token: the hf CLI's stored token under the home dir
+serde = { workspace = true, features = ["derive"] }
 continuum-host = { workspace = true } # positioned writes: ranged streams write disjoint offsets of one file
 futures-util = { workspace = true }
-reqwest = { workspace = true, features = ["stream"] }
+reqwest = { workspace = true, features = ["json", "stream"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -1,6 +1,11 @@
 //! A ranged fetch: one large file brought down as several concurrent HTTP Range streams into
 //! one preallocated `.part`, resumable chunk by chunk, verified by its sha256 before it is placed.
 //!
+//! The URL is resolved once per fetch: its redirects are followed by one probe, and every range
+//! goes to where they end (a host's CDN). Sending each range to the resolve URL spends the host's
+//! request budget per chunk: on 2026-12-11 eight streams against huggingface.co/resolve drew a
+//! 429 from HF on the IntelMac, after one stream had fetched the same file whole.
+//!
 //! Why ranges: one stream does not fill a link. Measured on BigMama 2026-08-04 pulling a
 //! 76 GB model (models/pull's record): 1 connection 0.4 MB/s, 8 connections 2.1 MB/s,
 //! 24 connections 1.8 MB/s. The caller chooses the stream count; this owner only carries it.
@@ -97,10 +102,14 @@ impl Downloader {
                 .map_err(|e| DownloadError::Io { path: req.dest.to_path_buf(), source: std::io::Error::other(e) })??
         };
         let queue: Vec<usize> = map.iter().enumerate().filter(|(_, d)| **d == 0).map(|(i, _)| i).collect();
+        let source = match queue.is_empty() {
+            true => req.url.to_string(),
+            false => self.resolve(req.url).await?,
+        };
         let already: u64 = (0..chunks).filter(|i| map[*i] != 0).map(|i| chunk_len(i, req.size)).sum();
         let workers = req.streams.get().min(queue.len());
         let shared = Shared {
-            url: req.url,
+            url: &source,
             part,
             part_path: part_path.clone(),
             done,
@@ -140,6 +149,24 @@ impl Downloader {
         }
     }
 
+    /// Where `url`'s redirects end, from one probe range (`bytes=0-0`): the URL every range is
+    /// then sent to. A host that does not answer the probe with 206 is refused here, before any
+    /// stream starts.
+    async fn resolve(&self, url: &str) -> Result<String, DownloadError> {
+        let resp = self
+            .client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await
+            .map_err(|source| DownloadError::Http { url: url.to_string(), source })?;
+        let resp = answered(url, resp)?;
+        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(DownloadError::RangeRefused { url: url.to_string(), status: resp.status().as_u16() });
+        }
+        Ok(resp.url().to_string())
+    }
+
     async fn fetch_chunk(&self, s: &Shared<'_>, chunk: usize) -> Result<(), DownloadError> {
         let start = chunk as u64 * CHUNK;
         let len = chunk_len(chunk, s.size);
@@ -150,8 +177,8 @@ impl Downloader {
             .header(reqwest::header::RANGE, format!("bytes={start}-{}", start + len - 1))
             .send()
             .await
-            .and_then(|r| r.error_for_status())
             .map_err(http)?;
+        let resp = answered(s.url, resp)?;
         if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(DownloadError::RangeRefused { url: s.url.to_string(), status: resp.status().as_u16() });
         }
@@ -195,6 +222,17 @@ impl Downloader {
     }
 }
 
+/// A response that is not an error: a host that asks us to wait says how long by its own headers
+/// (`RateLimited`), read before any other status becomes an opaque error.
+fn answered(url: &str, resp: reqwest::Response) -> Result<reqwest::Response, DownloadError> {
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let now_ms = continuum_base::time::EpochMs::now().millis();
+        let wait_ms = crate::rate_limit::RateLimit::from_response(429, resp.headers(), now_ms).remaining_wait_ms(now_ms);
+        return Err(DownloadError::RateLimited { url: url.to_string(), wait_ms });
+    }
+    resp.error_for_status().map_err(|source| DownloadError::Http { url: url.to_string(), source })
+}
+
 fn chunk_len(chunk: usize, size: u64) -> u64 {
     let start = chunk as u64 * CHUNK;
     CHUNK.min(size - start)
@@ -231,13 +269,30 @@ mod tests {
     use std::sync::atomic::AtomicU32;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A local HTTP server that answers Range requests from `body`, counting the ranges served.
-    /// `whole` makes it ignore Range and answer 200 with everything (a host without ranges).
-    async fn serve(body: Arc<Vec<u8>>, whole: bool) -> (String, Arc<AtomicU32>) {
+    /// How the test host answers.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Host {
+        /// Like HF: `/model.gguf` redirects (302) to `/cdn/model.gguf`, which serves ranges.
+        Redirecting,
+        /// Ignores Range: 200 with the whole body.
+        Whole,
+        /// 429 with `retry-after: 7`.
+        Limited,
+    }
+
+    /// Requests the test host saw: at the resolve URL, and at the CDN.
+    #[derive(Default)]
+    struct Seen {
+        resolves: AtomicU32,
+        cdn: AtomicU32,
+    }
+
+    /// A local HTTP server over `body`, counting what it was asked.
+    async fn serve(body: Arc<Vec<u8>>, host: Host) -> (String, Arc<Seen>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
         let url = format!("http://{}/model.gguf", listener.local_addr().expect("test: addr"));
-        let served = Arc::new(AtomicU32::new(0));
-        let count = Arc::clone(&served);
+        let seen = Arc::new(Seen::default());
+        let count = Arc::clone(&seen);
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 let body = Arc::clone(&body);
@@ -246,22 +301,29 @@ mod tests {
                     let mut req = vec![0u8; 4096];
                     let n = sock.read(&mut req).await.expect("test: read request");
                     let req = String::from_utf8_lossy(&req[..n]).to_lowercase();
+                    let cdn = req.starts_with("get /cdn/");
                     let range = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).map(|r| {
                         let (a, b) = r.trim().split_once('-').expect("test: a-b");
                         (a.parse::<usize>().expect("test: a"), b.parse::<usize>().expect("test: b"))
                     });
-                    let (status, slice) = match range {
-                        Some((a, b)) if !whole => ("206 Partial Content", &body[a..=b]),
-                        _ => ("200 OK", &body[..]),
+                    let (head, slice): (String, &[u8]) = match (host, cdn, range) {
+                        (Host::Limited, _, _) => ("429 Too Many Requests\r\nretry-after: 7".into(), &[]),
+                        (Host::Whole, _, _) => ("200 OK".into(), &body[..]),
+                        (Host::Redirecting, false, _) => ("302 Found\r\nlocation: /cdn/model.gguf".into(), &[]),
+                        (Host::Redirecting, true, Some((a, b))) => ("206 Partial Content".into(), &body[a..=b]),
+                        (Host::Redirecting, true, None) => ("200 OK".into(), &body[..]),
                     };
-                    count.fetch_add(1, Ordering::Relaxed);
-                    let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", slice.len());
+                    match cdn {
+                        true => count.cdn.fetch_add(1, Ordering::Relaxed),
+                        false => count.resolves.fetch_add(1, Ordering::Relaxed),
+                    };
+                    let head = format!("HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", slice.len());
                     sock.write_all(head.as_bytes()).await.expect("test: head");
                     sock.write_all(slice).await.expect("test: body");
                 });
             }
         });
-        (url, served)
+        (url, seen)
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
@@ -279,11 +341,12 @@ mod tests {
     }
 
     // what this catches: ranges that land out of order still assemble the exact file, the
-    // last short chunk included, and the partial and its done map are gone once it is placed.
+    // last short chunk included; the redirect is followed once and every range goes to where it
+    // ends (the 429 of 2026-12-11); the partial and its done map are gone once it is placed.
     #[tokio::test]
     async fn ranged_streams_assemble_the_exact_file_and_leave_no_partial() {
         let body = body();
-        let (url, served) = serve(Arc::clone(&body), false).await;
+        let (url, seen) = serve(Arc::clone(&body), Host::Redirecting).await;
         let dir = tempfile::tempdir().expect("test: tempdir");
         let dest = dir.path().join("m").join("model.gguf");
         let sha = sha256_hex(&body);
@@ -291,7 +354,8 @@ mod tests {
         let got = Downloader::default().fetch_ranged(req, &crate::NoopProgress).await.expect("test: fetch");
         assert_eq!(got, body.len() as u64);
         assert_eq!(std::fs::read(&dest).expect("test: read"), *body);
-        assert_eq!(served.load(Ordering::Relaxed), 3, "one range per chunk");
+        assert_eq!(seen.resolves.load(Ordering::Relaxed), 1, "the resolve URL is asked once");
+        assert_eq!(seen.cdn.load(Ordering::Relaxed), 1 + 3, "the probe, then one range per chunk");
         assert!(!part_path(&dest).exists() && !done_path(&dest).exists());
     }
 
@@ -300,7 +364,7 @@ mod tests {
     #[tokio::test]
     async fn a_resume_fetches_only_the_missing_chunks() {
         let body = body();
-        let (url, served) = serve(Arc::clone(&body), false).await;
+        let (url, seen) = serve(Arc::clone(&body), Host::Redirecting).await;
         let dir = tempfile::tempdir().expect("test: tempdir");
         let dest = dir.path().join("model.gguf");
         let mut partial = body.to_vec();
@@ -310,7 +374,7 @@ mod tests {
         let sha = sha256_hex(&body);
         let req = RangedFetch { url: &url, dest: &dest, size: body.len() as u64, sha256: &sha, streams: streams(8) };
         Downloader::default().fetch_ranged(req, &crate::NoopProgress).await.expect("test: resume");
-        assert_eq!(served.load(Ordering::Relaxed), 2, "chunks 1 and 2 only");
+        assert_eq!(seen.cdn.load(Ordering::Relaxed), 1 + 2, "the probe, then chunks 1 and 2 only");
         assert_eq!(std::fs::read(&dest).expect("test: read"), *body);
     }
 
@@ -319,7 +383,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_hash_places_nothing_and_discards_the_partial() {
         let body = body();
-        let (url, _) = serve(Arc::clone(&body), false).await;
+        let (url, _) = serve(Arc::clone(&body), Host::Redirecting).await;
         let dir = tempfile::tempdir().expect("test: tempdir");
         let dest = dir.path().join("model.gguf");
         let wrong = sha256_hex(b"some other file");
@@ -334,7 +398,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_ignores_ranges_is_refused() {
         let body = body();
-        let (url, _) = serve(Arc::clone(&body), true).await;
+        let (url, _) = serve(Arc::clone(&body), Host::Whole).await;
         let dir = tempfile::tempdir().expect("test: tempdir");
         let dest = dir.path().join("model.gguf");
         let sha = sha256_hex(&body);
@@ -342,5 +406,40 @@ mod tests {
         let err = Downloader::default().fetch_ranged(req, &crate::NoopProgress).await.expect_err("test: must refuse");
         assert!(matches!(err, DownloadError::RangeRefused { status: 200, .. }), "{err}");
         assert!(!dest.exists());
+    }
+
+    // what this catches: a host that asks us to wait is answered with its own wait, typed,
+    // never an opaque HTTP error a retry loop would hammer into a ban.
+    #[tokio::test]
+    async fn a_host_that_asks_us_to_wait_says_how_long() {
+        let body = body();
+        let (url, _) = serve(Arc::clone(&body), Host::Limited).await;
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let dest = dir.path().join("model.gguf");
+        let sha = sha256_hex(&body);
+        let req = RangedFetch { url: &url, dest: &dest, size: body.len() as u64, sha256: &sha, streams: streams(2) };
+        let err = Downloader::default().fetch_ranged(req, &crate::NoopProgress).await.expect_err("test: must wait");
+        assert!(matches!(err, DownloadError::RateLimited { wait_ms: 6_000..=7_000, .. }), "{err}");
+    }
+
+    // what this catches: LIVE, the reason ranges exist. The same pinned 644 MiB file from HF at
+    // 1 stream and at 8, each verified; prints both rates. Network-gated, so ignored by default:
+    // `cargo test -p continuum-fetch --release -- --ignored --nocapture ranges_beat_one_stream_live`.
+    #[tokio::test]
+    #[ignore]
+    async fn ranges_beat_one_stream_live() {
+        let url = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf";
+        let sha = "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e";
+        let size = 675_710_816;
+        let client = reqwest::Client::builder().user_agent("continuum-provisioner").build().expect("test: client");
+        for n in [8, 1] {
+            let dir = tempfile::tempdir().expect("test: tempdir");
+            let dest = dir.path().join("q.gguf");
+            let t = std::time::Instant::now();
+            let req = RangedFetch { url, dest: &dest, size, sha256: sha, streams: streams(n) };
+            Downloader::new(client.clone()).fetch_ranged(req, &crate::NoopProgress).await.expect("test: live fetch");
+            let s = t.elapsed().as_secs_f64();
+            println!("streams {n}: {:.1} s, {:.2} MB/s (verified)", s, size as f64 / s / 1e6);
+        }
     }
 }

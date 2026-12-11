@@ -376,7 +376,7 @@ impl ModelsPull {
                 p.model_id
             ))
         })?;
-        let repo_id = hf_repo_id(hint).ok_or_else(|| {
+        let repo_id = continuum_fetch::hf::HfRepo::from_hint(hint).map(|r| r.to_string()).ok_or_else(|| {
             CommandError::Invalid(format!(
                 "model '{}' gguf_hint '{hint}' is not a huggingface.co/<owner>/<repo> reference — only HF acquisition is supported",
                 p.model_id
@@ -389,7 +389,7 @@ impl ModelsPull {
         //    Route the download cache to the configured cold-storage drive (HF_HOME/hub)
         //    so multi-GB GGUFs land on the big/data drive, NOT the system drive.
         let api = {
-            let mut b = ApiBuilder::new().with_token(hf_token());
+            let mut b = ApiBuilder::new().with_token(continuum_fetch::hf::token());
             if let Some(hub) = crate::paths::huggingface::huggingface_cache_root() {
                 b = b.with_cache_dir(hub);
             }
@@ -587,30 +587,6 @@ impl ModelsPull {
         }
         Ok(report)
     }
-}
-
-/// Turn a `gguf_hint` into the `<owner>/<repo>` id hf-hub's API needs. Returns
-/// `None` for a non-HuggingFace hint (e.g. a `docker.io/...` reference) — the
-/// caller fails loud naming the unsupported scheme rather than guessing.
-fn hf_repo_id(hint: &str) -> Option<String> {
-    let body = hint.strip_prefix("huggingface.co/")?;
-    let body = body.split(':').next()?.trim_matches('/');
-    let parts: Vec<&str> = body.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    // Keep exactly owner/repo (the last two path segments).
-    Some(format!(
-        "{}/{}",
-        parts[parts.len() - 2],
-        parts[parts.len() - 1]
-    ))
-}
-
-/// The HF auth token for gated repos, from the environment. `None` for public
-/// repos (the common case). We read the standard `HF_TOKEN` var.
-fn hf_token() -> Option<String> {
-    std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty())
 }
 
 /// Quant tiers we prefer when the caller does not name one, best-balance first.

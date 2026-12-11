@@ -162,17 +162,6 @@ fn revision_and_path(location: &str) -> Option<(&str, &str)> {
     rest.split_once('/')
 }
 
-/// HF's API token: `HF_TOKEN`, else the token the `hf` CLI stored at login.
-fn hf_token() -> Option<String> {
-    std::env::var("HF_TOKEN").ok().filter(|t| !t.trim().is_empty()).or_else(|| {
-        let home = std::env::var("HF_HOME")
-            .map(std::path::PathBuf::from)
-            .ok()
-            .or_else(|| dirs::home_dir().map(|h| h.join(".cache").join("huggingface")))?;
-        std::fs::read_to_string(home.join("token")).ok().map(|t| t.trim().to_string())
-    })
-}
-
 /// Publishes to a Hugging Face model repo through the `hf` CLI (auth: HF_TOKEN).
 #[derive(Debug, Default)]
 pub struct HfPublisher;
@@ -209,7 +198,7 @@ impl HfPublisher {
         let mut request = reqwest::Client::new()
             .get(format!("https://huggingface.co/api/models/{repo}/revision/main"))
             .timeout(std::time::Duration::from_secs(30));
-        if let Some(token) = hf_token() {
+        if let Some(token) = continuum_fetch::hf::token() {
             request = request.bearer_auth(token);
         }
         let response = request.send().await.map_err(|e| HfFailure::Other(format!("resolve {repo}@main: {e}")))?;
