@@ -16,7 +16,7 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 >   carrying where it came from and how it was evaluated).
 > - **Gene pool:** the genes a mind can draw on. Yours is local and private: the genes learned on your machines stay
 >   there. Any gene you choose to **seed** joins the public pool, shared peer to peer across the internet, where
->   anyone can test it, improve it and seed the improvement back.
+>   anyone can test it, improve it and seed the improvement back ([public seeding is design, not running yet](#the-gene-pool-evolves)).
 > - **Genome:** one mind's own mix of genes in use right now (technically a mixture of experts: the composer picks and
 >   weights genes from her pools, local and public, by what each does for her current work). Nobody picks her genes
 >   by hand, including her.
