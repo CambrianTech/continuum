@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::cases::lane::{self, Seen, SLOTS};
-use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
+use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Unknown};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
@@ -171,9 +171,9 @@ impl Lanes {
         self.core.learning_owed()
     }
 
-    /// A learning job ran for `took`: the background class's service, and its measured cost a job.
-    pub(super) fn learned(&mut self, took: Duration) {
-        self.core.learned(took);
+    /// A learning job ran: the background class's service, its measured cost, and what the time went to.
+    pub(super) fn learned(&mut self, job: Learned) {
+        self.core.learned(job);
     }
 
     /// The least slack any other mind has left before her wait bound, as the lane last saw them: how long a step of

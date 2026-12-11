@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_persona_engine::turn::common_prefix;
+use continuum_sage::decide::cases::lane_core::Prefilled;
 
 use super::learning::Unbrought;
 use super::Driver;
@@ -105,11 +106,13 @@ impl Driver<'_, '_> {
         self.record(|stream| stream.genome = basis.clone()).map_err(|why| why.to_string())?;
         let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
         let mut pos = shared;
+        let started = std::time::Instant::now();
         while pos < last_context {
             // every slice moves the lesson at least one batch, then gives the Core back to a waiting turn
             if pos > shared && (!go_on() || turns_wait) {
                 continuum_base::probe!(class = "learning.lesson.yielded", at = pos, of = last_context, from = shared,
                     "a turn waits: the lesson's context prefill yields between batches, what it prefilled kept on its stream");
+                self.learning.prefilled(Prefilled { rows: (pos - shared) as u64, remaining: (last_context - pos) as u64, took: started.elapsed() });
                 return Err(Unbrought::Yielded);
             }
             let end = last_context.min(pos + self.batch.get());
@@ -120,6 +123,9 @@ impl Driver<'_, '_> {
             self.engine.settle().map_err(|why| why.to_string())?;
             self.record(|stream| stream.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?;
             pos = end;
+        }
+        if pos > shared {
+            self.learning.prefilled(Prefilled { rows: (pos - shared) as u64, remaining: 0, took: started.elapsed() });
         }
         Ok(())
     }

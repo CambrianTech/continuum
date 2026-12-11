@@ -46,6 +46,38 @@ pub enum Closed {
     Decided(Step),
 }
 
+
+/// What one learning job did with the Core, as its driver measured it. A job is not one kind of work: a
+/// seated lesson prefills its context on its own stream in slices, then takes the optimizer's step, and
+/// load, release and checkpoint are control work with neither (Astra, 2026-12-11: one mean over all of
+/// them is no cost for any of them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Learned {
+    /// The whole job on the engine thread.
+    pub took: Duration,
+    /// The lesson context it prefilled, when it prefilled one.
+    pub prefill: Option<Prefilled>,
+    /// The optimizer's step, when it took one.
+    pub optimizer: Option<Duration>,
+}
+
+impl Learned {
+    /// The job's time that was neither prefill nor the optimizer: binding, loading, releasing, saving.
+    pub fn control(&self) -> Duration {
+        self.took.saturating_sub(self.prefill.map_or(Duration::ZERO, |prefill| prefill.took)).saturating_sub(self.optimizer.unwrap_or(Duration::ZERO)) // map_or, unwrap_or: work it did not do took no time
+    }
+}
+
+/// One slice of a lesson's context prefill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Prefilled {
+    /// Prompt rows this slice advanced the lesson's stream.
+    pub rows: u64,
+    /// Prompt rows the stream still lacks before the lesson can learn.
+    pub remaining: u64,
+    pub took: Duration,
+}
+
 /// The lane on one Core: its algorithm's decider, the history it reads, the chunk sizing race and its calibration, and
 /// the situation refilled in place at every step (no allocation past its high-water mark).
 pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
@@ -144,10 +176,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.learning_owed
     }
 
-    /// A learning job ran for `took`: the background class's service, and its measured cost a job.
-    pub fn learned(&mut self, took: Duration) {
-        self.learning_served += took;
-        self.learning_job.observe(took.as_secs_f64());
+    /// A learning job ran: the background class's service, and its measured cost a job. `job` says what the
+    /// time went to (a lesson's context prefill and the rows it has left, the optimizer's step, the rest control).
+    pub fn learned(&mut self, job: Learned) {
+        self.learning_served += job.took;
+        self.learning_job.observe(job.took.as_secs_f64());
     }
 
     /// What the executor measured.

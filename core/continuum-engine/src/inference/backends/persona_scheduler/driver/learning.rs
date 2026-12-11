@@ -16,6 +16,7 @@ use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::LessonRows;
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
+use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
 use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk};
 
 use super::lesson_stream::Place;
@@ -94,9 +95,17 @@ impl Job {
 pub(super) struct Learning {
     seats: HashMap<SeatId, Entry>,
     waiting: VecDeque<Job>,
+    /// What the job being worked has prefilled and optimized so far: taken when it ends, for the lane.
+    prefilled: Option<Prefilled>,
+    optimized: Option<std::time::Duration>,
 }
 
 impl Learning {
+    /// A slice of a lesson's context prefill ran in the job being worked.
+    pub(super) fn prefilled(&mut self, slice: Prefilled) {
+        self.prefilled = Some(slice);
+    }
+
     pub(super) fn queue(&mut self, job: Job) {
         self.waiting.push_back(job);
     }
@@ -188,10 +197,16 @@ impl Driver<'_, '_> {
         self.work_next(go_on, turns_wait);
         let took = started.elapsed();
         self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn });
-        self.lane.learned(took);
-        // each job's engine-thread time, by kind: how much of a slow turn was learning (Cormac, the 5090's
-        // 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads)
+        let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: self.learning.optimized.take() };
+        self.lane.learned(job);
+        // each job's engine-thread time, by kind and by what it went to: how much of a slow turn was learning
+        // (Cormac, the 5090's 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads), and
+        // for the lane's share, a lesson's prefill rows done and left apart from the optimizer's step and control
         continuum_base::probe!(class = "learning.job", kind = ?kind, ms = took.as_millis() as u64, // None: no job was waiting, the pass did nothing
+            waiting_jobs = self.learning.waiting.len() as u64,
+            prefill_rows = ?job.prefill.map(|prefill| prefill.rows), prefill_remaining = ?job.prefill.map(|prefill| prefill.remaining),
+            prefill_ms = ?job.prefill.map(|prefill| prefill.took.as_millis()), optimizer_ms = ?job.optimizer.map(|step| step.as_millis()),
+            control_ms = job.control().as_millis() as u64,
             "one learning job on the engine thread");
         // a job may grow the workspace or add or free a seat's buffers: the board holds what the Core holds now
         self.on_board.read(self.engine.tier());
@@ -537,6 +552,7 @@ impl Driver<'_, '_> {
         if lesson.whole() > seated.rows.whole() {
             return (StepOutcome::TooLong { need: lesson.whole() }, None);
         }
+        let stepping = std::time::Instant::now();
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
             Ok(()) => match self.engine.learn_active(seated.shadow, &reply, admission, go_on) {
                 Ok(Finished::Learned { steps, loss, .. }) => (StepOutcome::Learned { steps, loss }, None),
@@ -549,6 +565,7 @@ impl Driver<'_, '_> {
             },
             Err(refusal) => refused(refusal.to_string()),
         };
+        self.learning.optimized = Some(stepping.elapsed());
         match self.engine.detach_shadow(mind) {
             Ok(()) => learned,
             Err(attached) => (learned.0, Some(attached.to_string().into())),
