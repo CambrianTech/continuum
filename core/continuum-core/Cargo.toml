@@ -57,6 +57,7 @@ serde_json.workspace = true
 ron = { workspace = true }     # RON scene descriptions (Bevy-idiomatic on-disk format)
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-proving-types = { workspace = true } # closed Sha256 / GitSha: a fetched model is the exact file its catalog pinned
 continuum-host = { workspace = true }
 continuum-saved-state = { workspace = true } # main names the build every saved value records
 continuum-kernel = { workspace = true }

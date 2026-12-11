@@ -3023,6 +3023,7 @@ dependencies = [
  "continuum-persona-engine",
  "continuum-positron",
  "continuum-process",
+ "continuum-proving-types",
  "continuum-sage",
  "continuum-saved-state",
  "continuum-sentinel",
