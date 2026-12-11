@@ -61,9 +61,13 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     }
 
     // CURRENT_OS == "windows"
-    if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
-        return supervisor_install::install_supervisor_elevated(plan, sha);
+    #[cfg(windows)]
+    if options.elevated {
+        if let (Some(plan), Some(sha)) = (options.plan.as_deref(), options.plan_sha.as_deref()) {
+            return supervisor_install::install_supervisor_elevated(plan, sha);
+        }
     }
+    #[cfg(windows)]
     if options.user {
         return Err("install --user is the macOS agent choice; Windows registers the S4U task".to_string());
     }
@@ -83,10 +87,10 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
         }
     };
     // 1. The supervisor: a core can only be handed to a prepared one.
+    #[cfg(windows)]
     if options.runs(supervisor_install::Arm::Supervisor) {
         take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor(check, installed_cli_from_descriptor).await);
     }
-    // 2. The core: the running build is the tracked checkout's HEAD, or it is built,
     //    staged into the slot and handed to the supervisor — `reboot --service`, the
     //    same path the unattended consumer takes. Hand-run, the tip is what you have.
     if options.runs(supervisor_install::Arm::Core) {
@@ -94,7 +98,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     }
     // 3. The CLI on PATH follows the slot's CLI (fresh after a stage).
     if options.runs(supervisor_install::Arm::Cli) {
-        take(supervisor_install::Arm::Cli, install_cli(check).await);
+        take(supervisor_install::Arm::Cli, supervisor_install::install_cli(check).await);
     }
     // 4. The mesh: airc installed and started at login.
     if options.runs(supervisor_install::Arm::Airc) {
@@ -138,8 +142,7 @@ pub(super) fn finish_install(
     Ok(())
 }
 
-/// The installed CLI, read out of the ContinuumCore task's description (the release
-/// descriptor) — the slot's single source.
+#[cfg(windows)]
 pub(super) fn installed_cli_from_descriptor(description: &str) -> Result<String, String> {
     if std::env::consts::OS != "windows" {
         return Err("installed_cli_from_descriptor is Windows-only".to_string());
@@ -202,16 +205,16 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     // Windows prebuilt-core reuse path (macOS/Linux: always None).
     let is_windows = std::env::consts::OS == "windows";
     let stage_prebuilt = if is_windows {
-        continuum_host::install::get_prebuilt_core(&repo, head).await.ok().flatten().is_some()
+        continuum_host::install::get_prebuilt_core(&repo, &head).await.ok().flatten().is_some()
     } else {
         false
     };
     let prebuilt = if is_windows {
         // Try to get prebuilt core via host adapter.
-        match continuum_host::install::get_prebuilt_core(&repo, head).await {
+        match continuum_host::install::get_prebuilt_core(&repo, &head).await {
             Ok(Some(p)) => Some(p),
             _ => {
-                // Fallback: try reusing installed core from slot (Windows only).
+                #[cfg(windows)]
                 if let Some(r) = running.as_deref()
                     && continuum_cli_lifecycle::deploy_tracker::same_commit(r, &head)
                 {
@@ -255,6 +258,7 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
         ..Default::default()
     };
     if is_windows {
+        #[cfg(windows)]
         options.require_engine_receipt = true;
     }
     reboot(options).await.map_err(|error| error.to_string())?;
