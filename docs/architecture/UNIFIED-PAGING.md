@@ -695,6 +695,58 @@ the gate), and a gene's generation and the gene block move onto it, deleting `co
 write, the bespoke sweeps and the inferred intent. Owners: Fable (the lifecycle, a mind's stop, the gene block),
 Cormac (a generation as a handover, the trainer's sweeps).
 
+## Drives are cache levels: every file is a block (Joel, 2026-12-11)
+
+"Hard drives are levels of cache not a clusterfuck." "Everything that gains in disk space must also lose or drain."
+"If you can't manage resources for NON TECHNICAL USERS, we are ruined." A drive is a tier like any other: each volume
+`Topology` finds (an internal SSD, an external flash drive, a 16 TB disk) is a `Flash { volume }` or `Cold { volume }`
+tier ranked by its measured rate. Every file the system writes is a block of the one tree, so the same controller,
+worth and history govern a model shard and a mind's KV alike.
+
+What it replaced (the M5, 2026-12-11 17:50Z, the data volume 815 of 926 GB):
+- 172 GB of airc card checkouts in 437 directories. airc's own drain would have removed one of the 326 it classified,
+  and continuum's `AircWorktreePool` never once ran it;
+- 100 GB of models placed by hand;
+- unbounded event stores (6.9 GB and 2.0 GB `events.sqlite`, plus a 1.4 GB archive);
+- per-directory `ResourcePool`s with `evict_at_least` (cargo targets, dev and airc worktrees, tool output, logs),
+  each its own policy, threshold and walk, and most consumers with none at all.
+
+**The rules:**
+- *Every writer declares its block, never a cleaner.* A store that writes to a drive declares its key, its forms, its
+  parent in the tree (a checkout under the card and the activity that made it; a model under the catalog; a mind's
+  files under her), and its *remake*: what bringing it back costs once it is gone from every tier. Nothing else.
+  The controller places, demotes and drops it by worth (remake cost over bytes, discounted by the next read) against
+  each volume's live budget.
+- *Demotion goes one tier down; only a block with a remake leaves the bottom.* A block whose remake is `Fetch`
+  (a catalog model, a pushed and verified commit, a crate) may be dropped from the slowest tier holding it, because
+  it can come back. A block whose remake is `None` is her only copy (an adapter she trained, her KV and record, an
+  unpublished checkout, an event span no peer has acknowledged). It is demoted to the coldest volume and never
+  deleted. When the coldest volume is full of such blocks, the node is out of room: that is a refusal the operator
+  is told about, in words a non-technical person understands, never a silent deletion.
+- *Growth and drain are one ledger.* Every byte written is charged to its block on its volume, and every byte freed
+  is credited when its block leaves. The volume's budget is `resources/free` for that volume: other processes'
+  bytes rising (a person's photos) shrink it, exactly as a game shrinks the VRAM budget.
+- *Levels of detail before deletion.* A block can declare cheaper forms, which the controller tries before dropping
+  it:
+  - a model shard: Q8, then Q4, then Q3 experts (+1.1% perplexity, Cormac 2026-12-11), then gone-but-fetchable;
+  - an event span: the span, then its replay index, once peers have acknowledged it;
+  - a build cache: whole, then gone.
+
+**Contracts the owners gave (2026-12-11):**
+
+| Block | Remake | Pinned while | Notes |
+|---|---|---|---|
+| airc card checkout (Codex) | `Fetch` only when its exact HEAD and every local ref are on a verified remote or a retained bundle | a writer is active in it | dirty, untracked or unpublished state is `None`: it goes to cold intact, never dropped; an unknown or expired card proves nothing |
+| airc event span (Codex) | `None` until a peer and replay acknowledgement boundary covers it, then the index is kept and the span is `Fetch` | it is in the live WAL or an in-flight write | the ORM owns the `(lamport, event_id)` cursors and `resume_from` |
+| catalog model (Cormac) | `Fetch` from its catalog source | a Core has it loaded | which models a node wants is the catalog's decision; where they live is the controller's |
+| trained adapter, optimizer moments (Cormac) | `None` | a step reads it | demoted to cold, never dropped |
+| a mind's record, KV, tokens, checkpoints | `None` | she is bound | the durable-block lifecycle above |
+| cargo target, tool-output spill, logs, probes | `Rebuild`, or `None` for receipts a card cites | a build or reader holds it | a cargo target is a cache; dropping it costs only its rebuild time |
+
+**Gate:** the M5 runs a day with no operator disk step, and its data volume stays inside its budget with every
+`None` block intact. A replayed 1.5x growth (the 12-11 day) drains to budget, and the drain's log names each
+dropped block, its remake, and the worth it was ranked by.
+
 ## Other copies of us
 
 Built: each running core holds an OS file lock on its own lease file; the lock is the liveness truth, released by
@@ -882,6 +934,8 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 | llama-server's page IO onto `Mapping`, or deleted with the HTTP lanes | Codex | no `fread` of a page body |
 | Genes and experts as blocks | Cormac (genes), the expert pager's owner | page-in at the link's rate |
 | `PressureBroker`'s eviction folded into the pager; pools that moved bytes deleted | Fable, Codex | no `evict_at_least` on a tier the pager owns |
+| Volumes as tiers (`Topology` per volume, budget from `resources/free`) and files as blocks with a declared remake; the per-directory pools deleted | Fable | the drive gate above |
+| Writers declare their blocks: checkouts and event spans (Codex), models and adapters (Cormac), minds' files and caches (Fable) | each owner | no cleaner, cron or threshold outside the controller |
 
 ## Open questions
 
