@@ -121,7 +121,7 @@ fn run() -> Result<(), String> {
         (arg(&args, 2, "minds")?, arg(&args, 3, "prompt_tokens")?, arg(&args, 4, "decode_tokens")?, arg(&args, 5, "rounds")?);
 
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     // the Core's one stream: the mind swapped in holds the whole window
     let window = (prompt_tokens + decode_tokens * rounds + 64) as u32;
     let params = ContextParams { n_ctx: window, n_batch: 2048, n_ubatch: 2048, n_seq_max: 1, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };

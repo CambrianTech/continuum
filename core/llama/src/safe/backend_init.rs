@@ -390,9 +390,11 @@ pub enum WeightLoad {
     Read,
 }
 
-impl Default for ModelParams {
-    fn default() -> Self {
-        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice, purpose: Purpose::Serves }
+impl ModelParams {
+    /// Every layer on the device the build targets, read by device, held for `purpose`. A caller names what the
+    /// model is loaded for: no purpose is assumed, because a serving layout refuses a lesson's backward on CPU.
+    pub fn all_layers(purpose: Purpose) -> Self {
+        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice, purpose }
     }
 }
 
