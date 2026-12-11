@@ -514,8 +514,55 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
                 .collect::<Vec<_>>(),
             std::time::Duration::from_secs(60),
         );
-                out.stdout_if_ok().ok_or_else(|| "no output from submodule align".into())
+                out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output from submodule align".into())
     })?;
 
     Ok(worktree)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    /// Fixture test for git_in: creates a temp repo, makes one commit,
+    /// calls git_in(repo, &["log", "-1", "--format=%H"]), asserts Ok and non-empty.
+    #[test]
+    fn test_git_in_fixture() {
+        let tmp = std::env::temp_dir().join("deploy_ledger_git_in_test");
+        // Clean up any leftover from prior runs
+        let _ = fs::remove_dir_all(&tmp);
+        
+        // Create temp dir and init repo
+        fs::create_dir_all(&tmp).unwrap();
+        run_cmd(&tmp, "git", &["init"]);  // -q to suppress output
+        run_cmd(&tmp, "git", &["config", "user.email", "test@test.com"]);
+        run_cmd(&tmp, "git", &["config", "user.name", "Test User"]);
+        
+        // Create a file and commit it (one commit)
+        let filepath = tmp.join("README.md");
+        let mut f = fs::File::create(&filepath).unwrap();
+        writeln!(f, "# Test repo for git_in fixture").unwrap();
+        drop(f);
+        run_cmd(&tmp, "git", &["add", "README.md"]);
+        run_cmd(&tmp, "git", &["commit", "-m", "initial commit"]);
+        
+        // Now call git_in and verify it returns Ok with non-empty stdout
+        let result = git_in(&tmp, &["log", "-1", "--format=%H"]);
+        assert!(result.is_ok(), "git_in should succeed: {:?}", result.err());
+        let sha = result.unwrap();
+        assert!(!sha.is_empty(), "git log --format=%H should return non-empty SHA");
+        assert_eq!(sha.len(), 40, "full git hash should be 40 chars");
+        
+        // Clean up
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn run_cmd<C: AsRef<std::ffi::OsStr>>(cwd: &PathBuf, cmd: C, args: &[&str]) {
+        Command::new(cmd).current_dir(cwd).args(args).status().expect("command failed");
+    }
 }
