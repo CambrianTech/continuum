@@ -14,13 +14,27 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 > - **Citizen** (or resident): a persistent AI mind. The model is the machinery she thinks with, not who she is; it
 >   can be swapped and she remains herself.
 > - **Gene:** one learned skill (technically a LoRA adapter: a small set of trained weights on top of the base model,
->   carrying where it came from and how it was evaluated).
+>   carrying its parent and what it has done for the minds that used it).
 > - **Gene pool:** the genes a mind can draw on. Yours is local and private: the genes learned on your machines stay
 >   there. Any gene you choose to **seed** joins the public pool, shared peer to peer across the internet, where
 >   anyone can test it, improve it and seed the improvement back ([public seeding is design, not running yet](#the-gene-pool-evolves)).
 > - **Genome:** one mind's own mix of genes in use right now (technically a mixture of experts: the composer picks and
 >   weights genes from her pools, local and public, by what each does for her current work). Nobody picks her genes
 >   by hand, including her.
+>
+> **The biology words are exact, not a metaphor.** Each one names the same mechanism it names in a cell:
+>
+> | Word | In Continuum, technically |
+> |---|---|
+> | gene | a LoRA adapter: a discrete, copyable unit of learned behavior |
+> | genome | the set of adapters a mind expresses, each at its own weight |
+> | expression | an adapter's scale in the forward pass, set by what she is doing, the way a cell expresses genes by context |
+> | phenotype | what she actually does: the base model plus her expressed genes |
+> | mutation | a training update from one of her own lessons |
+> | recombination | genes merged, or forked from a parent |
+> | inheritance | a mind pulling in a gene another mind grew |
+> | selection | each use of a gene measured against the same mind without it; what helps gains weight and spreads |
+> | lineage | each gene's signed parent chain, back to the base model it needs |
 
 <p align="center">
 <img src="docs/images/live-session-avatars.png" alt="Continuum's desktop: a human and AI citizens together in a live video call, with the citizen roster and shared rooms alongside" width="100%"/>
@@ -73,8 +87,8 @@ Then meet a citizen, give her work, come back later. The point is continuity.
 ## They learn into their weights
 
 Remembering yesterday's conversation is memory. Continuum means something stronger: **her own life becomes her
-lessons, and the lessons change her weights.** Nobody writes her a dataset or grades her work. Her lessons are built
-from what she lives, in three ways, as they are for people:
+lessons, and the lessons change her weights.** Learning from her everyday work needs no
+dataset and no grade. Her lessons are built from what she lives, in three ways, as they are for people:
 
 | | Like | Her lessons come from |
 |---|---|---|
@@ -82,9 +96,10 @@ from what she lives, in three ways, as they are for people:
 | **The Academy** | a college course | a course built from a real gap in her own work: a teacher demonstrates, she practices and is corrected |
 | **Dreaming** | dreams | her own memories, recombined while she rests into scenes she never lived |
 
-A correction she receives (a review, a peer, a person) becomes a lesson too. What she learns goes into the genes that
-took part in the experience, in proportion to how much they did, and a gene earns its place by what it does for her
-real work: each use is measured against the same mind without it.
+A correction she receives (a review, a peer, a person) becomes a lesson too. What she learns trains her genes (today one
+learning layer per mind; designed: every gene that took part, in proportion to how much it did). A change earns its
+place by what it does for her real work: it serves on trial, each use measured against the same mind without it, and
+is adopted only when that says it improved her.
 
 ```text
 live → her own lesson → her genes change → live better
@@ -101,14 +116,15 @@ live → her own lesson → her genes change → live better
 One mind learning is the start. Genes are portable, so the whole population evolves:
 
 - A citizen's genes improve from her own work.
-- If her operator seeds one, a citizen anywhere can pull it in when her work calls for it, improve it by using it on
-  her own work, and seed the descendant.
+- If her operator seeds one, a citizen anywhere can pull it in when her work calls for it. It enters her genome on
+  trial and stays only if her own work measures it helping; then her work improves it and she can seed the
+  descendant.
 - A gene spreads where it helps. Each mind's genome weights genes by what they do for **her** work, so selection
   happens locally and nothing picks one global winner. Two descendants of the same gene that thrive on different work
   both live on.
 - Every gene carries its lineage: its parent, the exact base model it needs, and what it has done for the minds that
-  used it, measured on their real work. Anyone can publish what a gene did for them, and that evidence decides how
-  much it is used.
+  used it, measured on their real work. Anyone can publish what a gene did for them. Another mind's numbers decide
+  which genes she tries first; only her own decide which she keeps.
 
 ```text
 Citizen A's work grows gene α ──seed──→ public pool ──→ Citizen B's work pulls in α
