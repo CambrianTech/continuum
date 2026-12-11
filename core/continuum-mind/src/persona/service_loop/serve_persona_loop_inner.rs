@@ -151,9 +151,12 @@ pub(super) async fn serve_persona_loop_inner(
                     &mut deferred_input,
                 )
                 .await;
-                // Her own momentum: a turn that moved her work continues at once.
-                if momentum == Momentum::Continue {
-                    mind.continuing = Some(wake_room);
+                match momentum {
+                    // Her own momentum: a turn that moved her work continues at once.
+                    Momentum::Continue => mind.continuing = Some(wake_room),
+                    // Her own pass is her rest, on her own time as on a message's turn.
+                    Momentum::Slept => turn_end = crate::persona::perception_region::TurnEnd::Slept,
+                    Momentum::Rest => {}
                 }
                 continue;
             }

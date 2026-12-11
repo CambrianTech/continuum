@@ -149,6 +149,10 @@ pub(super) enum Momentum {
     Continue,
     /// Anything else: she rests until her senses call her (`Calling`), the one owner of what wakes her.
     Rest,
+    /// She passed, her own choice (no gate made it for her): she sleeps until something new reaches her, as a pass on
+    /// a message's turn does (`TurnEnd::Slept`). Read as `Rest`, her own time called her straight back (Aris on the M5,
+    /// 2026-12-11 14:14-14:29Z: 97 turns, each the same PASS, re-admitted ~0.2 s after each ended).
+    Slept,
 }
 
 /// What one self-cycle runs on: her hosting, her conversation, the serve options, the room her mind woke her in and
@@ -496,6 +500,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .is_some_and(|run| run.last_was_a_repeat());
     let momentum = match (&step, repeated) {
         (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue,
+        (crate::cognition::act_observe::SettleStep::Passed { reason }, _) if super::turn_cycle::her_own_pass(reason.as_deref()) => Momentum::Slept,
         (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
             continuum_base::probe!(
                 class = "persona.selftick.rested_on_repeat",

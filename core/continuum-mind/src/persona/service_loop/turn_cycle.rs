@@ -301,12 +301,10 @@ pub(super) async fn run_turn_cycle(
             // CHOICE of silence from a GATE that converted her draft into a pass,
             // or from no decision at all). The reason is the brain's; this line
             // only reports it.
-            let (gated, pass_detail) = match pass_reason.as_deref() {
-                Some(r) => (
-                    r.starts_with(crate::cognition::workspace::GATE_REFUSAL_PREFIX),
-                    r,
-                ),
-                None => (false, "no-decision"),
+            let gated = !her_own_pass(pass_reason.as_deref());
+            let pass_detail = match pass_reason.as_deref() {
+                Some(r) => r,
+                None => "no-decision",
             };
             continuum_base::probe!(
                 class = "persona.turn.silent",
@@ -356,4 +354,25 @@ pub(super) fn new_message_attention(
         ctx.identity.persona_identity().mentions(&msg.text),
         crate::cognition::room_directory::is_human_peer(msg.peer_id),
     )
+}
+
+/// Whether a pass was her own choice: a gate that turned her draft into a pass names itself in the reason, and that is
+/// not her rest. One owner for the message turn and her own time.
+pub(super) fn her_own_pass(reason: Option<&str>) -> bool {
+    !reason.is_some_and(|r| r.starts_with(crate::cognition::workspace::GATE_REFUSAL_PREFIX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::her_own_pass;
+
+    // what this catches: her own pass read as runnable on her own time (Aris on the M5 2026-12-11: 97 PASS turns in 15
+    // min, each re-admitted ~0.2 s after the last), or a gate's converted draft read as her chosen rest
+    #[test]
+    fn only_her_own_pass_is_her_rest() {
+        assert!(her_own_pass(None), "a pass with no reason is hers");
+        assert!(her_own_pass(Some("nothing new since I last looked")), "a pass she explains is hers");
+        let gated = format!("{}tool surface", crate::cognition::workspace::GATE_REFUSAL_PREFIX);
+        assert!(!her_own_pass(Some(&gated)), "a gate's pass is not her rest");
+    }
 }
