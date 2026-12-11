@@ -19,10 +19,15 @@ impl LlmDeliberationFaculty {
         activity_room: Uuid,
     ) -> Contribution {
         if let Some(memory) = &self.working_memory {
-            let native = resp.tool_calls.as_deref().filter(|original| {
-                matches!(resp.finish_reason, FinishReason::ToolUse)
-                    && original.iter().map(|call| &call.id).eq(calls.iter().map(|call| &call.id))
-            }).unwrap_or_default();
+            let native: &[crate::ai::types::ToolCall] = match resp.tool_calls.as_deref() {
+                Some(original)
+                    if matches!(resp.finish_reason, FinishReason::ToolUse)
+                        && original.iter().map(|call| &call.id).eq(calls.iter().map(|call| &call.id)) =>
+                {
+                    original
+                }
+                _ => &[], // a text-rendered act carries no native call receipts
+            };
             // Every new action replaces pending provenance, including legacy/text
             // decisions after an executor-wide failure produced no receipt.
             memory.record_native_action_statement(
@@ -38,13 +43,10 @@ impl LlmDeliberationFaculty {
         // cross-copied each other's names (Anwen's turn narrating "because Asha is
         // acting" — the identity bleed). An empty intent renders a receipt with no
         // "because" clause: nothing template-shaped to imitate.
-        let intent = resp
-            .reasoning
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_default();
+        let intent = match resp.reasoning.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(reasoning) => reasoning.to_string(),
+            None => String::new(), // no stated reason: the receipt renders no "because" clause
+        };
         Contribution::verdict(
             Decision::Act { calls, intent, origin: crate::ai::types::CallOrigin::Generated(resp.finish_reason.generation_end()) },
             0.9,
@@ -253,14 +255,19 @@ fn metrics_from(
     // wall-clock split that lets the harness see where Metal time actually goes.
     // Absent (cloud / older endpoints) → 0, and the breakdown rows read "n/a".
     let t = resp.timing.as_ref();
+    // These fields are sums across acts: a response with no timings adds nothing to them.
+    let (cached_tokens, prefill_tokens, prefill_ms, decode_ms) = match t {
+        Some(t) => (t.cached_tokens, t.prefill_tokens, t.prefill_ms.round() as u64, t.decode_ms.round() as u64),
+        None => (0, 0, 0, 0),
+    };
     let m = crate::cognition::workspace::TurnMetrics {
         input_tokens: resp.usage.input_tokens,
         output_tokens: resp.usage.output_tokens,
         latency_ms: resp.response_time_ms,
-        cached_tokens: t.map(|t| t.cached_tokens).unwrap_or(0),
-        prefill_tokens: t.map(|t| t.prefill_tokens).unwrap_or(0),
-        prefill_ms: t.map(|t| t.prefill_ms.round() as u64).unwrap_or(0),
-        decode_ms: t.map(|t| t.decode_ms.round() as u64).unwrap_or(0),
+        cached_tokens,
+        prefill_tokens,
+        prefill_ms,
+        decode_ms,
     };
 
     // THE CACHE-REUSE GLASS BOX — the row whose ABSENCE cost two weeks.
