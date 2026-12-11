@@ -261,8 +261,13 @@ impl ActionCommand for ProbeQuery {
             return Err(CommandError::Invalid(msg));
         }
 
-        let limit = p.limit.unwrap_or(50).clamp(1, 2_000); // safe: DEFAULT_LIMIT=50 is a reasonable default when no limit specified; MAX_LIMIT=2_000 caps IPC frame blowout
-        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect();
+        let mut limit = p.limit.unwrap_or(50); // safe: user-supplied or sensible default; clamped below
+        if limit < 1 {
+            limit = 1;
+        } else if limit > 2_000 {
+            limit = 2_000; // safe: MAX_LIMIT caps IPC frame blowout
+        }
+        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect(); // safe: empty vec means accept all classes — the command spec has no filter = no filter
         let needle = p.contains.as_ref().map(|s| s.to_lowercase());
         let project: Option<HashSet<String>> = p.fields.clone().map(|f| f.into_iter().collect());
 
@@ -289,7 +294,7 @@ impl ActionCommand for ProbeQuery {
             .events
             .last()
             .map(|row| row.captured_at_ms + 1)
-            .unwrap_or_else(|| p.since_ms.unwrap_or(0));
+            .unwrap_or_else(|| p.since_ms.unwrap_or(0)); // safe: if no events matched, since_ms is correct cursor; None = no watermark — both identity ops
         let window = scan.oldest_captured.and_then(|o| {
             scan.newest_captured.map(|n| ScanWindow { oldest: o, newest: n })
         });
@@ -377,35 +382,37 @@ pub fn scan_ledger(
         // Seek-based optimization: if since_ms is set and the file's last line
         // predates it, skip this entire file. The sink writes chronologically,
         // so the tail of each file carries its newest timestamp.
-        let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
-        if since_ms.is_some() && file_size > 128 {
-            use std::io::{Read, Seek, SeekFrom};
-            let peek_file = File::open(path).map_err(|e| {
-                CommandError::Internal(format!(
-                    "probe ledger unreadable at {}: {e}",
-                    path.display()
-                ))
-            })?;
-            let mut s = std::io::BufReader::new(peek_file);
-            if let Ok(_) = s.seek(std::io::SeekFrom::End(-128)) {
-                // Read from the seek point to end.
-                let remaining: String = s.bytes()
-                    .filter_map(|b| b.ok())
-                    .map(char::from)
-                    .collect();
-                if !remaining.is_empty() {
-                    // Find the last JSON line (may be partial on a live file).
-                    let last_line = remaining.lines().next_back().unwrap_or(&remaining);
-                    if let Ok(val) = serde_json::from_str::<Value>(last_line) {
-                        if let Some(newest_ts) = val.get("captured_at_ms").and_then(Value::as_u64) {
-                            // If the file's newest row is before the watermark,
-                            // everything in this file is too old — skip it.
-                            // BUT: fold this timestamp into captured tracking so
-                            // NOT_COVERED fires correctly even when all files are skipped.
-                            oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(newest_ts));
-                            newest_captured = Some(newest_captured.unwrap_or(0).max(newest_ts));
-                            if newest_ts < since_ms.unwrap() {
-                                continue;
+        let file_size = path.metadata().map(|m| m.len()).unwrap_or(0); // safe: file size optional for skip optimization; missing means scan normally
+        if let Some(since) = since_ms {
+            if file_size > 128 {
+                use std::io::{Read, Seek, SeekFrom};
+                let peek_file = File::open(path).map_err(|e| {
+                    CommandError::Internal(format!(
+                        "probe ledger unreadable at {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                let mut s = std::io::BufReader::new(peek_file);
+                if let Ok(_) = s.seek(std::io::SeekFrom::End(-128)) {
+                    // Read from the seek point to end.
+                    let remaining: String = s.bytes()
+                        .filter_map(|b| b.ok())
+                        .map(char::from)
+                        .collect();
+                    if !remaining.is_empty() {
+                        // Find the last JSON line (may be partial on a live file).
+                        let last_line = remaining.lines().next_back().unwrap_or(&remaining); // safe: fallback to full chunk when no newline-separated lines exist
+                        if let Ok(val) = serde_json::from_str::<Value>(last_line) {
+                            if let Some(newest_ts) = val.get("captured_at_ms").and_then(Value::as_u64) {
+                                // If the file's newest row is before the watermark,
+                                // everything in this file is too old — skip it.
+                                // BUT: fold this timestamp into captured tracking so
+                                // NOT_COVERED fires correctly even when all files are skipped.
+                                oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(newest_ts)); // safe: u64::MAX is neutral minimum; newest_ts always present
+                                newest_captured = Some(newest_captured.unwrap_or(0).max(newest_ts)); // safe: 0 is neutral maximum; newest_ts always present
+                                if newest_ts < since {
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -426,8 +433,8 @@ pub fn scan_ledger(
             };
             // Track captured_at_ms across ALL lines (matched or not).
             if let Some(ts) = row_val.get("captured_at_ms").and_then(Value::as_u64) {
-                oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(ts));
-                newest_captured = Some(newest_captured.unwrap_or(0).max(ts));
+                oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(ts)); // safe: u64::MAX is neutral minimum; ts always present from valid JSON
+                newest_captured = Some(newest_captured.unwrap_or(0).max(ts)); // safe: 0 is neutral maximum; ts always present from valid JSON
             }
 
             let Some(row) = to_row(&row_val, filter, since_ms, needle, project) else {
@@ -525,7 +532,7 @@ fn summarize(scan: &Scan, limit: u32, since_ms: Option<u64>) -> String {
                          Raise the watermark or check whether the sink has been active since then.",
                         scan.scanned,
                         files,
-                        oldest = scan.oldest_captured.unwrap_or(0),
+                        oldest = scan.oldest_captured.unwrap_or(0), // safe: if we reach NOT_COVERED block, oldest_captured is always Some from the scan window
                         newest = newest,
                         wm = since
                     );
