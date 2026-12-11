@@ -170,8 +170,13 @@ crate::action_command! {
         // charged against the save.
         let observe = std::time::Duration::from_secs(15) + settle;
         let Some(receipt) = crate::runtime::await_shutdown(rx, observe).await else {
+            // Name the step that has not completed (card b5b9bef3), not only that the save is unknown.
+            let step = match crate::runtime::extensions::settling() {
+                Some(participant) => format!("the `{participant}` settle"),
+                None => "the module save".to_owned(),
+            };
             return Err(crate::sdk_codegen::CommandError::Internal(format!(
-                "shutdown is still running after {}s — it was NOT cancelled, and whether                  every module saved is unknown from here",
+                "shutdown is still running after {}s, in {step} — it was NOT cancelled, and whether every module saved is unknown from here",
                 observe.as_secs()
             )));
         };

@@ -364,7 +364,7 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
         "persona_engine"
     }
 
-    fn settle(&self, cap: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
+    fn settle(&self, _turns_time: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
         let sender = SUSPENDS.lock().clone();
         Box::pin(async move {
             let held = |why: &str| {
@@ -375,15 +375,17 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
             if sender.send(Submission::Suspend(reply)).is_err() {
                 return Vec::new(); // the engine already ended, and with it every mind it held
             }
-            match tokio::time::timeout(cap, suspended).await {
+            // Her suspend ends on its own event: the driver's report, or the driver ending. Never on the
+            // cap, which is the turns' time: a signal's stop gives the turns none, and cutting the suspend
+            // there reported every mind held and started all seven cold (the M5, 2026-12-11 03:29Z).
+            match suspended.await {
                 // Records are telemetry: unconfirmed ones never change custody, and the report says so.
-                Ok(Ok(suspended)) if suspended.retained.is_empty() => {
+                Ok(suspended) if suspended.retained.is_empty() => {
                     let endpoint = format!("persona_engine: {} minds preserved{}", suspended.preserved, records_note(suspended.records));
                     vec![crate::runtime::HeldCustody { endpoint, process: None, state: crate::runtime::CustodyState::Saved }]
                 }
-                Ok(Ok(suspended)) => held(&format!("{} minds not preserved: {:?}{}", suspended.retained.len(), suspended.retained, records_note(suspended.records))),
-                Ok(Err(_)) => held("the engine ended before it reported its suspend"),
-                Err(_) => held("the suspend did not finish within the stop's cap"),
+                Ok(suspended) => held(&format!("{} minds not preserved: {:?}{}", suspended.retained.len(), suspended.retained, records_note(suspended.records))),
+                Err(_) => held("the engine ended before it reported its suspend"),
             }
         })
     }
