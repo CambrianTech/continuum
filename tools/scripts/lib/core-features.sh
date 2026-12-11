@@ -31,7 +31,8 @@ _core_features_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The features a node profile may name, in the ONE order every string is written in (a
 # published core is judged by string equality, so the node and CI must spell a set alike).
-CONTINUUM_NODE_FEATURE_VOCABULARY="livekit-webrtc avatar-3d"
+# logs-off: every log, probe and timing span compiled out (continuum-base, Joel 2026-12-11).
+CONTINUUM_NODE_FEATURE_VOCABULARY="livekit-webrtc avatar-3d logs-off"
 
 # The node profile CI publishes per platform: what that platform's fleet node hosts, so a
 # deployed core keeps every capability its node had before `default = []` (#5180 plan line
