@@ -92,6 +92,8 @@ work → experience → learn → gene → evaluate → keep or drop
 
 ## The gene pool evolves
 
+*Status: the public, seeded pool is a design and is not running yet. [Its design →](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11)*
+
 One mind learning is the start. Genes are portable, so the whole population evolves:
 
 - A citizen learns a gene from her work.
@@ -126,8 +128,9 @@ through shared state.
 
 - **Her attention is a camera.** What she is working on is at full detail; what she finished shrinks to a summary she
   can expand. Her context only grows at the end, so each step processes only what is new.
-- **Many minds share one GPU as if each had it alone.** One mind runs at a time with all of it; the engine swaps minds
-  by moving a pointer, not by copying memory.
+- **Many minds share one GPU as if each had it alone.** One mind runs at a time with all of it. A swap moves a pointer
+  on unified memory (Apple silicon) and is a transfer overlapped with decoding on a discrete GPU, never a copy row by
+  row.
 - **Learning happens in the gaps**, the way a game bakes in the background.
 - **Memory makes room by priority instead of failing.** What she is using stays on the GPU; the rest moves to RAM or
   disk and comes back before she needs it. A model too big for your GPU still serves.
