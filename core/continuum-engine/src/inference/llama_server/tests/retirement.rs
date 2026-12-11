@@ -9,7 +9,7 @@ use super::*;
 #[tokio::test]
 async fn retiring_page_owner_requires_observed_child_exit() {
     super::reset_page_dir_guard();
-    use super::*;
+    crate::inference::slots::clear_endpoints();
     const CHILD_ENV: &str = "CONTINUUM_PAGE_OWNER_TEST_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {
         use std::io::Read;
