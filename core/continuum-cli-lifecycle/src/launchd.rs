@@ -4,7 +4,7 @@
 //! as `ppid 1, sess 0` with NO launchd job — an orphan of `start-server.sh`, alive until
 //! the first crash and then dark until a human typed `continuum start`. Installing the
 //! LaunchAgent did not close it: `continuum reboot` stopped the core (a clean exit, which
-//! a `KeepAlive { Crashed }` job honours by staying down) and then SPAWNED a new one
+//! a job kept alive only on an unclean exit honours by staying down) and then SPAWNED a new one
 //! through the start script, outside launchd — an orphan again from the first deploy.
 //!
 //! What this module makes true: when a launchd job for the core exists, `start` and
@@ -29,6 +29,10 @@ use std::path::{Path, PathBuf};
 
 /// The launchd label `continuum install` registers.
 pub const LABEL: &str = "com.continuum.core";
+
+/// When launchd starts the job again (`MacDrift::StaysDownAfterFailure`): after every end that is
+/// not a clean exit 0.
+pub const KEEP_ALIVE: &str = "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>";
 
 /// The scheduling class the core and its engine run in (`MacDrift::Throttled`).
 pub const PROCESS_TYPE: &str = "<key>ProcessType</key><string>Standard</string>";
@@ -163,8 +167,9 @@ pub const LWCR_REPAIR_GRACE: std::time::Duration = std::time::Duration::from_sec
 /// `OS_REASON_CODESIGNING | Launch Constraint Violation`, launchd logs `Requesting LWCR
 /// update on next spawn`, and that next spawn re-pins the job to whatever binary is in the
 /// slot and runs it (M5 2026-10-03, system log at 13:54 and 15:02). launchd does NOT make
-/// that spawn on its own: the job is `KeepAlive { Crashed }` and a codesigning kill is not a
-/// crash, so no respawn came in 30 s (M5 23:35Z); in the 15:02 log it was the rollback's
+/// that spawn on its own under `KeepAlive { Crashed }`, the job measured: a codesigning kill is not a
+/// crash, so no respawn came in 30 s (M5 23:35Z; not yet measured under [`KEEP_ALIVE`], where a
+/// respawn of launchd's own is simply the second spawn); in the 15:02 log it was the rollback's
 /// kickstart that caused it, which is why the OLD build got re-pinned. So a codesigning
 /// refusal is final only once launchd has spawned TWICE since `runs_before` and the second
 /// was refused too. Any other refusal is final on the first spawn, as before.
@@ -404,11 +409,13 @@ pub fn render_plist(spec: &PlistSpec<'_>) -> String {
   <key>ProgramArguments</key>
   <array><string>{slot}</string><string>{socket}</string></array>
   <key>RunAtLoad</key><true/>
-  <!-- Crash-only relaunch: survive a CRASH (abnormal exit) and a reboot (RunAtLoad),
-       but honour an explicit `continuum stop` (clean exit 0) so it stays down for dev.
-       Unconditional KeepAlive would relaunch a deliberate stop, fighting the developer
-       AND an operator draining a grid node. -->
-  <key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
+  <!-- Relaunch every end that is not a clean exit 0: a crash, a kill, and the core's own
+       exit 1 (`self_exit::Cause::code`: the memory guard, a refused boot), at launchd's
+       own throttle between spawns. `Crashed` alone left the M5 down 3 m 20 s after the
+       guard's exit 1 (2026-12-11 03:29Z) until a person started it. An explicit
+       `continuum stop` and a SIGTERM both exit 0, so the node stays down for dev and
+       for an operator draining it; unconditional KeepAlive would fight both. -->
+  {keep_alive}
   <!-- The serving lanes (llama-server) share the core's process group. launchd's
        default on a job exit is to SIGKILL the rest of that group, which would turn
        every kickstart and every heal into a cold model load; `reboot` leaves a lane
@@ -433,6 +440,7 @@ pub fn render_plist(spec: &PlistSpec<'_>) -> String {
         out = xml(&logs.join("service.out.log").display().to_string()),
         err = xml(&logs.join("service.err.log").display().to_string()),
         process_type = PROCESS_TYPE,
+        keep_alive = KEEP_ALIVE,
     )
 }
 

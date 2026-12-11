@@ -323,7 +323,8 @@
             "escaped, in launchd's dict"
         );
         assert!(
-            daemon.contains("<key>Crashed</key><true/>")
+            // what this catches: a job that stays down after the core's own exit 1 (the M5, 2026-12-11 03:29Z)
+            daemon.contains(KEEP_ALIVE)
                 && daemon.contains("<key>RunAtLoad</key><true/>")
         );
         assert!(
@@ -386,9 +387,17 @@
                 MacDrift::WrapperCommand,
                 MacDrift::KillsLanes,
                 MacDrift::Throttled,
+                MacDrift::StaysDownAfterFailure,
                 MacDrift::CannotHeal,
             ],
             "the script-installed agent on IntelMac, read against the daemon contract"
+        );
+        // what this catches: a job registered `KeepAlive { Crashed }` read as current, so `continuum
+        // install` never rewrites it and the guard's exit 1 leaves the node down (the M5, 2026-12-11).
+        let crashed_only = daemon.replace(KEEP_ALIVE, "<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>");
+        assert_eq!(
+            mac_drift(Some((&Domain::System, &crashed_only)), &Domain::System, Some(7), Some(7), false),
+            vec![MacDrift::StaysDownAfterFailure]
         );
         // regression for card 3bdfc972: a plist that runs the core at Background priority
         // (every engine thread at PRI 4 on IntelMac and the M5, 2026-11-04) is a drift,
