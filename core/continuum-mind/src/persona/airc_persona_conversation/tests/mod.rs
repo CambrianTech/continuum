@@ -71,7 +71,12 @@
         frames.push(Ok(Arc::clone(&control)));
         // Regression #4592: completed work broadcasts are durable presence,
         // not fresh conversational requests, even when they arrive mid-action.
-        let presence = event("⚙ code/read fixture.rs ✓");
+        let mut presence = event("⚙ code/read fixture.rs ✓");
+        // declared a receipt by its publisher, as `publish_line_in_room` does
+        presence.kind = airc_core::TranscriptKind::System;
+        if let Some((key, value)) = continuum_airc_protocol::LineKind::Receipt.header() {
+            presence.headers.insert(key.to_string(), value.to_string());
+        }
         assert!(matches!(perceptual_from_event(&presence), Err("work_presence")));
         frames.push(Ok(Arc::new(presence)));
         // 2dcaacc1: typed claim renewals retain their durable board owner, but

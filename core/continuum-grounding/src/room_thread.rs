@@ -200,6 +200,18 @@ pub fn said(room: Uuid, n: u128, lamport: u64, sender: Uuid, text: &str) -> Line
     Line { record: Arc::new(record), kind: continuum_airc_protocol::LineKind::Spoken, sender, text: text.to_string() }
 }
 
+/// A test line declared a receipt, the way its publisher declares one on the wire.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn as_receipt(spoken: Line) -> Line {
+    let kind = continuum_airc_protocol::LineKind::Receipt;
+    let mut record = Arc::unwrap_or_clone(spoken.record);
+    record.kind = airc_core::TranscriptKind::System;
+    if let Some((key, value)) = kind.header() {
+        record.headers.insert(key.to_string(), value.to_string());
+    }
+    Line { record: Arc::new(record), kind, sender: spoken.sender, text: spoken.text }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
