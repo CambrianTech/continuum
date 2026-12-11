@@ -936,8 +936,10 @@ mixture of experts, by the composer (Part 8), from genes drawn from every source
 swarm. A gene from a stranger on the internet enters her genome exactly as her own does, weighted by what it does for
 her work. **Every gene improves from the work of the minds that use it.** Lessons are built from each mind's own life
 (her work, corrections, courses and dreams, IN-PROCESS-LEARNING.md, "Where lessons come from"), never from a benchmark,
-and a lesson trains the genes that took part in proportion to their weight (THE-WHOLE-MIND §10). So a resident anywhere
-on the internet pulls in a gene when her work calls for it, her work improves it, and she seeds a descendant anyone can
+and a lesson trains the genes that took part in proportion to their weight (THE-WHOLE-MIND §10; proposed, today one
+shadow adapter per mind). So a resident anywhere on the internet pulls in a gene when her work calls for it, it serves
+her on trial (§9's exploration term) and is adopted only when her own metered outcomes say it improved her (§10, "A
+gene earns its place"), her work improves it, and she seeds a descendant anyone can
 build on, generation after generation. **Everyone improves everyone else:** any mind or node may build on any released
 gene and publish what it did for them, and no publisher, catalog or reviewer gates that.
 
@@ -977,7 +979,9 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
    - a newer release that did better on its work, with the comparison.
 
    Catalogs mirror attestations beside the manifests. Recall weighs them by their evidence and by the attester's learned
-   trust ("Trust And Adoption"), never by who published the gene. Harm measured on real work outweighs a claim nobody measured,
+   trust ("Trust And Adoption"), never by who published the gene. Another mind's metered lift cannot be reproduced on her work, so it is a
+   trust-weighted claim that orders which genes she auditions; only her own metered effect adopts one (Cormac on
+   #6399). Harm measured on real work outweighs a claim nobody measured,
    so a gene's standing follows what it did for everyone who used it, not what its author said.
 4. **Revocation is signed and checked before composition.** A publisher can sign a revocation of its own release. Every
    node checks revocations before the composer takes a gene, and a revoked gene is never composed, whoever still seeds
@@ -1002,7 +1006,7 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
 **Acceptance (Part 14):**
 - With Hugging Face, OpenFace and our primary catalog offline, a fresh node queries an independent catalog by its base
   digest, discovers a gene with evidence behind it, fetches it from an independent seed, verifies it, and its genome takes the
-  gene in when its own work calls for it.
+  gene in on trial when its own work calls for it, adopting it only on its own metered effect.
 - **Inheritance, selection and diversification across the public internet.** Unrelated operators on separate networks,
   with no shared LAN, grid membership, account or advance pairing:
   - two of them each grow one parent, through their own residents' work, into a descendant metered to help that work,
@@ -1390,7 +1394,7 @@ Substrate is "done" when the following are provable on canary, with PR-attached 
 
 **Public genome tier (Part 10, "The Public Tier"):**
 
-- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and its genome takes the gene in when its own work calls for it.
+- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and its genome takes the gene in on trial when its own work calls for it, adopting it only on its own metered effect.
 - Inheritance, selection and diversification across the public internet (Part 10, "The Public Tier", acceptance): unrelated operators on separate networks with no shared account, pairing or central catalog. Two produce useful branches from one parent on different work; a third, with the origin offline, discovers one branch, improves it and releases a descendant; the origin then finds that descendant by parent digest and verifies a gain after restart. Both lineages persist; nothing picks a global winner.
 - A gene its publisher has revoked is never composed, while its bytes are still seeded.
 
