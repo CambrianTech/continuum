@@ -96,6 +96,7 @@ mod the_newest_result_over_her_window {
                 verb: ToolVerb::classify("work/submission"),
                 paths: Vec::new(),
                 verdict: Default::default(),
+                parts: Vec::new(),
             },
             status: ActStatus::Executed,
         };
@@ -153,6 +154,7 @@ mod the_newest_result_over_her_window {
                 verb: ToolVerb::classify("work/submission"),
                 paths: Vec::new(),
                 verdict: Default::default(),
+                parts: Vec::new(),
             },
             status: ActStatus::Executed,
         };

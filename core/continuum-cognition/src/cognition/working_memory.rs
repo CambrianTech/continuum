@@ -625,6 +625,7 @@ mod ledger;
 mod perception;
 pub(crate) use perception::ActRendering;
 mod residency;
+mod result_outputs;
 mod thought_log;
 
 pub use action_log::{ActOutputRefusal, ActRef};

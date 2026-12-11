@@ -163,6 +163,12 @@ pub struct ToolOutput {
     #[serde(default)]
     #[ts(skip)]
     pub verdict: crate::sdk_codegen::ActVerdict,
+    /// Each output the result carries and its lines in the saved whole, decoded once by the
+    /// executor from the typed value (`result_text`), never read back from the text. Empty for a
+    /// result of one output. Only her summary at record time reads it, so it is never persisted.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub parts: Vec<crate::cognition::result_store::ResultPart>,
 }
 
 /// Per-call outcome. Flattens the FIVE return sites of the old `Option<String>`.
@@ -438,6 +444,7 @@ mod tests {
                     verb: ToolVerb::classify("code/shell"),
                     paths: Vec::new(),
                     verdict,
+                    parts: Vec::new(),
                 },
                 status: ActStatus::Executed,
             }

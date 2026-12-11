@@ -408,7 +408,7 @@
         };
         let cards: Vec<_> = (0..400).map(card).collect();
         let board = serde_json::json!({ "cards": cards, "claimable_now": 3, "total_on_board": 400 });
-        let text = result_text(&board);
+        let text = result_text(&board).text;
         assert_eq!(serde_json::from_str::<serde_json::Value>(&text).ok(), Some(board.clone()), "still the same JSON");
         assert!(text.lines().any(|line| line.trim_end_matches(',') == card(399).to_string()), "one card per line, never one 400-card line");
         let level = crate::cognition::working_memory::operation_level(&text, None).expect("a long board has a smaller level");
@@ -419,11 +419,11 @@
         assert!(level.contains("\"total_on_board\":400"), "the counts after the list survive");
         // A result with no structure inside stays its one compact line.
         let flat = serde_json::json!({ "success": true, "id": "abc" });
-        assert_eq!(result_text(&flat), flat.to_string());
+        assert_eq!(result_text(&flat).text, flat.to_string());
         // A list of scalars (paths) is a list too (Cormac on #5782): one per line, so a level keeps
         // whole paths and the count after them.
         let paths: Vec<String> = (0..400).map(|i| format!("src/module_{i}/mod.rs")).collect();
-        let listing = result_text(&serde_json::json!({ "paths": paths, "total": 400 }));
+        let listing = result_text(&serde_json::json!({ "paths": paths, "total": 400 })).text;
         assert!(listing.lines().any(|line| line.trim_end_matches(',') == "\"src/module_399/mod.rs\""), "one path per line");
         let level = crate::cognition::working_memory::operation_level(&listing, None).expect("a long listing has a smaller level");
         assert!(level.contains("\"src/module_0/mod.rs\"") && level.contains("\"total\":400"), "{level}");
