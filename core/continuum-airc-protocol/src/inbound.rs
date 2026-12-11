@@ -161,12 +161,23 @@ impl LineKind {
         }
     }
 
-    /// The header a publisher stamps for this line; a spoken line carries none.
-    pub fn header(self) -> Option<(&'static str, &'static str)> {
+    /// The headers a publisher stamps for this line; a spoken line carries none. The one owner of what makes a
+    /// line a receipt on the wire: the publisher stamps these, [`Self::of`] reads them, a test declares through them.
+    pub fn headers(self) -> airc_core::Headers {
         match self {
-            Self::Spoken => None,
-            Self::Receipt => Some((HEADER_CONTINUUM_BODY_HINT, ACT_RECEIPT_BODY_HINT)),
+            Self::Spoken => airc_core::Headers::new(),
+            Self::Receipt => airc_core::Headers::from([(HEADER_CONTINUUM_BODY_HINT.to_string(), ACT_RECEIPT_BODY_HINT.to_string())]),
         }
+    }
+
+    /// A record declared this line the way a reader receives it: a spoken line as a Message, a receipt (published as
+    /// an Event) as System with its headers. For a fixture, so none restates the wire.
+    pub fn declare(self, record: &mut TranscriptEvent) {
+        record.kind = match self {
+            Self::Spoken => TranscriptKind::Message,
+            Self::Receipt => TranscriptKind::System,
+        };
+        record.headers.extend(self.headers());
     }
 }
 
@@ -294,7 +305,7 @@ mod tests {
     #[test]
     fn an_act_receipt_is_a_receipt_by_its_header_never_its_glyph() {
         let line = || Body::text("⚙ code/edit src/lib.rs ✓");
-        let hinted = airc_core::Headers::from([LineKind::Receipt.header().map(|(k, v)| (k.to_string(), v.to_string())).expect("test: a receipt has a header")]); // expect: the test's own precondition
+        let hinted = LineKind::Receipt.headers();
         let classified = |headers| match classify(event(TranscriptKind::System, MentionTarget::All, headers, line())) {
             InboundEvent::Conversation(said) => said.line(),
             InboundEvent::Protocol(protocol) => panic!("a receipt is perceived, never protocol: {:?}", protocol.kind()),

@@ -249,17 +249,11 @@ pub async fn publish_line_in_room(
     line: continuum_airc_protocol::LineKind,
     text: &str,
 ) -> Result<EventId, AircError> {
-    let (kind, headers) = match line {
-        continuum_airc_protocol::LineKind::Spoken => (airc_protocol::FrameKind::Message, airc_core::Headers::new()),
-        continuum_airc_protocol::LineKind::Receipt => (
-            airc_protocol::FrameKind::Event,
-            airc_core::Headers::from([(
-                continuum_airc_protocol::HEADER_CONTINUUM_BODY_HINT.to_string(),
-                continuum_airc_protocol::ACT_RECEIPT_BODY_HINT.to_string(),
-            )]),
-        ),
+    let kind = match line {
+        continuum_airc_protocol::LineKind::Spoken => airc_protocol::FrameKind::Message,
+        continuum_airc_protocol::LineKind::Receipt => airc_protocol::FrameKind::Event,
     };
-    airc.publish(publish_target_for(room_id), kind, airc_core::Body::text(text), headers)
+    airc.publish(publish_target_for(room_id), kind, airc_core::Body::text(text), line.headers())
         .await
         .map(|receipt| receipt.event_id)
 }

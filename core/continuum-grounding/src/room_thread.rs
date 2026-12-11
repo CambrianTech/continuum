@@ -205,10 +205,7 @@ pub fn said(room: Uuid, n: u128, lamport: u64, sender: Uuid, text: &str) -> Line
 pub fn as_receipt(spoken: Line) -> Line {
     let kind = continuum_airc_protocol::LineKind::Receipt;
     let mut record = Arc::unwrap_or_clone(spoken.record);
-    record.kind = airc_core::TranscriptKind::System;
-    if let Some((key, value)) = kind.header() {
-        record.headers.insert(key.to_string(), value.to_string());
-    }
+    kind.declare(&mut record);
     Line { record: Arc::new(record), kind, sender: spoken.sender, text: spoken.text }
 }
 
