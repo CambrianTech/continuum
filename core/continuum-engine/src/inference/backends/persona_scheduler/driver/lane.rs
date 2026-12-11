@@ -176,6 +176,10 @@ impl Lanes {
         self.core.learning_rows()
     }
 
+    pub(super) fn learned_in_work(&mut self, added: Duration) {
+        self.core.learned_in_work(added);
+    }
+
     /// A learning job ran: the background class's service, its measured cost, and what the time went to.
     pub(super) fn learned(&mut self, job: Learned) {
         self.core.learned(job);

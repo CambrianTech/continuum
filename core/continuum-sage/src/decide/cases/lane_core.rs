@@ -214,6 +214,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.lesson_rows.within(lane::room(&self.situation, None))
     }
 
+    /// Learning inside a generation charges service but consumes no queued job.
+    pub fn learned_in_work(&mut self, added: Duration) {
+        self.learning_served += added;
+    }
+
     /// A learning job ran: the background class's service, and its measured cost a job. `job` says what the
     /// time went to (a lesson's context prefill and the rows it has left, the optimizer's step, the rest control).
     pub fn learned(&mut self, job: Learned) {
@@ -425,6 +430,11 @@ mod lesson_row_tests {
         decide(&mut core, 1, 8);
         assert!(core.learning_owed(), "a full job costs more than the bound, a slice fits");
         assert_eq!(core.learning_rows().get(), 1706);
+        let price = core.learning_job.mean();
+        core.learned_in_work(Duration::from_millis(17));
+        assert!(core.learning_owed(), "in-work learning took no job off the queue");
+        assert_eq!(core.learning_job.mean(), price);
+        assert_eq!(core.learning_served, Duration::from_millis(17));
         decide(&mut core, 2, 1);
         assert!(core.learning_owed(), "a shrinking queue cannot lose the pending boundary");
         core.learned(job);
