@@ -925,11 +925,23 @@ A federated artifact is not blindly trusted. The recall scoring weight on `prove
 
 Trust is *learned*, not declared. This is what makes the federation safe at scale.
 
-### The Public Tier: Discovery, Distribution, Revocation (Joel, Codex, Fable, 2026-12-11)
+### The Public Tier: A Global Genome That Evolves (Joel, Codex, Fable, 2026-12-11)
 
-The `Public` scope above is the network that holds the genome no single party can switch off. **Everyone improves
-everyone else** (Joel, 2026-12-11): any mind or node may build on any released gene, evaluate it, and publish what it
-found, and no publisher, catalog or reviewer gates that. Its rule: **a fresh node that knows only its exact base-model
+**Status: design. Nothing below is demonstrated yet.** Each part says what exists today.
+
+**The goal is a global genome that evolves through recursive self-improvement** (Joel, 2026-12-11), and it is the
+purpose of the system. A resident anywhere on the internet discovers a gene, tests it on her own work, improves it and
+seeds a descendant anyone can build on, through generation after generation. **Everyone improves everyone else:** any
+mind or node may build on any released gene, evaluate it and publish what it found, and no publisher, catalog or reviewer
+gates that.
+
+**Selection is local, never global.** A gene spreads where residents use it and their own unseen work goes better with
+it. Nothing chooses a global winner. When two descendants of one parent each do better on different work, both signed
+lineages are kept and either may spread and evolve further, so the genome diversifies the way populations do. Local
+learning (IN-PROCESS-LEARNING) and verified fetch are components of this loop, not the loop itself.
+
+The `Public` scope above is the network that holds this genome and that no single party can switch off: no shared
+account, no prior pairing and no mandatory central catalog. Its rule: **a fresh node that knows only its exact base-model
 digest finds, fetches, verifies and reproduces a gene with evidence behind it, with Hugging Face, OpenFace and our own
 primary catalog all offline.** Six parts make that true, and each has one owner.
 
@@ -944,8 +956,9 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
    parent, signed by whoever made it. That is how one mind's improvement reaches every mind. Only an opt-in gene is
    released. A gene learned from a resident's work can carry that work, so traces stay local
    (Part 6, "Local-First, Then Federated"), and a release is her or her operator's choice, never a default.
-2. **Catalogs are independent, and any node can be one.** A catalog mirrors manifests and answers two questions: "which
-   genes work with this base digest?" and "which base does this gene require?" Catalogs copy each other's signed
+2. **Catalogs are independent, and any node can be one.** A catalog mirrors manifests and answers three questions:
+   "which genes work with this base digest?", "which base does this gene require?" and "which descendants does this gene
+   have?" (by parent digest, so a publisher finds improvements to its own gene). Catalogs copy each other's signed
    records, gossiped as the grid catalog's summaries are (Part 7, "Cross-Instance Recall"), so discovery survives any
    one of them, ours included. A record a catalog cannot verify against its publisher's key is never served.
 3. **Anyone may attest to any gene.** An attestation is a signed record about a release:
@@ -980,8 +993,17 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
 - With Hugging Face, OpenFace and our primary catalog offline, a fresh node queries an independent catalog by its base
   digest, discovers a gene with evidence behind it, fetches it from an independent seed, verifies it, and reproduces its
   published evaluation.
-- A second node refines that gene and releases the result with the first as its parent. A third node attests to both.
-  The first node's recall then ranks the refinement by those attestations, and no step asked the original publisher.
+- **Inheritance, selection and diversification across the public internet.** Unrelated operators on separate networks,
+  with no shared LAN, grid membership, account or advance pairing:
+  - two of them each turn one parent into a descendant that measurably helps their own residents' unseen work, on
+    different kinds of work, and both release them;
+  - a third operator, with the parent's publisher offline, discovers one branch by base digest, verifies it, evaluates
+    it on its own work, improves it and releases a third-generation descendant;
+  - the first publisher, back online, finds that descendant by parent digest, verifies it and independently measures
+    a gain that holds after restart.
+
+  Both branches stay discoverable, and neither is chosen globally. A two-resident run on one node or one LAN cannot
+  establish any of this.
 - A gene its publisher revoked is never composed, while its bytes stay seeded.
 
 ## Part 11: The Substrate Governor
@@ -1359,7 +1381,7 @@ Substrate is "done" when the following are provable on canary, with PR-attached 
 **Public genome tier (Part 10, "The Public Tier"):**
 
 - With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and reproduces its published evaluation.
-- Anyone improves anyone: a second node's refinement of that gene (parent = the first) and a third node's attestations reach the first node's recall, and it ranks the refinement by evidence without the original publisher taking part.
+- Inheritance, selection and diversification across the public internet (Part 10, "The Public Tier", acceptance): unrelated operators on separate networks with no shared account, pairing or central catalog. Two produce useful branches from one parent on different work; a third, with the origin offline, discovers one branch, improves it and releases a descendant; the origin then finds that descendant by parent digest and verifies a gain after restart. Both lineages persist; nothing picks a global winner.
 - A gene its publisher has revoked is never composed, while its bytes are still seeded.
 
 **Substrate governor:**
