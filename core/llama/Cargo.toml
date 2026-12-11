@@ -33,3 +33,6 @@ vulkan = []
 # Apple Silicon production builds should NEVER enable this; they
 # should use `metal` for the 5-10x throughput.
 mac-cpu-only = []
+
+[dev-dependencies]
+sha2 = { workspace = true } # examples/held_out.rs names the base it scored by content
