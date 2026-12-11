@@ -14,7 +14,8 @@ pub use continuum_engine::capacity::power_mode::{
     serving_mode_for_pressure, serving_mode_for_pressure_from, PowerMode, ECO_ENTER_BYTES, ECO_EXIT_BYTES,
 };
 
-use continuum_proving_types::closed::{GitSha, Sha256};
+use continuum_fetch::hf::{FileDigest, HfError, HfRepo, RepoSnapshot};
+use continuum_proving_types::closed::Sha256;
 
 /// One GGUF file a repo publishes at a pinned revision: the filename (which encodes the
 /// quant), the size that decides whether it fits, and the sha256 its download must match.
@@ -126,26 +127,17 @@ pub fn select_for_mode(
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
-    #[error("hf api error for {repo}: {source}")]
-    Http {
-        repo: String,
-        #[source]
-        source: reqwest::Error,
-    },
+    /// Reading the repo failed, or its host asked us to wait (`HfError::RateLimited` carries the
+    /// host's own Retry-After, so a retry loop never earns a 429-then-ban).
+    #[error(transparent)]
+    Hf(#[from] HfError),
+    #[error("{hint} names no huggingface.co repo")]
+    NotHf { hint: String },
     #[error("no quant of {repo} fits {} MiB of VRAM — this machine can't host it", budget >> 20)]
     NoneFit { repo: String, budget: u64 },
-    /// The host asked us to wait — its own Retry-After / rate-limit headers, honored so a
-    /// retry loop never earns a 429-then-ban (Joel 2026-09-17: read the headers, they are
-    /// for your own good). The caller sleeps `wait_ms` before trying `repo` again.
-    #[error("huggingface rate-limited {repo}: wait {wait_ms} ms (the host's own Retry-After)")]
-    RateLimited { repo: String, wait_ms: u64 },
-    /// A GGUF the repo lists without a sha256 (its LFS object id): there is nothing to verify
-    /// a download against, so it is never fetched.
+    /// A GGUF kept in git instead of LFS: it has no content sha256, so it is never fetched.
     #[error("{repo} lists {path} without a sha256 to verify it against")]
-    Unverifiable { repo: String, path: String },
-    /// The repo's head is not a commit sha, so no listing or download can be pinned to it.
-    #[error("{repo} reported a head that is not a commit sha")]
-    NoRevision { repo: String },
+    Unverifiable { repo: HfRepo, path: String },
 }
 
 /// The resolved decision of what to download for a model repo on this machine: the exact
@@ -153,6 +145,7 @@ pub enum CatalogError {
 /// API calls, no download) so the hardware-fit choice is inspectable before a multi-GB fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelFetchPlan {
+    pub repo: HfRepo,
     pub url: String,
     pub filename: String,
     pub size_bytes: u64,
@@ -160,100 +153,35 @@ pub struct ModelFetchPlan {
     pub quant: Option<String>,
 }
 
-/// A repo's GGUFs as one revision publishes them: the listing and every download name the
-/// same commit, so a file cannot change between being chosen and being fetched.
+/// A repo's GGUFs at one pinned commit: the snapshot they were listed from (whose commit every
+/// download names) and each GGUF with the sha256 its bytes must hash to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoSnapshot {
-    pub repo: String,
-    pub revision: GitSha,
+pub struct GgufListing {
+    pub snapshot: RepoSnapshot,
     pub ggufs: Vec<GgufCandidate>,
 }
 
-/// Normalize a `gguf_hint` to a bare `org/name` HF repo id (strip scheme + host + slashes).
-pub fn normalize_repo(hint: &str) -> String {
-    hint.trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("huggingface.co/")
-        .trim_matches('/')
-        .to_string()
-}
-
-/// The direct download URL for one file of a repo at a pinned revision.
-pub fn resolve_file_url(repo: &str, revision: &GitSha, filename: &str) -> String {
-    format!(
-        "https://huggingface.co/{}/resolve/{}/{filename}",
-        normalize_repo(repo),
-        String::from(revision.clone())
-    )
-}
-
-#[derive(serde::Deserialize)]
-struct HfTreeEntry {
-    #[serde(rename = "type")]
-    entry_type: String,
-    path: String,
-    #[serde(default)]
-    size: u64,
-    /// Present on LFS files: `oid` is the sha256 of the file's content (the top-level `oid`
-    /// is the git blob's sha1, which no download can be checked against).
-    lfs: Option<HfLfs>,
-}
-
-#[derive(serde::Deserialize)]
-struct HfLfs {
-    oid: String,
-}
-
-#[derive(serde::Deserialize)]
-struct HfRevision {
-    sha: String,
-}
-
-/// One GET against the HF API, read as JSON. The host's own rate-limit signal is read BEFORE
-/// `error_for_status` turns a 429 into an opaque error: Retry-After / x-ratelimit-* are honored
-/// so the caller waits exactly as told instead of hammering into a ban (`provisioning::rate_limit`).
-async fn hf_api_json<T: serde::de::DeserializeOwned>(client: &reqwest::Client, repo: &str, url: &str) -> Result<T, CatalogError> {
-    let http = |source| CatalogError::Http { repo: repo.to_string(), source };
-    let resp = client.get(url).header("user-agent", "continuum-provisioner").send().await.map_err(http)?;
-    let now_ms = continuum_base::time::EpochMs::now().millis();
-    let limit = super::rate_limit::RateLimit::from_response(resp.status().as_u16(), resp.headers(), now_ms);
-    let wait = limit.remaining_wait_ms(now_ms);
-    if wait > 0 {
-        return Err(CatalogError::RateLimited { repo: repo.to_string(), wait_ms: wait });
-    }
-    resp.error_for_status().map_err(http)?.json().await.map_err(http)
-}
-
-/// The GGUFs of a tree listing, each with the sha256 its download is verified against. A GGUF
-/// with no LFS sha256 refuses the whole listing: a model that cannot be verified is never offered.
-fn ggufs_of_tree(repo: &str, entries: Vec<HfTreeEntry>) -> Result<Vec<GgufCandidate>, CatalogError> {
-    entries
-        .into_iter()
-        .filter(|e| e.entry_type == "file" && e.path.to_lowercase().ends_with(".gguf"))
-        .map(|e| {
-            let sha256 = e.lfs.and_then(|lfs| Sha256::try_from(lfs.oid).ok());
-            match sha256 {
-                Some(sha256) => Ok(GgufCandidate::new(e.path, e.size, sha256)),
-                None => Err(CatalogError::Unverifiable { repo: repo.to_string(), path: e.path }),
-            }
+/// The GGUFs of a snapshot. Weights are LFS files, each with a content sha256; a GGUF kept in git
+/// refuses the listing, so a model that cannot be verified is never offered.
+fn ggufs_of(snapshot: &RepoSnapshot) -> Result<Vec<GgufCandidate>, CatalogError> {
+    snapshot
+        .files
+        .iter()
+        .filter(|f| f.path.to_lowercase().ends_with(".gguf"))
+        .map(|f| match &f.digest {
+            FileDigest::Sha256(sha256) => Ok(GgufCandidate::new(f.path.clone(), f.size, *sha256)),
+            FileDigest::GitBlob(_) => Err(CatalogError::Unverifiable { repo: snapshot.repo.clone(), path: f.path.clone() }),
         })
         .collect()
 }
 
-/// Query the HF API for a repo's GGUF files at its current head, pinned: the head's commit is
-/// read once, and the tree, every size and sha256, and every later download name that commit.
-/// WE are the catalog, so this is how we learn what quants exist to choose among. Returns every
-/// `.gguf` (main weights + auxiliaries; `select_best_fit` filters auxiliaries at pick time).
-pub async fn list_repo_ggufs(client: &reqwest::Client, repo: &str) -> Result<RepoSnapshot, CatalogError> {
-    let repo = normalize_repo(repo);
-    let head: HfRevision = hf_api_json(client, &repo, &format!("https://huggingface.co/api/models/{repo}/revision/main")).await?;
-    let revision = GitSha::try_from(head.sha).map_err(|_| CatalogError::NoRevision { repo: repo.clone() })?;
-    let pinned = String::from(revision.clone());
-    let entries: Vec<HfTreeEntry> =
-        hf_api_json(client, &repo, &format!("https://huggingface.co/api/models/{repo}/tree/{pinned}?recursive=true")).await?;
-    let ggufs = ggufs_of_tree(&repo, entries)?;
-    Ok(RepoSnapshot { repo, revision, ggufs })
+/// A repo's GGUF files at its current head, pinned (`continuum_fetch::hf::RepoSnapshot`). WE are
+/// the catalog, so this is how we learn what quants exist to choose among. Returns every `.gguf`
+/// (main weights + auxiliaries; `select_best_fit` filters auxiliaries at pick time).
+pub async fn list_repo_ggufs(client: &reqwest::Client, repo: &HfRepo) -> Result<GgufListing, CatalogError> {
+    let snapshot = RepoSnapshot::read(client, repo).await?;
+    let ggufs = ggufs_of(&snapshot)?;
+    Ok(GgufListing { snapshot, ggufs })
 }
 
 /// The weights budget for a mode: Eco leaves most of the box free (others, battery,
@@ -295,13 +223,15 @@ pub async fn plan_model_fetch(
     mode: PowerMode,
 ) -> Result<ModelFetchPlan, CatalogError> {
     let budget = budget_for_mode(total_memory_bytes, mode);
-    let snapshot = list_repo_ggufs(client, repo).await?;
-    let pick = select_for_mode(&snapshot.ggufs, budget, mode).ok_or_else(|| CatalogError::NoneFit {
-        repo: snapshot.repo.clone(),
+    let repo = HfRepo::from_hint(repo).ok_or_else(|| CatalogError::NotHf { hint: repo.to_string() })?;
+    let listing = list_repo_ggufs(client, &repo).await?;
+    let pick = select_for_mode(&listing.ggufs, budget, mode).ok_or_else(|| CatalogError::NoneFit {
+        repo: repo.to_string(),
         budget,
     })?;
     Ok(ModelFetchPlan {
-        url: resolve_file_url(&snapshot.repo, &snapshot.revision, &pick.filename),
+        url: listing.snapshot.url(&pick.filename),
+        repo,
         filename: pick.filename.clone(),
         size_bytes: pick.size_bytes,
         sha256: pick.sha256,
@@ -402,17 +332,17 @@ pub enum ProvisionModelError {
 /// present file is a Downloader cache-hit, no re-fetch.
 pub async fn provision_model(
     client: &reqwest::Client,
-    downloader: &super::Downloader,
+    downloader: &continuum_fetch::Downloader,
     repo: &str,
     total_memory_bytes: u64,
     mode: PowerMode,
     dest_dir: &std::path::Path,
-    progress: &dyn super::downloader::ProgressSink,
+    progress: &dyn continuum_fetch::ProgressSink,
 ) -> Result<std::path::PathBuf, ProvisionModelError> {
     let plan = plan_model_fetch(client, repo, total_memory_bytes, mode).await?;
     let dest = dest_dir.join(&plan.filename);
     let spec = super::ArtifactSpec {
-        id: normalize_repo(repo),
+        id: plan.repo.to_string(),
         url: plan.url,
         source_kind: super::SourceKind::Direct,
         size_bytes: Some(plan.size_bytes),
@@ -483,49 +413,27 @@ mod tests {
         );
     }
 
-    // what this catches: the gguf_hint → repo → file-URL derivation (host/scheme stripped,
-    // resolve/main path correct) — the wiring the fetch executor uses to turn a chosen
-    // quant into a download.
-    #[test]
-    fn repo_and_url_derivation() {
-        assert_eq!(
-            normalize_repo("https://huggingface.co/bartowski/Foo-GGUF"),
-            "bartowski/Foo-GGUF"
-        );
-        assert_eq!(normalize_repo("bartowski/Foo-GGUF/"), "bartowski/Foo-GGUF");
-        let revision = GitSha::try_from("0123456789abcdef0123456789abcdef01234567".to_string()).expect("test: a 40-digit sha");
-        assert_eq!(
-            resolve_file_url("huggingface.co/bartowski/Foo-GGUF", &revision, "Foo-Q4_K_M.gguf"),
-            "https://huggingface.co/bartowski/Foo-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Foo-Q4_K_M.gguf"
-        );
-    }
-
-    // what this catches: a GGUF offered with the wrong digest or none. HF's tree carries two
-    // ids per LFS file: the git blob's sha1 (`oid`) and the content's sha256 (`lfs.oid`); only
-    // the second can verify a download, and a GGUF without it must never be offered at all.
-    // (canary 822fb517e listed GGUFs with no digest and fetched them with `checksum: None`.)
+    // what this catches: a GGUF is offered only with the content sha256 its download is checked
+    // against; one kept in git (no LFS sha256) refuses the listing instead of being fetched
+    // unverified. (canary 822fb517e listed GGUFs with no digest and fetched them with `checksum: None`.)
     #[test]
     fn a_listed_gguf_carries_its_content_sha256_or_the_listing_refuses() {
-        let content = "4bf05d0f71a64d3e9d0bb0f0c2a1e3ef6f9d1c3a2b5e8f7a6c4d3b2a1908f7e6";
-        let tree = format!(
-            r#"[
-              {{"type":"file","oid":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","size":1520,"path":"README.md"}},
-              {{"type":"file","oid":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c","size":20966000000,
-                "lfs":{{"oid":"{content}","size":20966000000,"pointerSize":136}},
-                "path":"Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"}}
-            ]"#
-        );
-        let entries: Vec<HfTreeEntry> = serde_json::from_str(&tree).expect("test: HF's tree shape parses");
-        let ggufs = ggufs_of_tree("ggml-org/Qwen4-35B-A3B-GGUF", entries).expect("test: an LFS gguf is verifiable");
+        use continuum_fetch::hf::RepoFile;
+        use continuum_proving_types::closed::GitSha;
+        let content = Sha256::from_bytes([3; 32]);
+        let blob = GitSha::try_from("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c".to_string()).expect("test: sha1");
+        let file = |path: &str, digest: FileDigest| RepoFile { path: path.to_string(), size: 9, digest };
+        let mut snapshot = RepoSnapshot {
+            repo: HfRepo::from_hint("ggml-org/Qwen4-35B-A3B-GGUF").expect("test: repo"),
+            revision: GitSha::try_from("a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11".to_string()).expect("test: sha"),
+            files: vec![file("README.md", FileDigest::GitBlob(blob.clone())), file("m-Q4_K_M.gguf", FileDigest::Sha256(content))],
+        };
+        let ggufs = ggufs_of(&snapshot).expect("test: an LFS gguf is verifiable");
         assert_eq!(ggufs.len(), 1, "the README is not a candidate");
-        assert_eq!(String::from(ggufs[0].sha256), content, "the content sha256, never the git blob's sha1");
+        assert_eq!(ggufs[0].sha256, content);
 
-        let unpinned = r#"[{"type":"file","oid":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c","size":9,"path":"m-Q4_K_M.gguf"}]"#;
-        let entries: Vec<HfTreeEntry> = serde_json::from_str(unpinned).expect("test: HF's tree shape parses");
-        assert!(matches!(
-            ggufs_of_tree("org/m", entries),
-            Err(CatalogError::Unverifiable { path, .. }) if path == "m-Q4_K_M.gguf"
-        ));
+        snapshot.files.push(file("tiny-Q8_0.gguf", FileDigest::GitBlob(blob)));
+        assert!(matches!(ggufs_of(&snapshot), Err(CatalogError::Unverifiable { path, .. }) if path == "tiny-Q8_0.gguf"));
     }
 
     // what this catches: LIVE — the real HF tree API yields this repo's GGUF quants with
@@ -535,7 +443,8 @@ mod tests {
     #[ignore]
     async fn list_repo_ggufs_live_reads_real_quants() {
         let client = reqwest::Client::new();
-        let ggufs = list_repo_ggufs(&client, "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF")
+        let repo = HfRepo::from_hint("bartowski/Qwen2.5-Coder-14B-Instruct-GGUF").expect("test: repo");
+        let ggufs = list_repo_ggufs(&client, &repo)
             .await
             .expect("real HF query")
             .ggufs;
@@ -586,7 +495,7 @@ mod tests {
     async fn provision_model_live_downloads_a_small_model() {
         let dir = tempfile::TempDir::new().unwrap();
         let client = reqwest::Client::new();
-        let dl = crate::provisioning::Downloader::default();
+        let dl = continuum_fetch::Downloader::default();
         let path = provision_model(
             &client,
             &dl,
@@ -594,7 +503,7 @@ mod tests {
             64 * (1 << 30), // spacious machine → Comfort picks the largest 0.5B quant
             PowerMode::Comfort,
             dir.path(),
-            &crate::provisioning::downloader::NoopProgress,
+            &continuum_fetch::NoopProgress,
         )
         .await
         .expect("provision a small model end-to-end");

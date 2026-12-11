@@ -2696,6 +2696,7 @@ dependencies = [
  "continuum-context",
  "continuum-engine",
  "continuum-experience",
+ "continuum-fetch",
  "continuum-flow",
  "continuum-genome",
  "continuum-hands",
@@ -3006,6 +3007,7 @@ dependencies = [
  "continuum-embedding",
  "continuum-engine",
  "continuum-experience",
+ "continuum-fetch",
  "continuum-flow",
  "continuum-gateway",
  "continuum-genome",
@@ -3249,6 +3251,25 @@ dependencies = [
  "tracing",
  "ts-rs 12.0.1",
  "uuid",
+]
+
+[[package]]
+name = "continuum-fetch"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "continuum-base",
+ "continuum-host",
+ "continuum-proving-types",
+ "dirs 5.0.1",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
 ]
 
 [[package]]
@@ -3630,6 +3651,7 @@ dependencies = [
  "async-trait",
  "continuum-base",
  "continuum-engine",
+ "continuum-fetch",
  "continuum-kernel",
  "hf-hub 0.5.0",
  "inventory",
