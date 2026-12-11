@@ -438,7 +438,7 @@ The order is bottom-up, because each layer is the wake-source for the next:
   full.** The `ServiceModule`/`RuntimeModule` contract, the "for free" triplet,
   the Runtime Frame, the VDD record. This map cites it; it owns the detail.
 - [GENOME-FOUNDRY-SENTINEL.md](GENOME-FOUNDRY-SENTINEL.md) — **L2's working set
-  and L4's sentinel in full.** Genome pool, foundry (JIT), sentinel-AI (PGO),
+  and L4's sentinel in full.** Gene pool, foundry (JIT), sentinel-AI (PGO),
   demand-aligned recall, the substrate governor's policy, federation + trust.
 - `SUBSTRATE-DOCTRINE-ORGANIC-FLOW.md` — the WHY behind the organism framing.
 - airc repo (`rust-rewrite`): `crates/airc-lib/src/route/`,
