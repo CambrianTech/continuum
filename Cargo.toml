@@ -486,6 +486,7 @@ continuum-persona-llama = { path = "core/continuum-persona-llama" }
 continuum-positron = { path = "core/continuum-positron" }
 continuum-process = { path = "core/continuum-process" }
 continuum-prompt = { path = "core/continuum-prompt" }
+continuum-proving-types = { path = "core/continuum-proving-types" }
 continuum-rooms = { path = "core/continuum-rooms" }
 continuum-flow = { path = "core/continuum-flow" }
 continuum-contest = { path = "core/continuum-contest" }
