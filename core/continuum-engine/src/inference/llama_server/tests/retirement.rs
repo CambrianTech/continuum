@@ -8,6 +8,7 @@ use super::*;
 // All files are isolated; no serving endpoint or live model is contacted.
 #[tokio::test]
 async fn retiring_page_owner_requires_observed_child_exit() {
+    super::reset_page_dir_guard();
     use super::*;
     const CHILD_ENV: &str = "CONTINUUM_PAGE_OWNER_TEST_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {
