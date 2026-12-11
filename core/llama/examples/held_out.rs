@@ -141,13 +141,16 @@ fn chat(question: &str) -> String {
     format!("<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n")
 }
 
-/// The prompt decoded into sequence 0, as a served turn leaves it.
+/// The prompt, with all but its last token decoded into sequence 0: the served prefix a reply's lesson starts
+/// from. The last token is the reply's first, so a model with recurrent state (Qwen4) ends exactly at the
+/// prefix, as `llama_opt_learn` requires of it.
 fn served(model: &Model, ctx: &mut Context<'_>, question: &str) -> Result<Vec<i32>, Failure> {
     let prompt = model.tokenize(&chat(question), true, true)?;
+    let prefix = prompt.len().checked_sub(1).ok_or("an empty prompt")?;
     ctx.memory_clear(true);
-    let mut batch = Batch::allocated(prompt.len() as i32, 1);
-    for (i, &token) in prompt.iter().enumerate() {
-        batch.push(token, Pos::at(i as u16), &[0], i + 1 == prompt.len());
+    let mut batch = Batch::allocated(prefix as i32, 1);
+    for (i, &token) in prompt[..prefix].iter().enumerate() {
+        batch.push(token, Pos::at(i as u16), &[0], i + 1 == prefix);
     }
     ctx.decode(&batch)?;
     Ok(prompt)
