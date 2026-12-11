@@ -32,8 +32,17 @@ pub enum Offload {
     CpuOnly,
 }
 
+impl From<crate::inference::llama_server::LanePlacement> for Offload {
+    fn from(placement: crate::inference::llama_server::LanePlacement) -> Self {
+        match placement {
+            crate::inference::llama_server::LanePlacement::Gpu => Self::AllLayers,
+            crate::inference::llama_server::LanePlacement::Cpu => Self::CpuOnly,
+        }
+    }
+}
+
 impl Offload {
-    fn n_gpu_layers(self) -> i32 {
+    pub(crate) fn n_gpu_layers(self) -> i32 {
         match self {
             Self::AllLayers => -1,
             Self::CpuOnly => 0,

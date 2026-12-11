@@ -1572,6 +1572,12 @@ pool.
   each stream's window down to native alignment within the fitted pool and the model's trained ceiling. After
   launch, admission and prompt fitting read the geometry the running engine reports.
 - **Launch flags carry startup facts only.** A context resizes live; a relaunch happens only for a dead engine.
+- **Built: a model's weight term is what its load holds, asked of the loader** (card 94104306;
+  `planning/serving_plan/resident_weights.rs`, `llama::Model::planned_weights`, fork `llama_model_lazy_weight_bytes`).
+  A GGUF's file bytes are not its footprint: the loader maps some tensors and reads them on demand (Qwen4 35B A3B's
+  n-gram table, 11.5 GB at every tier). The plan asks the loader's metadata-only pass, with the launch's placement,
+  once per artifact, and charges the resident bytes; no catalog number or rule mirrors the loader's. A file the loader
+  refuses is charged its file bytes, an upper bound, and says so (`serving.weights.unplanned`).
 - **Built: the weights are an artifact, a model and its quant tier** (card 94104306; `model_registry/artifacts/tiers.rs`).
   A tier is the file type the GGUF header declares (`QuantTier`), never a file name or date. A row lists every tier
   the node holds (`held_tiers`); the plan gets one candidate per tier and chooses by fit; incumbent, promotion, credit

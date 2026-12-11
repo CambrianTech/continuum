@@ -372,10 +372,12 @@ impl Default for ModelParams {
 }
 
 /// Bytes allocated for the loaded model's native weight buffers.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WeightAllocation {
     pub device: u64,
     pub host: u64,
+    /// The part of `host` the loader reads on demand from the file: mapped, never resident as a whole.
+    pub on_demand: u64,
 }
 
 /// The native allocator refused the requested context.
@@ -422,7 +424,7 @@ pub enum ContextQuoteError {
 
 /// Which of a GGUF's weights a load brings in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Weights {
+pub(super) enum Weights {
     /// Every weight, allocated: a model to run.
     Allocated,
     /// The graph without weight buffers: a planner that only quotes sizes.
@@ -462,7 +464,9 @@ impl Model {
     pub fn weight_allocation(&self) -> WeightAllocation {
         // SAFETY: the model stays loaded throughout this immutable allocation query.
         let allocation = unsafe { sys::llama_model_weight_allocation(self.ptr.as_ptr()) };
-        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64 }
+        // SAFETY: as above, the model is live for this immutable query.
+        let on_demand = unsafe { sys::llama_model_lazy_weight_bytes(self.ptr.as_ptr()) };
+        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64, on_demand }
     }
 
     /// Load a GGUF model from disk.
@@ -477,7 +481,7 @@ impl Model {
         Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
-    fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
+    pub(super) fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
         backend_init();
 
         let c_path = CString::new(path.to_string_lossy().as_bytes())?;
