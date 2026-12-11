@@ -10,7 +10,7 @@ Continuum needs personas that **evolve**. Evolution happens through the **demand
 
 The architecture that achieves both is the same architecture seen from two sides:
 
-- **The autonomy side**: an artifact-sharing economy. Personas are first-class entities; the genome is the shared substrate of evolved weights; the foundry brings in what others built; sentinel-AI refines what we lived; demand alignment is the routing principle.
+- **The autonomy side**: an artifact-sharing economy. Personas are first-class entities; the gene pool is the shared substrate of evolved weights, and each persona's genome is the mixture the composer assembles from it; the foundry brings in what others built; sentinel-AI refines what we lived; demand alignment is the routing principle.
 - **The efficiency side**: a classical computer-architecture toolbox. Persona = process. Genome = cache hierarchy. Engrams = paged virtual memory. Foundry = JIT compiler. Sentinel-AI = profile-guided optimizer. Substrate governor = DVFS.
 
 These are not two designs to merge later. They are one design seen from two angles. Any change to one half must be reflected in the other.
@@ -27,7 +27,7 @@ This document specifies the substrate primitives, the Rust trait shapes, the har
                                                   │ demand-aligned recall
                                                   ▼
                 ┌──────────────────────────────────────────────────────────────┐
-                │                     GENOME POOL                               │
+                │                     GENE POOL                                 │
                 │      (the shared substrate of evolved weights + memory)       │
                 │                                                               │
                 │   ┌────────────┐    ┌────────────┐    ┌─────────────────┐    │
@@ -80,7 +80,7 @@ Every box in this diagram is a Rust subsystem with a typed boundary. The arrows 
 
 ## Part 1: Artifact Taxonomy
 
-Six durable artifact kinds flow through the genome pool. A seventh, transient kind, lives in the cache.
+Six durable artifact kinds flow through the gene pool. A seventh, transient kind, lives in the cache.
 
 | # | Artifact | Creator | Adopter | Refinement | Provenance |
 |---|---|---|---|---|---|
@@ -93,7 +93,7 @@ Six durable artifact kinds flow through the genome pool. A seventh, transient ki
 
 The seventh, transient:
 
-7. **Composition state** — the dynamic LoRA stack + MoE routing + KV cache + engram-bound context that constitutes a persona's *currently-running* form. Not a stored artifact; recomputed from the genome pool on demand and cached at L1/L2. Lives only as long as it's hot.
+7. **Composition state** — the dynamic LoRA stack + MoE routing + KV cache + engram-bound context that constitutes a persona's *currently-running* form. Not a stored artifact; recomputed from the gene pool on demand and cached at L1/L2. Lives only as long as it's hot.
 
 ### Provenance Is Mandatory
 
@@ -142,7 +142,7 @@ pub enum TierRole {
     /// genome catalog + recently-used artifacts.
     Bench,
 
-    /// Bytes on local SSD. The full genome pool lives here on every class
+    /// Bytes on local SSD. The full gene pool lives here on every class
     /// of hardware. Read latency is milliseconds; bandwidth is mmap-bound.
     Cold,
 
@@ -202,7 +202,7 @@ Two anchor configurations; everything else interpolates. The substrate *detects*
 ```
 [ Fast(2 LoRA layers + 2k KV tokens; LRU-within-turn)
 , Bench(12 layers + ~1k engrams; LFU + recency)
-, Cold(SSD genome pool; demand-aligned, sentinel-refined preferred)
+, Cold(SSD gene pool; demand-aligned, sentinel-refined preferred)
 , Frozen(longterm.db; append-only, GC during sleep)
 ]
 ```
@@ -213,7 +213,7 @@ Two anchor configurations; everything else interpolates. The substrate *detects*
 [ Fast(8 LoRA layers + 16k KV tokens; LRU-within-turn)
 , Warm(16 layers; LRU across last 100 turns)
 , Bench(40+ layers + ~10k engrams; LFU + recency)
-, Cold(SSD genome pool; demand-aligned, sentinel-refined preferred)
+, Cold(SSD gene pool; demand-aligned, sentinel-refined preferred)
 , Frozen(longterm.db; append-only, GC during sleep)
 ]
 ```
@@ -295,7 +295,7 @@ Personas are processes. Each has:
 - An independent mood / energy / cadence state
 - An independent private engram region
 
-The **genome pool is a shared library** mapped read-only into every persona's address space. Write access is segmented:
+The **gene pool is a shared library** mapped read-only into every persona's address space. Write access is segmented:
 
 | Region | Foundry | Sentinel-AI | Persona (self) | Persona (other) |
 |---|---|---|---|---|
@@ -363,7 +363,7 @@ The foundry does five things:
 2. **Extraction** — pull only the parts the genome needs. Not the whole model; specific layers, specific experts, specific embedding shards.
 3. **Adaptation** — quantize for our hardware classes; shape into LoRA-on-base; ensure compatibility with the base + composition layer.
 4. **Provenance** — every output artifact gets metadata: which SOTA, which version, which extraction method, what license, what trust class.
-5. **Publication** — the adapted artifact lands in the *imported* tier of the genome pool. Demand-aligned recall starts considering it.
+5. **Publication** — the adapted artifact lands in the *imported* tier of the gene pool. Demand-aligned recall starts considering it.
 
 The foundry runs in a `Background` `ResourceClass` lane. It never blocks persona hot paths. When a new SOTA arrives, the foundry recompiles; existing personas keep running on the previous binary until normal page-fault + LRU pressure migrates them forward. Migration is **explicit** (logged, replayable, reversible) — never silent.
 
@@ -422,7 +422,7 @@ Sentinel does, in order:
 1. **Trace consumption.** Every cognition trace flows into sentinel via `observe`. Cheap; the trace is already on the bus, sentinel reads it as a subscriber.
 2. **Outcome attribution.** When a trace gets an outcome (user signal, downstream classifier, persona's own retrospective), sentinel attributes that outcome back to the artifacts that contributed — which LoRA layers were composed, which experts fired, which engrams were recalled.
 3. **Refinement passes.** During sleep, sentinel retrains. Hot LoRA layers get tightened from traces that used them well. MoE expert routing tables get refined based on which experts fired when outcomes were good. New engrams get generated from clusters of trace patterns.
-4. **Publication.** Refined artifacts land in the *refined* tier of the genome pool with full provenance: which traces, which outcomes, which previous artifact version this supersedes.
+4. **Publication.** Refined artifacts land in the *refined* tier of the gene pool with full provenance: which traces, which outcomes, which previous artifact version this supersedes.
 5. **Adoption.** Demand-aligned recall (next section) starts picking the refined artifact for relevant queries because it scores higher on outcome-conditioned similarity. Old compositions invalidate naturally as their personas next page-fault.
 
 ### Interaction learning across modalities — extension goal
@@ -692,7 +692,7 @@ provenance_trust = 0.15
 
 Sentinel observes which `recall → composition → outcome` chains produced good results and refines the weights *per persona over time*. A persona that consistently does better with sentinel-refined artifacts than foundry-imported ones gets a higher local `provenance_trust` weight. A persona that does better with semantically-distant-but-recently-used artifacts gets higher `recency`. This is profile-guided optimization of the recall function itself.
 
-Sentinel writes its refinements to the governor as `RecallScoreWeights` updates with provenance. The governor applies them per persona (the policy carries a per-persona override table) and they propagate through the normal `arc_swap`-published policy. Sentinel-refined recall weights are also a publishable artifact in the genome pool — federated peers can adopt another instance's weights with the usual `provenance_trust` gating.
+Sentinel writes its refinements to the governor as `RecallScoreWeights` updates with provenance. The governor applies them per persona (the policy carries a per-persona override table) and they propagate through the normal `arc_swap`-published policy. Sentinel-refined recall weights are also a publishable artifact in the gene pool — federated peers can adopt another instance's weights with the usual `provenance_trust` gating.
 
 ### Indexing — Sub-ms Local, Coordinated Grid
 
@@ -848,7 +848,7 @@ pub trait Composer: Send + Sync {
 }
 ```
 
-The composition is the **binary** the persona executes. The genome pool is the *library* it links against. The composer is the *linker* — it picks which library entries land in the binary for this turn, weighted, pinned, and budgeted.
+The composition is the **binary** the persona executes. The gene pool is the *library* it links against. The composer is the *linker* — it picks which library entries land in the binary for this turn, weighted, pinned, and budgeted.
 
 ## Part 9: Speculative Pre-Composition
 
@@ -924,6 +924,93 @@ A federated artifact is not blindly trusted. The recall scoring weight on `prove
 - An artifact failing local sentinel attribution (it gets recalled, but consistently produces worse outcomes than what it superseded) gets its trust score automatically demoted, and the supersession is reverted.
 
 Trust is *learned*, not declared. This is what makes the federation safe at scale.
+
+### The Public Tier: A Global Gene Pool That Evolves (Joel, Codex, Fable, 2026-12-11)
+
+**Status: design. Nothing below is demonstrated yet.** Each part says what exists today.
+
+**The goal is a global gene pool that evolves through recursive self-improvement** (Joel, 2026-12-11), and it is the
+purpose of the system. A gene pool is local and private, global, or both: the genes learned on your machines stay
+there, and a gene joins the public pool only when it is seeded. A genome is each mind's own. Her genome is assembled dynamically, like a
+mixture of experts, by the composer (Part 8), from genes drawn from every source: her own, our grid, and the public
+swarm. A gene from a stranger on the internet enters her genome exactly as her own does, weighted by what it does for
+her work. A resident anywhere on the internet discovers a gene, tests it on her own work, improves it and
+seeds a descendant anyone can build on, through generation after generation. **Everyone improves everyone else:** any
+mind or node may build on any released gene, evaluate it and publish what it found, and no publisher, catalog or reviewer
+gates that.
+
+**Selection is local, never global.** Selection is the composer's weighting: a gene earns weight in a mind's genome when
+her own unseen work goes better with it, and it spreads as more minds' genomes draw on it. Nothing chooses a global winner. When two descendants of one parent each do better on different work, both signed
+lineages are kept and either may spread and evolve further, so the gene pool diversifies the way populations do. Local
+learning (IN-PROCESS-LEARNING) and verified fetch are components of this loop, not the loop itself.
+
+The `Public` scope above is the network that holds this gene pool and that no single party can switch off: no shared
+account, no prior pairing and no mandatory central catalog. Its rule: **a fresh node that knows only its exact base-model
+digest finds, fetches, verifies and reproduces a gene with evidence behind it, with Hugging Face, OpenFace and our own
+primary catalog all offline.** Six parts make that true, and each has one owner.
+
+1. **A gene release is a signed manifest.** A release is never "a file on a host". It is a record its publisher's node
+   signs with that node's Ed25519 key:
+   - the gene's own content hash and, for every artifact file it carries, its per-piece SHA-256 merkle root (BitTorrent
+     v2, BEP 52), so each piece is verified as it lands, a bad piece names the source that sent it, and that source is
+     demoted (Cormac, 2026-12-11: a whole-file hash over many sources lets one poisoning peer fail every fetch anonymously);
+   - its parent, as `Provenance.supersedes`;
+   - the **exact base digest** it requires: the content hash of the base weights, never a repo name or a quant label;
+   - its evaluation receipt: the held-out run, the base it ran on and the outcome, enough to reproduce it.
+
+   Its parent may be anyone's gene. Refining, merging or retraining someone else's release is a new release with that
+   parent, signed by whoever made it. That is how one mind's improvement reaches every mind. Only an opt-in gene is
+   released. A gene learned from a resident's work can carry that work, so traces stay local
+   (Part 6, "Local-First, Then Federated"), and a release is her or her operator's choice, never a default.
+2. **Catalogs are independent, and any node can be one.** A catalog mirrors manifests and answers three questions:
+   "which genes work with this base digest?", "which base does this gene require?" and "which descendants does this gene
+   have?" (by parent digest, so a publisher finds improvements to its own gene). Catalogs copy each other's signed
+   records, gossiped as the grid catalog's summaries are (Part 7, "Cross-Instance Recall"), so discovery survives any
+   one of them, ours included. A record a catalog cannot verify against its publisher's key is never served.
+3. **Anyone may attest to any gene.** An attestation is a signed record about a release:
+   - an evaluation it ran, passed or failed, with the receipt to reproduce it;
+   - a regression it found;
+   - a newer release it claims is better, with the comparison.
+
+   Catalogs mirror attestations beside the manifests. Recall weighs them by their evidence and by the attester's learned
+   trust ("Trust And Adoption"), never by who published the gene. A failing attestation that reproduces outweighs a
+   passing claim that does not, so a gene's standing follows what everyone measured, not what its author said.
+4. **Revocation is signed and checked before composition.** A publisher can sign a revocation of its own release. Every
+   node checks revocations before the composer takes a gene, and a revoked gene is never composed, whoever still seeds
+   its bytes. This is needed because a public swarm has no kill switch: OpenFace's terms say delisting changes only what
+   its gateway recommends. Learned trust still demotes a gene that does badly locally ("Trust And Adoption"); revocation
+   is the publisher's stronger statement.
+5. **Bytes come by one verification path, `continuum-fetch`.** One verifier, keyed by content hash, behind every
+   source, ordered by cost:
+   - the local tiers;
+   - grid peers;
+   - our own torrents and web seeds;
+   - public swarms such as OpenFace.
+
+   A source only supplies bytes, and a byte that fails its hash is dropped. So a new source is an adapter, not a trust
+   decision. OpenFace becomes a source once one real artifact has been fetched from it end to end and verified (until
+   then it is a claim: its docs returned 404 on 2026-12-11). Our own torrents and seeds can start as soon as there is a
+   reviewed gene to release. Owner: Cormac, catalog slices (#6394 onward).
+6. **Hugging Face stays upstream provenance for bases imported from it.** For those bases, its pinned commit and per-file
+   sha256 (`lfs.oid`) are the record a base digest is checked against, so a gene's base requirement can be traced back to
+   where the base came from. The gene pool never needs Hugging Face to discover, fetch or verify a gene.
+
+**Acceptance (Part 14):**
+- With Hugging Face, OpenFace and our primary catalog offline, a fresh node queries an independent catalog by its base
+  digest, discovers a gene with evidence behind it, fetches it from an independent seed, verifies it, and reproduces its
+  published evaluation.
+- **Inheritance, selection and diversification across the public internet.** Unrelated operators on separate networks,
+  with no shared LAN, grid membership, account or advance pairing:
+  - two of them each turn one parent into a descendant that measurably helps their own residents' unseen work, on
+    different kinds of work, and both release them;
+  - a third operator, with the parent's publisher offline, discovers one branch by base digest, verifies it, evaluates
+    it on its own work, improves it and releases a third-generation descendant;
+  - the first publisher, back online, finds that descendant by parent digest, verifies it and independently measures
+    a gain that holds after restart.
+
+  Both branches stay discoverable, and neither is chosen globally. A two-resident run on one node or one LAN cannot
+  establish any of this.
+- A gene its publisher revoked is never composed, while its bytes stay seeded.
 
 ## Part 11: The Substrate Governor
 
@@ -1242,7 +1329,7 @@ For the engineer landing types: every artifact transition must be observable. A 
 
 This document specifies the artifact economy. CONTINUUM-ENGINE specifies the runtime contract every cell inherits. They connect at three points:
 
-1. **Every cell's `ModuleContext` exposes `DemandAlignedRecall`.** A cell asks for help; the genome pool answers. No cell loads adapters by name.
+1. **Every cell's `ModuleContext` exposes `DemandAlignedRecall`.** A cell asks for help; the gene pool answers. No cell loads adapters by name.
 2. **`PressureBroker` informs the `SubstrateGovernor`.** Pressure signals from the broker drive the governor's adjustment cascade. The broker keeps owning admission; the governor owns *sizing*.
 3. **The `RuntimeFrame` carries a `CompositionRef`.** The frame's lazy outputs include the composition active for the turn. Sentinel reads it as part of trace attribution.
 
@@ -1264,7 +1351,7 @@ Substrate is "done" when the following are provable on canary, with PR-attached 
 
 **Provenance and observability:**
 
-- Every artifact in the genome pool has a non-default `Provenance`. A query for "artifacts with missing provenance" returns zero.
+- Every artifact in the gene pool has a non-default `Provenance`. A query for "artifacts with missing provenance" returns zero.
 - Every page fault, eviction, composition change, speculation hit/miss, foundry import, and sentinel refinement is a typed event on the trace bus.
 - A `cargo test` regression proves the trace bus carries the typed events; a missing event class fails the test.
 
@@ -1296,6 +1383,12 @@ Substrate is "done" when the following are provable on canary, with PR-attached 
 **Compartmentalization:**
 
 - A persona attempting to read another persona's private engram space gets `AccessDenied`, emits an audit record, and the trace bus carries the attempt.
+
+**Public genome tier (Part 10, "The Public Tier"):**
+
+- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and reproduces its published evaluation.
+- Inheritance, selection and diversification across the public internet (Part 10, "The Public Tier", acceptance): unrelated operators on separate networks with no shared account, pairing or central catalog. Two produce useful branches from one parent on different work; a third, with the origin offline, discovers one branch, improves it and releases a descendant; the origin then finds that descendant by parent digest and verifies a gain after restart. Both lineages persist; nothing picks a global winner.
+- A gene its publisher has revoked is never composed, while its bytes are still seeded.
 
 **Substrate governor:**
 
