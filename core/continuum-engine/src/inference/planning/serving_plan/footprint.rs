@@ -39,7 +39,7 @@ fn footprint_of(model: &Model, held: Option<&crate::model_registry::artifacts::t
     // tests, fixtures, and any construction path that never went through the resolver
     // carry `weights_bytes: None`. Falling back keeps those honest rather than sizing
     // them at zero — but the fallback is the exception, not the steady state.
-    let file_bytes = match (held, model.weights_bytes) {
+    let weights_bytes = match (held, model.weights_bytes) {
         (Some(held), _) => held.bytes,
         (None, Some(n)) => n,
         (None, None) => {
@@ -55,23 +55,9 @@ fn footprint_of(model: &Model, held: Option<&crate::model_registry::artifacts::t
         .verified_ctx_ceiling
         .map(|c| model.context_window.min(c))
         .unwrap_or(model.context_window); // unwrap_or: no verified ceiling declared = trained max stands (the pre-2550 behavior)
-    let artifact = match held {
-        Some(held) => Some(held.first.clone()),
-        None => crate::model_registry::artifacts::resolve_gguf_for_model(model),
-    };
-    // What the weights HOLD, from the loader that places them (`resident_weights`): a file's bytes include
-    // tensors it only maps and reads on demand. A file the loader refuses keeps its file bytes, an upper bound.
-    let placement = crate::inference::llama_server::main_lane_placement();
-    let resident_bytes = artifact
-        .as_deref()
-        .filter(|path| path.is_file())
-        .and_then(|path| super::resident_weights::planned(path, placement))
-        .map_or(file_bytes, |planned| planned.resident);
-    // The unmeasured rank proxy stays on the file's bytes (the artifact's size, the same on every node and
-    // placement) until ranks are one versioned scale; only the memory charged is the resident bytes.
     let mut fp = footprint_from_parts(
         &model.id,
-        file_bytes,
+        weights_bytes,
         ctx_ceiling,
         model.has(Capability::ToolUse),
         model.serving.measured_capability,
@@ -83,9 +69,12 @@ fn footprint_of(model: &Model, held: Option<&crate::model_registry::artifacts::t
     // every restore a miss, hit_rate 0.0 fleet-wide) AND under-granted lanes
     // vs resident demand. Header read is memoized per path: this runs on the
     // governor's accounting tick and a GGUF header parse is real I/O.
+    let artifact = match held {
+        Some(held) => Some(held.first.clone()),
+        None => crate::model_registry::artifacts::resolve_gguf_for_model(model),
+    };
     let header_rate = artifact.and_then(|path| kv_rate_from_header_cached(&path));
     fp.tier = held.and_then(|held| held.tier);
-    fp.weights_bytes = resident_bytes;
     if let Some(rate) = header_rate {
         fp.kv_per_token = rate;
     }

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use crate::ai::adapter::AIProviderAdapter;
 use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState};
 use crate::inference::llama_server::{
-    LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
+    LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
 };
 use crate::inference::llamacpp_adapter::{EngineKv, EngineLaunch, LlamaCppAdapter, Offload};
 use crate::inference::weight_residency::ContextGeometry;
@@ -168,7 +168,10 @@ impl InProcessEngine {
         let kv = kv_plan
             .engine_cache_type()
             .ok_or_else(|| InProcessRefusal::KvType { model: model(), cache_type: kv_plan.cache_type.to_string() })?;
-        let offload = Offload::from(target.placement);
+        let offload = match target.placement {
+            LanePlacement::Gpu => Offload::AllLayers,
+            LanePlacement::Cpu => Offload::CpuOnly,
+        };
         EngineLaunch {
             model_id: target.model.id.clone(),
             gguf_path,
