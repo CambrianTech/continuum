@@ -65,6 +65,14 @@ use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 const LEDGER_BASENAME: &str = "continuum-probes.jsonl";
 
 
+/// Rows returned when the caller does not say. Small enough to read, large enough to
+/// show a pattern; `matched` always reports the true total so this is never mistaken
+/// for the population.
+const DEFAULT_LIMIT: u32 = 50;
+
+/// Hard ceiling on rows in one response — a `limit` of 100k would blow the IPC frame.
+pub const MAX_LIMIT: u32 = 2_000;
+
 /// Accept `"a"`, `"a,b"`, or `["a","b"]` for a list-shaped param.
 ///
 /// Found the hard way (#235, live): the typed param was `Option<Vec<String>>`, so the
@@ -261,8 +269,8 @@ impl ActionCommand for ProbeQuery {
             return Err(CommandError::Invalid(msg));
         }
 
-        let limit = p.limit.unwrap_or(50).clamp(1, 2_000); // safe: 50 is a sensible default for diagnostic queries; clamped to [1, 2000] prevents abuse
-        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect(); // safe: empty vec means no class filter — return all events
+        let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect();
         let needle = p.contains.as_ref().map(|s| s.to_lowercase());
         let project: Option<HashSet<String>> = p.fields.clone().map(|f| f.into_iter().collect());
 
@@ -289,9 +297,7 @@ impl ActionCommand for ProbeQuery {
             .events
             .last()
             .map(|row| row.captured_at_ms + 1)
-            // safe: if no events matched, the caller's own since_ms is the correct cursor;
-            // if they passed none (None), 0 disarms pagination — both are identity operations.
-            .unwrap_or_else(|| p.since_ms.unwrap_or(0)); // safe: if no events matched, caller's since_ms is the correct cursor; None means no watermark set — both are identity operations
+            .unwrap_or_else(|| p.since_ms.unwrap_or(0));
         let window = scan.oldest_captured.and_then(|o| {
             scan.newest_captured.map(|n| ScanWindow { oldest: o, newest: n })
         });
@@ -474,7 +480,7 @@ fn to_row(
     if since_ms.is_some_and(|w| captured_at_ms < w) {
         return None;
     }
-    let message = raw.get("message").and_then(Value::as_str).unwrap_or(""); // safe: `class` is already extracted above; the sink always writes both — default to empty string for missing message
+    let message = raw.get("message").and_then(Value::as_str).unwrap_or("");
     let fields = raw
         .get("fields")
         .and_then(Value::as_object)
