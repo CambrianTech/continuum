@@ -564,10 +564,10 @@ pub(super) async fn build_external_eval_lane_inner(
     let served_ctx = match external_served_context_window(&base_url, &base.id).await {
         Some(ctx) => ctx,
         None => {
-            return Err(CommandError::Internal(format!(
-                "external provider '{}' at {base_url} does not report a served context length for '{}'; the fork cannot be budgeted against what it will accept",
-                base.provider, base.id
-            )))
+            continuum_base::probe!(class = "eval.external_lane.no_served_context", provider = %base.provider, model = %base.id, base_url = %base_url, "the external provider reports no served context length");
+            return Err(CommandError::Internal(
+                "external provider does not report a served context length; the fork cannot be budgeted against what it will accept".to_string(),
+            ));
         }
     };
     Ok(EvalLaneInner {
