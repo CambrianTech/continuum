@@ -1576,8 +1576,9 @@ pool.
   `planning/serving_plan/resident_weights.rs`, `llama::Model::planned_weights`, fork `llama_model_lazy_weight_bytes`).
   A GGUF's file bytes are not its footprint: the loader maps some tensors and reads them on demand (Qwen4 35B A3B's
   n-gram table, 11.5 GB at every tier). The plan asks the loader's metadata-only pass, with the launch's placement,
-  once per artifact, and charges the resident bytes; no catalog number or rule mirrors the loader's. A file the loader
-  refuses is charged its file bytes, an upper bound, and says so (`serving.weights.unplanned`).
+  and charges the resident bytes; no catalog number or rule mirrors the loader's. An answer is kept only while every
+  shard is still the file it was asked of (`WeightsStamp`), and a refusal is never kept. A file the loader refuses,
+  or that changes while it reads, is no candidate (`serving.weights.unplanned`): it is never priced by its file bytes.
 - **Built: the weights are an artifact, a model and its quant tier** (card 94104306; `model_registry/artifacts/tiers.rs`).
   A tier is the file type the GGUF header declares (`QuantTier`), never a file name or date. A row lists every tier
   the node holds (`held_tiers`); the plan gets one candidate per tier and chooses by fit; incumbent, promotion, credit

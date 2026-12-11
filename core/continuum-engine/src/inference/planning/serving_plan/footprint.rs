@@ -60,13 +60,18 @@ fn footprint_of(model: &Model, held: Option<&crate::model_registry::artifacts::t
         None => crate::model_registry::artifacts::resolve_gguf_for_model(model),
     };
     // What the weights HOLD, from the loader that places them (`resident_weights`): a file's bytes include
-    // tensors it only maps and reads on demand. A file the loader refuses keeps its file bytes, an upper bound.
+    // tensors it only maps and reads on demand. The loader is asked of a HELD TIER: an artifact whose header
+    // this node read and placed in a tier (`artifacts::tiers`). A held tier the loader refuses, or whose files
+    // cannot be read or change under it, is no candidate (said on `serving.weights.unplanned`), never priced by
+    // its file's bytes; so is a file on disk that no header placed in a tier (malformed, unverified: it could
+    // not launch). Only a row with no file on disk keeps the bytes its row declares: the catalog's estimate for
+    // a download, which is never launched from.
     let placement = crate::inference::llama_server::main_lane_placement();
-    let resident_bytes = artifact
-        .as_deref()
-        .filter(|path| path.is_file())
-        .and_then(|path| super::resident_weights::planned(path, placement))
-        .map_or(file_bytes, |planned| planned.resident);
+    let resident_bytes = match (held, artifact.as_deref()) {
+        (Some(held), _) => super::resident_weights::planned(&held.first, placement).ok()?.resident,
+        (None, Some(path)) if path.is_file() => return None,
+        (None, _) => file_bytes,
+    };
     // The unmeasured rank proxy stays on the file's bytes (the artifact's size, the same on every node and
     // placement) until ranks are one versioned scale; only the memory charged is the resident bytes.
     let mut fp = footprint_from_parts(
