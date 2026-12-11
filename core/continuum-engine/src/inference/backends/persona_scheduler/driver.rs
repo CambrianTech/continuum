@@ -180,7 +180,10 @@ fn resident(her: &Mind) -> bool {
 /// The driver's state: the model, the one engine over the one context, and every mind not active.
 struct Driver<'c, 'm> {
     model: &'m Model,
+    /// Token capacity, including every row carried by one mind.
     batch: NonZeroUsize,
+    /// Distinct sequences allowed by the compute reserve and the token capacity.
+    step_minds: NonZeroUsize,
     /// How many minds are resident at once, each a sequence of the pool (the context's `n_seq_max`, the launch's roster).
     minds: usize,
     /// The most one mind holds, her window (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
@@ -321,9 +324,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             return;
         }
     };
-    // the minds one step carries: never more than the pool holds whole windows for, the width its compute was reserved
-    // at (`context`)
-    let Some(batch) = usize::try_from(ctx.n_batch().min(config.streams.get())).ok().and_then(NonZeroUsize::new) else {
+    let tokens = usize::try_from(ctx.n_batch()).ok().and_then(NonZeroUsize::new);
+    let streams = usize::try_from(config.streams.get()).ok().and_then(NonZeroUsize::new);
+    let Some((batch, streams)) = tokens.zip(streams) else {
         refuse(&StartError::ZeroBatch);
         refuse_all(StartError::ZeroBatch.to_string());
         return;
@@ -356,6 +359,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut driver = Driver {
         model,
         batch,
+        step_minds: batch.min(streams),
         minds: config.minds.get() as usize, // u32 to usize: lossless on every target this runs on
         capacity,
         engine: PersonaEngine::new(tier),
