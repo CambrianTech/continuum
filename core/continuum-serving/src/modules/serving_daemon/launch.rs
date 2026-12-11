@@ -650,6 +650,7 @@ impl ServingDaemonModule {
                         Some(crate::inference::vision_sidecar::SidecarLane {
                             base_url: serving_v1_url(),
                             model_id: desired.clone(),
+                            sight: crate::inference::vision_sidecar::Sight::MainLane,
                         })
                     } else if persona_floor.is_some_and(|f| served_window > 0 && served_window < f)
                     {

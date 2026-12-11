@@ -544,6 +544,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
     }

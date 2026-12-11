@@ -191,7 +191,7 @@ fn llama_server_row_ready(
     if snap.vision_model.as_deref() != Some(model_id) {
         return Err(format!(
             "the verified vision endpoint serves {:?}, not this row",
-            snap.vision_model.as_deref().unwrap_or("<none>")
+            snap.vision_model.as_deref()
         ));
     }
     Ok(())
@@ -349,7 +349,7 @@ pub async fn describe_image(
         }
     }
 
-    let generate_params = build_generate_params(&req, &model_id, &provider_id);
+    let generate_params = build_generate_params(&req, &model_id, &provider_id).map_err(|beyond| beyond.to_string())?;
 
     let response_value = executor
         .execute_json("ai/generate", generate_params)
@@ -376,12 +376,11 @@ fn build_generate_params(
     req: &VisionDescribeRequest,
     model_id: &str,
     provider_id: &str,
-) -> serde_json::Value {
-    let prompt = req
-        .options
-        .prompt
-        .clone()
-        .unwrap_or_else(|| build_prompt(&req.options));
+) -> Result<serde_json::Value, crate::inference::vision_sidecar::describe::BeyondContract> {
+    let prompt = match &req.options.prompt {
+        Some(asked) => asked.clone(),
+        None => build_prompt(&req.options),
+    };
 
     // Build the multimodal `ai/generate` request payload. Shape mirrors
     // what the TS-side AIProviderDaemon.generateText expects + what the
@@ -391,13 +390,14 @@ fn build_generate_params(
     // = 25 tokens (vs the prior `(len + 3) / 4` which computed the same
     // value but obscured intent). The 50-token floor keeps the request
     // viable when callers pass small max_length hints.
-    let max_tokens = req
-        .options
-        .max_length
-        .map(|len| u32::max(50, len.div_ceil(4)))
-        .unwrap_or(500);
+    let max_tokens = match req.options.max_length {
+        Some(len) => u32::max(50, len.div_ceil(4)),
+        None => crate::inference::vision_sidecar::describe::DESCRIBE_REPLY_TOKENS,
+    };
+    // the describe contract the sidecar's window is sized to: a request beyond it is refused, never overflowed
+    crate::inference::vision_sidecar::describe::within(&prompt, max_tokens)?;
 
-    serde_json::json!({
+    Ok(serde_json::json!({
         "messages": [{
             "role": "user",
             "content": [
@@ -418,7 +418,7 @@ fn build_generate_params(
         "think": crate::ai::types::ThinkBudget(0),
         "maxTokens": max_tokens,
         "temperature": 0.3,
-    })
+    }))
 }
 
 /// Keep operational failure metadata without echoing model reasoning or raw responses.
@@ -563,7 +563,7 @@ mod tests {
         for (max_length, allowance) in [(None, 500u64), (Some(120), 50), (Some(4000), 1000)] {
             let mut request = req.clone();
             request.options.max_length = max_length;
-            let params = build_generate_params(&request, "vision-model", "provider");
+            let params = build_generate_params(&request, "vision-model", "provider").expect("test: within the describe contract"); // JUSTIFIED: test fixture
             assert_eq!(
                 params["messages"][0]["content"][1]["image"]["base64"],
                 "aGVsbG8="

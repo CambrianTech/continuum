@@ -21,6 +21,10 @@ use crate::{sites, SourceFile, SourceRule, Violation};
 const ALLOCATOR: &[&str] = &["core/continuum-context/src/flex.rs", "core/continuum-context/src/flex/"];
 
 /// The turn's one allocation: the only caller of the allocator for a mind's prompt.
+/// Contracts a request is held to: the one place each of these numbers is set, every consumer reading it (the
+/// describe contract the vision sidecar's window is sized to, and its verb refuses beyond).
+const CONTRACTS: &[&str] = &["core/continuum-engine/src/inference/vision_sidecar/describe.rs"];
+
 const TURN_ALLOCATION: &[&str] = &["core/continuum-context/src/allocation.rs", "core/continuum-context/src/allocation/"];
 
 /// Where text is rendered for a mind to read; a head cut there loses her newest end.
@@ -89,7 +93,7 @@ impl SourceRule for SelfSized {
     }
 
     fn check(&self, file: &SourceFile) -> Vec<Violation> {
-        if is_vendored(file) || owned_by(file, ALLOCATOR) {
+        if is_vendored(file) || owned_by(file, ALLOCATOR) || owned_by(file, CONTRACTS) {
             return Vec::new();
         }
         let turn_allocation = owned_by(file, TURN_ALLOCATION);

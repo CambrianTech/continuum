@@ -23,6 +23,7 @@
 //! probed loud — a persona without eyes is a diagnosable state, never a silent
 //! one ([[fallbacks-are-illegal-fail-loud]]).
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use crate::inference::llama_server::{
@@ -36,11 +37,7 @@ use crate::model_registry::Capability;
 /// describe at the wrong model.
 pub const VISION_SIDECAR_BASE_PORT: u16 = 58091;
 
-/// The sidecar's served window. Describe prompts are ONE image + a short
-/// instruction; 8k covers the multimodal tokenization of a full-detail frame
-/// with generous margin while keeping the KV cost trivial.
-// context-budget-exempt: the DESCRIBE sidecar's own served window, sized to its one fixed job (a single image + a short instruction) and budgeted against by the candidate's computed need_bytes. Not a persona lane and not a bound on any model's cognition
-pub const SIDECAR_CTX: u32 = 8192;
+pub mod describe;
 
 // SIDECAR_OVERHEAD_BYTES (a flat 2 GiB for "mmproj + KV + compute buffers") is GONE.
 // It was a SECOND way to size this one holder, standing beside the calculated model
@@ -61,7 +58,10 @@ pub struct SidecarCandidate {
     pub mmproj: PathBuf,
     /// Weights size on disk — reported for the probe, no longer the budget itself.
     pub weights_bytes: u64,
-    /// FULL residency this candidate would hold at [`SIDECAR_CTX`] on one lane, from
+    /// The window it serves one describe in: its projector's image bound plus the describe contract
+    /// ([`describe::window`]).
+    pub window: NonZeroU32,
+    /// FULL residency this candidate would hold at `window` on one lane, from
     /// the ONE calculation every other consumer uses. This is the gate.
     pub need_bytes: u64,
 }
@@ -190,8 +190,15 @@ pub fn find_candidate(
         if sized.mmproj_bytes.is_none() {
             sized.mmproj_bytes = std::fs::metadata(&mmproj).ok().map(|md| md.len());
         }
+        let window = match llama::projector::image_max_tokens(&mmproj) {
+            Ok(image) => describe::window(image),
+            Err(refused) => {
+                skipped.push(format!("{}: {refused}", m.id));
+                continue;
+            }
+        };
         let Some(need_bytes) =
-            crate::inference::serving_footprints::resident_bytes_for(&sized, SIDECAR_CTX, 1)
+            crate::inference::serving_footprints::resident_bytes_for(&sized, window.get(), 1)
         else {
             skipped.push(format!("{}: cannot be sized (no footprint for row)", m.id));
             continue;
@@ -201,6 +208,7 @@ pub fn find_candidate(
             gguf,
             mmproj,
             weights_bytes,
+            window,
             need_bytes,
         });
     }
@@ -214,6 +222,26 @@ pub fn find_candidate(
 pub struct SidecarLane {
     pub base_url: String,
     pub model_id: String,
+    pub sight: Sight,
+}
+
+/// Where a node's verified sight is served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sight {
+    /// The main lane's own model sees: vision holds nothing beyond it.
+    MainLane,
+    /// A describe sidecar beside it, one lane at this window.
+    Sidecar { window: NonZeroU32 },
+}
+
+impl Sight {
+    /// The sidecar's window, when sight is a sidecar.
+    pub fn sidecar_window(self) -> Option<NonZeroU32> {
+        match self {
+            Self::MainLane => None,
+            Self::Sidecar { window } => Some(window),
+        }
+    }
 }
 
 /// Bring the sidecar up (or verify the existing one), long-lived in `slot`.
@@ -239,6 +267,7 @@ pub async fn ensure_sidecar(
                     return Ok(SidecarLane {
                         base_url: existing.v1_url(),
                         model_id: cand.model.id.clone(),
+                        sight: Sight::Sidecar { window: cand.window },
                     });
                 }
             }
@@ -253,7 +282,7 @@ pub async fn ensure_sidecar(
         // declared cold-start prior is the honest value (restore-economy 1.b).
         host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
         model: cand.model.clone(),
-        context_window: SIDECAR_CTX,
+        context_window: cand.window.get(),
         lanes: 1,
         resident_minds: 1,
         adapters: Vec::new(),
@@ -278,6 +307,7 @@ pub async fn ensure_sidecar(
             let out = SidecarLane {
                 base_url: lane.v1_url(),
                 model_id: cand.model.id.clone(),
+                sight: Sight::Sidecar { window: cand.window },
             };
             *slot = Some(lane);
             Ok(out)
@@ -364,11 +394,13 @@ mod tests {
     // its own weights_bytes, so sizing is finally testable off-disk.
     #[test]
     fn the_spawn_gate_sizes_the_sidecar_the_way_the_ledger_will() {
+        // a Qwen projector's measured bound (the M5, 2026-12-11: mmproj-Qwen4-35B-A3B reads 4096)
+        let window = describe::window(NonZeroU32::new(4096).expect("test: nonzero")).get();
         let mut row = vision_row("vl-7b");
         row.weights_bytes = Some(5 * 1024 * 1024 * 1024);
         row.mmproj_bytes = Some(1_400_000_000);
 
-        let need = crate::inference::serving_footprints::resident_bytes_for(&row, SIDECAR_CTX, 1)
+        let need = crate::inference::serving_footprints::resident_bytes_for(&row, window, 1)
             .expect("a hydrated row sizes without touching disk");
 
         assert!(
@@ -383,7 +415,7 @@ mod tests {
         small.weights_bytes = Some(1024 * 1024 * 1024);
         small.mmproj_bytes = Some(400_000_000);
         let small_need =
-            crate::inference::serving_footprints::resident_bytes_for(&small, SIDECAR_CTX, 1)
+            crate::inference::serving_footprints::resident_bytes_for(&small, window, 1)
                 .unwrap();
         assert!(
             small_need < need,
@@ -403,6 +435,7 @@ mod tests {
             gguf: PathBuf::from("/x.gguf"),
             mmproj: PathBuf::from("/x-mmproj.gguf"),
             weights_bytes: 5 * 1024 * 1024 * 1024,
+            window: describe::window(NonZeroU32::new(4096).expect("test: nonzero")),
             need_bytes: 6 * 1024 * 1024 * 1024,
         };
         // Main lane sees → no sidecar regardless of budget.
