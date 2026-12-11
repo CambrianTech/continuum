@@ -82,6 +82,9 @@ fn main() -> Result<(), Failure> {
     ctx.set_loras(&[(&adapter, 1.0)])?;
 
     println!("held_out before {:.6}", held_out(&model, &mut ctx)?);
+    // the first lesson's forward runs before any step, on an adapter whose B is zero: its loss is serving's loss
+    // of the same reply, or the lesson trains against another forward than she is served
+    println!("lesson 0 served {:.6}", nll(&model, &mut ctx, &LESSONS[..1])?);
 
     let shadow = Shadow {
         adapter: Arc::clone(&adapter),
@@ -105,7 +108,13 @@ fn main() -> Result<(), Failure> {
             let mut run = learner.begin(&shadow, Box::new(Admits), &reply).map_err(|refused| refused.refusal)?;
             while let Progress::More = run.step()? {}
             match run.finish() {
-                Finished::Learned { loss, .. } => lesson_loss += loss.ok_or("a learned reply reported no loss")?,
+                Finished::Learned { loss, .. } => {
+                    let loss = loss.ok_or("a learned reply reported no loss")?;
+                    if round == 0 && lesson_loss == 0.0 {
+                        println!("lesson 0 lesson-forward {loss:.6}");
+                    }
+                    lesson_loss += loss;
+                }
                 Finished::Unchanged { .. } => return Err(format!("round {round}: nothing committed").into()),
                 Finished::Uncertain { steps, .. } => return Err(format!("round {round}: uncertain after {steps} steps").into()),
                 Finished::Failed { refusal, .. } => return Err(format!("round {round}: {refusal}").into()),
@@ -158,8 +167,13 @@ fn served(model: &Model, ctx: &mut Context<'_>, question: &str) -> Result<Vec<i3
 
 /// Mean negative log-likelihood, in nats per answer token, of every held-out answer given its prompt.
 fn held_out(model: &Model, ctx: &mut Context<'_>) -> Result<f64, Failure> {
+    nll(model, ctx, HELD_OUT)
+}
+
+/// Mean negative log-likelihood, in nats per answer token, of each pair's answer given its prompt, as served.
+fn nll(model: &Model, ctx: &mut Context<'_>, pairs: &[(&str, &str)]) -> Result<f64, Failure> {
     let (mut total, mut count) = (0.0f64, 0usize);
-    for (question, answer) in HELD_OUT {
+    for (question, answer) in pairs {
         let prompt = model.tokenize(&chat(question), true, true)?;
         let answer = model.tokenize(&format!("{answer}<|im_end|>"), false, true)?;
         let all: Vec<i32> = prompt.iter().chain(&answer).copied().collect();
