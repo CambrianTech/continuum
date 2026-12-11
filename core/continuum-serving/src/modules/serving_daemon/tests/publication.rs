@@ -506,6 +506,7 @@ async fn an_engine_bound_to_live_work_is_never_replaced_under_it() {
 #[test]
 fn serving_footprint_fn_resolves_live_catalog_weights() {
     use crate::model_registry::live::ModelStatus;
+    use std::io::Write;
 
     let catalog = test_catalog();
     let id = "footprint-probe";
@@ -529,33 +530,47 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     assert_eq!(resolve("never-registered", 8192, 2, 0), 0);
 
     // Land the artifact: real bytes on disk, flips Ready.
-    let gguf = tempfile::Builder::new()
+    let mut gguf = tempfile::Builder::new()
         .suffix(".gguf")
         .tempfile()
         .expect("temp gguf");
-    crate::model_registry::artifacts::tiny_gguf::write(gguf.path()).expect("a loadable model");
+    gguf.write_all(&[0u8; 4096]).expect("write weights");
+    gguf.flush().expect("flush");
     assert!(catalog.attach_local_artifact(id, gguf.path().to_path_buf(), None));
 
-    // Same resolver, same live catalog → now reports the real PEAK resident bytes: the weights the loader
-    // holds + the KV of every lane at the served window + the concurrent-prefill compute reserve of every lane
-    // (#56/G5). Charging the KV stops it masquerading as external (#79); charging the compute reserve stops the
-    // board over-reporting free by the prefill buffer (G5). The expectation is the plan's own footprint of the
-    // same live row, so it cannot drift from the plan's sizing or from the node's KV quantization.
-    let snapshot = catalog.snapshot();
-    let live = snapshot.get(id).expect("the row is live");
-    let fp = crate::inference::planning::serving_plan::footprint::footprint_for(&live.model).expect("a loadable artifact has a footprint");
-    assert!(fp.weights_bytes > 0, "the loader's resident bytes, never zero");
+    // Same resolver, same live catalog → now reports the real PEAK resident bytes:
+    // weights (4096) + the KV of every lane at the served window + the concurrent-
+    // prefill compute reserve of every lane (#56/G5). kv_per_token floors at 20_000,
+    // so 2 lanes × 20_000 × 8192 tokens of KV on top of 4096 weights, PLUS the
+    // window-scaled compute reserve. Charging the KV stops it masquerading as
+    // external (#79); charging the compute reserve stops the board over-reporting
+    // free by the prefill buffer (G5). The compute-reserve term comes from the
+    // footprint's own method so this expectation can't drift from the plan's sizing.
+    // Build the expectation through the SAME quant transform the resolver applies
+    // (`apply_kv_quantization` rides the live resolved KV cache decision):
+    // with f16/unset this is byte-identical to raw parts; with q8_0 configured the
+    // rate halves on BOTH sides. Before this the expectation assumed f16 and the
+    // test failed on any box actually serving quantized KV while CI stayed green.
+    let fp = apply_kv_quantization(
+        footprint_from_parts(id, 4096, 8192, false, None).expect("footprint"),
+    );
+    let kv_per_token = fp.kv_per_token; // 20_000 raw, ÷ live quant divisor
+    let expect = 4096 + 2 * kv_per_token * 8192 + fp.prefill_compute_reserve(8192, 2);
+    assert_eq!(
+        resolve(id, 8192, 2, 0),
+        expect,
+        "resolves real weights + per-lane KV + prefill compute reserve (peak), no reboot"
+    );
     assert_eq!(
         resolve(id, 8192, 2, 0),
         fp.peak_resident_bytes(8192, 2),
         "resolver reports peak_resident_bytes — the plan's chosen_cost, not resident-only"
     );
-    assert!(resolve(id, 8192, 2, 0) > fp.weights_bytes + fp.prefill_compute_reserve(8192, 2), "the lanes' KV is charged");
     // A no-window snapshot (nothing served yet) still charges weights + every lane's
     // compute-buffer FLOOR (the reserve exists even before a window is chosen).
     assert_eq!(
         resolve(id, 0, 2, 0),
-        fp.weights_bytes + fp.prefill_compute_reserve(0, 2),
+        4096 + fp.prefill_compute_reserve(0, 2),
         "no served window → weights + per-lane compute floor",
     );
     // The grant the ENGINE was launched with (off the snapshot, beside window and

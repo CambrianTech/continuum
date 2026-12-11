@@ -55,6 +55,7 @@ fn a_model_that_cannot_speak_is_never_a_base_candidate() {
 #[test]
 fn pulled_model_becomes_a_candidate_without_reboot() {
     use crate::model_registry::live::ModelStatus;
+    use std::io::Write;
 
     let catalog = test_catalog();
     let id = "slice6-convergence-probe";
@@ -75,11 +76,12 @@ fn pulled_model_becomes_a_candidate_without_reboot() {
     );
 
     // The pull lands the artifact: a real, non-empty GGUF on disk.
-    let gguf = tempfile::Builder::new()
+    let mut gguf = tempfile::Builder::new()
         .suffix(".gguf")
         .tempfile()
         .expect("temp gguf");
-    crate::model_registry::artifacts::tiny_gguf::write(gguf.path()).expect("a loadable model");
+    gguf.write_all(&[0u8; 4096]).expect("write weights");
+    gguf.flush().expect("flush");
     assert!(
         catalog.attach_local_artifact(id, gguf.path().to_path_buf(), None),
         "model is present, artifact attaches + flips Ready"
@@ -92,11 +94,9 @@ fn pulled_model_becomes_a_candidate_without_reboot() {
         .iter()
         .find(|f| f.model_id == id)
         .expect("a freshly-pulled Ready model becomes a serving candidate on the next snapshot");
-    let on_disk = std::fs::metadata(gguf.path()).expect("stat").len();
-    assert!(
-        found.weights_bytes > 0 && found.weights_bytes <= on_disk,
-        "footprint counts the bytes the loader holds: {} of {on_disk}",
-        found.weights_bytes
+    assert_eq!(
+        found.weights_bytes, 4096,
+        "footprint counts the real bytes that will be loaded"
     );
 }
 
@@ -110,17 +110,19 @@ fn pulled_model_becomes_a_candidate_without_reboot() {
 #[tokio::test]
 async fn live_candidates_honors_the_suppress_set() {
     use crate::model_registry::live::ModelStatus;
+    use std::io::Write;
 
     let serves = Arc::new(AtomicUsize::new(0));
     let daemon = daemon_with(Arc::new(FakeServer::healthy(serves, true)));
     let id = "suppress-probe";
 
     // Land a Ready model so it IS a candidate to begin with.
-    let gguf = tempfile::Builder::new()
+    let mut gguf = tempfile::Builder::new()
         .suffix(".gguf")
         .tempfile()
         .expect("temp gguf");
-    crate::model_registry::artifacts::tiny_gguf::write(gguf.path()).expect("a loadable model");
+    gguf.write_all(&[0u8; 4096]).expect("write weights");
+    gguf.flush().expect("flush");
     daemon.catalog.register(
         fake_model(id),
         ModelStatus {
@@ -163,6 +165,7 @@ async fn live_candidates_honors_the_suppress_set() {
 #[tokio::test]
 async fn ineligible_rows_never_join_the_autonomic_plan_but_pin_bypasses() {
     use crate::model_registry::live::ModelStatus;
+    use std::io::Write;
 
     let serves = Arc::new(AtomicUsize::new(0));
     let daemon = daemon_with(Arc::new(FakeServer::healthy(serves, true)));
@@ -170,11 +173,12 @@ async fn ineligible_rows_never_join_the_autonomic_plan_but_pin_bypasses() {
 
     let mut opponent = fake_model(id);
     opponent.persona_serving_eligible = false;
-    let gguf = tempfile::Builder::new()
+    let mut gguf = tempfile::Builder::new()
         .suffix(".gguf")
         .tempfile()
         .expect("temp gguf");
-    crate::model_registry::artifacts::tiny_gguf::write(gguf.path()).expect("a loadable model");
+    gguf.write_all(&[0u8; 4096]).expect("write weights");
+    gguf.flush().expect("flush");
     daemon.catalog.register(
         opponent,
         ModelStatus {
