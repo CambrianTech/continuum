@@ -67,7 +67,8 @@ pub(super) async fn fetch_ci_core(repo: &Path, tip: &str, platform: &str) -> Res
     // not a replacement for the installer's measured payload admission.
     // Keep offline prepare-prebuilt independent: recovery artifacts can still
     // be prepared on configured cold storage while the service volume is full.
-    if continuum_host::host_kind::is_windows() {
+    #[cfg(windows)]
+    {
         let home = continuum_core::paths::continuum_home()
             .map_err(PublishedCoreError::OperationalBlocked)?;
         let destination = continuum_core::paths::artifacts::service_destination(&home)?;
@@ -178,6 +179,7 @@ pub(super) async fn prepare_ci_core(repo: &Path, tip: &str, platform: &str, down
     };
     // Stream to disk while hashing; actual response/source lengths, never a
     // historical archive-size estimate, drive capacity admission.
+    let archive_url = format!("{}/{}", url.rsplit_once('/').map(|(base, _)| base).unwrap_or(&url), manifest.archive);
     let archive = dir.join(&manifest.archive);
     // Staged beside its name and placed only once its digest matches: a cut download never sits
     // under the archive's name.
@@ -207,17 +209,13 @@ pub(super) async fn prepare_ci_core(repo: &Path, tip: &str, platform: &str, down
             }
         }
     } else {
-        let Some((base, _)) = url.rsplit_once('/') else {
-            return Err(format!("manifest url `{url}` has no directory to resolve the archive against").into());
-        };
-        let archive_url = format!("{base}/{}", manifest.archive);
         let mut resp = client.get(&archive_url).send().await.and_then(|r| r.error_for_status())
             .map_err(|e| fetch_refused("fetching", &archive_url, e))?;
         let announced = resp.content_length();
         if let Some(bytes) = announced { admission.check(bytes)?; }
         while let Some(chunk) = resp.chunk().await.map_err(|e| fetch_refused("downloading", &archive_url, e))? {
             compressed_bytes = compressed_bytes.checked_add(chunk.len() as u64).ok_or("archive size overflow")?;
-            let retry_bytes = announced.map_or(compressed_bytes, |bytes| bytes.max(compressed_bytes));
+            let retry_bytes = announced.unwrap_or(compressed_bytes).max(compressed_bytes);
             admission.before_write(chunk.len() as u64).await.map_err(|error| match error {
                 PublishedCoreError::ResourceDeferred(mut condition) => { condition.projected_bytes = retry_bytes; PublishedCoreError::ResourceDeferred(condition) },
                 error => error,
@@ -338,8 +336,8 @@ fn fetch_refused(what: &str, url: &str, error: reqwest::Error) -> continuum_cli_
 }
 
 pub(super) async fn install_ci_companions(repo: &Path, core: &Path) -> Result<(), PublishedCoreError> {
-    let windows = continuum_host::host_kind::is_windows();
-    if windows && !core.parent().is_some_and(|dir| dir.join("engine/engine-install.json").is_file()) {
+    #[cfg(windows)]
+    if !core.parent().is_some_and(|dir| dir.join("engine/engine-install.json").is_file()) {
         return Err("Published Windows release lacks its engine companion; no source build will be attempted".into());
     }
     let built_cli = core.with_file_name(install_cli::cli_file_name("continuum"));
@@ -347,10 +345,10 @@ pub(super) async fn install_ci_companions(repo: &Path, core: &Path) -> Result<()
     let bytes = std::fs::metadata(&built_cli).map_err(|e| PublishedCoreError::OperationalBlocked(format!("cannot measure CLI companion: {e}")))?.len();
     continuum_core::paths::artifacts::check_capacity(&cli, bytes).await?;
     install_cli::copy_with_retry(&built_cli, &cli, Duration::from_secs(10)).map_err(PublishedCoreError::OperationalBlocked)?;
-    // A Windows release ships its engine companion (checked above); every other host builds it.
-    if windows {
-        return Ok(());
-    }
+    #[cfg(windows)]
+    { let _ = repo; Ok(()) }
+    #[cfg(not(windows))]
+    {
     let status = std::process::Command::new(locate_bash()?)
         .arg(repo.join("tools/scripts/install-llama-server.sh"))
         .current_dir(repo)
@@ -360,6 +358,7 @@ pub(super) async fn install_ci_companions(repo: &Path, core: &Path) -> Result<()
         return Err("install-llama-server.sh failed; the engine would not match the core".into());
     }
     Ok(())
+    }
 }
 
 /// The core feature set this node's HARDWARE runs (with its config.env profile, read fresh:
