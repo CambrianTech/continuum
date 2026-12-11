@@ -118,6 +118,7 @@ mod ending;
 mod history;
 mod lane;
 mod learning;
+mod lesson_stream;
 mod in_work;
 mod basis;
 mod divergence;

@@ -191,6 +191,25 @@ design. Restoring a checkpoint, rewinding or replaying a mind, corrupting or del
 are ordinary tools there, with no grant to ask for. They act on the same state, frames and pages as runtime, so a
 captured failure replays faithfully and one thing can be varied at a time.
 
+**Where a lesson learns today** (`driver/lesson_stream.rs`, 2026-12-11). Until `LivedSpan` exists, one rule in the
+driver keeps her live tail untouched: a lesson whose whole context she holds, and past which she holds nothing the
+engine cannot put back exactly (on a hybrid: only the lesson's own reply), learns on her own sequence (her cache,
+nothing prefilled); every other lesson learns on a stream of its own, a pool sequence bound beside her as a one-off
+under its seat's id, with her genes and her shadow. Its context is prefilled there, forward only, in batches that
+yield to a waiting turn and keep what they decoded on that stream. Her history is never cut for a lesson, so the
+refusal `WouldCutHerContext` (#6286; 7 of every 8 seated corrections on the M5, 2026-12-11) is deleted. Open: the
+stream prefills its whole context once, because her prefix is not forked into it (a hybrid needs a recurrent
+checkpoint at the fork point and the pool has no prefix-copy verb of ours), and it is not preserved across a stop.
+The fork's first customer is a hybrid mind's lesson of an older act: she holds its whole context and it still
+prefills on the stream. A stream resumes a yielded prefill only under the same genes and the same tokens.
+Measured on the M5 (91a4205922, 2026-12-11 03:57Z): the corrections refused before share 1 to 32 tokens with her
+cache and their contexts are 7.6k to 69k tokens, so for them a fork saves nothing; and seated lessons ran only in the
+first 32 s after boot (38 jobs, then none for 3 minutes with jobs waiting): the driver gives a job the Core only
+with no turn in flight or when the lane owes the background class between generations (`lane_core.rs` `decide`:
+owed only when the queue's room holds one job). Over the ten hours before, that was 3 to 41 owed steps and 17 to 63
+lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
+`learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
+
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
 
