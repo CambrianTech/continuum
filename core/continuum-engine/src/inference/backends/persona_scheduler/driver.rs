@@ -66,6 +66,16 @@ impl TurnError {
             _ => false,
         }
     }
+
+    /// Whether the pool had no cells for her step: nothing was applied, and a mind that gives room lets it run.
+    fn no_room(&self) -> bool {
+        match self {
+            Self::Decode(DecodeError::Tier(refusal)) | Self::Batch(BatchError::Tier(refusal)) | Self::Tier(refusal) => {
+                matches!(refusal.native, continuum_persona_engine::residency::Native::NoRoom)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Why one mind was not preserved at a stop. She stays in the engine's custody, and the stop
@@ -451,6 +461,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 // a member's end removes her turn: highest index first, so the others' indices hold
                 let mut ended: Vec<(usize, Ending)> = Vec::new();
                 let mut failed = None;
+                // the pool had no cells for the step: a mind beside goes out once, and every member's step is asked again
+                let room = outcomes.iter().any(|(_, outcome)| outcome.as_ref().is_err_and(TurnError::no_room))
+                    && matches!(driver.give_room(turns[index].id), Ok(true));
                 for (at, outcome) in outcomes {
                     match outcome {
                         Ok(Advanced::Continues) => {
@@ -458,6 +471,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                         }
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => failed = Some(refused.to_string()),
+                        Err(refused) if room && refused.no_room() => {}
                         Err(refused) => {
                             log.warn(&format!("turn refused: {refused}"));
                             ended.push((at, Ending::Refused(refused)));
@@ -484,6 +498,18 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
+            Err(refused) if refused.no_room() => match driver.give_room(turns[index].id) {
+                // her step is asked again with the cells the mind who went out held
+                Ok(true) => continue,
+                Ok(false) => {
+                    log.warn(&format!("turn refused, no mind can give room: {refused}"));
+                    Ending::Refused(refused)
+                }
+                Err(moving) => {
+                    log.warn(&format!("turn refused, the mind giving room did not move: {moving}"));
+                    Ending::Refused(refused)
+                }
+            },
             Err(refused) if refused.device_failed() => {
                 // The device refuses every later step on this context: end this incarnation, with why, rather
                 // than refuse each turn after it. Serving recreates the engine and resumes every mind from what

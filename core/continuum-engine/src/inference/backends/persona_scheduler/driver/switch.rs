@@ -85,6 +85,25 @@ impl Driver<'_, '_> {
         self.retire_previous()
     }
 
+    /// The pool refused `stepping`'s step for want of cells: one mind bound beside her goes out to RAM through the one
+    /// copy-out path and is parked, as a switch parks a retired mind, and her step is asked again. `false` when no mind
+    /// can go now (none beside, a retirement or a decode in flight): her turn is refused as before. A mind's window is
+    /// her address space and the pool only decides who is resident; nothing gave room before, so once the bound
+    /// minds' contexts filled the pool every step was refused (the M5, 2026-12-11 09:51Z on: 1,048,569 of 1,048,576
+    /// cells held by seven minds, 405 decodes refused in 15 minutes and no resident turn). Until the block layer owns
+    /// residency (card f3f7b030, slice b2) the mind beside who goes is the first the engine lists.
+    pub(super) fn give_room(&mut self, stepping: PersonaId) -> Result<bool, TurnError> {
+        if self.engine.retiring().is_some() || !self.engine.decode_landed() {
+            return Ok(false);
+        }
+        let Some(out) = self.engine.beside().find(|&id| id != stepping) else { return Ok(false) };
+        self.engine.unbind_beside(out)?;
+        continuum_base::probe!(class = "persona.engine.room_given", persona = %stepping.0, out = %out.0, bound = self.bound() as u64,
+            minds = self.minds as u64, "the pool had no cells for her step: a mind beside went out to RAM and her step runs again");
+        self.retire_previous()?;
+        Ok(true)
+    }
+
     /// How many minds are bound now: the active one and those beside her, each a sequence of the pool.
     pub(super) fn bound(&self) -> usize {
         usize::from(self.engine.active().is_some()) + self.engine.beside().count()
