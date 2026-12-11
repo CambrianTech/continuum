@@ -1,7 +1,10 @@
 //! Does a lesson learned on this base carry to work it has not seen? The gate a base's precision is held to
 //! (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM.md, "as low as makes it work, gated on learning"): a fresh adapter
 //! is trained on a few replies and scored on disjoint prompts about the same facts, before training, after,
-//! and with the saved adapter loaded again. One line per number, so two bases compare by diff.
+//! with the saved adapter loaded again, and with it loaded by another process (what a restart keeps). The
+//! training context's own decode stays at the baseline by design: the fork serves the stable weights and applies
+//! the shadow only to labelled rows (llama-graph-train.cpp `lora_on`), so "after" is the negative control.
+//! One line per number, so two bases compare by diff.
 //! Run: cargo run -p llama --release [--features metal] --example held_out -- <model.gguf> <n_gpu_layers> <seed> <rank> <targets,comma> <rounds> <learning_rate>
 //! e.g. ... -- base.gguf 0 42 8 attn_q,attn_v 4 1e-3
 
@@ -42,10 +45,21 @@ impl ReplyAdmission for Admits {
 }
 
 fn main() -> Result<(), Failure> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let cold = args.next_if(|first| first == "cold").is_some();
     let mut next = |what: &str| args.next().ok_or_else(|| Failure::from(format!("missing argument: {what}")));
     let path = PathBuf::from(next("model path")?);
     let n_gpu_layers: i32 = next("n_gpu_layers")?.parse()?;
+    if cold {
+        // the other process: only the base and the saved adapter, nothing of the process that trained it
+        let saved = PathBuf::from(next("adapter path")?);
+        let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice })?;
+        let adapter: LoraAdapter = model.load_lora(&saved)?;
+        let mut ctx = model.new_context(ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() })?;
+        ctx.set_loras(&[(&adapter, 1.0)])?;
+        println!("held_out cold {:.6}", held_out(&model, &mut ctx)?);
+        return Ok(());
+    }
     let seed: u32 = next("seed")?.parse()?;
     let rank: u32 = next("rank")?.parse()?;
     let targets: Vec<String> = next("targets")?.split(',').map(str::to_owned).collect();
@@ -110,6 +124,15 @@ fn main() -> Result<(), Failure> {
     println!("held_out reloaded {:.6} steps {steps}", held_out(&model, &mut again)?);
     again.clear_loras()?;
     println!("held_out base {:.6}", held_out(&model, &mut again)?);
+    drop(again);
+    drop((reloaded, shadow, adapter));
+    drop(model);
+    let saved = generation.join("adapter.gguf");
+    println!("adapter bytes {} sha256 {}", std::fs::metadata(&saved)?.len(), sha256(&saved)?);
+    let status = std::process::Command::new(std::env::current_exe()?).arg("cold").arg(&path).arg(n_gpu_layers.to_string()).arg(&saved).status()?;
+    if !status.success() {
+        return Err(format!("the cold reload ended {status}").into());
+    }
     std::fs::remove_dir_all(&scratch)?;
     Ok(())
 }
