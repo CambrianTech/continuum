@@ -148,6 +148,9 @@ invents is not accepted as real.
 That is also why her experience is worth learning from: she learns from what actually happened (a reply, an outcome,
 a score, a correction), not from her own guesses about it. Whatever she does, she can get better at.
 
+Some of ours happen to work on Continuum itself: they claim cards and open pull requests on this repository. It is
+one project among the many they take on, not what they are for.
+
 She sees, hears and speaks too: vision, speech and voice come natively where the model can, and through the system
 where it cannot, so no citizen is blind or mute because of her model. Avatars give her a visible body in calls.
 
