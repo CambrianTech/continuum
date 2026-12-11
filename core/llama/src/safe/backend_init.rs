@@ -489,7 +489,17 @@ impl PooledContextPlanner {
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
-        let context = self.0.new_pooled_context(params)?;
+        Self::bytes_of(&self.0.new_pooled_context(params)?)
+    }
+
+    /// What a generation context with `params` would allocate (KV, compute, outputs), read without allocating it: the
+    /// serving engine's context priced before it is made.
+    pub fn quote_generation(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
+        let context = self.0.build_context(params, false)?;
+        Self::bytes_of(&context)
+    }
+
+    fn bytes_of(context: &Context<'_>) -> Result<ContextBufferBytes, ContextQuoteError> {
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
         // SAFETY: the context and writable result both outlive this synchronous query.
         if unsafe { sys::llama_context_get_buffer_bytes(context.ptr.as_ptr(), &mut bytes) } {
