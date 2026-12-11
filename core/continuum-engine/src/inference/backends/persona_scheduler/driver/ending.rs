@@ -74,6 +74,12 @@ impl Driver<'_, '_> {
         self.emit.send(emit::Out::End { answer: turn.answer, event });
     }
 
+    /// A batch can end a rider while another mind leads. Resolve the same bound unit that
+    /// received her tokens, including a rider beside the lead, or her parked unit after a switch.
+    fn ending_mind(&mut self, turn: &Turn) -> Option<&mut super::Mind> {
+        self.engine.bound_mut(turn.id).or_else(|| self.parked.get_mut(&turn.id))
+    }
+
     /// A resident's answered `turn`: her blocks end with its generation now, so an act that follows it appends after it
     /// (`History::follows`), across a swap and a restart alike.
     fn mark_answered(&mut self, turn: &Turn) {
@@ -81,8 +87,7 @@ impl Driver<'_, '_> {
             return; // a one-off's blocks are released with its turn: nothing follows it
         }
         let request = turn.req.request;
-        let active = self.engine.active_mut().filter(|her| her.id() == turn.id);
-        match active.or_else(|| self.parked.get_mut(&turn.id)) {
+        match self.ending_mind(turn) {
             Some(her) => her.parts_mut().tokens.answered(request),
             None => continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, request = %request, why = "her mind is neither on the Core nor parked", "a resident's answered turn found no mind to mark: her next act is sent whole"),
         }
@@ -97,13 +102,8 @@ impl Driver<'_, '_> {
         if turn.one_off || !turn.spent.advanced_view {
             return;
         }
-        match self.engine.active_mut().filter(|her| her.id() == turn.id) {
-            Some(her) => her.parts_mut().tokens.withdraw_view(end),
-            None => {
-                if let Some(her) = self.parked.get_mut(&turn.id) {
-                    her.parts_mut().tokens.withdraw_view(end);
-                }
-            }
+        if let Some(her) = self.ending_mind(turn) {
+            her.parts_mut().tokens.withdraw_view(end);
         }
     }
 
