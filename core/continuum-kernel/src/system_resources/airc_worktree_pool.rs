@@ -57,8 +57,15 @@ fn scopes(root: &Path, worktrees: &[PathBuf]) -> BTreeSet<PathBuf> {
             let common = PathBuf::from(git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
             Some(common.parent()?.join(".airc"))
         })
-        .filter(|home| home.is_dir() && !within(root, home))
+        .filter(|home| home.is_dir() && !within(root, home) && !in_a_git_dir(home))
         .collect()
+}
+
+/// Whether `home` lies inside a `.git` directory: a worktree cut from a submodule names its module's directory
+/// there, which is no project's checkout. An `.airc` beside it subscribes to no board (the M5 2026-12-11: two
+/// under `continuum/.git/modules/**/vendor`, each drained for 5 to 8 minutes every pass, every card unknown).
+fn in_a_git_dir(home: &Path) -> bool {
+    home.components().any(|part| part.as_os_str() == ".git")
 }
 
 /// Whether `path` lies in `root`, compared as the filesystem resolves both (git names a path its own
@@ -88,6 +95,11 @@ impl ResourcePool for AircWorktreePool {
     /// No budget of its own: relief asks it by its volume's pressure.
     fn capacity_bytes(&self) -> u64 {
         0
+    }
+
+    /// airc's drain reads each card's pull request from GitHub: minutes, and not this pool's own.
+    fn frees_by(&self) -> crate::paging::pool::FreesBy {
+        crate::paging::pool::FreesBy::Drain
     }
 
     fn usage_bytes(&self) -> u64 {
@@ -175,6 +187,14 @@ mod tests {
         run(&clone, &["init", "-q"]);
         run(&clone, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
         std::fs::create_dir_all(clone.join(".airc")).expect("its own scope");
+        // a worktree cut from a repository inside a `.git` directory (a submodule's module): the `.airc` beside
+        // that module is no project's scope
+        let module = tmp.path().join("continuum").join(".git").join("modules").join("vendor");
+        std::fs::create_dir_all(&module).expect("dir");
+        run(&module, &["init", "-q"]);
+        run(&module, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        std::fs::create_dir_all(module.join(".airc")).expect("a stray scope");
+        run(&module, &["worktree", "add", "-q", "--detach", root.join("vendor-a").to_str().expect("utf-8"), "HEAD"]);
         // git names a path its own way (on Windows `C:/...`, never the `\\?\` form canonicalize
         // gives), so both sides are compared as the filesystem resolves them (Codex on #6253).
         let found: BTreeSet<PathBuf> = scopes(&root, &checkouts(&root)).iter().map(|home| home.canonicalize().expect("scope")).collect();
