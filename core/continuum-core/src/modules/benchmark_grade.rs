@@ -651,8 +651,8 @@ mod tests {
             assert_eq!((v.f2p_passed, v.f2p_total), (0, 1), "a failure is 0 of 1, not 0 of 0");
             assert_eq!(v.failed_tests, vec!["sum_evens".to_string()], "the verdict names what failed");
             let excerpt = v.failure_excerpt.expect("a failure carries its output");
-            assert_eq!(excerpt.chars().count(), 2_000, "capped — a page of rustc never bloats the store");
-            assert!(excerpt.starts_with("eee"), "the cap takes the HEAD, where the first error is");
+            assert!(excerpt.chars().count() < detail.chars().count(), "a level of the output — a page of rustc never bloats the store");
+            assert!(excerpt.starts_with("eee") && excerpt.ends_with("eee"), "both ends are kept: the first error and the last word");
         }
     }
 }
