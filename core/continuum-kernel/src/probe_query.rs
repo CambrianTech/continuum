@@ -65,14 +65,6 @@ use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 const LEDGER_BASENAME: &str = "continuum-probes.jsonl";
 
 
-/// Rows returned when the caller does not say. Small enough to read, large enough to
-/// show a pattern; `matched` always reports the true total so this is never mistaken
-/// for the population.
-const DEFAULT_LIMIT: u32 = 50;
-
-/// Hard ceiling on rows in one response — a `limit` of 100k would blow the IPC frame.
-pub const MAX_LIMIT: u32 = 2_000;
-
 /// Accept `"a"`, `"a,b"`, or `["a","b"]` for a list-shaped param.
 ///
 /// Found the hard way (#235, live): the typed param was `Option<Vec<String>>`, so the
@@ -269,7 +261,7 @@ impl ActionCommand for ProbeQuery {
             return Err(CommandError::Invalid(msg));
         }
 
-        let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let limit = p.limit.unwrap_or(50).clamp(1, 2_000); // safe: DEFAULT_LIMIT=50 is a reasonable default when no limit specified; MAX_LIMIT=2_000 caps IPC frame blowout
         let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect();
         let needle = p.contains.as_ref().map(|s| s.to_lowercase());
         let project: Option<HashSet<String>> = p.fields.clone().map(|f| f.into_iter().collect());
