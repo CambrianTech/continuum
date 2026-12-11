@@ -127,11 +127,6 @@ pub(crate) fn props_status_proves_endpoint_absent(status: reqwest::StatusCode) -
 }
 
 impl SlotDirectory {
-#[cfg(test)]
-    pub(super) fn clear_endpoints() {
-        Self::directory().endpoints.clear();
-    }
-
     /// The KV slot pool of the engine at `root`: probe `/props` once, install via
     /// [`Self::ensure_pool`], adopt the ledger of a running engine this core did not launch,
     /// and negotiate page admission. DISCOVERY only: the lease + pin + KV paging live in

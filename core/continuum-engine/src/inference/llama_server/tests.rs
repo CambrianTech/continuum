@@ -276,11 +276,11 @@ mod configuration;
 mod reconcile;
 mod pages;
 mod native_checkpoints;
-
 use super::configuration::{DEFAULT_HOST, DEFAULT_PORT, chosen_port};
 
-use super::slots::{clear_endpoints, SlotDirectory};
+use super::pages::{migrate_legacy_page_dir_guarded_in};
 
+use super::process::{tail_or_hang_marker};
 
 use super::progress::{restore_progress, restore_probe_response};
 

@@ -193,7 +193,7 @@ fn a_census_under_the_guard_never_finds_a_lane_in_neither_list_during_handoff() 
 #[test]
 fn an_unreadable_registry_skips_the_migration_entirely() {
     super::reset_page_dir_guard();
-    crate::inference::slots::clear_endpoints();
+    let root = tempfile::tempdir().expect("tempdir");
     let registry = tempfile::tempdir().expect("tempdir");
     let stale = root.path().join("closed-model--c32768");
     std::fs::create_dir_all(&stale).unwrap(); // JUSTIFIED unwrap: test scaffolding
