@@ -711,6 +711,17 @@ What it replaced (the M5, 2026-12-11 17:50Z, the data volume 815 of 926 GB):
 - per-directory `ResourcePool`s with `evict_at_least` (cargo targets, dev and airc worktrees, tool output, logs),
   each its own policy, threshold and walk, and most consumers with none at all.
 
+**Built on what exists, never beside it:**
+- `system_resources/drives.rs` already detects each drive and its kind (flash, spinning). `Topology`'s volumes are
+  those drives, ranked by measured rate instead of by kind.
+- `disk_pressure` already publishes every poll's drives as one frame (`resources/disk`).
+- `disk_relief`, a SAGE component, already asks only the holders on the pressured volume, most to give first.
+
+What changes: relief asks blocks ranked by worth, not `ResourcePool`s, and the fixed 80/90/95% levels become the
+smooth cost of a volume's fill against its budget (a wall is a policy nothing can meet).
+STORAGE-SERVING-TIER-GOVERNOR.md's `NvmeServingTierPool` is the same idea written as one more pool. It folds here as
+model blocks whose levels are the NVMe tier and the cold drive.
+
 **The rules:**
 - *Every writer declares its block, never a cleaner.* A store that writes to a drive declares its key, its forms, its
   parent in the tree (a checkout under the card and the activity that made it; a model under the catalog; a mind's
