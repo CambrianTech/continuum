@@ -12,7 +12,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::downloader::{DownloadError, Downloader, ProgressSink};
+use continuum_fetch::{DownloadError, Downloader, ProgressSink};
 use super::{ArtifactSpec, SourceKind};
 
 #[derive(Debug, thiserror::Error)]

@@ -8,7 +8,7 @@
 //! HuggingFace (and any well-behaved host) answers a 429 with `Retry-After` (a seconds
 //! count or an HTTP-date) and, on normal responses, rate-limit headers
 //! (`x-ratelimit-remaining` / `x-ratelimit-reset`). A blind retry loop that ignores them —
-//! the [`swe_bench`](crate::cognition::swe_bench) 5s→300s doubling backoff is one, and
+//! the swe_bench 5s→300s doubling backoff is one, and
 //! this primitive is meant to replace it — is what earns a 429, then a ban. This type
 //! reads the headers into a `wait until` instant and a remaining-quota gate, so the
 //! caller never requests inside a window the server asked it to sit out and never spends
