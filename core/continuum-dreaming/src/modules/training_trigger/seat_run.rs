@@ -406,6 +406,6 @@ pub(crate) fn tile_within(measured: std::num::NonZeroU32, bytes: u64, held: u64)
         return measured;
     }
     let rows = u128::from(held) * u128::from(measured.get()) / u128::from(bytes);
-    let rows = u32::try_from(rows).map_or(u32::MAX, |rows| rows);
+    let rows = rows.min(u32::MAX as usize) as u32; // saturating: more rows than a u32 counts are as many as it can say
     std::num::NonZeroU32::MIN.saturating_add(rows.saturating_sub(1))
 }

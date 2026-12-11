@@ -40,17 +40,17 @@ struct Price {
 }
 
 impl Price {
-    /// The most rows a step of at most `ms` milliseconds learns: none when its fixed part and one row do not fit,
-    /// unbounded when rows cost nothing measurable.
-    fn within(self, ms: f64) -> u64 {
+    /// The most rows, up to `most`, a step of at most `ms` milliseconds learns: none when its fixed part and one row do
+    /// not fit, `most` when rows cost nothing measurable.
+    fn within(self, ms: f64, most: u64) -> u64 {
         let left = ms - self.fixed_ms;
         if left < self.per_row_ms.max(0.0) {
             return 0;
         }
         if self.per_row_ms <= 0.0 {
-            return u64::MAX;
+            return most;
         }
-        (left / self.per_row_ms) as u64 // as u64: a non-negative finite row count, saturating
+        ((left / self.per_row_ms) as u64).min(most) // as u64: a non-negative row count, saturating
     }
 
     /// What a step of `rows` costs, in milliseconds.
@@ -89,7 +89,7 @@ impl LearnPace {
         // never priced past twice the most measured (at least one row): the line is trusted only one doubling beyond
         // what tested it
         let widest = self.priced.iter().map(|&(rows, _)| rows).fold(1, u32::max);
-        let priced = price.within(allowed_ms).min(u64::from(widest) * 2);
+        let priced = price.within(allowed_ms, u64::from(widest) * 2);
         // her ceiling bounds it; a price past every u32 is past her ceiling too
         let rows = match u32::try_from(priced) {
             Ok(rows) => rows.min(self.ceiling.get()),

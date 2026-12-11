@@ -19,7 +19,7 @@ fn deferred() -> (Arc<ResourceDaemon>, LeaseGuard, AskTicket, ShrinkDue) {
     let daemon = ResourceDaemon::start(vec![src], vec![], config);
     let optimizer = daemon.acquire_guarded(&req("learning:her", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the optimizer fits"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
-    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: elastic"); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, Arc::<Answering>::clone(&holder)).expect("test: elastic"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     let Ok(Ask::Waiting { ticket: turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
     turn.prioritize(200);
     daemon.deliver_resizes();
@@ -66,7 +66,7 @@ async fn a_duplicate_completion_never_settles_a_later_shrink_to_the_same_target(
     assert_eq!(optimizer.complete_shrink(&first, 300).expect("test: standing"), Completed::Settled { remaining: 300 }); // JUSTIFIED: test fixture; a refusal here is the failure under test
     drop(turn.granted().expect("test: the first turn is granted")); // and done: its room is free again
     let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
-    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: declared anew"); // JUSTIFIED: test fixture; a refusal here is the failure under test
+    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, Arc::<Answering>::clone(&holder)).expect("test: declared anew"); // JUSTIFIED: test fixture; a refusal here is the failure under test
     let Ok(Ask::Waiting { ticket: mut second_turn, .. }) = daemon.ask(&req("serving", 850, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the second turn waits") };
     second_turn.prioritize(200);
     daemon.deliver_resizes();

@@ -25,7 +25,7 @@ pub struct StartDepth {
 }
 
 fn clamp_u32(size: usize) -> u32 {
-    u32::try_from(size).unwrap_or(u32::MAX) // unwrap_or: a source past 4G is granted the most a claim can say
+    size.min(u32::MAX as usize) as u32 // saturating: a source past 4G is granted the most a claim can say
 }
 
 /// What her view does this act.

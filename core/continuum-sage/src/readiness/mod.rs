@@ -20,7 +20,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use continuum_flow::dataflow::TopicName;
-use crate::decide::Measured;
+use crate::decide::{Measured, Slack};
 use continuum_flow::Qos;
 
 /// Where the lane publishes its horizon: the Core's one, under `Key::ONE`.
@@ -38,25 +38,6 @@ pub struct Horizon<M> {
 pub struct Upcoming<M> {
     pub mind: M,
     pub slack: Slack,
-}
-
-/// How long until stepping her later would carry her past her need's bound, or that her need has none. Ordered most
-/// pressed first: every bounded wait before any unbounded one, so no "longest" duration stands for "no bound".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Slack {
-    Within(Duration),
-    Unbounded,
-}
-
-impl Slack {
-    /// Her slack when her need has a bound.
-    #[must_use]
-    pub fn bounded(self) -> Option<Duration> {
-        match self {
-            Self::Within(left) => Some(left),
-            Self::Unbounded => None,
-        }
-    }
 }
 
 /// What a mind needs from a part now.

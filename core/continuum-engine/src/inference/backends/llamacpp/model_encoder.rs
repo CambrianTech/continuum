@@ -28,8 +28,10 @@ impl ModelEncoder {
             hash.update(bytes);
         }
         let digest: [u8; 32] = hash.finalize().into();
-        let mut leading = [0u8; 8];
-        leading.copy_from_slice(&digest[..8]);
+        // a revision is the digest's leading u64: as many bytes as the revision holds
+        const REVISION_BYTES: usize = size_of::<u64>();
+        let mut leading = [0u8; REVISION_BYTES];
+        leading.copy_from_slice(&digest[..REVISION_BYTES]);
         Ok(Self { model, revision: Revision(u64::from_le_bytes(leading)) })
     }
 }

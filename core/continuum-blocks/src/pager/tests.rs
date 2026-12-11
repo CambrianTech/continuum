@@ -91,7 +91,7 @@ fn by() -> Provenance {
 }
 
 fn horizon(minds: &[(char, u64)]) -> Horizon<char> {
-    Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: continuum_sage::readiness::Slack::Within(Duration::from_millis(slack_ms)) }).collect() }
+    Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: continuum_sage::decide::Slack::Within(Duration::from_millis(slack_ms)) }).collect() }
 }
 
 /// A mind's subtree of one region: her KV, parked.

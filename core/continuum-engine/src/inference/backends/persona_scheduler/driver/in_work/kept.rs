@@ -22,13 +22,6 @@ pub(in crate::inference::backends::persona_scheduler) enum Unkept {
     Durable(io::Error),
 }
 
-/// A file just written, fenced through a writable handle (Windows flushes only through one: a read-only handle's sync
-/// is refused with OS error 5, Codex on the 5090, 2026-12-07).
-fn durable(path: &Path) -> io::Result<()> {
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    continuum_host::durable::fence(&file, path)
-}
-
 /// Write `adapter` (her shadow's weights) and the block at `block` (her optimizer's, flushed by `flush` first) as her pair
 /// of `generation` in `home`, each durable. A failure removes what it wrote: no entry will name it.
 pub(in crate::inference::backends::persona_scheduler) fn write(
@@ -44,9 +37,9 @@ pub(in crate::inference::backends::persona_scheduler) fn write(
     let written = (|| {
         flush().map_err(Unkept::Flush)?;
         adapter.save(&weights).map_err(Unkept::Weights)?;
-        durable(&weights).map_err(Unkept::Durable)?;
+        continuum_host::durable::fence_path(&weights).map_err(Unkept::Durable)?;
         std::fs::copy(block, &moments).map_err(Unkept::Durable)?;
-        durable(&moments).map_err(Unkept::Durable)
+        continuum_host::durable::fence_path(&moments).map_err(Unkept::Durable)
     })();
     if let Err(unkept) = written {
         for path in [&weights, &moments] {

@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::component::Urgency;
 
 use super::super::measured::{Basis, Known, Measured};
-pub use crate::readiness::Slack;
+use crate::decide::Slack;
 use super::super::policy::{Choice, Policy, PolicyId};
 use super::super::use_case::{Gate, UseCase, Violation};
 

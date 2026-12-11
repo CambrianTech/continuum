@@ -94,7 +94,10 @@ fn act_through_the_view(day: &Recorded, view: &mut View<String>, sources: &[&dyn
         let starts: Vec<StartSource> = claims
             .iter()
             .map(|claim| {
-                let grant = grant_of(claim).map_or(0, |a| a.allocated_tokens); // map_or: an unclaimed source starts collapsed
+                let grant = match grant_of(claim) {
+                    Some(granted) => granted.allocated_tokens,
+                    None => 0, // an unclaimed source starts collapsed: no tokens granted
+                };
                 StartSource { priority: claim.priority, fixed: false, required: false, floor: tokens(claim.floor) as u32, grant, newest: 0 }
             })
             .collect();

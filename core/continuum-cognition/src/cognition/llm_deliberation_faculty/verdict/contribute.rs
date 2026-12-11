@@ -754,7 +754,7 @@ impl LlmDeliberationFaculty {
         if !self.tools.is_empty() {
             let end = resp.finish_reason.generation_end();
             if let Some(held) = resp.tool_calls.as_deref().and_then(|calls| HeldAct::of_calls(calls, end)) {
-                let calls = resp.tool_calls.as_deref().map_or(0, <[_]>::len);
+                let calls = resp.tool_calls.iter().flatten().count();
                 match held.held() {
                     Held::Repeated => continuum_base::probe!(
                         class = "delib.emission.repeated_tool_call",

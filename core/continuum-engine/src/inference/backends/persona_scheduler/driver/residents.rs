@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::component::{node, Bus, Key, Source, Urgency};
-use continuum_sage::readiness::{Horizon, Slack, Upcoming, HORIZON};
+use continuum_sage::decide::Slack;
+use continuum_sage::readiness::{Horizon, Upcoming, HORIZON};
 use parking_lot::Mutex;
 
 use super::emit::AnswerSeq;

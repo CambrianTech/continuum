@@ -4,7 +4,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use super::{Advanced, Horizon, Needs, Readies, Readiness, Ready, Slack, Table, Upcoming, HORIZON};
+use super::{Advanced, Horizon, Needs, Readies, Readiness, Ready, Table, Upcoming, HORIZON};
+use crate::decide::Slack;
 use crate::component::{start, Bus, Key};
 use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
 use continuum_flow::Qos;
