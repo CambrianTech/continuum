@@ -350,7 +350,7 @@ Two-stage voice activity detection.
 
 ### `foundry-absorber`
 
-Pull a SOTA model, extract relevant artifacts, adapt, publish to genome pool.
+Pull a SOTA model, extract relevant artifacts, adapt, publish to gene pool.
 
 | Field | Value |
 |---|---|

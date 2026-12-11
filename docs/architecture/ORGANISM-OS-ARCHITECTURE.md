@@ -13,7 +13,7 @@ layer in a real repo primitive or marks it a **NAMED GAP**.
   `ServiceModule`/`RuntimeModule` contract every cell inherits. **L1 of this
   map is that document.**
 - [GENOME-FOUNDRY-SENTINEL.md](GENOME-FOUNDRY-SENTINEL.md) — what every cell
-  *recalls / composes / evolves*: genome pool, foundry, sentinel-AI, governor,
+  *recalls / composes / evolves*: gene pool, foundry, sentinel-AI, governor,
   demand-aligned recall. **The L2 working-set and the L4 sentinel are that
   document.**
 - airc is a separate repo (`rust-rewrite` branch). File:line citations into
