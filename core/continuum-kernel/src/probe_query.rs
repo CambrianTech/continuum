@@ -472,12 +472,12 @@ fn to_row(
     if since_ms.is_some_and(|w| captured_at_ms < w) {
         return None;
     }
-    let message = raw.get("message").and_then(Value::as_str).unwrap_or("");
+    let message = raw.get("message").and_then(Value::as_str).unwrap_or(""); // safe: missing message is normal for internal events — empty string is valid text
     let fields = raw
         .get("fields")
         .and_then(Value::as_object)
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default(); // safe: fields are optional in the ledger — empty map is a valid projection target
 
     if let Some(needle) = needle {
         // Search the message AND every field value — the caller usually knows a name
@@ -514,20 +514,19 @@ fn summarize(scan: &Scan, limit: u32, since_ms: Option<u64>) -> String {
     let files = scan.sources.len();
 
     // NOT_COVERED: we scanned everything but no row reaches the caller's watermark.
-    if since_ms.is_some()
-        && scan.matched == 0
-        && scan.newest_captured.is_some_and(|nw| nw < since_ms.unwrap())
-    {
-        return format!(
-            "NOT_COVERED — scanned {} line(s) across {} ledger file(s) covering ms \
-             {oldest}→{newest}, but your watermark ({wm}) is after all recorded data. \
-             Raise the watermark or check whether the sink has been active since then.",
-            scan.scanned,
-            files,
-            oldest = scan.oldest_captured.unwrap_or(0),
-            newest = scan.newest_captured.unwrap(),
-            wm = since_ms.unwrap()
-        );
+    if let Some(since) = since_ms {
+        if scan.matched == 0 && let Some(newest) = scan.newest_captured && newest < since {
+            return format!(
+                "NOT_COVERED — scanned {} line(s) across {} ledger file(s) covering ms \
+                 {oldest}→{newest}, but your watermark ({wm}) is after all recorded data. \
+                 Raise the watermark or check whether the sink has been active since then.",
+                scan.scanned,
+                files,
+                oldest = scan.oldest_captured.unwrap_or(0),
+                newest = newest,
+                wm = since
+            );
+        }
     }
 
     if scan.matched == 0 {
