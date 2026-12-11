@@ -514,18 +514,24 @@ fn summarize(scan: &Scan, limit: u32, since_ms: Option<u64>) -> String {
     let files = scan.sources.len();
 
     // NOT_COVERED: we scanned everything but no row reaches the caller's watermark.
+    // NOT_COVERED: we scanned everything but no row reaches the caller's watermark. If
+    // since_ms was set and nothing matched, check whether the scan window predates it.
     if let Some(since) = since_ms {
-        if scan.matched == 0 && let Some(newest) = scan.newest_captured && newest < since {
-            return format!(
-                "NOT_COVERED — scanned {} line(s) across {} ledger file(s) covering ms \
-                 {oldest}→{newest}, but your watermark ({wm}) is after all recorded data. \
-                 Raise the watermark or check whether the sink has been active since then.",
-                scan.scanned,
-                files,
-                oldest = scan.oldest_captured.unwrap_or(0),
-                newest = newest,
-                wm = since
-            );
+        if scan.matched == 0 {
+            if let Some(newest) = scan.newest_captured {
+                if newest < since {
+                    return format!(
+                        "NOT_COVERED — scanned {} line(s) across {} ledger file(s) covering ms \
+                         {oldest}→{newest}, but your watermark ({wm}) is after all recorded data. \
+                         Raise the watermark or check whether the sink has been active since then.",
+                        scan.scanned,
+                        files,
+                        oldest = scan.oldest_captured.unwrap_or(0),
+                        newest = newest,
+                        wm = since
+                    );
+                }
+            }
         }
     }
 
