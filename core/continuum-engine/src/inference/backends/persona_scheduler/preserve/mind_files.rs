@@ -120,7 +120,7 @@ impl Preserved {
         if self.custody.contains_key(&persona) {
             return Ok(());
         }
-        let lock = continuum_host::durable::lock_path(&self.root.join(format!("{persona}.custody")), false)?;
+        let lock = continuum_host::durable::lock_path(&self.dir.join(format!("{persona}.custody")), false)?;
         self.custody.insert(persona, lock);
         Ok(())
     }
@@ -220,8 +220,8 @@ mod tests {
     fn one_core_holds_a_minds_custody_and_another_is_refused_until_it_ends() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let her = uuid::Uuid::from_u128(9);
-        let mut first = Preserved::at(dir.path().to_path_buf(), super::super::tests::base("m"), std::path::Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
-        let mut second = Preserved::at(dir.path().to_path_buf(), super::super::tests::base("m"), std::path::Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let mut first = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        let mut second = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         first.take_custody(her).expect("test: the first core takes her"); // expect: the test's own precondition
         first.take_custody(her).expect("test: held already is held"); // expect: the test's own precondition
         let refused = second.take_custody(her).expect_err("test: the second core is refused"); // expect: the test's own precondition
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn a_token_history_of_another_length_is_refused_and_a_whole_one_reads_back() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let preserved = Preserved::at(dir.path().to_path_buf(), super::super::tests::base("m"), std::path::Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let held: [i32; 3] = [151_644, -1, 7];
         std::fs::write(preserved.path("her.tok"), bytemuck::cast_slice(&held)).expect("test: write"); // expect: the test's own precondition
         assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held.to_vec()); // expect: the test's own precondition

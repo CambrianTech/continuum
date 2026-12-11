@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 pub mod expert_placement;
 pub mod hot_tier;
-pub mod served_base;
 pub mod tiers;
 
 pub fn resolve_model_artifacts(model: &mut Model) {

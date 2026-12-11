@@ -1,13 +1,8 @@
 //! The minds an engine preserved across a restart (CONTINUUM-ENGINE 4.16, restore is the norm), as a
 //! kind of the one contract for state that outlives a process (`continuum-saved-state`). The envelope
 //! gives the atomic save, the generation and digest, and the typed load verdict; the contract
-//! (the base: its model, quant tier and file digest, `artifacts::served_base`) is compared field by
-//! field, so another base's minds load as `Diverged`, never as hers.
-//!
-//! **One directory per base** (`bases/<digest>`): a mind's blocks, checkpoints, in-work gene and its
-//! optimizer moments were computed under one base's weights, so each base keeps its own generation and a
-//! publish sweeps only its own directory. Serving another base never touches them; serving this one again
-//! resumes them. Custody locks and the live KV directory are the node's, at the root. Each mind's blocks are written by the fork beside it (raw rows; the fork checks owner,
+//! (the model) is compared field by field, so another model's minds load as `Diverged`, never as
+//! hers. Each mind's blocks are written by the fork beside it (raw rows; the fork checks owner,
 //! epoch, memory layout and every row length on read) until the store's `ExternalBlob` medium
 //! records them by receipt.
 //!
@@ -24,9 +19,7 @@ use std::path::{Path, PathBuf};
 
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
-mod adopt_flat;
 mod mind_files;
-pub(super) use crate::model_registry::artifacts::served_base::BaseIdentity;
 pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
 
 /// Why preserved minds cannot be opened or published. Each leaves the last complete generation
@@ -40,8 +33,6 @@ pub(super) enum StoreError {
     Dir { dir: PathBuf, source: std::io::Error },
     #[error(transparent)]
     Save(#[from] SaveError),
-    #[error("the served base could not be identified: {0}")]
-    Base(#[from] crate::model_registry::artifacts::served_base::BaseUnread),
 }
 
 /// One preserved mind: who she is, her genes, the stop that handed her over, and her three files in
@@ -116,8 +107,14 @@ pub(super) struct Tokens {
     pub count: u64,
 }
 
-/// What a preserved mind is valid against: the base she ran on. Written by position.
-impl Encoded for BaseIdentity {
+/// What a preserved mind is valid against: the model she ran on.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ServedModel {
+    pub model: String,
+}
+
+/// Written by position; the model is its one field.
+impl Encoded for ServedModel {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
         positional::encode(self, out)
     }
@@ -126,15 +123,9 @@ impl Encoded for BaseIdentity {
     }
 }
 
-impl Contract for BaseIdentity {
+impl Contract for ServedModel {
     fn diverged(&self, saved: &Self) -> Option<&'static str> {
-        if self.model_id != saved.model_id {
-            Some("model")
-        } else if self.tier != saved.tier {
-            Some("quant tier")
-        } else {
-            (self.digest != saved.digest).then_some("base digest")
-        }
+        (self.model != saved.model).then_some("model")
     }
 }
 
@@ -143,10 +134,10 @@ pub(super) struct PreservedMinds;
 
 impl SavedState for PreservedMinds {
     const KIND: &'static str = "preserved-minds";
-    const FORMAT: u32 = 11;
-    const RETENTION: Retention = Retention::PerKey { bound: "one per base, in its directory: the last complete generation, replaced only once a stop's every write landed" };
+    const FORMAT: u32 = 10;
+    const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
-    type Contract = BaseIdentity;
+    type Contract = ServedModel;
     type Value = Positional<Vec<PreservedMind>>;
     type Medium = OwnedFile;
 
@@ -237,12 +228,7 @@ impl PreservedMind {
 /// Where preserved minds live: the store, the directory of their block files, and the last complete
 /// generation's minds (what a mind whose write fails keeps).
 pub(super) struct Preserved {
-    store: Store<PreservedMinds>,
-    /// The base this engine serves: what its directory's minds are valid against.
-    base: BaseIdentity,
-    /// The node's directory: custody locks, the live KV instances and every base's directory.
-    root: PathBuf,
-    /// This base's directory: its manifest and the files it names.
+    pub store: Store<PreservedMinds>,
     dir: PathBuf,
     last: Vec<PreservedMind>,
     /// The minds this core holds custody of, from her restore (or her first stop) to the end of the
@@ -253,36 +239,16 @@ pub(super) struct Preserved {
 impl Preserved {
     /// The node's preserved minds, in the directory the disk class `persona-blocks` names (its one owner, so what the
     /// disk reporter weighs is where they are: the class named `cache/persona-blocks` while this wrote beside it).
-    /// The store of the base whose first file is `weights`, identified here (each shard's content digest is kept
-    /// under the root, so a file is read whole once).
-    pub(super) fn at_home(model_id: &str, weights: &Path) -> Result<Self, StoreError> {
+    pub(super) fn at_home() -> Result<Self, StoreError> {
         let class = continuum_kernel::system_resources::disk_reporters::tracked_dir("persona-blocks").ok_or(StoreError::Unregistered)?;
-        let root = class.path().to_path_buf();
-        let digests = Store::at(root.join(crate::model_registry::artifacts::served_base::ShardDigest::KIND));
-        let base = crate::model_registry::artifacts::served_base::identity(model_id, weights, &digests)?;
-        Self::at(root, base, weights)
+        Self::at(class.path().to_path_buf())
     }
 
-    /// The store of `base` under `root`. A flat generation an earlier build left at the root is adopted into
-    /// its base's directory or set aside first (adopt_flat.rs): nothing here publishes over it.
-    fn at(root: PathBuf, base: BaseIdentity, weights: &Path) -> Result<Self, StoreError> {
-        let dir = root.join("bases").join(base.digest.short());
+    fn at(dir: PathBuf) -> Result<Self, StoreError> {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        let store = Store::at(dir.clone());
-        adopt_flat::adopt(&root, &dir, &store, &base, weights).map_err(|source| StoreError::Dir { dir: root.clone(), source })?;
-        Ok(Self { store, base, root, dir, last: Vec::new(), custody: std::collections::HashMap::new() })
-    }
-
-    /// This base's last published generation, as the saved-state contract judges it.
-    pub(super) fn load(&self) -> continuum_saved_state::Loaded<std::sync::Arc<Positional<Vec<PreservedMind>>>> {
-        self.store.load(&Singleton, &self.base)
-    }
-
-    /// The node's directory for state that is not one base's: the lane's learned state.
-    pub(super) fn root(&self) -> &Path {
-        &self.root
+        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new() })
     }
 
     /// The last complete generation, as loaded at start.
@@ -299,7 +265,7 @@ impl Preserved {
     /// `live/`, held under a lease for as long as it runs, so a copy of us beside it never maps there. A
     /// directory whose lease no live core holds belonged to a copy that is gone, and is reclaimed here.
     pub(super) fn live_kv(&self) -> Result<continuum_blocks::Instance, StoreError> {
-        let root = self.root.join("live");
+        let root = self.dir.join("live");
         let (instance, reclaimed) = continuum_blocks::Instance::join(&root, &uuid::Uuid::new_v4().simple().to_string())
             .map_err(|source| StoreError::Dir { dir: root, source })?;
         if reclaimed.instances > 0 {
@@ -308,7 +274,7 @@ impl Preserved {
         Ok(instance)
     }
 
-    /// This base's directory: its minds' files.
+    /// This node's directory for what outlives its engine: minds' files and the lane's learned state.
     pub(super) fn dir(&self) -> &Path {
         &self.dir
     }
@@ -323,9 +289,9 @@ impl Preserved {
     /// (Codex on #6159: a failed directory listing after the commit must not leave `last` stale or
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
-    pub(super) fn publish(&mut self, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
+    pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
         let manifest = Positional(manifest.to_vec());
-        self.store.save(&Singleton, &self.base, &manifest)?;
+        self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
         let unnamed = match unreferenced(&self.dir, &self.last) {
             Ok(unnamed) => unnamed,
@@ -346,16 +312,7 @@ mod tests {
     use super::*;
     use continuum_saved_state::Loaded;
 
-    /// A base named `model`, its digest the name's bytes.
-    pub(in super::super) fn base(model: &str) -> BaseIdentity {
-        let mut digest = [0u8; 32];
-        for (to, from) in digest.iter_mut().zip(model.bytes()) {
-            *to = from;
-        }
-        BaseIdentity { model_id: model.to_owned(), tier: Some(15), digest: crate::model_registry::artifacts::served_base::BaseDigest(digest) }
-    }
-
-    pub(in super::super) fn mind(n: u128, blocks: &str) -> PreservedMind {
+    fn mind(n: u128, blocks: &str) -> PreservedMind {
         PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), shadow: None, answered: None }
     }
 
@@ -365,19 +322,20 @@ mod tests {
     #[test]
     fn an_interrupted_stop_leaves_the_last_generation_whole() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let mut preserved = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let first = Generation::fresh();
         std::fs::write(preserved.path(&first.record(uuid::Uuid::from_u128(1))), b"generation one").expect("test: write"); // expect: the test's own precondition
         let published = vec![mind(1, &first.record(uuid::Uuid::from_u128(1)))];
-        preserved.publish(&published).expect("test: publish"); // expect: the test's own precondition
+        preserved.publish(&served, &published).expect("test: publish"); // expect: the test's own precondition
 
         // the next stop writes her blocks, then the process ends before its manifest
         let second = Generation::fresh();
         assert_ne!(first.record(uuid::Uuid::from_u128(1)), second.record(uuid::Uuid::from_u128(1)), "a new generation never overwrites a named file");
         std::fs::write(preserved.path(&second.record(uuid::Uuid::from_u128(1))), b"generation two").expect("test: write"); // expect: the test's own precondition
 
-        let reopened = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: reopen"); // expect: the test's own precondition
-        let loaded = reopened.load();
+        let reopened = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        let loaded = reopened.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "the last manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
         assert_eq!(loaded.0, published, "the last complete generation, unchanged");
@@ -400,29 +358,30 @@ mod tests {
     #[test]
     fn a_refused_restore_then_a_stop_keeps_her_history_and_blocks() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
         let her = uuid::Uuid::from_u128(1);
-        let mut saved_at = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let mut saved_at = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let file = Generation::fresh().record(her);
         std::fs::write(saved_at.path(&file), b"her rows at the large window").expect("test: write"); // expect: the test's own precondition
         // her genes and their files travel with her (a resumed resident learns before her next turn, 2026-11-26)
         let genes = vec![crate::inference::backends::persona_scheduler::Gene { id: "served".into(), path: "/genes/served/adapter.gguf".into(), scale: 1.0 }];
         let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens { name: format!("{her}.tok"), count: 3 }, checkpoints: Vec::new(), shadow: None, answered: None }];
-        saved_at.publish(&original).expect("test: publish"); // expect: the test's own precondition
+        saved_at.publish(&served, &original).expect("test: publish"); // expect: the test's own precondition
 
         // the smaller boot: her manifest loads, her read is refused, so she never enters the warm
         // table; the stop before her next turn writes nobody
-        let mut refused_at = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: reopen"); // expect: the test's own precondition
-        let loaded = refused_at.load();
+        let mut refused_at = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        let loaded = refused_at.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "her manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
         refused_at.remember(&loaded.0);
         let manifest = next_manifest(refused_at.last(), &[]);
-        let unremoved = refused_at.publish(&manifest).expect("test: publish"); // expect: the test's own precondition
+        let unremoved = refused_at.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "{unremoved:?}");
 
         // the boot that fits her
-        let fits = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: reopen"); // expect: the test's own precondition
-        let back = fits.load();
+        let fits = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        let back = fits.store.load(&Singleton, &served);
         assert!(matches!(back, Loaded::Matched(_)), "her manifest loads: {}", back.describe());
         let Loaded::Matched(back) = back else { return };
         assert_eq!(back.0, original, "her original history and file");
@@ -435,10 +394,10 @@ mod tests {
     #[test]
     fn a_cleanup_failure_after_the_commit_leaves_the_new_generation_authoritative() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let mut preserved = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         preserved.dir = dir.path().join("listing-fails-here");
         let manifest = vec![mind(1, "a.g2.cpb")];
-        let cleanup = preserved.publish(&manifest).expect("test: the save committed"); // expect: the test's own precondition
+        let cleanup = preserved.publish(&ServedModel { model: "m".into() }, &manifest).expect("test: the save committed"); // expect: the test's own precondition
         assert_eq!(cleanup.len(), 1, "the listing failure is reported as cleanup: {cleanup:?}");
         assert_eq!(preserved.last(), manifest.as_slice(), "last is the committed generation");
     }
@@ -450,15 +409,15 @@ mod tests {
     #[test]
     fn a_publish_removes_only_what_it_no_longer_names() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let mut preserved = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let files = ["a.g1.cpb", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "a.g2.ckp", "a.g1.kv", "a.g1.tok", "a.g1.ckp", "a.g2.ckp.tmp", "b.g1.cpb", "b.g2.cpb.tmp", "a.custody"];
         for file in files {
             std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
         }
         let a = PreservedMind { kv: Some("a.g2.kv".into()), tokens: Tokens { name: "a.g2.tok".into(), count: 1 }, checkpoints: vec![PreservedCheckpoint { file: "a.g2.ckp".into(), end: 1, slot: CheckpointSlot::View }], ..mind(1, "a.g2.cpb") };
-        let kept = preserved.publish(&[a, mind(2, "b.g1.cpb")]).expect("test: publish"); // expect: the test's own precondition
+        let kept = preserved.publish(&ServedModel { model: "m".into() }, &[a, mind(2, "b.g1.cpb")]).expect("test: publish"); // expect: the test's own precondition
         assert!(kept.is_empty(), "{kept:?}");
-        let mut left: Vec<String> = std::fs::read_dir(preserved.dir()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
+        let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();
         assert_eq!(left, ["a.custody", "a.g2.ckp", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "b.g1.cpb"].map(str::to_owned));
     }
@@ -468,84 +427,15 @@ mod tests {
     #[test]
     fn her_entry_keeps_the_shadow_pair_it_names_and_the_publish_removes_the_one_it_replaced() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let mut preserved = Preserved::at(dir.path().to_path_buf(), base("m"), Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let files = ["a.g2.cpb", "a.g1.iwa", "a.g1.iwo", "a.g2.iwa", "a.g2.iwo"];
         for file in files {
             std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
         }
         let a = PreservedMind { shadow: Some(PreservedShadow { adapter: "a.g2.iwa".into(), optimizer: "a.g2.iwo".into() }), ..mind(1, "a.g2.cpb") };
-        preserved.publish(&[a]).expect("test: publish"); // expect: the test's own precondition
-        let mut left: Vec<String> = std::fs::read_dir(preserved.dir()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
+        preserved.publish(&ServedModel { model: "m".into() }, &[a]).expect("test: publish"); // expect: the test's own precondition
+        let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();
         assert_eq!(left, ["a.g2.cpb", "a.g2.iwa", "a.g2.iwo"].map(str::to_owned));
-    }
-
-    mod per_base {
-        use super::*;
-
-        /// A mind of `preserved`'s base with her record, token history and in-work pair written, each holding `bytes`.
-        fn written(preserved: &Preserved, stem: &str, bytes: &[u8]) -> PreservedMind {
-            let named = |suffix: &str| format!("{stem}.g1.{suffix}");
-            for suffix in ["cpb", "tok", "iwa", "iwo"] {
-                std::fs::write(preserved.path(&named(suffix)), bytes).expect("test: write"); // expect: the test's own precondition
-            }
-            PreservedMind { tokens: Tokens { name: named("tok"), count: 1 }, shadow: Some(PreservedShadow { adapter: named("iwa"), optimizer: named("iwo") }), ..mind(1, &named("cpb")) }
-        }
-
-        fn bytes_of(preserved: &Preserved, mind: &PreservedMind) -> Vec<Vec<u8>> {
-            mind.files().map(|file| std::fs::read(preserved.path(file)).expect("test: her file is there")).collect() // expect: what the test asserts
-        }
-
-        // what this catches (the M5 was one switch from it, 2026-12-11): serving another base, or another quant
-        // tier of the same model, publishing over this base's manifest and sweeping its minds' checkpoints,
-        // in-work genes and optimizer moments. A -> B -> A: A's files are byte-identical and A resumes.
-        #[test]
-        fn serving_another_base_keeps_this_bases_minds_and_learned_pairs() {
-            let root = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-            let open = |base: BaseIdentity| Preserved::at(root.path().to_path_buf(), base, Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
-            let mut a = open(base("a"));
-            let hers = written(&a, "a", b"computed under base a");
-            a.publish(std::slice::from_ref(&hers)).expect("test: publish a"); // expect: the test's own precondition
-            let before = bytes_of(&a, &hers);
-
-            let other_quant = BaseIdentity { tier: Some(7), digest: base("a-q8").digest, ..base("a") };
-            for other in [base("b"), other_quant] {
-                let mut b = open(other);
-                assert_eq!(b.load(), Loaded::Absent, "another base starts with no minds, never with this base's");
-                let theirs = written(&b, "b", b"computed under another base");
-                b.publish(&[theirs]).expect("test: publish b"); // expect: the test's own precondition
-            }
-
-            let again = open(base("a"));
-            assert_eq!(again.load().matched().map(|minds| minds.0.clone()).ok(), Some(vec![hers.clone()]), "base a resumes its own generation");
-            assert_eq!(bytes_of(&again, &hers), before, "her record, history, gene and moments are byte-identical");
-        }
-
-        // what this catches: a publish that fails on another base costing this base anything.
-        #[test]
-        fn another_bases_failed_publish_changes_nothing_of_this_bases() {
-            let root = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-            let open = |base: BaseIdentity| Preserved::at(root.path().to_path_buf(), base, Path::new("m.gguf")).expect("test: a store"); // expect: the test's own precondition
-            let mut a = open(base("a"));
-            let hers = written(&a, "a", b"computed under base a");
-            a.publish(std::slice::from_ref(&hers)).expect("test: publish a"); // expect: the test's own precondition
-            let before = bytes_of(&a, &hers);
-
-            let mut b = open(base("b"));
-            let theirs = written(&b, "b", b"computed under base b");
-            // base b's directory becomes a file: its manifest cannot be saved
-            std::fs::remove_dir_all(b.dir()).expect("test: remove"); // expect: the test's own precondition
-            std::fs::write(b.dir(), b"not a directory").expect("test: write"); // expect: the test's own precondition
-            assert!(b.publish(&[theirs]).is_err(), "the publish is refused");
-
-            let again = open_existing(root.path(), "a");
-            assert!(again.load().matched().is_ok(), "base a still resumes");
-            assert_eq!(bytes_of(&again, &hers), before);
-        }
-
-        /// Base `model`'s store under `root` without touching any other base's directory.
-        fn open_existing(root: &Path, model: &str) -> Preserved {
-            Preserved::at(root.to_path_buf(), base(model), Path::new("m.gguf")).expect("test: a store") // expect: the test's own precondition
-        }
     }
 }

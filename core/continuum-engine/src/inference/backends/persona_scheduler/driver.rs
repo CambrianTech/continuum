@@ -209,6 +209,8 @@ struct Driver<'c, 'm> {
     /// panic) leaves nothing the next core does not reclaim with the instance (Cormac on #6334, 6fd550ebdc: a
     /// `<persona>.<seat>.opt` in the preserved home was named by no reclaim owner).
     live: std::path::PathBuf,
+    /// The model this engine serves: preserved minds resume only on it.
+    model_id: String,
     /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
     lane: lane::Lanes,
     /// What the trainer told, worked between her turns.
@@ -227,12 +229,12 @@ struct Driver<'c, 'm> {
 /// each verified first (her model through the manifest, her token history's length and checksum
 /// here, her owner, epoch and memory layout in the fork). A mind that does not verify is named and
 /// left on disk; she starts cold.
-fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
+fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
     // The saved-state contract's verdict: anything but a matched value resumes nobody,
     // and the store probes which verdict it was (`state.load.<outcome>`). Every outcome is also
     // logged: at boot the probe sink may not be up yet (none of these probes reached the probe file
     // on the M5's first restore, 2026-11-19 04:03Z), and a restore that fails silently is the defect.
-    let minds = match preserved.load() {
+    let minds = match preserved.store.load(&continuum_saved_state::Singleton, &preserve::ServedModel { model: model.to_owned() }) {
         continuum_saved_state::Loaded::Matched(minds) => std::sync::Arc::unwrap_or_clone(minds).0,
         continuum_saved_state::Loaded::Absent => return HashMap::new(),
         other => {
@@ -338,7 +340,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     // Each mind's KV is a block over her own mapped file in this node's home. With no home, or no
     // instance in it, the engine refuses to start: never the fork's row-copy memory (a 3 ms CPU copy
     // per switch on the 35B) and never minds that a stop cannot preserve.
-    let (mut store, instance) = match preserve::Preserved::at_home(&config.model, &config.weights).and_then(|store| store.live_kv().map(|kv| (store, kv))) {
+    let (mut store, instance) = match preserve::Preserved::at_home().and_then(|store| store.live_kv().map(|kv| (store, kv))) {
         Ok(found) => found,
         Err(why) => {
             let refused = StartError::Home(why);
@@ -348,11 +350,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
     };
     let mut lane = lane;
-    // the lane's learned state stays keyed as it was saved: by the weights' path
-    lane.resume(store.root(), &config.weights.display().to_string());
+    lane.resume(store.dir(), &config.model);
     let live = instance.dir().to_path_buf();
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
-    let parked = resume(&mut tier, &mut store, &log);
+    let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
     log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
     state.send_replace(EngineState::Ready(geometry));
@@ -371,6 +372,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         answers: 0,
         store: Some(store),
         live,
+        model_id: config.model.clone(),
         stopping: false,
         learning: learning::Learning::default(),
         in_work: config.in_work.clone().map(Arc::new),
