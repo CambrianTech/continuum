@@ -99,8 +99,7 @@ impl Driver<'_, '_> {
         }
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), &entries);
-        let served = preserve::ServedModel { model: self.model_id.clone() };
-        match store.publish(&served, &manifest) {
+        match store.publish(&manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
         }

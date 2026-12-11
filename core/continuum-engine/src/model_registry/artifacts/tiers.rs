@@ -97,7 +97,7 @@ pub fn held_tiers(files: &[PathBuf]) -> Result<Vec<HeldTier>, TierUnread> {
 
 /// A header read once per file as it is on disk (its length and modified time): a model's rows are
 /// resolved on every plan, and a GGUF header carries its whole vocabulary.
-fn declared_tier(first: &Path) -> Result<Option<QuantTier>, TierUnread> {
+pub(super) fn declared_tier(first: &Path) -> Result<Option<QuantTier>, TierUnread> {
     type Read = (u64, std::time::SystemTime, Option<QuantTier>);
     static READ: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, Read>>> = std::sync::OnceLock::new();
     let unread = |why: String| TierUnread::Header { path: first.to_path_buf(), why };

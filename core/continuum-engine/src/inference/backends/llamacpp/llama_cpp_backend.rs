@@ -507,7 +507,8 @@ impl LlamaCppBackend {
                 Scheduler::spawn(
                     self.model.clone(),
                     SchedulerConfig {
-                        model: self.config.model_path.display().to_string(),
+                        model: self.model_id.clone(),
+                        weights: self.config.model_path.clone(),
                         n_ctx: total_n_ctx,
                         streams: allocation.streams(),
                         minds: allocation.minds(),

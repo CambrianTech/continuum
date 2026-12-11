@@ -269,9 +269,11 @@ pub struct TurnRequest {
 /// untransposed V, so its context is always flash attention ([`driver`] owns that, not its caller).
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
-    /// The model this engine serves, as its owner names it: preserved minds resume only on the
-    /// model they ran on (CONTINUUM-ENGINE 4.16).
+    /// The model this engine serves, as its backend names it.
     pub model: String,
+    /// The first file of the weights it loaded. Preserved minds, their checkpoints and their in-work genes
+    /// resume only on the base these files are (`artifacts::served_base`; CONTINUUM-ENGINE 4.16).
+    pub weights: std::path::PathBuf,
     /// The window, in tokens: every mind's own, whatever the pool holds.
     pub n_ctx: u32,
     /// How many whole windows of cells the Core's one pool holds (`n_ctx * streams` cells in all).

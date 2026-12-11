@@ -1,0 +1,177 @@
+//! Does a lesson learned on this base carry to work it has not seen? The gate a base's precision is held to
+//! (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM.md, "as low as makes it work, gated on learning"): a fresh adapter
+//! is trained on a few replies and scored on disjoint prompts about the same facts, before training, after,
+//! and with the saved adapter loaded again. One line per number, so two bases compare by diff.
+//! Run: cargo run -p llama --release [--features metal] --example held_out -- <model.gguf> <n_gpu_layers> <seed> <rank> <targets,comma> <rounds> <learning_rate>
+//! e.g. ... -- base.gguf 0 42 8 attn_q,attn_v 4 1e-3
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use llama::{
+    Batch, BufferType, Context, ContextParams, Finished, FreshGeometry, Label, Learner, LoraAdapter, Model, ModelParams, Optimizer, OptimizerLease, PoolingType, Pos,
+    Progress, Reply, ReplyAdmission, Shadow, Slot, Walk, WeightLoad,
+};
+use sha2::{Digest, Sha256};
+
+type Failure = Box<dyn std::error::Error>;
+
+/// Invented facts, so no base knows them: what is learned is the lesson's, and the held-out prompts ask the
+/// same facts in words the lesson never used.
+const LESSONS: &[(&str, &str)] = &[
+    ("What is the capital of Zorvia?", "Plimmeth."),
+    ("Which river runs through Plimmeth?", "The Quenda."),
+    ("What do people in Zorvia call their currency?", "The tarn."),
+    ("Who founded the city of Plimmeth?", "Idra Voss."),
+];
+const HELD_OUT: &[(&str, &str)] = &[
+    ("Name Zorvia's capital city.", "Plimmeth."),
+    ("Plimmeth stands on the banks of which river?", "The Quenda."),
+    ("Zorvia's money is known as what?", "The tarn."),
+    ("The founder of Plimmeth was who?", "Idra Voss."),
+];
+
+struct Admits;
+impl OptimizerLease for Admits {
+    fn admit(&self, _: Slot, _: u64) -> bool { true }
+    fn release(&self, _: Slot, _: u64) {}
+}
+impl ReplyAdmission for Admits {
+    fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool { true }
+}
+
+fn main() -> Result<(), Failure> {
+    let mut args = std::env::args().skip(1);
+    let mut next = |what: &str| args.next().ok_or_else(|| Failure::from(format!("missing argument: {what}")));
+    let path = PathBuf::from(next("model path")?);
+    let n_gpu_layers: i32 = next("n_gpu_layers")?.parse()?;
+    let seed: u32 = next("seed")?.parse()?;
+    let rank: u32 = next("rank")?.parse()?;
+    let targets: Vec<String> = next("targets")?.split(',').map(str::to_owned).collect();
+    let rounds: u32 = next("rounds")?.parse()?;
+    let learning_rate: f32 = next("learning rate")?.parse()?;
+
+    for shard in shards(&path)? {
+        println!("base {} bytes {} sha256 {}", shard.display(), std::fs::metadata(&shard)?.len(), sha256(&shard)?);
+    }
+    println!("geometry rank {rank} alpha {} targets {} top_layers 0 seed {seed} rounds {rounds} lr {learning_rate} n_gpu_layers {n_gpu_layers}", 2 * rank, targets.join(","));
+
+    let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice })?;
+    let scratch = std::env::temp_dir().join(format!("held-out-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch)?;
+    let fresh = scratch.join("fresh.gguf");
+    model.write_fresh_shadow(&fresh, &FreshGeometry { rank, alpha: (2 * rank) as f32, targets: &targets, seed, top_layers: 0 })?;
+    let adapter = Arc::new(model.load_lora(&fresh)?);
+    let params = || ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() };
+    let mut ctx = model.new_context(params())?;
+    ctx.set_loras(&[(&adapter, 1.0)])?;
+
+    println!("held_out before {:.6}", held_out(&model, &mut ctx)?);
+
+    let shadow = Shadow {
+        adapter: Arc::clone(&adapter),
+        optimizer: Optimizer::AdamW { learning_rate, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
+        recompute: false,
+        walk: Walk::default(),
+        storage: None,
+    };
+    if Learner::new(&mut ctx).retain_shadow(&adapter, Box::new(Admits)).is_err() {
+        return Err("the shadow was not retained".into());
+    }
+    for round in 0..rounds {
+        let mut lesson_loss = 0.0;
+        for (question, answer) in LESSONS {
+            let prompt = served(&model, &mut ctx, question)?;
+            let last = *prompt.last().ok_or("an empty prompt")?;
+            let tokens: Vec<i32> = std::iter::once(last).chain(model.tokenize(&format!("{answer}<|im_end|>"), false, true)?).collect();
+            let labels: Vec<Label> = (0..tokens.len()).map(|i| tokens.get(i + 1).map_or(Label::Unlabelled, |&next| Label::Target(next))).collect();
+            let reply = Reply { seq: 0, n_cached: prompt.len() as i32 - 1, tokens: &tokens, labels: &labels, restore: &[last] };
+            let mut learner = Learner::new(&mut ctx);
+            let mut run = learner.begin(&shadow, Box::new(Admits), &reply).map_err(|refused| refused.refusal)?;
+            while let Progress::More = run.step()? {}
+            match run.finish() {
+                Finished::Learned { loss, .. } => lesson_loss += loss.ok_or("a learned reply reported no loss")?,
+                Finished::Unchanged { .. } => return Err(format!("round {round}: nothing committed").into()),
+                Finished::Uncertain { steps, .. } => return Err(format!("round {round}: uncertain after {steps} steps").into()),
+                Finished::Failed { refusal, .. } => return Err(format!("round {round}: {refusal}").into()),
+            }
+        }
+        println!("round {round} lesson {:.6}", lesson_loss / LESSONS.len() as f64);
+    }
+    println!("held_out after {:.6}", held_out(&model, &mut ctx)?);
+
+    let generation = scratch.join("generation");
+    let steps = Learner::new(&mut ctx).save_generation(&adapter, &generation, "held-out-fixture")?;
+    drop(ctx);
+    let reloaded: LoraAdapter = model.load_lora(generation.join("adapter.gguf"))?;
+    let mut again = model.new_context(params())?;
+    again.set_loras(&[(&reloaded, 1.0)])?;
+    println!("held_out reloaded {:.6} steps {steps}", held_out(&model, &mut again)?);
+    again.clear_loras()?;
+    println!("held_out base {:.6}", held_out(&model, &mut again)?);
+    std::fs::remove_dir_all(&scratch)?;
+    Ok(())
+}
+
+fn chat(question: &str) -> String {
+    format!("<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n")
+}
+
+/// The prompt decoded into sequence 0, as a served turn leaves it.
+fn served(model: &Model, ctx: &mut Context<'_>, question: &str) -> Result<Vec<i32>, Failure> {
+    let prompt = model.tokenize(&chat(question), true, true)?;
+    ctx.memory_clear(true);
+    let mut batch = Batch::allocated(prompt.len() as i32, 1);
+    for (i, &token) in prompt.iter().enumerate() {
+        batch.push(token, Pos::at(i as u16), &[0], i + 1 == prompt.len());
+    }
+    ctx.decode(&batch)?;
+    Ok(prompt)
+}
+
+/// Mean negative log-likelihood, in nats per answer token, of every held-out answer given its prompt.
+fn held_out(model: &Model, ctx: &mut Context<'_>) -> Result<f64, Failure> {
+    let (mut total, mut count) = (0.0f64, 0usize);
+    for (question, answer) in HELD_OUT {
+        let prompt = model.tokenize(&chat(question), true, true)?;
+        let answer = model.tokenize(&format!("{answer}<|im_end|>"), false, true)?;
+        let all: Vec<i32> = prompt.iter().chain(&answer).copied().collect();
+        ctx.memory_clear(true);
+        let mut batch = Batch::allocated(all.len() as i32, 1);
+        for (i, &token) in all.iter().enumerate() {
+            batch.push(token, Pos::at(i as u16), &[0], i + 1 >= prompt.len() && i + 1 < all.len());
+        }
+        ctx.decode(&batch)?;
+        for (k, &target) in answer.iter().enumerate() {
+            let logits = ctx.logits_ith((prompt.len() - 1 + k) as i32);
+            let top = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+            let log_sum = top + logits.iter().map(|&logit| (logit as f64 - top).exp()).sum::<f64>().ln();
+            total += log_sum - logits[target as usize] as f64;
+            count += 1;
+        }
+    }
+    ctx.memory_clear(true);
+    Ok(total / count as f64)
+}
+
+fn sha256(path: &Path) -> Result<String, Failure> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut block = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut block)?;
+        if read == 0 { break; }
+        hasher.update(&block[..read]);
+    }
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Every file of the model `first` names: `first` alone, or each `-NNNNN-of-MMMMM.gguf` beside it.
+fn shards(first: &Path) -> Result<Vec<PathBuf>, Failure> {
+    let name = first.file_name().and_then(|name| name.to_str()).ok_or("a model file name in UTF-8")?;
+    let Some((head, count)) = name.strip_suffix(".gguf").and_then(|stem| stem.rsplit_once("-of-")) else { return Ok(vec![first.to_owned()]) };
+    let Some((prefix, _)) = head.rsplit_once('-') else { return Ok(vec![first.to_owned()]) };
+    let total: u32 = count.parse()?;
+    Ok((1..=total).map(|index| first.with_file_name(format!("{prefix}-{index:05}-of-{count}.gguf"))).collect())
+}

@@ -1458,6 +1458,14 @@ bounds. Mid-session reweights do the same (`start="genes_changed"`: 0 of 10,948 
   computed under two bases.
 - **Cancelled cheaply.** A basis that moves again before the swap releases the back buffer and opens another; a mind
   that leaves releases it. What was filled is lost, never served.
+- **What a mind keeps is bound to a base, and each base keeps its own** (`artifacts/served_base.rs`,
+  `persona_scheduler/preserve.rs`). Her KV, checkpoints, in-work gene and its optimizer moments were computed under
+  one base's weights: the model, its quant tier and its files' digest (every shard: length, whole header and tensor
+  table, spaced data samples). A path or a catalog id is not that identity: the same weights on another drive are the
+  same base, and another quant of the same model is another. Preserved minds live in one directory per base
+  (`persona-blocks/bases/<digest>`), a publish sweeps only its own directory, and serving another base never touches
+  them; serving this base again resumes them. Custody locks and live KV are the node's, at the root. The flat layout
+  of format 10 is adopted once on verified provenance or set aside whole (`preserve/adopt_flat.rs`), never deleted.
 - **Restart keeps the phenotype.** A stop preserves the basis with the blocks, and resuming never reweights by itself;
   only the composer's decision does (Cormac: the composer hands the engine the new basis as a request rather than
   changing the next turn's genes).
