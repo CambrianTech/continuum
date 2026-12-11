@@ -83,21 +83,21 @@ mod tests {
     // and her next act starts the fit again.
     #[test]
     fn fits_of_another_shape_are_dropped_and_the_rest_of_her_checkpoint_restores() {
-        let served = ServedBy { provider: "placement-switch".into(), model: "a".into() };
+        let served = || ServedBy { provider: "placement-switch".into(), model: "a".into() };
         let act = ActSample { input: 10_000, cached: 5_000, fresh: 5_000, prefill_ms: 1_000.0, output: 300, decode_ms: 20_000.0 };
         let wm = crate::cognition::working_memory::WorkingMemory::new(8);
         wm.record("a resident thought");
-        wm.observe_act(served.clone(), &act);
+        wm.observe_act(served(), &act);
         let mut wire = serde_json::to_value(wm.snapshot()).expect("test: a snapshot encodes"); // JUSTIFIED: test fixture
         assert_eq!(wire["act_times"][0][1]["acts"], 1, "this build's fit is on the wire");
         let other = serde_json::json!({ "acts": 275, "effective": 0.0, "weight": 34131.0, "mean_x": 25152.7, "mean_y": 0.57, "sxx": 7.3e11, "sxy": 3.05e6, "syy": 3051.9, "memory": null, "low": null, "high": null });
-        wire["act_times"] = serde_json::json!([[served, { "decode": other, "prefill": other, "fresh": other, "observed": other, "acts": 275, "output": 34131.0, "forgets": false }]]);
+        wire["act_times"] = serde_json::json!([[served(), { "decode": other, "prefill": other, "fresh": other, "observed": other, "acts": 275, "output": 34131.0, "forgets": false }]]);
         let snapshot: crate::cognition::working_memory::VolatileSnapshot = serde_json::from_value(wire).expect("test: the checkpoint decodes"); // JUSTIFIED: fits of another shape never fail it
         assert!(snapshot.act_times.is_empty(), "the other build's fits are dropped");
         let restored = crate::cognition::working_memory::WorkingMemory::new(8);
         restored.restore(snapshot);
         assert_eq!(restored.thoughts(), wm.thoughts(), "the rest of her checkpoint restores");
-        restored.observe_act(served.clone(), &act);
-        assert_eq!(restored.act_time(&served).acts(), 1, "her next act starts the fit again");
+        restored.observe_act(served(), &act);
+        assert_eq!(restored.act_time(&served()).acts(), 1, "her next act starts the fit again");
     }
 }
