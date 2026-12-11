@@ -14,6 +14,7 @@ impl Driver<'_, '_> {
     /// retried at the start of the next turn.
     pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
         self.retire_previous()?;
+        self.release_finished_one_off()?;
         if self.engine.active() == Some(id) {
             return Ok(());
         }
@@ -115,6 +116,25 @@ impl Driver<'_, '_> {
             self.live_one_offs.remove(&turn.id);
             self.lane.observe(Observation::Left { mind: turn.id });
         }
+    }
+
+    /// A one-off whose turn is over and who is still bound beside leaves the pool, one a switch (a retirement is one at
+    /// a time): she goes out through the one copy-out path and is dropped where it lands (`retire_previous`), and her
+    /// sequence is a resident's again. Nothing unbound her before, so every one-off kept a sequence for the life of
+    /// the engine: on the M5 (2026-12-11 02:08-02:28Z) 35 one-offs filled the pool's 20 sequences in 16 minutes, and
+    /// from then every switch between residents was the handoff, a 632 MB copy each way (7,946 `engine.swap` by Copy,
+    /// 3,963 `persona.engine.beside_full`).
+    fn release_finished_one_off(&mut self) -> Result<(), TurnError> {
+        if self.engine.retiring().is_some() || !self.engine.decode_landed() {
+            return Ok(());
+        }
+        let beside: Vec<PersonaId> = self.engine.beside().collect();
+        let finished = beside.into_iter().find(|id| !self.live_one_offs.contains(id) && self.engine.bound_mut(*id).is_some_and(|her| !resident(her)));
+        let Some(finished) = finished else { return Ok(()) };
+        self.engine.unbind_beside(finished)?;
+        continuum_base::probe!(class = "persona.engine.one_off_left", persona = %finished.0, bound = self.bound() as u64, minds = self.minds as u64,
+            "a finished one-off left the pool: her sequence is free");
+        self.retire_previous()
     }
 
     /// A paused one-off keeps her blocks until she finishes, just like a paused resident.
