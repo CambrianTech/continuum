@@ -49,7 +49,7 @@ fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], bat
     let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
     let window = u32::try_from(window).map_err(|e| e.to_string())?;
     let n_ctx = window.checked_mul(streams).ok_or("the windows exceed a context")?;
-    let pooled = matches!(kv, KvLayout::Pool);
+    let pooled = matches!(kv, KvLayout::Pool { .. });
     let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
     if pooled {
@@ -133,7 +133,9 @@ fn run() -> Result<(), String> {
     let shared = arm(&model, &prompts, &forced, &wears, false, KvLayout::Streams)?;
     let batched = arm(&model, &prompts, &forced, &wears, true, KvLayout::Streams)?;
     // the same batch with every mind a sequence of one pool (CONTINUUM-ENGINE section 6, "The pool is the page table")
-    let pooled = arm(&model, &prompts, &forced, &wears, true, KvLayout::Pool)?;
+    // every mind steps in the one batch, so the pool is told all of them at creation
+    let step = u32::try_from(minds).ok().and_then(std::num::NonZeroU32::new).ok_or("no minds to batch")?;
+    let pooled = arm(&model, &prompts, &forced, &wears, true, KvLayout::Pool { step })?;
     let tps = |arm: &Arm| (forced.len() * minds) as f64 / arm.took.as_secs_f64();
     let mut worst = 0usize;
     let mut worst_pooled = 0usize;

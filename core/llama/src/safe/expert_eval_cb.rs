@@ -130,7 +130,13 @@ pub enum KvLayout {
     /// One pool of `n_ctx` cells every sequence draws from, each attending to her own cells through her row list (the
     /// fork's `llama-kv-cache-pool.cpp`): a sequence holds the cells her context touches, and sequences in it share
     /// cells by reference (`PersonaCheckpoint::share`).
-    Pool,
+    Pool {
+        /// The minds one step carries, said at creation so the context's first compute reserve is taken at that
+        /// width (`llama_context_params.n_seq_step`), never at every sequence: Qwen4 at a 1,048,576-cell pool of 20
+        /// sequences asked 78,803,302,016 bytes of Metal compute and was refused (the M5, 2026-12-11 21:23:29Z);
+        /// at one mind a step it plans 7,974 MiB.
+        step: std::num::NonZeroU32,
+    },
 }
 
 impl Default for ContextParams {

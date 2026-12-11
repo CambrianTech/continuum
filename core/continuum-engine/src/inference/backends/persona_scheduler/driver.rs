@@ -103,8 +103,6 @@ enum StartError {
     WindowTimesStreams { window: u32, streams: u32 },
     #[error("the pool refused a mind's window as her storage: {0}")]
     MindRows(llama::PoolRowsRefused),
-    #[error("the pool refused the minds a step carries: {0}")]
-    StepMinds(llama::PoolMindsRefused),
     #[error("no home for minds' KV and preserved state: {0}")]
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
@@ -553,7 +551,7 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             n_batch: config.n_batch,
             n_ubatch: config.n_ubatch,
             n_seq_max: config.minds.get(),
-            kv: llama::KvLayout::Pool,
+            kv: llama::KvLayout::Pool { step: config.streams },
             // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
             // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
             // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V
@@ -576,12 +574,10 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
     // A mind's storage holds her window, never the pool's width (the M5, 2026-12-10: at the pool's width each
     // mind's file mapped 3,091 MiB where her stream's mapped 787). The node's one memory budget sets this per
     // mind from her measured need once it owns it (speed path S4); until then every mind's is her window.
-    // The minds one step carries, said BEFORE the rows (a reserve never shrinks, llama-context-persona.cpp): at most the
-    // pool's streams, the whole windows its cells hold, so no step needs more rows than the pool has. Unsaid, the
-    // compute was reserved for every sequence of the roster at her rows: 12,416,887,008 bytes of Metal compute on the
-    // M5 (core.held device_compute, 2026-12-11 08:05:35Z) outside the core's RSS, and every start from 07:57Z took the
-    // host to the memory guard (host available 3.1 GB at 11:11:53Z and 11:16:30Z, exits at 11:12:46Z and 11:17Z).
-    llama::PersonaBlocks::set_pool_minds(&mut context, streams).map_err(StartError::StepMinds)?;
+    // The minds one step carries are the pool's streams, said at creation (`KvLayout::Pool { step }`), so its first
+    // reserve and the rows' retake below are taken at that width. Said only after creation, the compute was reserved
+    // for every sequence of the roster: 12,416,887,008 bytes of Metal compute on the M5 (08:05:35Z) and, for Qwen4 at
+    // a 1,048,576-cell pool, a 78,803,302,016-byte creation the device refused (2026-12-11 21:23:29Z).
     llama::PersonaBlocks::set_pool_rows(&mut context, config.n_ctx).map_err(StartError::MindRows)?;
     Ok(context)
 }
