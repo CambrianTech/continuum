@@ -209,6 +209,11 @@ pub struct View<T: Block> {
     /// engine has not received holds nothing a claim must keep ([`Claim::held`]).
     #[serde(default)]
     sent_events: usize,
+    /// The tail of the prompt handed to the engine and not yet answered (`view/tail.rs`, [`View::offer_tail`]): its
+    /// order is fixed from the hand-over, so her next act holds it before anything new arrives. Saved, so a restart
+    /// extends the prompt her saved page was prefilling. Absent in a view saved before it, which had none in flight.
+    #[serde(default = "Vec::new")]
+    offered: Vec<tail::Judged<T>>,
     /// What the last append added, per source, in order: which source appended how many items and
     /// characters, so a re-append of a whole history names its source (card ef0b04e4: 2,195 items,
     /// 57.9M chars on one advance after a restart). Never saved: it describes one act.
@@ -429,6 +434,7 @@ impl<T: Block> View<T> {
             act: None,
             submitted: None,
             sent_events: 0,
+            offered: Vec::new(),
             last_by_source: Vec::new(),
             settled: 0,
             generated: None,

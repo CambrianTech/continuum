@@ -328,6 +328,13 @@ impl LlmDeliberationFaculty {
         }
         let started = held.is_none();
         if let Some(view) = held.as_mut() {
+            // the tail her last act handed the engine and never got answered is hers first, in the order it was sent:
+            // what arrived since lands after it, so the engine resumes where it stopped
+            if let Some(held_tail) = view.hold_offered() {
+                continuum_base::probe!(class = "delib.view.offered_held", persona = %self.persona_name, epoch = view.epoch_id(),
+                    items = held_tail.items, chars = held_tail.chars,
+                    "her last act's tail was sent and never answered: held as sent, so this act extends that prompt");
+            }
             let advance = view.advance(&sources);
             continuum_base::probe!(
                 class = "delib.view.advance",
@@ -463,6 +470,35 @@ impl LlmDeliberationFaculty {
             repeats = appended.repeats,
             "her served tail joined her view as judged: her next prompt extends this one"
         );
+        if let Some(memory) = memory {
+            memory.keep_view(activity, held.as_ref());
+        }
+        })
+    }
+
+    /// Her prompt is handed to the engine now: its tail as sent is offered to her view (`View::offer_tail`) and kept
+    /// with her working memory, so an act that ends unanswered, or a restart, is followed by one extending it.
+    pub(in super::super) fn view_offered(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &DeliberationPromptView) {
+        let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
+        self.offer_view(activity, |context| context.offer_tail(sent));
+    }
+
+    /// The engine refused her prompt before holding any of it: her next render judges her tail afresh.
+    pub(in super::super) fn view_withdrawn(&self, activity: continuum_persona_engine::protocol::ActivityId) {
+        self.offer_view(activity, continuum_context::view::View::withdraw_tail);
+    }
+
+    fn offer_view(
+        &self,
+        activity: continuum_persona_engine::protocol::ActivityId,
+        change: impl FnOnce(&mut continuum_context::view::View<crate::cognition::context_streams::ContextMessage>),
+    ) {
+        let memory = self.working_memory.as_deref();
+        self.views.with_mut(activity, |held| {
+        let Some(context) = held.as_mut() else {
+            return; // no view (none could start): nothing holds the tail
+        };
+        change(context);
         if let Some(memory) = memory {
             memory.keep_view(activity, held.as_ref());
         }

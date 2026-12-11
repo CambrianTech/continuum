@@ -302,6 +302,66 @@ fn an_item_whose_element_the_epoch_shows_under_another_key_is_not_appended() {
     assert!(view.renders("acts", "1") && view.renders("tail", "act/1/result"), "she read act 1 whole, where her tail showed it");
 }
 
+/// Her view after act 1, and act 2's tail judged for the prompt she sends, with that prompt as rendered.
+fn offered_act_2(acts: &mut Acts) -> Result<(View<String>, Vec<Judged<String>>, String), GrantMismatch> {
+    acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, "result 1");
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&*acts], all_full)?;
+    view.advance(&[&*acts]);
+    view.sent();
+    acts.push("code/github/pr-checks", r#"{"pr":6384}"#, ToolEffect::Observes, "result 2, 536k chars of logs");
+    let judged = view.judge_tail(&Tail(vec![tail_item(acts, 2)]), &acts.through(1), |_| Level::Full);
+    let sent = [rendered(&view), "[#2 code/github/pr-checks] result 2, 536k chars of logs".to_owned()].join("\n");
+    Ok((view, judged, sent))
+}
+
+// what this catches (card 4f16c04f; Aris on the M5, 2026-12-11 07:04-08:25Z: prompt 239,207 tokens, reused 25,845, four
+// attempts, no turn served): a prompt handed to the engine and never answered left her tail unsent in her view, so the
+// next wake's notices landed ahead of it and every attempt re-prefilled the 213k-token result. Offered, it is held at
+// her next act in the order it was sent, and what arrived since lands after it: the next prompt extends the sent one.
+#[test]
+fn a_tail_sent_and_never_answered_is_the_next_acts_prefix() -> Result<(), GrantMismatch> {
+    let mut acts = Acts(Vec::new());
+    let (mut view, judged, sent) = offered_act_2(&mut acts)?;
+    view.offer_tail(judged);
+    acts.push("code/read", r#"{"path":"notice.md"}"#, ToolEffect::Observes, "a new notice");
+    assert!(view.hold_offered().is_some_and(|held| held.items == 1), "the offered tail is held once");
+    view.advance(&[&acts]);
+    let next = rendered(&view);
+    assert!(next.starts_with(&sent), "the next act's prompt extends the sent one:\n{next}");
+    assert!(next.ends_with("[#3 code/read] a new notice"), "what arrived since lands after it:\n{next}");
+    assert_eq!(next.matches("536k chars").count(), 1, "act 2 shown once:\n{next}");
+    assert!(view.hold_offered().is_none(), "nothing stays offered once held");
+    Ok(())
+}
+
+// what this catches: an admission the engine refused before holding any of it (her prompt did not fit, her grant moved)
+// advancing her view, so a refit could never shrink a tail she never saw.
+#[test]
+fn a_withdrawn_tail_does_not_advance_her_view() -> Result<(), GrantMismatch> {
+    let mut acts = Acts(Vec::new());
+    let (mut view, judged, _) = offered_act_2(&mut acts)?;
+    let before = rendered(&view);
+    view.offer_tail(judged);
+    view.withdraw_tail();
+    assert!(view.hold_offered().is_none(), "a withdrawn tail is not held");
+    assert_eq!(rendered(&view), before, "her view did not advance");
+    Ok(())
+}
+
+// what this catches: a restart between the send and the answer losing the offered tail, so the resumed act re-orders
+// what the engine's saved page holds.
+#[test]
+fn a_restored_view_holds_the_tail_it_offered() -> Result<(), Box<dyn std::error::Error>> {
+    let mut acts = Acts(Vec::new());
+    let (mut view, judged, sent) = offered_act_2(&mut acts)?;
+    view.offer_tail(judged);
+    let saved = serde_json::to_string(&view)?; // boundary: disk format, the checkpoint a restored view reads back
+    let mut restored: View<String> = serde_json::from_str(&saved)?; // boundary: disk format, the checkpoint read back
+    assert!(restored.hold_offered().is_some(), "the restored view holds the offered tail");
+    assert_eq!(rendered(&restored), sent, "as it was sent");
+    Ok(())
+}
+
 // what this catches: the M5's tail re-prefill (2026-11-06, 2,822 s over 78 acts): her tail sent once
 // and re-rendered the next act as an item of her actions, so no prompt was the next one's prefix.
 // Joined once served, her tail is the next prompt's prefix, the act it showed never arrives again
