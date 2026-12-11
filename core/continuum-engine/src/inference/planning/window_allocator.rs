@@ -240,6 +240,8 @@ pub struct Allocation {
     /// Why outstanding training did or did not leave room for window growth.
     pub training_growth: TrainingGrowth,
     pub model_id: String,
+    /// The chosen candidate's quant tier: with `model_id`, which artifact this geometry is of.
+    pub tier: Option<crate::model_registry::artifacts::tiers::QuantTier>,
     pub capability_rank: u8,
     /// The served per-slot window: the largest requirement among `served`.
     pub window: u32,
@@ -383,6 +385,7 @@ pub fn allocate(
         .collect();
     Ok(Allocation {
         model_id: fp.model_id.clone(),
+        tier: fp.tier,
         capability_rank: fp.capability_rank,
         window,
         lanes,
@@ -459,6 +462,7 @@ mod tests {
     /// per 67k lane, measured), 256k trained window.
     fn qwen27b() -> ModelFootprint {
         ModelFootprint {
+            tier: None,
             model_id: "qwen-27b".into(),
             weights_bytes: 19 * GB,
             kv_per_token: 33_000,
@@ -470,6 +474,7 @@ mod tests {
 
     fn small7b() -> ModelFootprint {
         ModelFootprint {
+            tier: None,
             model_id: "small-7b".into(),
             weights_bytes: 5 * GB,
             kv_per_token: 8_000,

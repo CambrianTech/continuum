@@ -395,6 +395,12 @@ pub fn host_budget_from(inputs: &HostBudgetInputs) -> HostBudget {
 #[serde(rename_all = "camelCase")]
 pub struct ModelFootprint {
     pub model_id: String,
+    /// Which quant tier of the model this is (`general.file_type`): with `model_id`, the identity of a
+    /// candidate. A node can hold several tiers of one model, each its own candidate, so the incumbent,
+    /// a promotion and an equality all compare both ([`Self::is_artifact`]). `None` for a model whose
+    /// artifact declares no file type, and for a row that holds no tier list.
+    #[ts(type = "number | null")]
+    pub tier: Option<crate::model_registry::artifacts::tiers::QuantTier>,
     /// On-device weight bytes (the GGUF quant resident on GPU/UMA).
     pub weights_bytes: u64,
     /// KV-cache bytes per token for ONE sequence (lane) — the rate. Per-lane KV
@@ -419,7 +425,44 @@ pub struct ModelFootprint {
     pub fixed_per_lane_bytes: u64,
 }
 
+/// Which artifact a plan serves: the model and its quant tier. A model id alone names several candidates
+/// on a node that holds several tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtifactId<'a> {
+    pub model_id: &'a str,
+    pub tier: Option<crate::model_registry::artifacts::tiers::QuantTier>,
+}
+
+/// The artifact a node serves or served, held past the candidate list it came from (the daemon's
+/// incumbent, a lane record).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedArtifact {
+    pub model_id: String,
+    pub tier: Option<crate::model_registry::artifacts::tiers::QuantTier>,
+}
+
+impl ServedArtifact {
+    pub fn id(&self) -> ArtifactId<'_> {
+        ArtifactId { model_id: &self.model_id, tier: self.tier }
+    }
+}
+
 impl ModelFootprint {
+    /// This candidate as the artifact a node serves.
+    pub fn served(&self) -> ServedArtifact {
+        ServedArtifact { model_id: self.model_id.clone(), tier: self.tier }
+    }
+
+    /// This candidate's identity.
+    pub fn artifact(&self) -> ArtifactId<'_> {
+        ArtifactId { model_id: &self.model_id, tier: self.tier }
+    }
+
+    /// Whether this candidate is `artifact`: the same model at the same tier.
+    pub fn is_artifact(&self, artifact: ArtifactId<'_>) -> bool {
+        self.artifact() == artifact
+    }
+
     /// KV-cache bytes for ONE lane at `ctx` tokens.
     pub fn kv_at(&self, ctx: u32) -> u64 {
         self.kv_per_token.saturating_mul(ctx as u64)

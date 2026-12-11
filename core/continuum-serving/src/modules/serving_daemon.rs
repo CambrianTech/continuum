@@ -28,10 +28,10 @@ mod footprint;
 use super::serving_consumer::{FootprintFn, ServingConsumer, SERVING_CONSUMER_ID};
 use crate::capacity::placement::PlacementRequest;
 use crate::cognition::model_resolver::types::HwCapabilityTier;
-use crate::inference::planning::serving_plan::footprint::{footprint_for, footprint_from_parts};
+use crate::inference::planning::serving_plan::footprint::{footprint_for, footprint_from_parts, footprints_for};
 use crate::inference::planning::serving_plan::{
     host_budget_from, plan_serving, plan_serving_at_rest_traced, plan_serving_stable_traced, HostBudget,
-    HostBudgetInputs, ModelFootprint, ServingDemand, ServingPlan,
+    ArtifactId, HostBudgetInputs, ModelFootprint, ServedArtifact, ServingDemand, ServingPlan,
 };
 use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;

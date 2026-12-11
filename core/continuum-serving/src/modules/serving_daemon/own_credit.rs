@@ -135,7 +135,7 @@ pub(super) fn plan_by_credit(
     credit: OwnCredit,
     budget: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     match credit {

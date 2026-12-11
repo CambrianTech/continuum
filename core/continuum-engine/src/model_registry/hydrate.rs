@@ -252,6 +252,7 @@ mod tests {
         Model {
             weights_bytes: None,
             mmproj_bytes: None,
+            held_tiers: Vec::new(),
             id: "test/model".into(),
             name: None,
             provider: "llamacpp-local".into(),

@@ -75,6 +75,7 @@ fn synthetic_llamacpp_local_model(id: &str, gguf_path: Option<PathBuf>) -> Model
     Model {
         weights_bytes: None,
         mmproj_bytes: None,
+        held_tiers: Vec::new(),
         id: id.into(),
         name: None,
         provider: LLAMACPP_PROVIDER_ID.into(),

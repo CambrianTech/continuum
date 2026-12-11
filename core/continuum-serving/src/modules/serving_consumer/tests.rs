@@ -587,6 +587,7 @@
 
     fn inherited_rec(window: u32, lanes: u32) -> LaneRecord {
         LaneRecord {
+            tier: None,
             pid: 64372,
             port: 58057,
             role: crate::inference::lane_registry::LaneRole::Live,

@@ -14,6 +14,7 @@
         use crate::inference::planning::window_allocator::{test_tokens, LaneRequirement};
         const GB: u64 = 1 << 30;
         let qwen = ModelFootprint {
+            tier: None,
             model_id: "qwen-27b".into(),
             weights_bytes: 19 * GB,
             kv_per_token: 33_000,
@@ -106,8 +107,14 @@
 
     // kv_per_token in BYTES; ctx is the model's trained ceiling. The served
     // window is DERIVED from (footprint ∩ host) by the planner, never passed in.
+    /// A model named with no tier: the identity of a candidate whose artifact declares none.
+    pub(super) fn untiered(model_id: &str) -> ArtifactId<'_> {
+        ArtifactId { model_id, tier: None }
+    }
+
     pub(super) fn fp(id: &str, weights_gb: u64, kv_per_token: u64, ctx: u32, rank: u8) -> ModelFootprint {
         ModelFootprint {
+            tier: None,
             model_id: id.to_string(),
             weights_bytes: weights_gb * GB,
             kv_per_token,

@@ -17,6 +17,7 @@ fn remove_under_lock(dir: &Path, expected: &LaneRecord) -> bool {
 fn a_malformed_record_fails_the_checked_census_and_only_that_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let good = LaneRecord {
+        tier: None,
         pid: 1,
         port: 1,
         role: LaneRole::Ephemeral,
@@ -74,6 +75,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 fn rec(pid: u32, port: u16, role: LaneRole) -> LaneRecord {
     LaneRecord {
+        tier: None,
         pid,
         port,
         role,
@@ -468,6 +470,7 @@ mod census_for_admission {
             record_in(
                 &dir,
                 &LaneRecord {
+                    tier: None,
                     pid,
                     port,
                     role,
@@ -514,6 +517,7 @@ mod census_for_admission {
         record_in(
             &dir,
             &LaneRecord {
+                tier: None,
                 pid: 4242,
                 port: 58091,
                 role: LaneRole::Ephemeral,

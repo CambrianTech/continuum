@@ -11,7 +11,25 @@ use super::ModelFootprint;
 use crate::inference::planning::MIN_SERVE_CTX;
 use crate::model_registry::types::{Capability, Model};
 
+/// The footprint of the model as this row resolves it: the tier its path names, when the row lists the
+/// tiers it holds.
 pub fn footprint_for(model: &Model) -> Option<ModelFootprint> {
+    let path = crate::model_registry::artifacts::resolve_gguf_for_model(model);
+    let served = path.as_deref().and_then(|path| model.held_tiers.iter().find(|held| held.first == path));
+    footprint_of(model, served)
+}
+
+/// One candidate for each quant tier of the model this node holds: the serving plan chooses among them
+/// by fit, as it does among models (docs/cognition/DYNAMIC-PERSONA-AND-MODEL.md, slice 1). A row that
+/// lists no tier is the one candidate it resolves to.
+pub fn footprints_for(model: &Model) -> Vec<ModelFootprint> {
+    if model.held_tiers.is_empty() {
+        return footprint_for(model).into_iter().collect();
+    }
+    model.held_tiers.iter().filter_map(|held| footprint_of(model, Some(held))).collect()
+}
+
+fn footprint_of(model: &Model, held: Option<&crate::model_registry::artifacts::tiers::HeldTier>) -> Option<ModelFootprint> {
     // THE ROW IS THE SOURCE OF TRUTH. `weights_bytes` is stamped once, where the GGUF
     // path is resolved (`artifacts::hydrate_artifact_sizes`). This function runs on the
     // governor's accounting tick, so re-`stat`ing the file per call put filesystem I/O
@@ -21,9 +39,10 @@ pub fn footprint_for(model: &Model) -> Option<ModelFootprint> {
     // tests, fixtures, and any construction path that never went through the resolver
     // carry `weights_bytes: None`. Falling back keeps those honest rather than sizing
     // them at zero — but the fallback is the exception, not the steady state.
-    let weights_bytes = match model.weights_bytes {
-        Some(n) => n,
-        None => {
+    let weights_bytes = match (held, model.weights_bytes) {
+        (Some(held), _) => held.bytes,
+        (None, Some(n)) => n,
+        (None, None) => {
             let path = crate::model_registry::artifacts::resolve_gguf_for_model(model)?;
             crate::model_registry::artifacts::total_gguf_bytes(&path)
         }
@@ -50,8 +69,12 @@ pub fn footprint_for(model: &Model) -> Option<ModelFootprint> {
     // every restore a miss, hit_rate 0.0 fleet-wide) AND under-granted lanes
     // vs resident demand. Header read is memoized per path: this runs on the
     // governor's accounting tick and a GGUF header parse is real I/O.
-    let header_rate = crate::model_registry::artifacts::resolve_gguf_for_model(model)
-        .and_then(|path| kv_rate_from_header_cached(&path));
+    let artifact = match held {
+        Some(held) => Some(held.first.clone()),
+        None => crate::model_registry::artifacts::resolve_gguf_for_model(model),
+    };
+    let header_rate = artifact.and_then(|path| kv_rate_from_header_cached(&path));
+    fp.tier = held.and_then(|held| held.tier);
     if let Some(rate) = header_rate {
         fp.kv_per_token = rate;
     }
@@ -251,6 +274,7 @@ pub fn footprint_from_parts(
     let capability_rank = measured_capability.unwrap_or(proxy_rank); // unwrap_or: measured beats proxy, the proxy ranks only a model nobody measured
 
     Some(ModelFootprint {
+        tier: None,
         model_id: id.to_string(),
         weights_bytes,
         kv_per_token,
@@ -282,6 +306,7 @@ mod tests {
         let header_rate = 32_768u64;
         let (lanes, window) = (1u32, 56_832u32);
         let mut fp = ModelFootprint {
+            tier: None,
             model_id: "m5-27b".into(), weights_bytes: 19_000_000_000, kv_per_token: header_rate, context_window: 262_144, capability_rank: 42, fixed_per_lane_bytes: 0,
         };
         let true_fixed = 3_950_000_000u64; // what the engine really holds per lane beyond KV and the base buffer
@@ -331,6 +356,7 @@ mod tests {
         unified.lanes = 0;
         assert_eq!(fixed_per_lane_from(100, &unified), None);
         let base = ModelFootprint {
+            tier: None,
             model_id: "m5-27b".into(), weights_bytes: 16_500_000_000, kv_per_token: 32_768, context_window: 262_144, capability_rank: 42, fixed_per_lane_bytes: 0,
         };
         let carried = ModelFootprint { fixed_per_lane_bytes: fixed, ..base.clone() };

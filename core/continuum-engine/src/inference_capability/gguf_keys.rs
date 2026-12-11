@@ -217,6 +217,12 @@ pub fn architecture(ct: &Content) -> Option<String> {
         .cloned()
 }
 
+/// `general.file_type`: the quantization the artifact was written at, llama.cpp's `llama_ftype`.
+/// `None` on an artifact whose exporter wrote no file type.
+pub fn file_type(ct: &Content) -> Option<u32> {
+    ct.metadata.get("general.file_type").and_then(|v| v.to_u32().ok())
+}
+
 /// `general.name` — the human-facing model name. Optional everywhere:
 /// callers that need a name fall back to the file stem, since the name is
 /// display-only and never gates correctness.

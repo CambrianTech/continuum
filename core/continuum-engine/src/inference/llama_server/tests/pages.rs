@@ -122,6 +122,7 @@ fn a_census_under_the_guard_never_finds_a_lane_in_neither_list_during_handoff() 
     let b_dir = root.path().join("handoff-model--c32768");
     let (mut res, _ready) = PageDirReservation::take_and_create(&b_dir);
     let rec = LaneRecord {
+        tier: None,
         pid: 4_000_001, // never a live pid; the census here reads lists, not liveness
         port: 8123,
         role: LaneRole::Ephemeral,
@@ -214,6 +215,7 @@ fn an_unreadable_registry_skips_the_migration_entirely() {
 fn the_live_lane_inventory_is_complete_only_when_every_live_record_names_its_dir() {
     use crate::inference::lane_registry::{LaneRecord, LaneRole};
     let rec = |pid: u32, page_dir: Option<&str>| LaneRecord {
+        tier: None,
         pid,
         port: 8000 + pid as u16,
         role: LaneRole::Live,

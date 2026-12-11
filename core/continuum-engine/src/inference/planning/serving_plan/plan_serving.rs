@@ -130,6 +130,8 @@ fn plan_serving_into(
                     .cmp(&b.capability_rank)
                     .then(a.weights_bytes.cmp(&b.weights_bytes))
                     .then(b.model_id.cmp(&a.model_id))
+                    // two tiers of one model at the same bytes: the order is stated, never the list's
+                    .then(a.tier.cmp(&b.tier))
             })
     };
     let best = most_capable_where(BOOTSTRAP_WORKING_SET, true)
@@ -251,7 +253,7 @@ fn plan_serving_into(
                 *training_growth = Some(a.training_growth.clone());
                 let chosen = candidates
                     .iter()
-                    .find(|c| c.model_id == a.model_id)
+                    .find(|c| c.model_id == a.model_id && c.tier == a.tier)
                     .unwrap_or(model); // JUSTIFIED unwrap_or: the allocator returns one of `candidates` by construction; `model` only if that invariant ever broke
                 (chosen, Some(a))
             }
@@ -387,7 +389,11 @@ fn plan_serving_into(
         a.weights_bytes
             .cmp(&b.weights_bytes)
             .then(a.model_id.cmp(&b.model_id))
+            .then(a.tier.cmp(&b.tier))
     });
+    // a model held at several tiers is resident once, at its smallest (the list is smallest first)
+    let mut placed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    others.retain(|m| placed.insert(m.model_id.as_str()));
     for m in others {
         let cost = m.weights_bytes.saturating_add(m.kv_at(MIN_SERVE_CTX));
         if cost <= left {
@@ -437,7 +443,7 @@ fn plan_serving_into(
 pub fn plan_serving_stable(
     host: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
 ) -> Option<ServingPlan> {
     plan_serving_stable_into(host, candidates, incumbent, demand, &mut None)
@@ -447,7 +453,7 @@ pub fn plan_serving_stable(
 pub fn plan_serving_stable_traced(
     host: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     let mut training_growth = None;
@@ -458,7 +464,7 @@ pub fn plan_serving_stable_traced(
 fn plan_serving_stable_into(
     host: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
     training_growth: &mut Option<crate::inference::planning::window_allocator::TrainingGrowth>,
 ) -> Option<ServingPlan> {
@@ -470,7 +476,7 @@ fn plan_serving_stable_into(
     // planned a 27B at 2 × 70,093 on a card whose honest fit was 2 × 47,098, and the
     // re-home law relaunched the lane three times mid-solve chasing a window the
     // launch bound kept turning back into the live one (5090, 2026-09-17).
-    let at_rest = match incumbent.and_then(|id| candidates.iter().find(|m| m.model_id == id)) {
+    let at_rest = match incumbent.and_then(|id| candidates.iter().find(|m| m.is_artifact(id))) {
         Some(inc) => HostBudget {
             usable_bytes: host.usable_bytes.saturating_add(inc.weights_bytes),
             perf_cores: host.perf_cores,
@@ -486,7 +492,7 @@ fn plan_serving_stable_into(
 pub fn plan_serving_at_rest(
     at_rest: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
 ) -> Option<ServingPlan> {
     plan_serving_at_rest_into(at_rest, candidates, incumbent, demand, &mut None)
@@ -496,7 +502,7 @@ pub fn plan_serving_at_rest(
 pub fn plan_serving_at_rest_traced(
     at_rest: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     let mut training_growth = None;
@@ -508,7 +514,7 @@ pub fn plan_serving_at_rest_traced(
 fn plan_serving_at_rest_into(
     at_rest: &HostBudget,
     candidates: &[ModelFootprint],
-    incumbent: Option<&str>,
+    incumbent: Option<ArtifactId<'_>>,
     demand: &ServingDemand,
     training_growth: &mut Option<crate::inference::planning::window_allocator::TrainingGrowth>,
 ) -> Option<ServingPlan> {
@@ -540,7 +546,7 @@ fn plan_serving_at_rest_into(
     //
     // Incumbent dropped off disk entirely → honour whatever `fresh` chose
     // (possibly None = nothing servable).
-    let Some(inc) = candidates.iter().find(|m| m.model_id == inc_id) else {
+    let Some(inc) = candidates.iter().find(|m| m.is_artifact(inc_id)) else {
         return plan_serving_into(&host, candidates, &demand, training_growth);
     };
     // The incumbent is ALREADY resident: its own weights read as "used" in live
@@ -628,7 +634,8 @@ fn plan_serving_at_rest_into(
     // doesn't shrink its own window/lanes) — reusing all the fit/lane/pack logic
     // instead of duplicating it here.
     let mut promoted: Vec<ModelFootprint> = candidates.to_vec();
-    if let Some(m) = promoted.iter_mut().find(|m| m.model_id == inc_id) {
+    // the incumbent ARTIFACT is promoted: another tier of its model held on disk stays a plain candidate
+    if let Some(m) = promoted.iter_mut().find(|m| m.is_artifact(inc_id)) {
         m.capability_rank = u8::MAX;
     }
     plan_serving_into(&at_rest, &promoted, &demand, training_growth)

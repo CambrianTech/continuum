@@ -297,6 +297,7 @@ mod tests {
         Model {
             weights_bytes: None,
             mmproj_bytes: None,
+            held_tiers: Vec::new(),
             id: id.to_string(),
             name: None,
             provider: crate::inference::llama_server::PROVIDER_ID.to_string(),

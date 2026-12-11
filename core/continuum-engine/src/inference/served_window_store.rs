@@ -235,7 +235,7 @@ mod tests {
     fn observed_collapse_survives_restart_as_history_not_an_allocation_limit() {
         let home = tempfile::tempdir().unwrap();
         let path = path_under(home.path());
-        let model = ModelFootprint { model_id: "qwen-27b".into(), weights_bytes: 19 << 30,
+        let model = ModelFootprint { tier: None, model_id: "qwen-27b".into(), weights_bytes: 19 << 30,
             kv_per_token: 33_000, context_window: 262_144, capability_rank: 9, fixed_per_lane_bytes: 0 };
         let host = HostBudget { usable_bytes: 30 << 30, perf_cores: 8 };
         let initial = plan_serving_at_rest(&host, std::slice::from_ref(&model), None,
@@ -283,7 +283,7 @@ mod tests {
                 .with_sticky_window(Some(restarted.per_slot_window))
                 .with_requirements(requirements);
             let cold = plan_serving_at_rest(&host, std::slice::from_ref(&model), None, &demand).unwrap();
-            let settled = plan_serving_at_rest(&host, std::slice::from_ref(&model), Some(&model.model_id), &demand).unwrap();
+            let settled = plan_serving_at_rest(&host, std::slice::from_ref(&model), Some(model.artifact()), &demand).unwrap();
             assert_eq!(cold.lanes, 2);
             assert!(cold.served_context_window >= 70_000);
             assert_eq!((cold.lanes, cold.served_context_window), (settled.lanes, settled.served_context_window));

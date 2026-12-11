@@ -318,6 +318,23 @@ impl ServingDaemonModule {
                 // The lanes this hour served: the health window's maximum (the lane-bound rest
                 // stands on it).
                 crate::cognition::health_ledger::note_lanes(live.lanes as u64);
+                // A plan naming ANOTHER TIER of the serving model is a swap of its weights. This guard keeps
+                // the serving tier: the swap is not actuated here, and the plan's incumbent stays the tier
+                // served (`served_artifact`), so the two are named until the swap has its gate.
+                let planned_tier = planned.plan.as_ref().and_then(|plan| plan.base_model.tier);
+                if let Some(served) = self.served_artifact().filter(|served| served.tier != planned_tier) {
+                    static NAMED: std::sync::Mutex<Option<(String, Option<u32>, Option<u32>)>> = std::sync::Mutex::new(None);
+                    let now = (desired.clone(), served.tier.map(|tier| tier.0), planned_tier.map(|tier| tier.0));
+                    let mut named = NAMED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a poisoned lock still holds the last naming
+                    if named.as_ref() != Some(&now) {
+                        continuum_base::probe!(
+                            target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.tier",
+                            decision = "kept", model = desired.as_str(), served = ?served.tier, planned = ?planned_tier,
+                            "the plan names another tier of the serving model; the serving tier is kept",
+                        );
+                        *named = Some(now);
+                    }
+                }
                 // Remember the shape each mind is served for the next boot's plan: the engine's
                 // own generation and sequences, at the share published from its pool (its
                 // `/props` window is the whole pool on the shared engine). Settlement is

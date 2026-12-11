@@ -18,7 +18,7 @@ use super::*;
             fp("sibling-24b", 14, 100_000, 131_072, 5),
         ];
         assert_eq!(
-            plan_serving_stable(&live, &equal, Some("devstral-24b"), &ServingDemand::new(2, None))
+            plan_serving_stable(&live, &equal, Some(untiered("devstral-24b")), &ServingDemand::new(2, None))
                 .unwrap()
                 .base_model
                 .model_id,
@@ -37,7 +37,7 @@ use super::*;
             plan_serving_stable(
                 &live,
                 &marginal,
-                Some("devstral-24b"),
+                Some(untiered("devstral-24b")),
                 &ServingDemand::new(2, None))
             .unwrap()
             .base_model
@@ -81,6 +81,7 @@ use super::*;
     #[test]
     pub(super) fn an_at_rest_plan_never_asks_for_more_window_than_the_fit() {
         let m = ModelFootprint {
+            tier: None,
             model_id: "qwen3.8-27b".into(),
             weights_bytes: 17 * GB,
             kv_per_token: 65_536,
@@ -96,7 +97,7 @@ use super::*;
         let plan = plan_serving_at_rest(
             &at_rest,
             std::slice::from_ref(&m),
-            Some("qwen3.8-27b"),
+            Some(untiered("qwen3.8-27b")),
             &demand)
         .expect("plan");
         let fit = m.window_within(at_rest.usable_bytes, plan.lanes);
@@ -106,7 +107,7 @@ use super::*;
         let credited = plan_serving_stable(
             &at_rest,
             std::slice::from_ref(&m),
-            Some("qwen3.8-27b"),
+            Some(untiered("qwen3.8-27b")),
             &demand)
         .expect("plan");
         assert!(credited.served_context_window > plan.served_context_window);
@@ -115,6 +116,7 @@ use super::*;
     #[test]
     pub(super) fn window_within_is_the_plans_own_arithmetic_and_bounds_a_kept_window() {
         let m = ModelFootprint {
+            tier: None,
             model_id: "qwen3.8-27b".into(),
             weights_bytes: 17 * GB,
             kv_per_token: 262_144,
@@ -164,6 +166,7 @@ use super::*;
     pub(super) fn a_plan_names_the_term_that_chose_its_lane_count() {
         const GB: u64 = 1_000_000_000;
         let model = ModelFootprint {
+            tier: None,
             model_id: "native-27b".into(),
             weights_bytes: 16 * GB,
             kv_per_token: 32_768,
@@ -195,4 +198,59 @@ use super::*;
         let one_core = HostBudget { usable_bytes: 200 * GB, perf_cores: 1 };
         let plan = plan_serving(&one_core, models, &demand).expect("plan");
         assert_eq!((plan.lanes, plan.lanes_bound), (1, LanesBound::Cores));
+    }
+
+    /// Two tiers of one model as two candidates: the same id and rank, each its own bytes and tier.
+    fn tiers_of(id: &str, rank: u8, tiers: &[(u32, u64)]) -> Vec<ModelFootprint> {
+        use crate::model_registry::artifacts::tiers::QuantTier;
+        tiers.iter().map(|(tier, weights_gb)| ModelFootprint { tier: Some(QuantTier(*tier)), ..fp(id, *weights_gb, 100_000, 131_072, rank) }).collect()
+    }
+
+    // what this catches (card 94104306, Astra's conditions): a node holding two tiers of one model planned by
+    // the list's order. The plan is the same whichever tier is listed first, and it is the larger one that fits.
+    #[test]
+    pub(super) fn a_models_tiers_are_chosen_by_fit_whatever_order_they_are_listed_in() {
+        use crate::model_registry::artifacts::tiers::QuantTier;
+        let roomy = HostBudget { usable_bytes: 80 * GB, perf_cores: 10 };
+        let tight = HostBudget { usable_bytes: 44 * GB, perf_cores: 10 };
+        let listed = tiers_of("qwen4-35b", 20, &[(7, 49), (15, 33)]);
+        let reversed: Vec<ModelFootprint> = listed.iter().rev().cloned().collect();
+        for candidates in [&listed, &reversed] {
+            let demand = ServingDemand::new(1, None);
+            assert_eq!(plan_serving(&roomy, candidates, &demand).unwrap().base_model.tier, Some(QuantTier(7)), "with room, the tier that keeps more of the weights");
+            assert_eq!(plan_serving(&tight, candidates, &demand).unwrap().base_model.tier, Some(QuantTier(15)), "the larger tier cannot hold a lane here: the smaller one serves");
+        }
+    }
+
+    // what this catches: an incumbent matched by model id alone. Serving the smaller tier, the plan credited the
+    // first-listed (larger) tier's bytes as the incumbent's own and promoted it; the incumbent is the artifact.
+    #[test]
+    pub(super) fn the_incumbent_is_the_tier_served_not_the_first_tier_of_its_model() {
+        use crate::model_registry::artifacts::tiers::QuantTier;
+        let candidates = tiers_of("qwen4-35b", 20, &[(7, 49), (15, 33)]);
+        let serving_small = ArtifactId { model_id: "qwen4-35b", tier: Some(QuantTier(15)) };
+        // live budget with the 33 GB tier resident: what is left cannot hold either tier fresh
+        let live = HostBudget { usable_bytes: 20 * GB, perf_cores: 10 };
+        let plan = plan_serving_stable(&live, &candidates, Some(serving_small), &ServingDemand::new(1, None)).unwrap();
+        assert_eq!(plan.base_model.tier, Some(QuantTier(15)), "its own 33 GB credited back, the serving tier holds; 49 GB was never its residency");
+        // a tier this node no longer holds is no incumbent: the plan is the plain one
+        let gone = ArtifactId { model_id: "qwen4-35b", tier: Some(QuantTier(2)) };
+        let roomy = HostBudget { usable_bytes: 80 * GB, perf_cores: 10 };
+        assert_eq!(plan_serving_stable(&roomy, &candidates, Some(gone), &ServingDemand::new(1, None)).unwrap().base_model.tier, Some(QuantTier(7)));
+    }
+
+    // what this catches: two tiers of the same bytes chosen by list position, so the served tier flipped with
+    // the directory's read order. The tie is ordered by tier, and the other tiers of the base are never resident.
+    #[test]
+    pub(super) fn equal_sized_tiers_are_ordered_and_a_base_models_other_tiers_are_not_resident() {
+        use crate::model_registry::artifacts::tiers::QuantTier;
+        let roomy = HostBudget { usable_bytes: 200 * GB, perf_cores: 10 };
+        let listed = tiers_of("qwen4-35b", 20, &[(15, 33), (17, 33)]);
+        let reversed: Vec<ModelFootprint> = listed.iter().rev().cloned().collect();
+        let demand = ServingDemand::new(1, None);
+        let a = plan_serving(&roomy, &listed, &demand).unwrap();
+        let b = plan_serving(&roomy, &reversed, &demand).unwrap();
+        assert_eq!(a.base_model.tier, b.base_model.tier);
+        assert_eq!(a.base_model.tier, Some(QuantTier(17)));
+        assert_eq!(a.resident_models, 1, "the base's other tier is not loaded beside it");
     }

@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 
 pub mod expert_placement;
 pub mod hot_tier;
+pub mod tiers;
 
 pub fn resolve_model_artifacts(model: &mut Model) {
+    model.held_tiers = held_tiers_for(model);
     model.gguf_local_path = resolve_gguf_for_model(model);
     if let Some(p) = model.mmproj_local_path.take() {
         model.mmproj_local_path = Some(expand_user_path(&p));
@@ -198,8 +200,7 @@ pub fn gguf_has_embedded_mtp(gguf: &Path) -> bool {
 }
 
 /// Find an MTP draft-head GGUF sitting in `dir` — an `mtp-*.gguf` sibling of the
-/// model's GGUF. When several quants of the head are present, newest-mtime wins
-/// (same tie-break as main-model candidate selection).
+/// model's GGUF. When several quants of the head are present, the largest is the draft.
 fn find_mtp_draft_beside(dir: &Path) -> Option<PathBuf> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -223,7 +224,8 @@ fn find_mtp_draft_beside(dir: &Path) -> Option<PathBuf> {
             (name.starts_with("mtp-") && name.ends_with(".gguf")).then_some(path)
         })
         .collect();
-    pick_best_candidate(candidates)
+    // several quants of the head: the largest (most of its precision kept), by name on a tie; never a file's date
+    candidates.into_iter().max_by_key(|path| (fs::metadata(path).map(|md| md.len()).ok(), std::cmp::Reverse(path.clone())))
 }
 
 /// Resolve a canonical model id to the HF safetensors repo id of its
@@ -274,21 +276,6 @@ fn names_the_same_base_in(registry: Option<&crate::model_registry::Registry>, se
             .is_some_and(|hf| hf == requested)
 }
 
-pub fn resolve_local_model_dir_for_model_id(model_id: &str) -> Option<PathBuf> {
-    resolve_from_local_model_roots(model_id).and_then(|gguf| gguf.parent().map(Path::to_path_buf))
-}
-
-pub fn find_first_local_gguf() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    for dir in local_model_roots() {
-        collect_ggufs_recursive(&dir, &mut candidates);
-    }
-    if let Some(cache) = crate::paths::huggingface::huggingface_cache_root() {
-        collect_ggufs_recursive(&cache, &mut candidates);
-    }
-    pick_best_candidate(candidates)
-}
-
 pub fn expand_user_path(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     let home = home_dir_string();
@@ -326,29 +313,72 @@ fn resolve_stored_gguf(model_id: &str, hint: Option<&str>, explicit: Option<&Pat
             return Some(expanded);
         }
     }
-
-    if let Some(path) = resolve_from_local_model_roots(model_id) {
-        return Some(path);
-    }
-
-    if let Some(hint) = hint {
-        if let Some(path) = resolve_from_huggingface_hint(hint) {
-            return Some(path);
+    // No path is stated. One tier on disk is the model; several are a choice, and it is the serving
+    // plan's (`tiers::serving`, written at launch), never a file's date: unchosen, the row has no file.
+    match held_tiers_of(model_id, hint).as_slice() {
+        [only] => Some(only.first.clone()),
+        several => {
+            let serving = tiers::serving(model_id)?;
+            several.iter().find(|held| held.tier == serving).map(|held| held.first.clone())
         }
     }
-
-    resolve_from_huggingface_model_id(model_id)
 }
 
-fn resolve_from_local_model_roots(model_id: &str) -> Option<PathBuf> {
+/// The quant tiers of `model` this node holds, largest first ([`tiers::held_tiers`]).
+pub fn held_tiers_for(model: &Model) -> Vec<tiers::HeldTier> {
+    let held = held_tiers_of(&model.id, model.gguf_hint.as_deref());
+    // a path stated on the row that is none of the files found for its id is the one artifact it holds
+    let stated = model.gguf_local_path.as_deref().map(expand_user_path).filter(|path| path.exists() && held.iter().all(|tier| &tier.first != path));
+    match stated {
+        Some(path) => tiers::held_tiers(&[path]).unwrap_or(held), // unwrap_or: a stated file whose header cannot be read leaves the files found for the id
+        None => held,
+    }
+}
+
+fn held_tiers_of(model_id: &str, hint: Option<&str>) -> Vec<tiers::HeldTier> {
+    match tiers::held_tiers(&main_ggufs(model_id, hint)) {
+        Ok(held) => held,
+        Err(unread) => {
+            // a model directory with a file whose header cannot be read holds nothing servable until it can
+            continuum_base::probe!(class = "serving.tier.unread", model_id = model_id, error = %unread,
+                "a model's GGUF could not be placed in a tier: the model is held at no tier");
+            Vec::new()
+        }
+    }
+}
+
+/// Every main-model GGUF on this node for `model_id`: its directory under the local model roots, else
+/// its Hugging Face cache snapshot by the row's hint, else by its id. Shards and tiers are all listed.
+fn main_ggufs(model_id: &str, hint: Option<&str>) -> Vec<PathBuf> {
     for root in local_model_roots() {
         if let Some(dir) = find_model_dir_in_root(model_id, &root) {
-            if let Some(gguf) = first_gguf_in_dir(&dir) {
-                return Some(gguf);
+            let files = main_ggufs_in_dir(&dir);
+            if !files.is_empty() {
+                return files;
             }
         }
     }
-    None
+    let Some(cache) = crate::paths::huggingface::huggingface_cache_root() else {
+        return Vec::new();
+    };
+    if let Some(dir) = hint.and_then(hf_repo_slug).and_then(|slug| find_hf_model_dir(&cache, &slug)) {
+        let files = main_ggufs_under_snapshots(&dir);
+        if !files.is_empty() {
+            return files;
+        }
+    }
+    let wanted = model_id.to_lowercase().replace('/', "--");
+    let Ok(entries) = fs::read_dir(&cache) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            name.starts_with("models--") && name.contains(&wanted)
+        })
+        .flat_map(|entry| main_ggufs_under_snapshots(&entry.path()))
+        .collect()
 }
 
 /// Resolve a CACHED device-fit resident-override for `(model_id, usable_bytes)`.
@@ -366,7 +396,8 @@ pub fn resolve_device_fit_override(
     if !dir.is_dir() {
         return None;
     }
-    let first_shard = first_gguf_in_dir(&dir)?;
+    // the foundry writes one artifact into this directory
+    let first_shard = tiers::held_tiers(&main_ggufs_in_dir(&dir)).ok()?.into_iter().next()?.first;
     // The foundry records the resident byte total the shrink produced, so the plan
     // verifies fit without loading the GGUF. Missing sidecar = not our foundry's
     // artifact → refuse rather than guess its size ([[no-masking-fallbacks-my-style-tell]]).
@@ -457,7 +488,7 @@ fn find_model_dir_in_root(model_id: &str, root: &Path) -> Option<PathBuf> {
     let mut best: Option<(usize, PathBuf)> = None;
     for entry in fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();
-        if !path.is_dir() || first_gguf_in_dir(&path).is_none() {
+        if !path.is_dir() || main_ggufs_in_dir(&path).is_empty() {
             continue;
         }
         let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -479,28 +510,6 @@ fn find_model_dir_in_root(model_id: &str, root: &Path) -> Option<PathBuf> {
         }
     }
     best.map(|(_, path)| path)
-}
-
-fn resolve_from_huggingface_hint(hint: &str) -> Option<PathBuf> {
-    let repo_slug = hf_repo_slug(hint)?;
-    let cache = crate::paths::huggingface::huggingface_cache_root()?;
-    let model_dir = find_hf_model_dir(&cache, &repo_slug)?;
-    find_ggufs_under_snapshots(&model_dir)
-}
-
-fn resolve_from_huggingface_model_id(model_id: &str) -> Option<PathBuf> {
-    let cache = crate::paths::huggingface::huggingface_cache_root()?;
-    let wanted = model_id.to_lowercase().replace('/', "--");
-    let mut candidates = Vec::new();
-    for entry in fs::read_dir(cache).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with("models--") && name.contains(&wanted) {
-            if let Some(gguf) = find_ggufs_under_snapshots(&entry.path()) {
-                candidates.push(gguf);
-            }
-        }
-    }
-    pick_best_candidate(candidates)
 }
 
 fn hf_repo_slug(hint: &str) -> Option<String> {
@@ -531,55 +540,18 @@ fn find_hf_model_dir(cache: &Path, repo_slug: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_ggufs_under_snapshots(model_dir: &Path) -> Option<PathBuf> {
-    let snapshots = model_dir.join("snapshots");
-    let mut candidates = Vec::new();
-    for snap in fs::read_dir(snapshots).ok()?.flatten() {
-        let Ok(files) = fs::read_dir(snap.path()) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let p = file.path();
-            if is_main_model_gguf(&p) {
-                candidates.push(p);
-            }
-        }
-    }
-    pick_best_candidate(candidates)
-}
-
-fn collect_ggufs_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+fn main_ggufs_under_snapshots(model_dir: &Path) -> Vec<PathBuf> {
+    let Ok(snapshots) = fs::read_dir(model_dir.join("snapshots")) else {
+        return Vec::new();
     };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_ggufs_recursive(&p, out);
-        } else if is_main_model_gguf(&p) {
-            out.push(p);
-        }
-    }
+    snapshots.flatten().flat_map(|snapshot| main_ggufs_in_dir(&snapshot.path())).collect()
 }
 
-fn first_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    for entry in fs::read_dir(dir).ok()?.flatten() {
-        let p = entry.path();
-        if is_main_model_gguf(&p) {
-            candidates.push(p);
-        }
-    }
-    pick_best_candidate(candidates)
-}
-
-fn pick_best_candidate(mut candidates: Vec<PathBuf>) -> Option<PathBuf> {
-    candidates.sort_by(|a, b| {
-        let ma = fs::metadata(a).and_then(|m| m.modified()).ok();
-        let mb = fs::metadata(b).and_then(|m| m.modified()).ok();
-        mb.cmp(&ma).then_with(|| a.cmp(b))
-    });
-    candidates.into_iter().next()
+fn main_ggufs_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries.flatten().map(|entry| entry.path()).filter(|path| is_main_model_gguf(path)).collect()
 }
 
 fn is_gguf(path: &Path) -> bool {

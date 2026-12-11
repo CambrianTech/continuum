@@ -272,6 +272,8 @@ impl ModelCatalog {
                     }
                     // A path without its size is a row that forces every later estimate
                     // back to the filesystem. Attach both, in the one mutation.
+                    // a pull may have landed another tier of a model already held: the row lists what is held now
+                    live.model.held_tiers = crate::model_registry::artifacts::held_tiers_for(&live.model);
                     crate::model_registry::artifacts::hydrate_artifact_sizes(&mut live.model);
                     live.status.availability = Availability::Ready;
                 }
@@ -332,11 +334,8 @@ fn seed_availability(model: &Model, reg: &Registry) -> Availability {
     match kind {
         ProviderKind::Cloud => Availability::Ready,
         ProviderKind::Local => {
-            let on_disk = model
-                .gguf_local_path
-                .as_ref()
-                .map(|p| p.exists())
-                .unwrap_or(false);
+            // one tier held is the row's path; several are held with no path until the plan chooses one
+            let on_disk = model.gguf_local_path.as_ref().is_some_and(|p| p.exists()) || !model.held_tiers.is_empty();
             if on_disk {
                 Availability::Ready
             } else {
