@@ -389,7 +389,7 @@ pub fn scan_ledger(
                 ))
             })?;
             let mut s = std::io::BufReader::new(peek_file);
-            if let Ok(end) = s.seek(std::io::SeekFrom::End(-128)) {
+            if let Ok(_) = s.seek(std::io::SeekFrom::End(-128)) {
                 // Read from the seek point to end.
                 let remaining: String = s.bytes()
                     .filter_map(|b| b.ok())
@@ -402,6 +402,10 @@ pub fn scan_ledger(
                         if let Some(newest_ts) = val.get("captured_at_ms").and_then(Value::as_u64) {
                             // If the file's newest row is before the watermark,
                             // everything in this file is too old — skip it.
+                            // BUT: fold this timestamp into captured tracking so
+                            // NOT_COVERED fires correctly even when all files are skipped.
+                            oldest_captured = Some(oldest_captured.unwrap_or(u64::MAX).min(newest_ts));
+                            newest_captured = Some(newest_captured.unwrap_or(0).max(newest_ts));
                             if newest_ts < since_ms.unwrap() {
                                 continue;
                             }
@@ -410,19 +414,15 @@ pub fn scan_ledger(
                 }
             }
         }
-        // Read all lines into memory so we can process them in order.
+        // Stream lines head-to-tail (oldest → newest), processing each as read
+        // — no Vec<String> buffering, matching the original streaming behavior.
         let reader = BufReader::new(file);
-        let mut lines: Vec<String> = Vec::with_capacity(1 << 14); // 16k reserve per file
         for line in reader.lines() {
+            scanned += 1;
             let Ok(line) = line else { continue };
             if line.trim().is_empty() {
                 continue;
             }
-            lines.push(line);
-        }
-        // Scan head-to-tail within each file (oldest → newest).
-        for line in lines.into_iter() {
-            scanned += 1;
             let Ok(row_val) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -791,5 +791,93 @@ mod tests {
         // The oldest row (generation `.8`, timestamp 800) should be present.
         let timestamps: Vec<u64> = s.events.iter().map(|e| e.captured_at_ms).collect();
         assert!(timestamps.contains(&800), "generation .8 rows must not be silently dropped");
+    }
+    /// Regression test (#924d603c): multi-gen ledger with rows newer than the
+    /// watermark — the returned page must contain the newest matches AND the
+    /// summary must report the scan window.
+    #[test]
+    fn multi_generation_window_page_with_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        // Create two generations: .1 (old, ts=10) and live (new, ts=90).
+        let gen1 = dir.path().join(format!("{LEDGER_BASENAME}.1"));
+        let mut f = File::create(&gen1).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 10, "old", ("v", "a"))).unwrap();
+
+        // Live file with three rows.
+        let live = dir.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 80, "mid", ("v", "b"))).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 90, "new", ("v", "c"))).unwrap();
+
+        // Query with watermark between old and new.
+        let set: HashSet<String> = HashSet::new();
+        let s = scan_ledger(
+            &dir.path().to_path_buf(),
+            &set,
+            Some(50),  // since_ms — should filter out ts=10
+            None,      // no needle
+            None,      // no project
+            2,         // limit
+        )
+        .unwrap();
+
+        // Should have matched 2 rows (ts=80 and ts=90), not the old one.
+        assert_eq!(s.matched, 2, "watermarked row should be excluded from match count");
+        assert_eq!(s.events.len(), 2);
+        assert_eq!(s.events[0].captured_at_ms, 80);
+        assert_eq!(s.events[1].captured_at_ms, 90);
+
+        // Window must report the full scanned range (oldest=10 through newest=90).
+        assert_eq!(s.oldest_captured, Some(10), "scan window oldest should cover old generation");
+        assert_eq!(s.newest_captured, Some(90), "scan window newest should cover live file");
+
+        // Summary must include the window.
+        let text = summarize(&s, 2, Some(50));
+        assert!(text.contains("[window: ms"), "summary must report scan window: {text}");
+    }
+
+    /// Regression test (#924d603c): every row older than sinceMs → NOT_COVERED.
+    /// Exercises BOTH the skip path (>128-byte file, peeked tail triggers skip)
+    /// and the non-skip path (≤128 byte file, no peek).
+    #[test]
+    fn not_covered_when_all_rows_predat_watermark() {
+        // --- Skip path: file > 128 bytes, all rows old.
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live).unwrap();
+        for i in 0..10 {
+            writeln!(f, "{}", row("persona.act.observed", i * 10, &format!("old_{i}"), ("v", &i.to_string()))).unwrap();
+        }
+
+        let set: HashSet<String> = HashSet::new();
+        // All rows max at ts=90; watermark is 500 — everything is too old.
+        let s = scan_ledger(
+            &dir.path().to_path_buf(),
+            &set,
+            Some(500),
+            None, None, 50,
+        )
+        .unwrap();
+
+        assert_eq!(s.matched, 0);
+        let text = summarize(&s, 50, Some(500));
+        assert!(text.contains("NOT_COVERED"), "summary must say NOT_COVERED (skip path): {text}");
+
+        // --- Non-skip path: file ≤ 128 bytes so no peek optimization fires.
+        let dir2 = tempfile::tempdir().unwrap();
+        let live2 = dir2.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live2).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", 5, "tiny", ("v", "x"))).unwrap();
+
+        let s = scan_ledger(
+            &dir2.path().to_path_buf(),
+            &set,
+            Some(100), None, None, 50,
+        )
+        .unwrap();
+
+        assert_eq!(s.matched, 0);
+        let text = summarize(&s, 50, Some(100));
+        assert!(text.contains("NOT_COVERED"), "summary must say NOT_COVERED (non-skip): {text}");
     }
 }
