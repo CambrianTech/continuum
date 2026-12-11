@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use llama::{
     Batch, BufferType, Context, ContextParams, Finished, FreshGeometry, Label, Learner, LoraAdapter, Model, ModelParams, Optimizer, OptimizerLease, PoolingType, Pos,
-    Progress, Reply, ReplyAdmission, Shadow, Slot, Walk, WeightLoad,
+    Progress, Purpose, Reply, ReplyAdmission, Shadow, Slot, Walk, WeightLoad,
 };
 use sha2::{Digest, Sha256};
 
@@ -53,7 +53,7 @@ fn main() -> Result<(), Failure> {
     if cold {
         // the other process: only the base and the saved adapter, nothing of the process that trained it
         let saved = PathBuf::from(next("adapter path")?);
-        let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice })?;
+        let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice, purpose: Purpose::Learns })?;
         let adapter: LoraAdapter = model.load_lora(&saved)?;
         let mut ctx = model.new_context(ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() })?;
         ctx.set_loras(&[(&adapter, 1.0)])?;
@@ -71,7 +71,7 @@ fn main() -> Result<(), Failure> {
     }
     println!("geometry rank {rank} alpha {} targets {} top_layers 0 seed {seed} rounds {rounds} lr {learning_rate} n_gpu_layers {n_gpu_layers}", 2 * rank, targets.join(","));
 
-    let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice })?;
+    let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice, purpose: Purpose::Learns })?;
     let scratch = std::env::temp_dir().join(format!("held-out-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)?;
     let fresh = scratch.join("fresh.gguf");

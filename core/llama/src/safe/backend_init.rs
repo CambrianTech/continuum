@@ -353,6 +353,31 @@ pub struct ModelParams {
     pub n_gpu_layers: i32,
     /// How the weights reach the device.
     pub load: WeightLoad,
+    /// What the loaded weights are for: it decides their layout ([`Purpose::repacks`]).
+    pub purpose: Purpose,
+}
+
+/// What a model's weights are loaded for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Forward only: CPU-held weights may be repacked into the layout only the forward matmul reads.
+    Serves,
+    /// Lessons too: the backward reads the weights (OUT_PROD, MUL_MAT_ID_BACK) and has no kernel
+    /// for the repacked layout (CPU_REPACK: get_tensor/cpy_tensor NULL), so they keep the standard
+    /// one. Measured on IntelMac. On 2026-10-15T23:35Z (fork cc2e05ff2, Qwen2.5-0.5B Q4_K_M,
+    /// -ngl 0), repacked, a learn was refused on OUT_PROD of blk.23.ffn_down. Unrepacked, it
+    /// learned (loss 1.608, 1418 ms); the price was prompt processing 3-8% slower, with generation
+    /// within noise. On 2026-12-11 (Qwen4-35B-A3B Q4_K_M, -ngl 0), repacked, the first lesson step
+    /// was refused on MUL_MAT_ID_BACK of blk.39.ffn_down_exps.
+    Learns,
+}
+
+impl Purpose {
+    /// Whether weights held on the CPU may be repacked. The one owner of the rule: the in-process
+    /// load reads it here, and a served lane's `--no-repack` is derived from it.
+    pub fn repacks(self) -> bool {
+        self == Purpose::Serves
+    }
 }
 
 /// How a model's weights reach the device. The fork decides `ByDevice` once from the device
@@ -367,7 +392,7 @@ pub enum WeightLoad {
 
 impl Default for ModelParams {
     fn default() -> Self {
-        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice }
+        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice, purpose: Purpose::Serves }
     }
 }
 
@@ -442,7 +467,7 @@ impl Weights {
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read };
+        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read, purpose: Purpose::Serves };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -473,7 +498,7 @@ impl Model {
     /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
     /// model with its weights left on disk): tokenizing, rendering pieces and its chat template, nothing to run.
     pub fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice };
+        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves };
         Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
@@ -484,6 +509,7 @@ impl Model {
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
+        ffi_params.use_extra_bufts = params.purpose.repacks();
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
         ffi_params.load_mode = match params.load {

@@ -251,6 +251,7 @@ fn qwen35_4b_spec_dec_throughput() {
         ModelParams {
             n_gpu_layers: -1,
             load: llama::WeightLoad::ByDevice,
+            purpose: llama::Purpose::Serves,
         },
     )
     .expect("target load failed");
@@ -259,6 +260,7 @@ fn qwen35_4b_spec_dec_throughput() {
         ModelParams {
             n_gpu_layers: -1,
             load: llama::WeightLoad::ByDevice,
+            purpose: llama::Purpose::Serves,
         },
     )
     .expect("draft load failed");
