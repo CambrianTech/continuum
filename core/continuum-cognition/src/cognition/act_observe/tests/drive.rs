@@ -508,7 +508,7 @@ async fn a_stateless_act_repeated_with_the_same_result_ends_the_turn() {
         .with_acting(body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, admission()));
     let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(6), TurnFraming::ambient()).await;
     assert_eq!(outcome.acts, 2, "the repeat, then the turn ends");
-    assert!(matches!(outcome.decision, Decision::Pass { reason: None }), "not her pass: no reason");
+    assert!(matches!(outcome.decision, Decision::Pass { reason: None, .. }), "not her pass: no reason");
 }
 
 // what this catches: two turns in one room naming the same turn (Codex on #5700): each burst is

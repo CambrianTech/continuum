@@ -131,7 +131,7 @@ impl LlmDeliberationFaculty {
         );
         // Typed like every other gate refusal: an hour of parroted recitals is the
         // most on-the-nose mindless hour there is (Cormac's block on #4081).
-        Decision::gate_refused("parroted_perception", "perception_fact", "the draft reproduced a fact she was handed")
+        Decision::gate_refused(crate::cognition::workspace::Gate::ParrotedPerception, "perception_fact", "the draft reproduced a fact she was handed")
     }
 
     /// She called the yield verb — settle the turn as the silence it names.
@@ -195,7 +195,7 @@ impl LlmDeliberationFaculty {
         // against her; the hour's share decides whether her seat rests.
         // THE MINDLESS RECEIPT (card aed15611) and THE GATE BECOMES A LESSON (card
         // 657e74de) read the SAME typed fact: a pass the substrate decided, not her.
-        let refusal = decision.gate_refusal().map(|(g, m)| (g.to_string(), m.to_string()));
+        let refusal = decision.gate_refusal().map(|(g, _)| g);
         crate::cognition::health_ledger::note_verdict_of(
             self.persona_id,
             &self.persona_name,
@@ -206,9 +206,8 @@ impl LlmDeliberationFaculty {
         // silence (a human's question is not a "nothing to say"), a synthetic burst is
         // not her experience, and a PARROTED draft is not staged: its correct completion
         // was speech in her own words, not silence.
-        if let Some((gate, _marker)) = refusal.as_ref() {
-            let gate = gate.as_str();
-            if gate != "parroted_perception"
+        if let Some(gate) = refusal {
+            if gate != crate::cognition::workspace::Gate::ParrotedPerception
                 && !ws.directed_at_self()
                 && ws.cause != super::super::workspace::Cause::Synthetic
             {
@@ -217,12 +216,12 @@ impl LlmDeliberationFaculty {
                     self.persona_name.clone(),
                     self.binding.load().model.clone().unwrap_or_default(), // unwrap_or_default: an unbound faculty stages under an empty base — the trigger keys buckets by base and files it honestly under ""
                     ws.world_state.clone(),
-                    if gate == "framing_echo" { "framing_echo" } else { "not_speech" },
+                    if gate == crate::cognition::workspace::Gate::FramingEcho { "framing_echo" } else { "not_speech" },
                 );
             }
         }
         let (salience, reasoning) = match &decision {
-            Decision::Pass { reason } => (
+            Decision::Pass { reason, .. } => (
                 0.5,
                 match reason {
                     Some(r) => format!("{} passed: {r}", self.persona_name),

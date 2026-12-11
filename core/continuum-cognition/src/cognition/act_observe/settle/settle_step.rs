@@ -355,17 +355,18 @@ pub async fn settle_step(
             }
             if echoed_a_peer {
                 SettleStep::Passed {
-                    reason: Some(format!(
-                        "{}peer_echo:near_identical: the draft near-duplicated a peer's line in this burst",
-                        crate::cognition::workspace::GATE_REFUSAL_PREFIX
-                    )),
+                    reason: Some("peer_echo:near_identical: the draft near-duplicated a peer's line in this burst".to_string()),
+                    by: crate::cognition::workspace::PassBy::Gate {
+                        gate: crate::cognition::workspace::Gate::PeerEcho,
+                        marker: "near_identical".to_string(),
+                    },
                 }
             } else {
                 SettleStep::Spoke(text)
             }
         }
-        Some(Decision::Pass { reason }) => SettleStep::Passed { reason },
-        None => SettleStep::Passed { reason: None },
+        Some(Decision::Pass { reason, by }) => SettleStep::Passed { reason, by },
+        None => SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
     };
     reported(cycle, (step, metrics, step_receipts))
 }
