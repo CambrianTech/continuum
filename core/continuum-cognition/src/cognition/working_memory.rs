@@ -452,7 +452,9 @@ pub struct VolatileSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_views: Vec<super::open_views::OpenView>,
     /// Her act-time fits ([`WorkingMemory`]'s `act_times`). Empty on snapshots written before them.
-    #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty")]
+    /// Derived (a measurement of her engine, relearned from her next acts): fits that no longer
+    /// decode are dropped (`derived::or_empty`) and never fail the checkpoint they ride in.
+    #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty", deserialize_with = "derived::or_empty")]
     pub act_times: act_times::ActTimes,
     /// Her head's held tool set ([`held_tools`]). Absent on snapshots written before it: her head is chosen afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]

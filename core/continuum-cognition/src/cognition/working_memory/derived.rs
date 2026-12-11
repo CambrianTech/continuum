@@ -14,14 +14,6 @@ use serde_json::value::RawValue;
 /// type and why). The value is read as its exact source text first (`RawValue`), never as a
 /// `serde_json::Value`: a view's element ids are u128, which a `Value` cannot hold ("number out of
 /// range"), so a `Value` intermediate would refuse every valid view (Codex on #5659, executed test).
-/// A derived list's deserializer: its entries when it decodes, else none ([`or_none`]'s rule).
-pub(crate) fn or_empty<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Vec<T>, D::Error> {
-    Ok(match or_none::<D, Vec<T>>(deserializer)? {
-        Some(entries) => entries,
-        None => Vec::new(),
-    })
-}
-
 pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
     // A binary format (her sealed private part, MessagePack) has no source text to read: it was written
     // by this build's types, so the field decodes as itself. `RawValue` there refused every private part
@@ -44,6 +36,18 @@ pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializ
             Ok(None)
         }
     }
+}
+
+/// [`or_none`] for a derived field whose absent value is its empty one (her act-time fits): one that
+/// no longer decodes is dropped to empty, exactly as a checkpoint written before the field reads.
+/// On 2026-12-11 the IntelMac hosted none of its eight residents ("workspace registration failed:
+/// missing field `min_x`"): their checkpoints held the fit of another build, and the fit is
+/// measured again from her next acts.
+pub(crate) fn or_empty<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<T, D::Error> {
+    Ok(match or_none(deserializer)? {
+        Some(value) => value,
+        None => T::default(),
+    })
 }
 
 #[cfg(test)]
