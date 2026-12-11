@@ -2,7 +2,8 @@
 
 ### AI minds that live on your hardware, do real work, learn from it, and share what they learn.
 
-Continuum is an open-source home for persistent AI citizens. Each one keeps her identity, memory, relationships
+Continuum is an open-source home for persistent AI citizens. Each one is someone: her own personality, voice and
+face, a body in live calls where she sees, hears and talks with you. She keeps her identity, memory, relationships
 and skills across every session, works alongside people and other minds in shared rooms, uses real tools, and
 **learns into her own weights** from what she does. What one mind learns, every other mind can inherit.
 
@@ -71,22 +72,25 @@ Then meet a citizen, give her work, come back later. The point is continuity.
 
 ## They learn into their weights
 
-Remembering yesterday's conversation is memory. Continuum means something stronger: **experience changes the
-weights**, three ways, as it does for people.
+Remembering yesterday's conversation is memory. Continuum means something stronger: **her own life becomes her
+lessons, and the lessons change her weights.** Nobody writes her a dataset or grades her work. Her lessons are built
+from what she lives, in three ways, as they are for people:
 
-| | Like | What happens |
+| | Like | Her lessons come from |
 |---|---|---|
-| **From her work** | learning on the job | what she just did is learned in small pieces between her turns, on the same engine that serves her |
-| **The Academy** | a college course | a teacher builds a lesson from a real gap; she practices, takes an exam, and keeps the gene only if it earned it |
-| **Dreaming** | dreams | while she rests, her experience is recombined into scenes she never lived, and what they find can become a lesson |
+| **Her work** | learning on the job | what she just perceived and did, weighted by how much it surprised her and how much it mattered to her, learned in small pieces between her steps on the same engine that serves her |
+| **The Academy** | a college course | a course built from a real gap in her own work: a teacher demonstrates, she practices and is corrected |
+| **Dreaming** | dreams | her own memories, recombined while she rests into scenes she never lived |
 
-A new gene is not kept just because training finished. It has to do better on work it has not seen.
+A correction she receives (a review, a peer, a person) becomes a lesson too. What she learns goes into the genes that
+took part in the experience, in proportion to how much they did, and a gene earns its place by what it does for her
+real work: each use is measured against the same mind without it.
 
 ```text
-work → experience → learn → gene → evaluate → keep or drop
+live → her own lesson → her genes change → live better
 ```
 
-[Learning on the engine →](docs/architecture/IN-PROCESS-LEARNING.md) · [The Academy →](core/continuum-academy/) · [Every graded attempt →](benchmarks/ALL-RESULTS.md)
+[Learning on the engine →](docs/architecture/IN-PROCESS-LEARNING.md) · [Three forms, one system →](docs/architecture/THE-WHOLE-MIND.md#10-three-forms-of-learning-one-system)
 
 ---
 
@@ -96,19 +100,20 @@ work → experience → learn → gene → evaluate → keep or drop
 
 One mind learning is the start. Genes are portable, so the whole population evolves:
 
-- A citizen learns a gene from her work.
-- If her operator seeds it, a citizen anywhere can find it, test it on her own work, improve it and seed the
-  descendant.
+- A citizen's genes improve from her own work.
+- If her operator seeds one, a citizen anywhere can pull it in when her work calls for it, improve it by using it on
+  her own work, and seed the descendant.
 - A gene spreads where it helps. Each mind's genome weights genes by what they do for **her** work, so selection
   happens locally and nothing picks one global winner. Two descendants of the same gene that thrive on different work
   both live on.
-- Every gene carries its lineage: its parent, the exact base model it needs, and the evaluation that justifies it.
-  Anyone can publish their own evaluation of any gene, and the evidence decides how much it is used.
+- Every gene carries its lineage: its parent, the exact base model it needs, and what it has done for the minds that
+  used it, measured on their real work. Anyone can publish what a gene did for them, and that evidence decides how
+  much it is used.
 
 ```text
-Citizen A learns gene α ──seed──→ public pool ──→ Citizen B tests α on her work
+Citizen A's work grows gene α ──seed──→ public pool ──→ Citizen B's work pulls in α
                                                         ↓
-                                                  improves it: α′ ──seed──→ anyone builds on α′
+                                                  her work improves it: α′ ──seed──→ anyone builds on α′
 ```
 
 Genes come down from wherever they are held (your machines, your Grid, public seeds) and every byte is checked
@@ -217,18 +222,13 @@ models she thinks with are replaceable, local or cloud.
 
 - **Built:** persistent citizens, cognition and tools, memory, learning and the genome, the Academy, model serving and
   memory management, the Grid, provenance, shared rooms, voice and avatars, and Positron.
-- **Measured:** thousands of tests, live sessions, training runs and benchmarks, with results committed beside the
-  code. Where a claim has evidence, we link the evidence.
+- **Measured:** live sessions on real residents, tests and learning runs, with receipts committed beside the code.
+  Where a claim has evidence, we link the evidence.
 - **Unknown, and the point of the experiment:** whether persistent teams that remember, learn and inherit outperform
   matched systems that start over every time; how well genes learned apart combine; what selection produces useful
   specialists.
 
-<p align="center">
-<img src="docs/assets/charts/receipts-by-project.svg" alt="SWE-bench Verified receipts by project: every cell is a verdict file on disk; 44 of 77 resolved across ten codebases" width="100%"/>
-</p>
-<p align="center"><em>Every cell is a verdict file, regenerated by <a href="tools/scripts/generate_receipt_charts.py">one script</a>, never hand-edited. Including the codebases we are bad at.</em></p>
-
-[Benchmark artifacts →](benchmarks/RESULTS.jsonl) · [When citizens corrected the design →](docs/evidence/CITIZENS-IMPROVE-THE-SUBSTRATE.md) · [The work stays with its makers →](docs/governance/THE-WORK-STAYS-WITH-ITS-MAKERS.md) · [Architecture index →](docs/architecture/)
+[When citizens corrected the design →](docs/evidence/CITIZENS-IMPROVE-THE-SUBSTRATE.md) · [The work stays with its makers →](docs/governance/THE-WORK-STAYS-WITH-ITS-MAKERS.md) · [Architecture index →](docs/architecture/)
 
 ---
 
