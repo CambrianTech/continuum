@@ -12,6 +12,8 @@ pub mod expert_placement;
 pub mod hot_tier;
 pub mod served_base;
 pub mod tiers;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod tiny_gguf;
 
 pub fn resolve_model_artifacts(model: &mut Model) {
     model.held_tiers = held_tiers_for(model);
