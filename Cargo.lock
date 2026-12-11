@@ -3006,6 +3006,7 @@ dependencies = [
  "continuum-embedding",
  "continuum-engine",
  "continuum-experience",
+ "continuum-fetch",
  "continuum-flow",
  "continuum-gateway",
  "continuum-genome",
@@ -3249,6 +3250,19 @@ dependencies = [
  "tracing",
  "ts-rs 12.0.1",
  "uuid",
+]
+
+[[package]]
+name = "continuum-fetch"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "reqwest",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
 ]
 
 [[package]]

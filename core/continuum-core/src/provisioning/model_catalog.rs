@@ -212,12 +212,12 @@ struct HfRevision {
 
 /// One GET against the HF API, read as JSON. The host's own rate-limit signal is read BEFORE
 /// `error_for_status` turns a 429 into an opaque error: Retry-After / x-ratelimit-* are honored
-/// so the caller waits exactly as told instead of hammering into a ban (`provisioning::rate_limit`).
+/// so the caller waits exactly as told instead of hammering into a ban (`continuum_fetch::rate_limit`).
 async fn hf_api_json<T: serde::de::DeserializeOwned>(client: &reqwest::Client, repo: &str, url: &str) -> Result<T, CatalogError> {
     let http = |source| CatalogError::Http { repo: repo.to_string(), source };
     let resp = client.get(url).header("user-agent", "continuum-provisioner").send().await.map_err(http)?;
     let now_ms = continuum_base::time::EpochMs::now().millis();
-    let limit = super::rate_limit::RateLimit::from_response(resp.status().as_u16(), resp.headers(), now_ms);
+    let limit = continuum_fetch::rate_limit::RateLimit::from_response(resp.status().as_u16(), resp.headers(), now_ms);
     let wait = limit.remaining_wait_ms(now_ms);
     if wait > 0 {
         return Err(CatalogError::RateLimited { repo: repo.to_string(), wait_ms: wait });
@@ -402,12 +402,12 @@ pub enum ProvisionModelError {
 /// present file is a Downloader cache-hit, no re-fetch.
 pub async fn provision_model(
     client: &reqwest::Client,
-    downloader: &super::Downloader,
+    downloader: &continuum_fetch::Downloader,
     repo: &str,
     total_memory_bytes: u64,
     mode: PowerMode,
     dest_dir: &std::path::Path,
-    progress: &dyn super::downloader::ProgressSink,
+    progress: &dyn continuum_fetch::ProgressSink,
 ) -> Result<std::path::PathBuf, ProvisionModelError> {
     let plan = plan_model_fetch(client, repo, total_memory_bytes, mode).await?;
     let dest = dest_dir.join(&plan.filename);
@@ -586,7 +586,7 @@ mod tests {
     async fn provision_model_live_downloads_a_small_model() {
         let dir = tempfile::TempDir::new().unwrap();
         let client = reqwest::Client::new();
-        let dl = crate::provisioning::Downloader::default();
+        let dl = continuum_fetch::Downloader::default();
         let path = provision_model(
             &client,
             &dl,
@@ -594,7 +594,7 @@ mod tests {
             64 * (1 << 30), // spacious machine → Comfort picks the largest 0.5B quant
             PowerMode::Comfort,
             dir.path(),
-            &crate::provisioning::downloader::NoopProgress,
+            &continuum_fetch::NoopProgress,
         )
         .await
         .expect("provision a small model end-to-end");

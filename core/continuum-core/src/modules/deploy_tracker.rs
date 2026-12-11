@@ -20,7 +20,7 @@
 //! law), the pure [`decide`] applied, a probe at every seam. A source outage DEGRADES
 //! (`SourceUnavailable`) — the running build stands, never a wedge, never a deploy on a
 //! guess. `gh` manages its own rate-limiting, so the reqwest rate-limit primitive
-//! (`provisioning::rate_limit`, for direct HF calls) is not threaded here.
+//! (`continuum_fetch::rate_limit`, for direct HF calls) is not threaded here.
 
 use continuum_base::time::EpochMs;
 use std::any::Any;
