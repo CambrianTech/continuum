@@ -18,7 +18,6 @@ use std::path::PathBuf;
 
 pub mod avatar_source;
 pub mod cache;
-pub mod downloader;
 pub mod fetch;
 pub mod model_catalog;
 pub mod model_source;
@@ -28,8 +27,6 @@ pub mod scaling;
 
 pub use avatar_source::AvatarSource;
 pub use cache::{reconcile, CacheDecision, CacheEntry, ProvisionPlan};
-pub use downloader::{DownloadError, Downloader};
-pub mod rate_limit;
 pub use fetch::{fetch_and_place, FetchError};
 pub use model_catalog::{
     budget_for_mode, parse_quant, plan_family_fetch, plan_model_fetch, provision_model,

@@ -17,7 +17,7 @@
 //! in-flight guard; once a model lands the serving daemon adopts it on its next reconcile,
 //! no restart.
 //!
-//! The host's own rate-limit headers are honored through `provisioning::rate_limit` (the
+//! The host's own rate-limit headers are honored through `continuum_fetch::rate_limit` (the
 //! one primitive): a `CatalogError::RateLimited` carries HF's `Retry-After`, the module
 //! records it, and [`should_fetch_floor`] refuses to hit the network again until it
 //! elapses — never a retry loop that earns a ban (Joel: "they give these for your own
@@ -37,7 +37,7 @@ use tokio::sync::watch;
 
 use crate::inference::llama_server::ServingSnapshot;
 use crate::provisioning::model_catalog::{ModelFamily, PowerMode, ProvisionModelError};
-use crate::provisioning::rate_limit::RateLimitTracker;
+use continuum_fetch::rate_limit::RateLimitTracker;
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 use crate::system_resources::SystemResourceMonitor;
 
@@ -204,8 +204,8 @@ async fn fetch_floor(
         continuum_base::probe!(class = "provisioning.floor_fetch.no_home", "no home dir — cannot place a fetched model");
         return;
     };
-    let downloader = crate::provisioning::Downloader::new(client.clone());
-    let progress = crate::provisioning::downloader::NoopProgress;
+    let downloader = continuum_fetch::Downloader::new(client.clone());
+    let progress = continuum_fetch::NoopProgress;
     let family = ModelFamily::coder();
 
     continuum_base::probe!(
