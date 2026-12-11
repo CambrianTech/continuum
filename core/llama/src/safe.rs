@@ -10,6 +10,7 @@ use std::sync::Once;
 use crate::sys;
 
 mod backend_init;
+mod planned_weights;
 mod native_log;
 pub use native_log::{set_native_log_sink, NativeLog, NativeLogSink};
 pub use backend_init::*;

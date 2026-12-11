@@ -6,6 +6,7 @@ use llama::{Model, ModelParams};
 
 /// Find a test model. Returns None if none available (tests skip).
 fn test_model() -> Option<PathBuf> {
+    if let Ok(named) = std::env::var("CONTINUUM_TEST_GGUF") { return Some(PathBuf::from(named)); }
     for candidate in [
         "/tmp/qwen25_3b.gguf",
         "/tmp/test_model.gguf",
@@ -101,4 +102,30 @@ fn model_is_send_sync() {
     fn assert_sync<T: Sync>() {}
     assert_send::<Model>();
     assert_sync::<Model>();
+}
+
+// what this catches: a planner sizing a dense model differently from what its load allocates, or charging
+// memory for tensors a dense model never reads on demand.
+#[test]
+fn planned_weights_of_a_dense_model_are_what_its_load_allocates() {
+    let path = match test_model() {
+        Some(p) => p,
+        None => { eprintln!("no test model — skipping"); return; }
+    };
+    let planned = Model::planned_weights(&path, -1).expect("planned");
+    let loaded = Model::load(&path, ModelParams { n_gpu_layers: -1, load: llama::WeightLoad::ByDevice }).expect("load").weight_allocation();
+    assert_eq!(planned.on_demand, 0, "a dense model reads nothing on demand");
+    assert_eq!(loaded.on_demand, 0);
+    assert_eq!(planned.resident(), loaded.resident(), "planned {planned:?} loaded {loaded:?}");
+}
+
+// what this catches: a model with tensors read on demand (Qwen4's n-gram table) planned at its file's bytes.
+// Named by `CONTINUUM_TEST_LAZY_GGUF` (the first shard); metadata only, nothing is loaded.
+#[test]
+fn planned_weights_leave_out_what_is_read_on_demand() {
+    let Ok(path) = std::env::var("CONTINUUM_TEST_LAZY_GGUF") else { eprintln!("no lazy model named — skipping"); return; };
+    let planned = Model::planned_weights(std::path::Path::new(&path), -1).expect("planned");
+    eprintln!("planned {planned:?} resident {}", planned.resident());
+    assert!(planned.on_demand > 4 << 30, "{planned:?}");
+    assert_eq!(planned.resident() + planned.on_demand, planned.device + planned.host);
 }

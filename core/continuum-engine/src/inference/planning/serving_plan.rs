@@ -36,6 +36,7 @@
 //! and `model_resolver`.
 
 pub mod footprint;
+pub mod resident_weights;
 
 use crate::inference::planning::MIN_SERVE_CTX;
 
