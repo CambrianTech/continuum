@@ -89,7 +89,7 @@ ONE function resolves it, together with the platform GPU set:
 core (`continuum.rs` `local_core_features`), the Windows developer install
 (`win-modules.ps1` `Mod-BuildCore`, through `resolve_node_features`) and CI's published
 binaries (`core-binaries.yml`, which builds each platform with `published_node_features`).
-A word outside `livekit-webrtc avatar-3d logs-off` refuses the build, naming it; no profile builds
+A word outside `livekit-webrtc avatar-3d logs-off tracing-off` refuses the build, naming it; no profile builds
 headless and the build says so. A published core carries its platform's published profile;
 a node hosting a subset of it (headless included) takes that core, and a node hosting more
 builds its own. After editing the line, `continuum reboot` builds with it.

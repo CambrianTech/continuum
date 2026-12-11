@@ -13,12 +13,15 @@ tracing.workspace = true
 uuid.workspace = true
 
 [features]
-# Every log, probe and timing span compiled out, in every crate of the build (Joel, 2026-12-11: "an ability to turn off
-# entirely easily, at macro level so compiled in"). tracing's own static level: each event macro becomes dead code
-# behind a constant, its arguments still type-checked, so nothing is formatted, sent or written. Cargo unifies the
-# feature, so one crate naming it silences all of them. A node turns it on in its profile:
-# CONTINUUM_NODE_FEATURES=logs-off in ~/.continuum/config.env, then `continuum reboot`.
-logs-off = ["tracing/max_level_off"]
+# Compile-time logging levels for every crate of the build (Joel, 2026-12-11: "an ability to turn off entirely easily,
+# at macro level so compiled in"; "sometimes you want basically just the timing, probes, tok/s"). tracing's own static
+# level: an event below it is dead code behind a constant, its arguments still type-checked. Cargo unifies features,
+# so one crate naming one sets it for all. A node names it in CONTINUUM_NODE_FEATURES (~/.continuum/config.env), then
+# `continuum reboot`. See src/probe.rs.
+# Text logs (trace, debug, info) out; probes, timing spans, warnings and errors kept: the measurement build.
+logs-off = ["tracing/max_level_warn"]
+# Everything out, probes included: a run with no measurement cost at all.
+tracing-off = ["tracing/max_level_off"]
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true } # probe: a test subscriber counts what a probe delivers

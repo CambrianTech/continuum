@@ -1,6 +1,33 @@
 //! The probe macros: structured tracing events and timing spans at every meaningful seam
 //! (docs/architecture/RTOS-DEBUGGER-PROBES.md). Pure `tracing`, so they live in the floor
 //! crate and any crate can probe without depending on the core.
+//!
+//! A probe or timing span is a measurement, not a text log, and it sits at its own static level, [`PROBE_LEVEL`],
+//! above every text log (trace, debug, info). That lets a measurement build compile the text logs out and keep the
+//! measurements (Joel, 2026-12-11: "sometimes you want basically just the timing, probes, tok/s and certainly
+//! logging not affecting the actual performance"):
+//!
+//! - default: everything compiled in.
+//! - `logs-off`: every trace, debug and info event, ours and every dependency's, is dead code (tracing's
+//!   `max_level_warn`). Probes, timing spans, warnings and errors remain.
+//! - `tracing-off`: everything is dead code, probes included (`max_level_off`): what a run costs with no
+//!   measurement at all, to check that the measuring itself is not what is being measured.
+//!
+//! The text log never formats a probe (`continuum_kernel::logging::fmt_layer_filter`): a probe is written once,
+//! to the probe ledger.
+
+/// The static level every probe and timing span is emitted at: above the text logs, so `logs-off` keeps them. Not a
+/// severity: the text log filters probes out by their `probe_class` field, so none reads as a warning.
+pub const PROBE_LEVEL: ::tracing::Level = ::tracing::Level::WARN;
+
+/// Whether a probe emitted here now would reach a subscriber: ask it before work done only to measure (sizing a
+/// payload for a probe field). Compiled to `false` under `tracing-off`.
+#[macro_export]
+macro_rules! probe_enabled {
+    () => {
+        ::tracing::enabled!($crate::probe::PROBE_LEVEL)
+    };
+}
 
 /// Structured measurement emit. Routes by the `class` field to the
 /// per-class probe stream `airc://<actor>/debug/probes/<class>/stream`.
@@ -26,16 +53,15 @@
 /// for the actor comes from the current span context (the dispatch
 /// span the executor establishes).
 ///
-/// Implemented as a tracing event at `Level::INFO` so it composes
-/// with the existing tracing pipeline. The `logs-off` feature compiles
-/// it out with every other event (tracing's static `max_level_off`).
+/// Implemented as a tracing event at [`PROBE_LEVEL`] so it composes
+/// with the existing tracing pipeline and survives `logs-off`.
 #[macro_export]
 macro_rules! probe {
     // Preserve an established tracing target when a responsibility moves modules.
     (target: $target:expr, class = $class:expr, $($rest:tt)*) => {
         ::tracing::event!(
             target: $target,
-            ::tracing::Level::INFO,
+            $crate::probe::PROBE_LEVEL,
             probe_class = $class,
             $($rest)*
         )
@@ -43,7 +69,7 @@ macro_rules! probe {
     // probe!(class = "foo", field = val, ..., "message format" args...)
     (class = $class:expr, $($rest:tt)*) => {
         ::tracing::event!(
-            ::tracing::Level::INFO,
+            $crate::probe::PROBE_LEVEL,
             probe_class = $class,
             $($rest)*
         )
@@ -93,7 +119,7 @@ macro_rules! probe {
 #[macro_export]
 macro_rules! time_sync {
     ($name:expr, $body:expr) => {{
-        let __span = ::tracing::info_span!("time", seam = $name, probe_class = "timing",);
+        let __span = ::tracing::span!($crate::probe::PROBE_LEVEL, "time", seam = $name, probe_class = "timing",);
         let __enter = __span.enter();
         $body
     }};
@@ -184,7 +210,7 @@ macro_rules! time_probe {
     ($name:expr, $future:expr) => {{
         ::tracing::Instrument::instrument(
             $future,
-            ::tracing::info_span!("time", seam = $name, probe_class = "timing",),
+            ::tracing::span!($crate::probe::PROBE_LEVEL, "time", seam = $name, probe_class = "timing",),
         )
         .await
     }};
@@ -206,15 +232,28 @@ mod tests {
         }
     }
 
-    // what this catches: `logs-off` that leaves a probe reaching a subscriber, or a build without it that drops one.
+    // what this catches: `logs-off` taking the measurements with the text logs, or `tracing-off` leaving one.
     #[test]
-    fn a_probe_reaches_a_subscriber_exactly_when_logs_are_compiled_in() {
+    fn a_probe_reaches_a_subscriber_unless_tracing_is_off() {
         let seen = Arc::new(AtomicU64::new(0));
         let subscriber = tracing_subscriber::registry().with(Counts(Arc::clone(&seen)));
         tracing::subscriber::with_default(subscriber, || {
             crate::probe!(class = "logs.test", value = 1u64, "one probe");
         });
-        let expected = if cfg!(feature = "logs-off") { 0 } else { 1 };
+        let expected = if cfg!(feature = "tracing-off") { 0 } else { 1 };
+        assert_eq!(seen.load(Ordering::Relaxed), expected, "a probe survives logs-off and goes only with tracing-off");
+    }
+
+    // what this catches: `logs-off` leaving a text log compiled in, or the default build dropping one.
+    #[test]
+    fn a_text_log_reaches_a_subscriber_exactly_when_logs_are_compiled_in() {
+        let seen = Arc::new(AtomicU64::new(0));
+        let subscriber = tracing_subscriber::registry().with(Counts(Arc::clone(&seen)));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(value = 1u64, "one text line");
+            tracing::debug!(value = 1u64, "one debug line");
+        });
+        let expected = if cfg!(any(feature = "logs-off", feature = "tracing-off")) { 0 } else { 2 };
         assert_eq!(seen.load(Ordering::Relaxed), expected);
     }
 }

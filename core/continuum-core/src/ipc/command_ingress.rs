@@ -680,11 +680,11 @@ impl CommandRequestHandler {
         // cost, and this handler is the front door for EVERY cross-grid command, not
         // just generations. Measuring by re-serializing is not free — the params are
         // the largest thing in the request (a 10k-token prompt gets re-encoded purely
-        // to be measured, then dropped). `tracing::enabled!` is the same question the
+        // to be measured, then dropped). `probe_enabled!` is the same question the
         // probe itself asks, so with no sink listening this costs a level check and
         // nothing else. Raised in review of #3816 by the IntelMac: "we added a probe
         // and the accept path got slower" is a bad way to learn this.
-        let measure = tracing::enabled!(tracing::Level::INFO);
+        let measure = continuum_base::probe_enabled!();
         let params_bytes = if measure {
             serde_json::to_vec(&parsed.request.params)
                 .map(|v| v.len() as u64)

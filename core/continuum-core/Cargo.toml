@@ -346,9 +346,10 @@ livekit-webrtc = ["dep:livekit-api", "continuum-live/livekit-webrtc"]
 # request for 3D rendering fails loudly naming this feature — never a silent
 # substitute.
 avatar-3d = ["continuum-live/avatar-3d"]
-# Every log, probe and timing span compiled out of the whole build (continuum-base's `logs-off`); a node names it in
-# CONTINUUM_NODE_FEATURES.
+# Compile-time logging levels for the whole build (continuum-base, src/probe.rs); a node names one in
+# CONTINUUM_NODE_FEATURES. logs-off: text logs out, probes and timing kept. tracing-off: everything out.
 logs-off = ["continuum-base/logs-off"]
+tracing-off = ["continuum-base/tracing-off"]
 # Pocket-TTS (117M Candle, voice cloning, 23x slower than realtime on CPU). Backwards
 # compatibility only: Kokoro is the voice floor (#4698) and learned voices are the plan
 # (docs/planning/VOICE-ENGINE-PLAN.md). OFF by default because pocket-tts 0.6 pulls
