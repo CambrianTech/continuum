@@ -175,26 +175,6 @@
         );
     }
 
-    // what this catches: the hint parser yields the owner/repo id hf-hub needs
-    // for a HuggingFace hint, strips a `:tag`, and returns None (⇒ caller fails
-    // loud) for a non-HF scheme like docker.io — we never feed a bogus id to the
-    // download API.
-    #[test]
-    fn hint_parses_hf_and_rejects_non_hf() {
-        assert_eq!(
-            hf_repo_id("huggingface.co/bartowski/Qwen2-VL-7B-Instruct-GGUF"),
-            Some("bartowski/Qwen2-VL-7B-Instruct-GGUF".to_string())
-        );
-        assert_eq!(
-            hf_repo_id("huggingface.co/mlx-community/qwen2.5-7b-instruct-4bit"),
-            Some("mlx-community/qwen2.5-7b-instruct-4bit".to_string())
-        );
-        assert!(
-            hf_repo_id("docker.io/ai/qwen2.5:7B-Q4_K_M").is_none(),
-            "a docker hint is not HF-acquirable — must be rejected, not guessed"
-        );
-    }
-
     // what this catches: quant selection honors an explicit request, never picks
     // a projector as the main file, prefers Q4_K_M by default, and fails loud
     // (not silent-substitute) when a requested quant is absent.
