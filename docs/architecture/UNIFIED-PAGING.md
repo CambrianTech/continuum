@@ -152,6 +152,11 @@ never a gather of strided pieces. This holds whatever the cache's hits and misse
   also compresses), and when co-reads drift it repacks. It moves whole runs, in the Core's wait and never on its
   step, under the move rules above (the destination published after its fence, the source valid until its last
   reader lets go), and each repack records what it saved: later moves of that run against the gathers it replaced.
+- *The win is far fewer copies, not faster ones (Joel, 2026-12-12: "It's not MANY copies as much as it is far
+  fewer").* The system's workers optimize two numbers continuously, each a per-window measurement: transfers per
+  swap, relief or prefetch (one run where there were twenty gathers), and bytes held per distinct content (alike
+  blocks and overlap held once: a shared prefix, a gene, a schema, an unchanged child of a new revision). A repack or
+  a merge is kept only if those fall on the window after it.
 
 **A mind's KV, first consumer (2026-12-12).** The fork lays her storage out tensor-major and window-sized
 (`llama-persona-view.cpp` `lay_out`: each layer's K across all 262,144 cells, then its V, then the next layer: 1,440
