@@ -528,12 +528,31 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   (`scheduler_replay`, 03:24Z) showed why the sizes come from the node: seven cold minds over a 1,048,576-cell pool are
   ~30 minutes of prefill at the node's ~770 tok/s before the first round ends, so the command builds its minds once
   and resumes them warm in later runs. It passes on the M5 and the 5090 before the first deploy.
-- **Every memory, one contract (ae98f092):** a mind's rows are an extent of each attention layer's address space
-  ("reserve, then commit" above); a switch between resident minds moves zero bytes everywhere a device can map:
-  unified memory maps her sparse file at her extent; CUDA reserves the range and maps granules
-  (`cuMemAddressReserve`/`cuMemMap`), filled from her host block through the staging ring under the Dedicated
-  contract; Metal on a discrete GPU (no device virtual memory) is measured before it is built. Consumers never
-  branch on which.
+- **Every memory, one contract (ae98f092; corrected by Joel, 05:00Z: "Swaps are supposed to be instantaneous. They get
+  the whole core, whole GPU to themselves"; "universal so the non unified 5090 cram case works"):** a swap is the step's
+  graph pointing at the next mind's K/V view. It is never a copy, and never a remap or rebind at the switch. Each mind
+  owns her device view, made once when she is admitted; the shared pool that rows are copied into and out of is
+  deleted. The adapters differ only in how a view becomes resident:
+  - `Unified` (the M5): her view is a buffer made once over her mapped file (`buffer_from_host_ptr`, 17.7 ms for 2 GB,
+    paid at admission and never per switch). Always resident; a swap moves 0 bytes.
+  - `Dedicated` (the 5090, including the cram case where VRAM cannot hold the weights plus every mind): the lane names
+    who runs next, and her blocks stream from pinned memory into her device view through the staging ring while the
+    current mind's steps run (the Dedicated contract above); the outgoing mind drains the same way. At her switch her
+    view is resident, so the swap is again a pointer.
+  Consumers never branch on which.
+- **Placement is one decision, ranked by measured reuse (Joel, 05:10Z: "it has to go to the right place ... the blocks
+  reused between ... as highest priority, or most reused"):** where a block lives (VRAM, pinned, flash) is the block
+  layer's residency case, never the lane's or the step's. A block's worth is its touch rate summed over every mind that
+  references it, times the cost of fetching it back; no fixed order. What it ranks, on the 5090:
+  1. Blocks shared between minds (the common prefix: system, tools, room head), held once and referenced by many minds.
+     Their touches sum across minds, so they score highest.
+  2. The running mind's full-attention K/V. Decode reads all of it every token, so it is resident while she runs
+     (streaming it in per step would cost ~40 ms a token at PCIe 5 rates for 2 GB: an estimate, to be measured).
+     Prefill may stream layer by layer, overlapped with compute. A hybrid's recurrent layers carry only a small state.
+  3. The next mind's blocks, prefetched during the current turn.
+  4. Everyone else: pinned memory, then flash.
+  On the 5090 the model (30.6 GiB at Q4_K_M) nearly fills the 32 GB card, so hot experts (S8, placed by measured
+  routing) and K/V compete for the same bytes: one budget, one score, one decide case, never two managers.
 - **CUDA is unverified until measured (Codex, 03:44Z, the 5090 on WDDM 610.88, 32,607 MiB):** ggml-cuda's VMM
   allocator reserves one contiguous VA pool and appends mappings, which shows neither independent per-mind release nor
   graph correctness across remaps. Before the CUDA adapter is built the validator queries VMM support and the
@@ -554,9 +573,10 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   means unified needs the rebind-after-remap path CUDA needs, and the two adapters are one design. It runs in seconds
   on the M5 and the 5090 before the adapter is built.
   **Measured, the M5 Pro, 04:38-04:40Z (sage `fable/remap-probe` 2561effee):** stale. Metal pins the pages a host buffer
-  sees at its creation, so on unified memory too a switch is a remap plus a rebind: one design with CUDA. The rebind (a
-  new no-copy buffer over the remapped range) reads the new pages, in 0.05 ms at 1 MiB, 2.7 ms at 256 MiB, 16.6 ms at
-  1 GiB and 17.7 ms at 2 GB, against 100-240 ms for today's copy swap of a 2.1 GB mind (`engine.swap`, the same hour).
+  sees at its creation, so a shared pool remapped under one buffer cannot switch minds. A new no-copy buffer over the
+  range reads the new pages, in 0.05 ms at 1 MiB, 2.7 ms at 256 MiB, 16.6 ms at 1 GiB and 17.7 ms at 2 GB. That is the
+  cost of making a mind's own view once at admission (the contract above), never a per-switch cost; today's copy swap
+  of a 2.1 GB mind is 100-240 ms (`engine.swap`, the same hour).
 - **Why the first replay took 30 minutes (04:03-04:36Z, 830975fc26):** the engine thread was busy 1,875 of 1,886 s
   (prefill 1,677, switch 144, decode 54) with the CPUs 88% idle, and 911 copy swaps moved 1.95 TB. The engine path
   prefilled at ~415 tok/s at 100-200k depth against `llama-bench` on the same build of 1,247 (depth 0), 1,034 (16k)
@@ -566,6 +586,10 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   iteration is a resume and a few short acts, minutes, never a cold build.
 - **Stop and resume, the same window:** the stop with the replay running took 27 s and preserved 5 minds, none
   retained (one mind's checkpoints 1.19 GB in 2.46 s); the restart answered in 4 s.
+  But none of the seven replay minds, mid-prefill after 33 minutes without one finished act, was among the 5: each
+  refused "the engine is stopping: her state is preserved" while nothing of hers was kept. A stop saves a mind's
+  computed rows whatever her turn's stage, exactly as a swap keeps them. A resident's first turn after the restart
+  resumed warm (294,948 prompt tokens, 294,766 reused, 1.0 s prefill); the engine loaded 22 s after start.
 
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
