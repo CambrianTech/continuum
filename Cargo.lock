@@ -3692,8 +3692,10 @@ version = "0.1.0"
 dependencies = [
  "continuum-base",
  "continuum-blocks",
+ "continuum-flow",
  "continuum-host",
  "continuum-persona-engine",
+ "continuum-sage",
  "llama",
  "tempfile",
  "thiserror 2.0.18",
@@ -7248,6 +7250,7 @@ dependencies = [
  "bindgen",
  "cc",
  "cmake",
+ "parking_lot",
  "sha2",
  "thiserror 2.0.18",
 ]

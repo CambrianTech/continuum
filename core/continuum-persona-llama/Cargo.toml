@@ -35,7 +35,9 @@ continuum-base = { workspace = true } # probe!: a refused decode reports what th
 continuum-persona-engine = { workspace = true }
 llama = { workspace = true }
 continuum-blocks = { workspace = true } # a mind's KV storage is a block over her own mapped file (UNIFIED-PAGING.md slice 2)
-continuum-host = { workspace = true } # durable: a stop hands her KV file over by a synced rename
+continuum-host = { workspace = true } # durable: a stop hands her KV file over by a synced rename; the host's free target bounds the KV pager
+continuum-sage = { workspace = true } # the KV pager is a leaf of SAGE readiness (UNIFIED-PAGING.md, "The pager")
+continuum-flow = { workspace = true }
 tracing.workspace = true # probe! expands to tracing
 thiserror.workspace = true
 uuid.workspace = true

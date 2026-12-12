@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::component::{node, Bus, Key, Source, Urgency};
-use continuum_sage::decide::{Measured, Slack};
+use continuum_sage::decide::Slack;
 use continuum_sage::readiness::{Horizon, Served, Upcoming, HORIZON};
 use parking_lot::Mutex;
 
@@ -143,26 +143,10 @@ impl Hosted {
         Horizon { now: served.now(), minds }
     }
 
-    /// The hosted residents, soonest needed first: the horizon's order (least slack first), and among equal slack the
-    /// most recently served first, whose next turn is the nearest (the memory owner's order, unified_tier/residency.rs).
-    pub(super) fn soonest(&self, now: Instant, served: &impl Served<PersonaId>) -> Vec<PersonaId> {
-        let mut minds = self.horizon(now, served).minds;
-        minds.sort_by_key(|upcoming| (upcoming.slack, unserved_order(upcoming.unserved)));
-        minds.into_iter().map(|upcoming| upcoming.mind).collect()
-    }
-
     /// Say the horizon: when a need, a hosting or a turn's end changes it, and when the Core changes mind (who has
     /// gone unserved changes only as a mind starts or stops stepping, so between those the order by `unserved` holds).
     pub(super) fn say(&self, now: Instant, served: &impl Served<PersonaId>) {
         self.horizon.say(self.horizon(now, served));
-    }
-}
-
-/// Frames since she last stepped, fewest first; a mind never measured last.
-fn unserved_order(unserved: Measured<u64>) -> u64 {
-    match unserved {
-        Measured::Value(frames) => frames,
-        Measured::Unmeasured => u64::MAX,
     }
 }
 

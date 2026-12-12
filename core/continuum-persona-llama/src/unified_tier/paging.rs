@@ -25,6 +25,12 @@ impl Blocks {
         &self.paging
     }
 
+    /// Her storage's residency, for the memory owner's worker (kv_pager.rs), and her reached pages' bytes as she
+    /// last parked: what that residency pins while she is parked.
+    pub fn residency(&self) -> (llama::ResidencyHandle, u64) {
+        (self.native.residency(), self.reached)
+    }
+
     /// What she holds of her own beside her KV.
     pub fn held(&self) -> Held {
         Held { routing_bytes: self.native.routing_bytes() }

@@ -12,6 +12,7 @@ path = "src/bin/bench.rs"
 
 [dependencies]
 thiserror.workspace = true
+parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")
 # Nothing yet — FFI + safe wrapper is self-contained
 
 [build-dependencies]

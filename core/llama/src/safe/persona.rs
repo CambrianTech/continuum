@@ -4,6 +4,9 @@
 //! stamps it, the native load and bind refuse anyone else). The persona engine's tier adapters call this; nothing here chooses when.
 
 use std::ptr::NonNull;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use super::Context;
 use crate::sys;
@@ -150,6 +153,8 @@ pub enum Residency {
 pub enum ResidencyRefused {
     #[error("she is bound: a step reads her pages")]
     Bound,
+    #[error("her blocks are freed")]
+    Gone,
 }
 
 /// The device a mind's storage is paged on: its recommended working set, and every byte it has allocated (resident or
@@ -198,6 +203,53 @@ pub enum MoveDirection {
 /// One persona's blocks and token history, owned once (freed with her).
 pub struct PersonaBlocks {
     ptr: NonNull<sys::llama_persona>,
+    /// Her storage's residency as the pager's worker reaches it: the same native persona, under one lock that every
+    /// move of hers (bind, save) and her free also take, so a residency change never races a move.
+    residency: Arc<Mutex<Option<Native>>>,
+}
+
+/// The native persona, reached from the pager's worker only under her residency lock.
+struct Native(NonNull<sys::llama_persona>);
+
+// SAFETY: the fork's residency calls touch only her storage's pages and flags; every call through `Native` is made under
+// the lock her moves and her free also hold, so no two threads reach her storage at once.
+unsafe impl Send for Native {}
+
+/// A mind's storage residency, held by the memory owner on its own worker (UNIFIED-PAGING.md, "The pager"). Each call
+/// takes her lock; once her blocks are freed every call answers [`ResidencyRefused::Gone`].
+#[derive(Clone)]
+pub struct ResidencyHandle(Arc<Mutex<Option<Native>>>);
+
+impl ResidencyHandle {
+    /// Her reached pages' residency ended or requested. Ending a bound mind's is refused: a step reads her.
+    pub fn set_resident(&self, resident: bool) -> Result<Residency, ResidencyRefused> {
+        let held = self.0.lock();
+        let Some(native) = held.as_ref() else { return Err(ResidencyRefused::Gone) };
+        // SAFETY: her persona is live while the lock holds `Some`; her moves and her free take the same lock.
+        match unsafe { sys::llama_persona_set_resident(native.0.as_ptr(), resident) } {
+            1 => Ok(Residency::Changed),
+            0 => Ok(Residency::Unchanged),
+            _ => Err(ResidencyRefused::Bound),
+        }
+    }
+
+    /// Whether her reached pages are resident; `None` once her blocks are freed.
+    pub fn resident(&self) -> Option<bool> {
+        let held = self.0.lock();
+        // SAFETY: as in `set_resident`; the fork only reads her storage's flags.
+        held.as_ref().map(|native| unsafe { sys::llama_persona_resident(native.0.as_ptr()) })
+    }
+
+    /// The device her storage is paged on: its working set and what it has allocated now. `None` where her storage is
+    /// not paged on a device that says, or once her blocks are freed.
+    pub fn device_memory(&self) -> Option<DeviceMemory> {
+        let held = self.0.lock();
+        let native = held.as_ref()?;
+        let (mut working_set, mut allocated) = (0usize, 0usize);
+        // SAFETY: as in `set_resident`; the fork writes both out-parameters only when it answers.
+        let said = unsafe { sys::llama_persona_device_memory(native.0.as_ptr(), &mut working_set, &mut allocated) };
+        said.then_some(DeviceMemory { working_set, allocated })
+    }
 }
 
 // The blocks are plain host memory owned by this handle; the engine owner moves them between
@@ -209,7 +261,8 @@ impl PersonaBlocks {
     /// sized by nothing. `None` when that memory has no persona move.
     pub fn new(ctx: &mut Context<'_>, owner: PersonaOwner) -> Option<Self> {
         // SAFETY: `ctx` is a live context; the fork returns an owned persona or NULL.
-        NonNull::new(unsafe { sys::llama_persona_init(ctx.as_ptr(), owner.persona, owner.epoch) }).map(|ptr| Self { ptr })
+        NonNull::new(unsafe { sys::llama_persona_init(ctx.as_ptr(), owner.persona, owner.epoch) })
+            .map(|ptr| Self { ptr, residency: Arc::new(Mutex::new(Some(Native(ptr)))) })
     }
 
     /// Grow her history by `tokens` ids and `receipts` appends, keeping what she holds. Her owner
@@ -227,6 +280,7 @@ impl PersonaBlocks {
 
     /// Move sequence `seq`'s state out of `ctx` into these blocks; her stream is left empty.
     pub fn save(&mut self, ctx: &mut Context<'_>, seq: i32) -> Result<(), PersonaRefusal> {
+        let _moving = self.residency.lock(); // her storage changes hands: no residency change meanwhile
         // SAFETY: both pointers are live; the fork validates before writing and refuses whole.
         status(unsafe { sys::llama_persona_save(ctx.as_ptr(), seq, self.ptr.as_ptr()) })
     }
@@ -237,37 +291,15 @@ impl PersonaBlocks {
         unsafe { sys::llama_persona_routing_bytes(self.ptr.as_ptr()) }
     }
 
-    /// Her storage's device residency, the memory owner's to end while she is parked (UNIFIED-PAGING.md, "The pager"):
-    /// ended, the OS may page her reached pages out to her file; requested, they are resident before a step reads them.
-    /// A bind requests it if the owner had not.
-    pub fn set_resident(&mut self, resident: bool) -> Result<Residency, ResidencyRefused> {
-        // SAFETY: `self.ptr` is live for this handle; the fork changes only her pages' residency.
-        match unsafe { sys::llama_persona_set_resident(self.ptr.as_ptr(), resident) } {
-            1 => Ok(Residency::Changed),
-            0 => Ok(Residency::Unchanged),
-            _ => Err(ResidencyRefused::Bound),
-        }
-    }
-
-    /// Whether her storage's reached pages are resident for the device.
-    pub fn resident(&self) -> bool {
-        // SAFETY: `self.ptr` is live for this handle; the fork only reads her storage's flag.
-        unsafe { sys::llama_persona_resident(self.ptr.as_ptr()) }
-    }
-
     /// The bytes of her storage the device has wrapped (her reached pages): what her residency pins.
     pub fn reached_bytes(&self) -> usize {
         // SAFETY: `self.ptr` is live for this handle; the fork only sums her pages' sizes.
         unsafe { sys::llama_persona_reached_bytes(self.ptr.as_ptr()) }
     }
 
-    /// The device her storage is paged on: its working set and what it has allocated now, resident or not. `None`
-    /// where her storage is not paged on a device that says (copied storage, CUDA, the CPU).
-    pub fn device_memory(&self) -> Option<DeviceMemory> {
-        let (mut working_set, mut allocated) = (0usize, 0usize);
-        // SAFETY: `self.ptr` is live; the fork writes both out-parameters only when it answers.
-        let said = unsafe { sys::llama_persona_device_memory(self.ptr.as_ptr(), &mut working_set, &mut allocated) };
-        said.then_some(DeviceMemory { working_set, allocated })
+    /// Her residency, for the memory owner's worker.
+    pub fn residency(&self) -> ResidencyHandle {
+        ResidencyHandle(Arc::clone(&self.residency))
     }
 
     /// What her last save or load copied.
@@ -299,6 +331,7 @@ impl PersonaBlocks {
     /// blocks match the handle itself).
     pub fn bind(&mut self, ctx: &mut Context<'_>, seq: i32, expected: PersonaOwner) -> Result<(), BindRefusal> {
         owner_matches(self.owner(), expected)?;
+        let _moving = self.residency.lock(); // her storage changes hands: no residency change meanwhile
         // SAFETY: both pointers are live; the fork validates before writing and refuses whole.
         status(unsafe { sys::llama_persona_bind(ctx.as_ptr(), seq, self.ptr.as_ptr()) }).map_err(BindRefusal::Native)
     }
@@ -316,6 +349,7 @@ impl PersonaBlocks {
         if let Some(held) = self.owner() {
             return Err(BindRefusal::NotFresh { held });
         }
+        let _moving = self.residency.lock(); // her storage changes hands: no residency change meanwhile
         // SAFETY: both pointers are live; the fork validates before writing and refuses whole.
         status(unsafe { sys::llama_persona_bind(ctx.as_ptr(), seq, self.ptr.as_ptr()) }).map_err(BindRefusal::Native)
     }
@@ -419,7 +453,9 @@ impl PersonaBlocks {
 
 impl Drop for PersonaBlocks {
     fn drop(&mut self) {
-        // SAFETY: owned since `new`; freed exactly once here.
+        let mut held = self.residency.lock();
+        held.take(); // the pager's handle answers `Gone` from here
+        // SAFETY: owned since `new`; freed exactly once here, under her residency lock.
         unsafe { sys::llama_persona_free(self.ptr.as_ptr()) }
     }
 }

@@ -98,8 +98,7 @@ impl Driver<'_, '_> {
             match self.engine.submit_batch(&work) {
                 Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Decode(refused.clone()))))),
                 Ok(()) => match {
-                    self.keep_resident(); // beside the step: it reads only the minds bound to it
-                    self.engine.settle()
+                                self.engine.settle()
                 } {
                     Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Tier(refused.clone()))))),
                     Ok(()) => {

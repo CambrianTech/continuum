@@ -1,6 +1,7 @@
 //! Who is on the Core: binding a mind, retiring the previous one, her record and her footprint.
 
 use super::*;
+use continuum_persona_llama::kv_pager::KvAct;
 
 impl Driver<'_, '_> {
     /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
@@ -41,6 +42,7 @@ impl Driver<'_, '_> {
         if self.engine.active().is_some() && self.bound() < self.streams {
             match self.engine.bind_beside(mind) {
                 Ok(()) => {
+                    self.tell_pager(KvAct::Bound(id));
                     self.engine.swap_active(id)?;
                     return Ok(());
                 }
@@ -74,6 +76,7 @@ impl Driver<'_, '_> {
             Ok(_) | Err(HandoffError::CopyOut { .. }) => {}
             Err(refused) => return Err(refused.into()),
         }
+        self.tell_pager(KvAct::Bound(id));
         self.retire_previous()
     }
 
@@ -133,6 +136,7 @@ impl Driver<'_, '_> {
     pub(super) fn retire_previous(&mut self) -> Result<(), TurnError> {
         let Some(previous) = self.engine.finish_retirement()? else { return Ok(()) };
         if resident(&previous) || self.live_one_offs.contains(&previous.id()) {
+            self.parked_for_pager(&previous);
             self.parked.insert(previous.id(), previous);
         }
         Ok(())

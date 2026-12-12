@@ -226,7 +226,7 @@ impl Driver<'_, '_> {
         let len = end - pos;
         let stepping = Instant::now();
         self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
-        self.keep_resident(); // beside the step: it reads only the minds bound to it
+        self.tell_pager(continuum_persona_llama::kv_pager::KvAct::Grew); // her pages grew by the chunk: the room is read again
         if !last {
             self.engine.settle()?;
             return self.chunk_landed(turn, pos, end, labelled, stepping.elapsed());
@@ -271,7 +271,6 @@ impl Driver<'_, '_> {
         let reused_before = self.engine.tier().graphs_reused();
         let encodes_before = llama::EncodeCounts::now();
         self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes), learns: None })?;
-        self.keep_resident(); // beside the step: it reads only the minds bound to it
         turn.spent.forward += forward.elapsed();
         turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);
         if let (Some(before), Some(after)) = (encodes_before, llama::EncodeCounts::now()) {

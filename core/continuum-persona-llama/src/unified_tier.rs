@@ -29,9 +29,7 @@ mod learn;
 mod lesson;
 mod gene_block;
 mod paging;
-mod residency;
 pub use paging::Held;
-pub use residency::Kept;
 pub use gene_block::GeneBlock;
 pub use kv_home::KvHome;
 pub use lesson::Learns;
@@ -117,7 +115,7 @@ pub struct Blocks {
     _resident: Resident,
     /// Her moves on this tier (unified_tier/paging.rs).
     paging: continuum_blocks::Paging,
-    /// Her reached pages' bytes as she last parked: what her residency pins while parked (unified_tier/residency.rs).
+    /// Her reached pages' bytes as she last parked: what her residency pins while parked (the KV pager, kv_pager.rs).
     reached: u64,
 }
 
@@ -353,6 +351,11 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             blocks.native.bind_fresh(self.ctx, stream.seq()).map_err(|e| bind_refused(mind, e))?;
         }
         if blocks.saved != Saved::Never {
+            // the KV pager brings a parked mind's pages back ahead of her bind; one it had not is brought by the bind
+            if blocks.native.residency().resident() == Some(false) {
+                continuum_base::probe!(class = "persona.kv_pager.missed", key = ?mind.persona, bytes = blocks.reached,
+                    "a mind bound before the KV pager brought her pages back: her bind requests them");
+            }
             blocks.native.bind(self.ctx, stream.seq(), owner_of(mind)).map_err(|e| bind_refused(mind, e))?;
             self.last_rebind = Some(match blocks.saved {
                 Saved::From(from) if from == stream => Rebind::SameSequence,

@@ -118,6 +118,10 @@ pub trait Readies: Send + 'static {
     /// What only this leaf is handed (a block to hold, a fence that fired), routed to [`Readies::act`].
     type Act: Send + 'static;
 
+    /// The horizon the parent now follows, before it asks any mind what she needs: a leaf that makes room (the pager's
+    /// relief) lets go of what the latest-needed minds hold first. Most leaves only prepare, and hear nothing here.
+    fn heard(&mut self, _horizon: &Horizon<Self::Mind>) {}
+
     /// What `mind` needs from it now. A cheap check: asked of every mind whenever the horizon changes, so a mind it
     /// had made ready is prepared again once what it prepared changed.
     fn needs(&mut self, mind: Self::Mind) -> Needs<Self::Work>;

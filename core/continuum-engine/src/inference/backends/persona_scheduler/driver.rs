@@ -210,6 +210,8 @@ struct Driver<'c, 'm> {
     stopping: bool,
     /// Every resident hosted here, between her turns too (driver/residents.rs).
     hosted: residents::Hosted,
+    /// The runtime the stages and the KV pager run on (driver/residency.rs).
+    stages_on: tokio::runtime::Handle,
 }
 
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
@@ -381,6 +383,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             &lane,
         ),
         lane,
+        stages_on: stages_on.clone(),
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each

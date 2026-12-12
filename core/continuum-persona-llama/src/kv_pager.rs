@@ -1,0 +1,233 @@
+//! The KV pager: the memory owner of minds' KV pages on a device that views their storage, a leaf of SAGE readiness on
+//! its own worker (UNIFIED-PAGING.md, "The pager"; THE-LANE-ON-SAGE.md, "Readiness"). It hears the lane's horizon, so
+//! it knows who steps soonest; the driver only tells it facts (she parked, she is bound, the bound minds grew).
+//!
+//! Its law, once:
+//! - relief: the parked minds keep their reached pages resident in the horizon's order while the device's own working
+//!   set holds them (less everything resident regardless: weights, compute, the bound minds), and short of the host's
+//!   own free target, less the shortfall; the latest-needed are let go first, so the OS may page them out to their
+//!   files. Nothing is deleted; nothing is a constant.
+//! - readiness: a mind within room whose pages were let go is brought back on this worker, soonest first, while the
+//!   Core decodes another, and the table says when she is ready. One not back by her bind is brought back by the bind
+//!   itself: the owner's miss, counted by the tier.
+//! - a bound mind is never let go: her residency handle refuses it under the lock her moves hold.
+//!
+//! Its first cut keeps a mind's reached pages as one unit (every attention layer reads all of them each step); the
+//! chapter's next steps (a page's own worth, shared pages held once, the next activity's subtree) refine the unit, and
+//! a discrete device's leaf moves the same decisions by DMA.
+
+use std::collections::{HashMap, HashSet};
+
+use continuum_flow::dataflow::TopicName;
+use continuum_flow::Qos;
+use continuum_host::host_memory::{HostMemoryReading, OsMemoryPressure};
+use continuum_persona_engine::persona::PersonaId;
+use continuum_sage::decide::Measured;
+use continuum_sage::readiness::{Advanced, Horizon, Needs, Readies};
+use llama::{DeviceMemory, Residency, ResidencyHandle, ResidencyRefused};
+
+/// Where the KV pager's readiness table is published, state keyed `Key::ONE`.
+pub const KV_READINESS: TopicName = TopicName("persona/kv-readiness");
+
+/// What the driver tells the KV pager: facts, never decisions.
+pub enum KvAct {
+    /// She parked: her residency and her reached pages' bytes as she parked.
+    Parked { mind: PersonaId, residency: ResidencyHandle, reached: u64 },
+    /// She is bound: a step reads her, and her pages are resident whatever the pager decides.
+    Bound(PersonaId),
+    /// The bound minds' pages grew (a prefill landed): the room is read again.
+    Grew,
+}
+
+/// The KV pager never refuses a mind: one it cannot bring back now waits for room, and her bind brings her back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KvRefusal {}
+
+struct Held {
+    residency: ResidencyHandle,
+    reached: u64,
+    bound: bool,
+}
+
+/// The leaf: every mind it was told of, the horizon's order, and who relief keeps.
+#[derive(Default)]
+pub struct KvPager {
+    held: HashMap<PersonaId, Held>,
+    /// The horizon's minds, soonest needed first.
+    order: Vec<PersonaId>,
+    /// The parked minds relief keeps resident now.
+    keep: HashSet<PersonaId>,
+}
+
+impl KvPager {
+    /// Every mind it holds, soonest needed first: the horizon's order, then any off it (her hosting ended) after.
+    fn by_need(&self) -> Vec<PersonaId> {
+        let on: HashSet<PersonaId> = self.order.iter().copied().collect();
+        let mut minds: Vec<PersonaId> = self.order.iter().copied().filter(|mind| self.held.contains_key(mind)).collect();
+        minds.extend(self.held.keys().copied().filter(|mind| !on.contains(mind)));
+        minds
+    }
+
+    /// Relief: keep the soonest-needed parked minds within room, let the rest go.
+    fn relieve(&mut self) {
+        self.held.retain(|_, held| held.residency.resident().is_some()); // her blocks were freed: nothing of hers is held
+        let Some(device) = self.held.values().find_map(|held| held.residency.device_memory()) else {
+            self.keep = self.held.keys().copied().collect(); // no device here holds pages resident by a view
+            return;
+        };
+        let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
+        let resident: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
+        let host = continuum_host::host_memory::read();
+        let room = room(device, parked).min(host_room(host, resident));
+        let (mut kept, mut ended, mut away) = (0u64, 0u32, 0u64);
+        self.keep.clear();
+        for mind in self.by_need() {
+            let Some(held) = self.held.get(&mind).filter(|held| !held.bound) else { continue };
+            if kept + held.reached <= room {
+                kept += held.reached;
+                self.keep.insert(mind);
+                continue;
+            }
+            away += held.reached;
+            match held.residency.set_resident(false) {
+                Ok(Residency::Changed) => ended += 1,
+                Ok(Residency::Unchanged) => {}
+                // bound since she parked (her bind told us after): her pages stay, and the next fact says so
+                Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => {}
+            }
+        }
+        if ended > 0 {
+            continuum_base::probe!(
+                class = "persona.kv_pager.relieved",
+                room = room,
+                kept = kept,
+                away = away,
+                ended = ended,
+                working_set = device.working_set as u64,
+                allocated = device.allocated as u64,
+                host_pressure = ?host.and_then(|reading| reading.pressure),
+                host_shortfall = host.map_or(0, |reading| reading.shortfall_bytes()),
+                "the KV pager let the latest-needed parked minds' pages go, keeping the soonest within the working set"
+            );
+        }
+    }
+}
+
+impl Readies for KvPager {
+    const NAME: &'static str = "persona-kv-pager";
+    const QOS: Qos = Qos::Interactive;
+    const TOPIC: TopicName = KV_READINESS;
+    type Mind = PersonaId;
+    type Work = u64;
+    type Refusal = KvRefusal;
+    type Act = KvAct;
+
+    fn heard(&mut self, horizon: &Horizon<PersonaId>) {
+        // least slack first; among equal slack the most recently served, whose next turn is the nearest
+        let mut minds: Vec<_> = horizon.minds.iter().map(|upcoming| (upcoming.slack, unserved(upcoming.unserved), upcoming.mind)).collect();
+        minds.sort_by_key(|&(slack, unserved, _)| (slack, unserved));
+        self.order = minds.into_iter().map(|(_, _, mind)| mind).collect();
+        self.relieve();
+    }
+
+    /// Her pages to bring back: she is parked within room and they were let go.
+    fn needs(&mut self, mind: PersonaId) -> Needs<u64> {
+        match self.held.get(&mind) {
+            Some(held) if !held.bound && self.keep.contains(&mind) && held.residency.resident() == Some(false) => Needs::Work(held.reached),
+            _ => Needs::Nothing,
+        }
+    }
+
+    fn left(work: &u64) -> u64 {
+        *work
+    }
+
+    /// Her pages made resident ahead of her bind, on this worker while the Core decodes another.
+    async fn advance(&mut self, mind: PersonaId, work: u64) -> Advanced<u64, KvRefusal> {
+        let Some(held) = self.held.get(&mind) else { return Advanced::Done };
+        let brought = std::time::Instant::now();
+        if let Ok(Residency::Changed) = held.residency.set_resident(true) {
+            continuum_base::probe!(class = "persona.kv_pager.brought", key = ?mind, bytes = work, took = ?brought.elapsed(),
+                "the KV pager brought a parked mind's pages back ahead of her bind");
+        }
+        Advanced::Done
+    }
+
+    fn act(&mut self, act: KvAct) -> Option<(PersonaId, Advanced<u64, KvRefusal>)> {
+        match act {
+            KvAct::Parked { mind, residency, reached } => {
+                self.held.insert(mind, Held { residency, reached, bound: false });
+            }
+            KvAct::Bound(mind) => {
+                if let Some(held) = self.held.get_mut(&mind) {
+                    held.bound = true;
+                }
+            }
+            KvAct::Grew => {}
+        }
+        self.relieve();
+        None // nothing of its is ever in flight: a residency change returns when it is done
+    }
+
+    /// She left the horizon: her pages stay in its custody, after every mind on it.
+    fn release(&mut self, _mind: PersonaId) {}
+}
+
+/// Frames since she last stepped, fewest first; a mind never measured last.
+fn unserved(unserved: Measured<u64>) -> u64 {
+    match unserved {
+        Measured::Value(frames) => frames,
+        Measured::Unmeasured => u64::MAX,
+    }
+}
+
+/// What the working set leaves the parked minds: everything else the device has allocated (weights, compute, bound
+/// minds' pages) is resident whatever this decides, and parked pages are allocated whether resident or not.
+fn room(device: DeviceMemory, parked: u64) -> u64 {
+    let others = (device.allocated as u64).saturating_sub(parked);
+    (device.working_set as u64).saturating_sub(others)
+}
+
+/// What the host leaves them: unbounded while the OS is at its free target; short of it, the parked resident bytes
+/// less the shortfall; starved, at least one byte less each pass until it is not. No reading bounds nothing here: the
+/// device's own working set still does.
+fn host_room(host: Option<HostMemoryReading>, resident: u64) -> u64 {
+    let Some(reading) = host else { return u64::MAX };
+    let shortfall = reading.shortfall_bytes();
+    match reading.pressure {
+        Some(OsMemoryPressure::Critical) => resident.saturating_sub(shortfall.max(1)),
+        _ if shortfall > 0 => resident.saturating_sub(shortfall),
+        _ => u64::MAX,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: usize = 1 << 30;
+
+    fn reading(free: u64, target: u64, pressure: OsMemoryPressure) -> HostMemoryReading {
+        HostMemoryReading { free_bytes: free, reclaimable_bytes: 0, compressed_bytes: 0, swapped_in_bytes: 0, swapped_out_bytes: 0, free_target_bytes: target, pressure: Some(pressure) }
+    }
+
+    // what this catches (the M5, 2026-12-12 16:41Z): parked pages counted as room because they are allocated, or the
+    // working set read from a clamped free (0 past the working set), so every parked mind stayed resident
+    #[test]
+    fn the_room_is_the_working_set_less_everything_resident_regardless() {
+        let device = DeviceMemory { working_set: 55 * GB, allocated: 70 * GB };
+        assert_eq!(room(device, 40 * GB as u64), 25 * GB as u64);
+        assert_eq!(room(device, 10 * GB as u64), 0);
+    }
+
+    // what this catches: a host at its free target bounding the parked minds (it never does), or a starved host with
+    // no shortfall left unrelieved
+    #[test]
+    fn the_host_bounds_the_room_only_when_short() {
+        let resident = 20 * GB as u64;
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Warn)), resident), u64::MAX);
+        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Warn)), resident), 17 * GB as u64);
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), resident), resident - 1);
+        assert_eq!(host_room(None, resident), u64::MAX);
+    }
+}
