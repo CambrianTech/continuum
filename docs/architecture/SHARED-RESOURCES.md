@@ -122,6 +122,19 @@ by one object that knows everything:
 - A persona is a `Composite` of her parts (her KV, her context, her genes, a lesson in flight); the Core a composite
   of its minds and workspace; a node of its engines, embedder and builds; the grid of nodes. Each parent folds and
   shares; no part writes sharing code, and no part sees another's.
+- **A need bubbles up to the level that can solve it; nothing below refuses (Joel, 2026-12-12: "Refusal is
+  impossible unless you've coded it to be"; "It should bubble up to solve").** A part that cannot fit its work to
+  its grant fits what it can with its own lever (a step: a smaller chunk, its learning rows later) and hands the rest
+  to its parent as a need, with what it already gave. Each parent tries its own levers before its parent: a mind
+  reshares among her parts (her context collapses oldest first, her pages give back their least worth); the Core
+  reshares among its minds, lets parked minds' pages go, reserves its workspace narrower, and recreates its device
+  backend after a device fault and runs the step again; the node's governor shrinks its other holders by aging (the
+  embedder, builds, learning) and its serving geometry; the grid moves a mind or her learning to a node with room.
+  The answer comes back down as each child's new grant, which the child reads at its next yield point. Every hop is
+  a decision record, so a need that keeps reaching a high level names the lower level that is mis-sized. A device
+  fault is one such need, never an engine's end: the M5 on 2026-12-12 19:26-19:41Z ended its engine at each
+  out-of-memory, relaunched, refused every mind's resume and re-prefilled 230-495k tokens a mind, which filled the
+  device again.
 - A leaf names its **minimum executable unit** as its floor (Codex): her KV's rows a step needs; ONE lesson at its own
   rows, which cannot be cut, priced from that lesson's own measured rows at her actual extent, never from a
   capacity quote (the 5090, 12-07: every lesson was priced at the whole 262,144-token capacity, 4,461,276,544 B
