@@ -61,7 +61,6 @@ pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, Co
         model: base.clone(),
         context_window: lane_ctx,
         lanes: 1,
-        resident_minds: 1,
         adapters: vec![AdapterEntry {
             alias: gene.name.clone(),
             path: entry.path.clone(),
@@ -224,7 +223,6 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
         model: base.clone(),
         context_window: lane_ctx,
         lanes: 1,
-        resident_minds: 1,
         adapters: vec![], // bare base — no gene
         placement: placement_evidence.placement,
         expert_placement: None, // eval lanes run the whole model; no K3 expert paging
@@ -326,7 +324,6 @@ impl PrivateTeacherLane {
             context_window: crate::inference::single_purpose_lane::plan_lane_ctx(base),
             model: base.clone(),
             lanes: 1,
-            resident_minds: 1,
             adapters: vec![],
             placement,
             expert_placement: None,

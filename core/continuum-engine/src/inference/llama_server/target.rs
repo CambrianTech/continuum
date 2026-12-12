@@ -43,11 +43,6 @@ pub struct ServingTarget {
     /// lanes` of KV against the host budget, so `-c (context_window * lanes)`
     /// is memory-safe by the planner's own arithmetic.
     pub lanes: u32,
-    /// How many minds this engine holds resident at once (card f3f7b030): the roster the launch sized for. The
-    /// in-process Core's KV is one pool of `context_window * lanes` cells, and each of these minds is a sequence of
-    /// it taking only the cells she uses, so more minds than `lanes` are resident without a move. A llama-server
-    /// lane has a slot per mind: there it equals `lanes`.
-    pub resident_minds: u32,
     /// The trained LoRA genome layers to load into the serving catalog at spawn
     /// (`llama-server --lora <path>` per entry). This is the SET — which genes
     /// are *loadable*; the per-request `"lora":[{id,scale}]` body field decides

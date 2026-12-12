@@ -284,7 +284,6 @@ pub async fn ensure_sidecar(
         model: cand.model.clone(),
         context_window: cand.window.get(),
         lanes: 1,
-        resident_minds: 1,
         adapters: Vec::new(),
         placement: LanePlacement::Cpu,
         expert_placement: None,
