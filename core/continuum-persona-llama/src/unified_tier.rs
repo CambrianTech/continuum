@@ -128,10 +128,9 @@ pub enum HandOverRefusal {
 }
 
 impl Blocks {
-    /// The rows her saved blocks hold, what binding her whole takes in a pool's cells (the fork's count of them: her
-    /// token receipts are not her rows).
-    pub fn rows(&self) -> u32 {
-        self.native.saved_rows()
+    /// The rows she holds: one per token of her history, what binding her whole takes in a pool's cells.
+    pub fn rows(&self) -> usize {
+        self.native.tokens().len()
     }
 
     /// Hand her blocks to the next start (UNIFIED-PAGING slice 2, custody by rename). Her record goes to

@@ -41,7 +41,7 @@ impl Driver<'_, '_> {
                 "every sequence of the pool is bound: the active mind goes out and she comes in");
         }
         if self.engine.active().is_some() && self.bound() < self.minds {
-            let rows = mind.blocks_mut().rows();
+            let rows = u32::try_from(mind.blocks_mut().rows()).map_err(|_| TurnError::TooLong)?;
             if let Err(unroomed) = self.make_room(id, rows, &[]) {
                 self.parked.insert(id, mind);
                 return Err(unroomed);
@@ -75,7 +75,13 @@ impl Driver<'_, '_> {
         // the retired mind's cells alone may not hold her rows: residency makes the pool hold them first, from minds
         // beside by their oldest rows (the M5 #7863, 2026-12-11 17:34-18:49Z: with nothing giving room 75ece751's bind
         // was refused 2,145 times with zero acts)
-        let rows = mind.blocks_mut().rows();
+        let rows = match u32::try_from(mind.blocks_mut().rows()) {
+            Ok(rows) => rows,
+            Err(_) => {
+                self.parked.insert(id, mind);
+                return Err(TurnError::TooLong);
+            }
+        };
         if let Err(unroomed) = self.make_room(id, rows, &[]) {
             self.parked.insert(id, mind);
             return Err(unroomed);
