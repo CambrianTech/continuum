@@ -3258,6 +3258,7 @@ dependencies = [
 name = "continuum-fetch"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "continuum-base",
  "continuum-host",
