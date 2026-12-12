@@ -26,9 +26,6 @@ pub(super) struct Turn {
     /// Raised by Emit when her answer has ended on a stop sequence or her caller hung up; read at
     /// each step without a lock.
     pub(super) halt: Arc<emit::Halt>,
-    /// The pool as it stood when residency could not seat her step (driver/residency.rs): she is not offered again until
-    /// it changes, and her wait goes on aging meanwhile, so she comes back the more urgent. `None`: nothing blocks her.
-    pub(super) blocked: Option<residency::Room>,
 }
 
 /// Where a turn stands.

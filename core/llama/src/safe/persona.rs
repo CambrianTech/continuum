@@ -326,14 +326,6 @@ impl PersonaBlocks {
         unsafe { sys::llama_persona_saved_rows(self.ptr.as_ptr()) }
     }
 
-    /// The positions `seq` holds in the pool's attention cells, `None` when the memory is no pool or she holds none
-    /// there. Never the memory's own lowest position: a hybrid's is its recurrent part's, her last position only.
-    pub fn pool_span(ctx: &mut Context<'_>, seq: i32) -> Option<std::ops::RangeInclusive<i32>> {
-        let (mut p0, mut p1) = (0, 0);
-        // SAFETY: `ctx` is live; the fork only reads the pool's cells and writes the two positions.
-        unsafe { sys::llama_persona_pool_span(ctx.as_ptr(), seq, &mut p0, &mut p1) }.then_some(p0..=p1)
-    }
-
     /// The positions of hers out of the pool her next decode needs back, `None` when all of her is in.
     pub fn pool_fault(ctx: &mut Context<'_>, seq: i32) -> Option<std::ops::Range<i32>> {
         let (mut p0, mut p1) = (0, 0);

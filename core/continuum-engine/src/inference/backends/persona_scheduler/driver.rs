@@ -69,11 +69,6 @@ impl TurnError {
         }
     }
 
-    /// Whether residency could not seat her step now: she is rescheduled, never refused.
-    fn unroomed(&self) -> bool {
-        matches!(self, Self::Unroomed(_))
-    }
-
     /// Whether the pool had no cells for her step: nothing was applied, and a mind that gives room lets it run.
     fn no_room(&self) -> bool {
         match self {
@@ -427,14 +422,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
             continue;
         }
-        // every turn blocked on the pool as it stands: nothing she could step changes it, so the thread parks for the next
-        // submission like an idle core, loud, never spinning (a pool smaller than one mind's need is the defect named)
-        let room = driver.room();
-        let stalled = !turns.is_empty() && turns.iter().all(|turn| turn.blocked == Some(room));
-        if stalled {
-            continuum_base::probe!(class = "persona.engine.stalled", turns = turns.len() as u64, "every turn waits on a pool nothing running will change");
-        }
-        if holding || turns.is_empty() || stalled {
+        if holding || turns.is_empty() {
             let parked_at = Instant::now();
             let emit_pending = driver.emit.waiting();
             let record_pending = driver.record.waiting();
@@ -512,7 +500,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => failed = Some(refused.to_string()),
                         Err(refused) if room && refused.no_room() => {}
-                        Err(refused) if refused.unroomed() || refused.no_room() => driver.reschedule(&mut turns[at], &refused),
                         Err(refused) => {
                             log.warn(&format!("turn refused: {refused}"));
                             ended.push((at, Ending::Refused(refused)));
@@ -539,16 +526,12 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
-            Err(refused) if refused.unroomed() => {
-                driver.reschedule(&mut turns[index], &refused);
-                continue;
-            }
             Err(refused) if refused.no_room() => match driver.step_rows().and_then(|rows| driver.make_room(turns[index].id, rows, &[turns[index].id])) {
                 // her step is asked again with the cells others' oldest rows held
                 Ok(()) => continue,
                 Err(unroomed) => {
-                    driver.reschedule(&mut turns[index], &unroomed);
-                    continue;
+                    log.warn(&format!("turn refused, the pool could not be made to hold her step: {unroomed}"));
+                    Ending::Refused(unroomed)
                 }
             },
             Err(refused) if refused.device_failed() => {
