@@ -82,16 +82,18 @@ impl KvPager {
         let host = continuum_host::host_memory::read();
         let room = room(device, parked).min(host_room(host, self.last_host, resident));
         self.last_host = host;
-        let (mut kept, mut ended, mut away) = (0u64, 0u32, 0u64);
-        self.keep.clear();
-        for mind in self.by_need() {
-            let Some(held) = self.held.get(&mind).filter(|held| !held.bound) else { continue };
-            if kept + held.reached <= room {
-                kept += held.reached;
-                self.keep.insert(mind);
-                continue;
-            }
-            away += held.reached;
+        // the resident keep their places before any comes back: minds take the Core in turn, so trading a resident
+        // mind for a sooner-needed one misses at every bind (the M5, 2026-12-12 21:50Z: 77 let go and 77 missed a
+        // minute at a steady room, each miss's step 93 ms against 33)
+        let order: Vec<(PersonaId, u64, bool)> = self.by_need().into_iter()
+            .filter_map(|mind| self.held.get(&mind).filter(|held| !held.bound).map(|held| (mind, held.reached, held.residency.resident() == Some(true))))
+            .collect();
+        let (keep, kept) = keep_within(&order, room);
+        self.keep = keep;
+        let (mut ended, mut away) = (0u32, 0u64);
+        for (mind, reached, _) in order {
+            let Some(held) = self.held.get(&mind).filter(|_| !self.keep.contains(&mind)) else { continue };
+            away += reached;
             match held.residency.set_resident(false) {
                 Ok(Residency::Changed) => ended += 1,
                 Ok(Residency::Unchanged) => {}
@@ -184,6 +186,19 @@ fn unserved(unserved: Measured<u64>) -> u64 {
     }
 }
 
+/// The parked minds kept within `room`, soonest needed first among the resident and then among the rest, with the
+/// bytes they hold. `order` is (mind, reached bytes, resident), soonest needed first.
+fn keep_within(order: &[(PersonaId, u64, bool)], room: u64) -> (HashSet<PersonaId>, u64) {
+    let (mut keep, mut kept) = (HashSet::new(), 0u64);
+    for &(mind, reached, _) in order.iter().filter(|(_, _, resident)| *resident).chain(order.iter().filter(|(_, _, resident)| !*resident)) {
+        if kept + reached <= room {
+            kept += reached;
+            keep.insert(mind);
+        }
+    }
+    (keep, kept)
+}
+
 /// What the working set leaves the parked minds: everything else the device has allocated (weights, compute, bound
 /// minds' pages) is resident whatever this decides, and parked pages are allocated whether resident or not.
 fn room(device: DeviceMemory, parked: u64) -> u64 {
@@ -256,5 +271,16 @@ mod tests {
         assert_eq!(host_room(Some(swapping), Some(calm), resident), resident - 1, "swapping: a mind goes");
         let compressing = HostMemoryReading { compressed_bytes: calm.compressed_bytes + 1, ..calm };
         assert_eq!(host_room(Some(compressing), Some(calm), resident), resident - 1, "compressing: a mind goes");
+    }
+
+    // what this catches (the M5, 2026-12-12 21:50Z): a steady room refilled soonest-first traded a resident mind for a
+    // sooner-needed one each pass, so with minds taking the Core in turn every bind missed (77 a minute)
+    #[test]
+    fn the_resident_keep_their_places_and_a_parked_mind_comes_back_only_into_free_room() {
+        let (soon, later, last) = (PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()));
+        let order = [(soon, 4, false), (later, 4, true), (last, 4, true)];
+        assert_eq!(keep_within(&order, 8), ([later, last].into_iter().collect(), 8), "full: the resident hold");
+        assert_eq!(keep_within(&order, 12), ([soon, later, last].into_iter().collect(), 12), "room for her: she comes back");
+        assert_eq!(keep_within(&order, 4), ([later].into_iter().collect(), 4), "shrunk: the latest-needed resident goes");
     }
 }
