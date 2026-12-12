@@ -6,7 +6,7 @@ mod learn;
 mod shared_blocks;
 mod tier;
 
-pub use execute::{Completion, Execute};
+pub use execute::{Completion, Execute, Recovered};
 pub use fence::{By, DeviceTime, Direction, Fence, FenceTag, Landed, Traffic, LANDED_PER_MOVE};
 pub use learn::{LessonRows, Learns};
 pub use shared_blocks::{Attached, Basis, BlockKey, Chain, SharedBlocks};

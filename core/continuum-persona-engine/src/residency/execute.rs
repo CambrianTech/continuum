@@ -13,6 +13,13 @@ pub trait Completion {
     fn complete(&self) -> bool;
 }
 
+/// What a recovery left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovered {
+    Computes,
+    StillFailed,
+}
+
 /// A tier that also runs the bound mind's decode.
 pub trait Execute: Tier {
     /// One step of her work: her tokens and their positions, never where she is bound.
@@ -33,6 +40,11 @@ pub trait Execute: Tier {
     /// returned reports landed. A backend whose submit returns before the device finishes (libllama
     /// synchronizes only on result retrieval) waits here; the engine settles before a handoff.
     fn settle(&mut self) -> Result<(), TierRefusal>;
+
+    /// After a step its device failed (out of memory): the tier computes again, its memory and every mind's storage
+    /// kept (SHARED-RESOURCES.md, "A need bubbles up"). What the failed step wrote is untrusted: the caller rewinds the
+    /// minds it carried. `StillFailed` takes the need a level up.
+    fn recover(&mut self) -> Recovered;
 
     /// Her state at a stable boundary, kept beside her and reused act after act
     /// (CONTINUUM-ENGINE 4.15): a request that holds her prompt up to it prefills only what follows.

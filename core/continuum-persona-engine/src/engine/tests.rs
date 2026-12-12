@@ -107,6 +107,9 @@ impl Execute for Recording {
         }
         Ok(())
     }
+    fn recover(&mut self) -> crate::residency::Recovered {
+        crate::residency::Recovered::Computes
+    }
     type Checkpoint = Option<u32>;
     fn checkpoint(&mut self, _mind: MindId, into: &mut Option<u32>) -> Result<u32, TierRefusal> {
         let at = self.decodes.borrow().len() as u32; // a test log never holds 4 billion steps

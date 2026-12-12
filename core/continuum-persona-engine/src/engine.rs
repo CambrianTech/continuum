@@ -237,6 +237,36 @@ where
         Ok(self.tier.clear(mind)?)
     }
 
+    /// After a step its device failed: the tier computes again (`Execute::recover`) and no step is in flight. What
+    /// that step wrote is untrusted: the caller rewinds each mind it carried (`Self::rewind_bound`).
+    pub fn recover(&mut self) -> crate::residency::Recovered {
+        self.decoding = None;
+        self.submitted = None;
+        self.tier.recover()
+    }
+
+    /// Put `persona`, bound here (active or beside), back at `from`'s position: what she holds past it is cut.
+    pub fn rewind_bound(&mut self, persona: PersonaId, from: &T::Checkpoint) -> Result<(), DecodeError> {
+        let mind = self.bound_mind(persona)?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.rewind(mind, from)?)
+    }
+
+    /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.
+    pub fn clear_bound(&mut self, persona: PersonaId) -> Result<(), DecodeError> {
+        let mind = self.bound_mind(persona)?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.clear(mind)?)
+    }
+
+    fn bound_mind(&mut self, persona: PersonaId) -> Result<MindId, DecodeError> {
+        self.roles.bound_mut(persona).map(|unit| unit.mind()).ok_or(DecodeError::NoneActive)
+    }
+
     fn active_mind(&self) -> Result<MindId, DecodeError> {
         self.roles.active().map(Identified::mind).ok_or(DecodeError::NoneActive)
     }

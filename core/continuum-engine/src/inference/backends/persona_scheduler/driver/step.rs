@@ -46,11 +46,16 @@ impl Driver<'_, '_> {
             }
         }
         let stepping = Instant::now();
+        let before = turn.phase;
         let (advanced, decoding, prefill_from, at) = match std::mem::replace(&mut turn.phase, Phase::Waiting) { // at: where the step begins
             Phase::Waiting => (Err(TurnError::NothingDecoded), false, None, 0), // moves nothing, so its position is never read
             Phase::Prefilling { pos } => (self.prefill_chunk(turn, pos).map(|()| Advanced::Continues), false, Some(pos), pos),
             Phase::Decoding { token, pos, generated } => (self.decode_token(turn, token, pos, generated), true, None, usize::from(pos)),
         };
+        // a step the device failed leaves her where it began: her recovery rewinds from there (driver/recover.rs)
+        if advanced.as_ref().is_err_and(TurnError::device_failed) {
+            turn.phase = before;
+        }
         let moved = match (decoding, prefill_from) {
             (true, _) => Moved::Decode,
             (false, Some(from)) => Moved::Prefill { from },
@@ -219,8 +224,12 @@ impl Driver<'_, '_> {
         turn.spent.longest_gap = turn.spent.longest_gap.max(turn.ready_since.elapsed());
         let stepping = Instant::now();
         let at = chunk.pos;
+        let before = turn.phase;
         turn.phase = Phase::Waiting; // as `step` holds it while she steps: a refused chunk leaves her nothing to resume
         let advanced = self.run_chunk(turn, chunk).map(|()| Advanced::Continues);
+        if advanced.as_ref().is_err_and(TurnError::device_failed) {
+            turn.phase = before; // her recovery rewinds from where the failed chunk began
+        }
         self.account(turn, &advanced, Kind { moved: Moved::Prefill { from: at }, at, switched: false }, stepping);
         advanced
     }
@@ -245,7 +254,7 @@ impl Driver<'_, '_> {
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         self.report_footprint(turn.id, turn.one_off);
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
-        turn.phase = Phase::Decoding { token, pos, generated: 0 };
+        turn.phase = Phase::Decoding { token, pos, generated: turn.emitted_before };
         Ok(())
     }
 

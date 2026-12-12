@@ -59,7 +59,7 @@ pub(super) enum TurnError {
 }
 
 impl TurnError {
-    /// Whether the device failed her step: no step runs on this engine's context again.
+    /// Whether the device failed her step: the Core recovers before it steps again (driver/recover.rs).
     fn device_failed(&self) -> bool {
         match self {
             Self::Decode(DecodeError::Tier(refusal)) | Self::Batch(BatchError::Tier(refusal)) | Self::Tier(refusal) => refusal.device_failed(),
@@ -133,6 +133,7 @@ mod switch;
 mod turn;
 mod residents;
 mod residency;
+mod recover;
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 
@@ -212,6 +213,8 @@ struct Driver<'c, 'm> {
     hosted: residents::Hosted,
     /// The runtime the stages and the KV pager run on (driver/residency.rs).
     stages_on: tokio::runtime::Handle,
+    /// The Core recovered from a failed step and no step has landed since (driver/recover.rs).
+    recovering: bool,
 }
 
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
@@ -394,6 +397,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         ),
         lane,
         stages_on: stages_on.clone(),
+        recovering: false,
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each
@@ -480,19 +484,29 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 // a member's end removes her turn: highest index first, so the others' indices hold
                 let mut ended: Vec<(usize, Ending)> = Vec::new();
                 let mut failed = None;
+                let mut carried = Vec::new();
                 for (at, outcome) in outcomes {
                     match outcome {
                         Ok(Advanced::Continues) => {
+                            driver.stepped_since_recovery();
                             crate::inference::llama_server::engine_step(turns[at].req.request);
                         }
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
-                        Err(refused) if refused.device_failed() => failed = Some(refused.to_string()),
+                        Err(refused) if refused.device_failed() => {
+                            carried.push(at);
+                            failed = Some(refused.to_string());
+                        }
                         Err(refused) => {
                             log.warn(&format!("turn refused: {refused}"));
                             ended.push((at, Ending::Refused(refused)));
                         }
                     }
                 }
+                // the carried turns are recovered before any ended one is removed, while their indices hold
+                let failed = match failed.map(|reason| (driver.recover_from_failure(&mut turns, &carried, &reason), reason)) {
+                    Some((recover::Recovery::Up(why), reason)) => Some(format!("{reason}; {why}")),
+                    Some((recover::Recovery::Resumed, _)) | None => None,
+                };
                 ended.sort_by(|a, b| b.0.cmp(&a.0));
                 for (at, ending) in ended {
                     driver.end(turns.remove(at), ending);
@@ -510,10 +524,12 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
         let ending = match driver.step(&mut turns[index]) {
             Ok(Advanced::Continues) => {
+                driver.stepped_since_recovery();
                 crate::inference::llama_server::engine_step(turns[index].req.request); // completed progress the act deadline reads
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
+            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => continue,
             Err(refused) if refused.device_failed() => {
                 // The device refuses every later step on this context: end this incarnation, with why, rather
                 // than refuse each turn after it. Serving recreates the engine and resumes every mind from what

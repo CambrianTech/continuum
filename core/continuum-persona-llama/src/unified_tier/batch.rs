@@ -15,7 +15,7 @@ use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Native, TierRefusal};
 use llama::{Label, LabelledRow, Pos};
 
-use super::{refused, stream_at, Decoded, Step, UnifiedTier, TIER};
+use super::{refused, stream_at, Decoded, InFlight, Step, UnifiedTier, TIER};
 
 /// A step's rows in the engine's order, kept across steps so a step allocates nothing.
 #[derive(Default)]
@@ -135,7 +135,7 @@ impl UnifiedTier<'_, '_> {
             TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }
         })?;
         let landed = Rc::new(Cell::new(false));
-        self.in_flight = Some(Rc::clone(&landed));
+        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind: first });
         Ok(Decoded { landed })
     }
 

@@ -26,9 +26,13 @@ pub(super) struct Turn {
     /// Raised by Emit when her answer has ended on a stop sequence or her caller hung up; read at
     /// each step without a lock.
     pub(super) halt: Arc<emit::Halt>,
+    /// Tokens of her answer emitted before a device failure rewound her (driver/recover.rs): her prompt now ends with
+    /// them, and her generated count resumes from here, so nothing is emitted twice and her cap still holds.
+    pub(super) emitted_before: usize,
 }
 
 /// Where a turn stands.
+#[derive(Clone, Copy)]
 pub(super) enum Phase {
     /// Not bound yet: what her prefill starts from is decided against her blocks when she is.
     Waiting,

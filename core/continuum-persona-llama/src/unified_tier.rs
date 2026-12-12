@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, OsFailure, OsStep, Tier, TierRefusal, Traffic, DeviceTime, Landed, LANDED_PER_MOVE};
+use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, OsFailure, OsStep, Recovered, Tier, TierRefusal, Traffic, DeviceTime, Landed, LANDED_PER_MOVE};
 use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
 mod kv_home;
@@ -177,8 +177,8 @@ pub struct UnifiedTier<'c, 'm> {
     /// mind the context can bind at once (its sequences: the fork's move needs a stream per bound mind).
     streams: Vec<Option<MindId>>,
     last_rebind: Option<Rebind>,
-    /// The last submitted decode's landed flag, until the device is known to have finished it.
-    in_flight: Option<Rc<Cell<bool>>>,
+    /// The last submitted decode, until the device is known to have finished it.
+    in_flight: Option<InFlight>,
     /// The genes each stream's sequence wears, as the tier named them (fork #172): named when the mind bound there
     /// first steps under a set the stream does not wear, cleared when she moves out. `None`: the context's set.
     stream_genes: Vec<Option<Genes>>,
@@ -198,6 +198,12 @@ pub struct UnifiedTier<'c, 'm> {
     graphs: KeptGraphs,
     /// The shadow the context trains (the fork selects one): the last lesson.s, kept selected across steps.
     training: Option<Arc<llama::Shadow>>,
+}
+
+/// A submitted step: its landed flag, and the mind it was submitted for (a failure is reported as hers).
+struct InFlight {
+    landed: Rc<Cell<bool>>,
+    mind: MindId,
 }
 
 impl<'c, 'm> UnifiedTier<'c, 'm> {
@@ -253,8 +259,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// libllama synchronizes on result retrieval, so reading them also attests the last decode landed.
     pub fn logits_ith(&self, i: i32) -> &[f32] {
         let logits = self.ctx.logits_ith(self.order.engine_index(i));
-        if let Some(landed) = &self.in_flight {
-            landed.set(true);
+        if let Some(step) = &self.in_flight {
+            step.landed.set(true);
         }
         logits
     }
@@ -275,8 +281,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// token.
     pub fn sample(&self, sampler: &mut TurnSampler, i: i32) -> Result<i32, ChatRefusal> {
         let token = sampler.sample(self.ctx, self.order.engine_index(i))?;
-        if let Some(landed) = &self.in_flight {
-            landed.set(true);
+        if let Some(step) = &self.in_flight {
+            step.landed.set(true);
         }
         Ok(token)
     }
@@ -507,12 +513,28 @@ impl Execute for UnifiedTier<'_, '_> {
         self.decode_steps(steps)
     }
 
+    /// Waits for the last step and reports it failed when its device failed it (out of memory): synchronizing says
+    /// nothing, so without this the step that failed would read as landed and its logits be sampled.
     fn settle(&mut self) -> Result<(), TierRefusal> {
         self.ctx.synchronize();
-        if let Some(landed) = self.in_flight.take() {
-            landed.set(true);
+        let Some(step) = self.in_flight.take() else { return Ok(()) }; // nothing submitted since the last report
+        step.landed.set(true);
+        match self.ctx.failed() {
+            false => Ok(()),
+            true => Err(TierRefusal { tier: TIER, mind: step.mind, reason: "the device failed her step", native: Native::DeviceFailed(llama::DecodeRefusal::ComputeFailed.to_string()) }),
         }
-        Ok(())
+    }
+
+    /// The context computes again, its memory and every mind's storage kept; what the failed step wrote is the
+    /// caller's to rewind.
+    fn recover(&mut self) -> Recovered {
+        if let Some(step) = self.in_flight.take() {
+            step.landed.set(true);
+        }
+        match self.ctx.recover() {
+            llama::Recovery::Computes => Recovered::Computes,
+            llama::Recovery::StillFailed => Recovered::StillFailed,
+        }
     }
 
     /// Her recurrent rows copied out where she stands; her attention KV stays in place (the fork's
