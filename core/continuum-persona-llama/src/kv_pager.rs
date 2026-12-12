@@ -188,16 +188,20 @@ fn room(device: DeviceMemory, parked: u64) -> u64 {
     (device.working_set as u64).saturating_sub(others)
 }
 
-/// What the host leaves them: unbounded while the OS is at its free target; short of it, the parked resident bytes
-/// less the shortfall; starved, at least one byte less each pass until it is not. No reading bounds nothing here: the
-/// device's own working set still does.
+/// What the host leaves them. On unified memory a parked mind's wired pages are taken from the host, and they are the
+/// node's cheapest memory to give back (file-backed, brought back ahead of her bind), so they go first whenever the OS
+/// is working to find memory: under any pressure above normal, the parked resident bytes less the shortfall and at
+/// least one byte, so each pass lets the latest-needed mind go until the OS reads normal again; there they come back.
+/// The M5, 2026-12-12: at macOS level 2 with 1.6 GiB free and the free target met, the room read unbounded, 12.8 GB of
+/// parked minds stayed wired, and a bound mind's prefill growth failed its command buffer out of memory. No reading
+/// bounds nothing here: the device's own working set still does.
 fn host_room(host: Option<HostMemoryReading>, resident: u64) -> u64 {
     let Some(reading) = host else { return u64::MAX };
     let shortfall = reading.shortfall_bytes();
     match reading.pressure {
-        Some(OsMemoryPressure::Critical) => resident.saturating_sub(shortfall.max(1)),
-        _ if shortfall > 0 => resident.saturating_sub(shortfall),
-        _ => u64::MAX,
+        Some(OsMemoryPressure::Warn | OsMemoryPressure::Critical) => resident.saturating_sub(shortfall.max(1)),
+        Some(OsMemoryPressure::Normal) | None if shortfall > 0 => resident.saturating_sub(shortfall),
+        Some(OsMemoryPressure::Normal) | None => u64::MAX,
     }
 }
 
@@ -220,12 +224,15 @@ mod tests {
         assert_eq!(room(device, 10 * GB as u64), 0);
     }
 
-    // what this catches: a host at its free target bounding the parked minds (it never does), or a starved host with
-    // no shortfall left unrelieved
+    // what this catches: a calm host bounding the parked minds (it never does), or a host the OS reads under pressure
+    // left unrelieved because its free target is met
     #[test]
     fn the_host_bounds_the_room_only_when_short() {
         let resident = 20 * GB as u64;
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Warn)), resident), u64::MAX);
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Normal)), resident), u64::MAX);
+        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Normal)), resident), 17 * GB as u64);
+        // regression for the M5 2026-12-12: warn with its free target met still gives back, a mind a pass
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Warn)), resident), resident - 1);
         assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Warn)), resident), 17 * GB as u64);
         assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), resident), resident - 1);
         assert_eq!(host_room(None, resident), u64::MAX);
