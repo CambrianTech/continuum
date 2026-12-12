@@ -57,6 +57,8 @@ pub struct KvPager {
     order: Vec<PersonaId>,
     /// The parked minds relief keeps resident now.
     keep: HashSet<PersonaId>,
+    /// The host as the last pass read it: whether the OS displaced pages since is read against it.
+    last_host: Option<HostMemoryReading>,
 }
 
 impl KvPager {
@@ -78,7 +80,8 @@ impl KvPager {
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
         let host = continuum_host::host_memory::read();
-        let room = room(device, parked).min(host_room(host, resident));
+        let room = room(device, parked).min(host_room(host, self.last_host, resident));
+        self.last_host = host;
         let (mut kept, mut ended, mut away) = (0u64, 0u32, 0u64);
         self.keep.clear();
         for mind in self.by_need() {
@@ -188,18 +191,25 @@ fn room(device: DeviceMemory, parked: u64) -> u64 {
     (device.working_set as u64).saturating_sub(others)
 }
 
-/// What the host leaves them. On unified memory a parked mind's wired pages are taken from the host, and they are the
-/// node's cheapest memory to give back (file-backed, brought back ahead of her bind), so they go first whenever the OS
-/// is working to find memory: under any pressure above normal, the parked resident bytes less the shortfall and at
-/// least one byte, so each pass lets the latest-needed mind go until the OS reads normal again; there they come back.
-/// The M5, 2026-12-12: at macOS level 2 with 1.6 GiB free and the free target met, the room read unbounded, 12.8 GB of
-/// parked minds stayed wired, and a bound mind's prefill growth failed its command buffer out of memory. No reading
-/// bounds nothing here: the device's own working set still does.
-fn host_room(host: Option<HostMemoryReading>, resident: u64) -> u64 {
+/// What the host leaves them. On unified memory a parked mind's wired pages are taken from the host and are its
+/// cheapest memory to give back (file-backed, brought back ahead of her bind). The OS's own verdict and what it did
+/// since the last pass decide, both ways:
+/// - critical: the parked resident bytes less the shortfall and at least one byte, so each pass lets the latest-needed
+///   mind go until it is not;
+/// - warn: the same while the OS displaced pages since the last pass (swapped or compressed more); with nothing
+///   displaced, what is resident holds and nothing more comes back. The M5, 2026-12-12: warn is this 64 GiB host's
+///   steady state with four minds, and giving back at every warn pass let a mind go each pass and paged one back in
+///   at nearly every bind;
+/// - normal, or no verdict: short of the OS's free target, less the shortfall; otherwise unbounded, so they come back.
+/// No reading bounds nothing here: the device's own working set still does.
+fn host_room(host: Option<HostMemoryReading>, last: Option<HostMemoryReading>, resident: u64) -> u64 {
     let Some(reading) = host else { return u64::MAX };
     let shortfall = reading.shortfall_bytes();
+    let displaced = last.is_some_and(|last| reading.swapped_out_bytes > last.swapped_out_bytes || reading.compressed_bytes > last.compressed_bytes);
     match reading.pressure {
-        Some(OsMemoryPressure::Warn | OsMemoryPressure::Critical) => resident.saturating_sub(shortfall.max(1)),
+        Some(OsMemoryPressure::Critical) => resident.saturating_sub(shortfall.max(1)),
+        Some(OsMemoryPressure::Warn) if displaced => resident.saturating_sub(shortfall.max(1)),
+        Some(OsMemoryPressure::Warn) => resident,
         Some(OsMemoryPressure::Normal) | None if shortfall > 0 => resident.saturating_sub(shortfall),
         Some(OsMemoryPressure::Normal) | None => u64::MAX,
     }
@@ -229,12 +239,22 @@ mod tests {
     #[test]
     fn the_host_bounds_the_room_only_when_short() {
         let resident = 20 * GB as u64;
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Normal)), resident), u64::MAX);
-        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Normal)), resident), 17 * GB as u64);
-        // regression for the M5 2026-12-12: warn with its free target met still gives back, a mind a pass
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Warn)), resident), resident - 1);
-        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Warn)), resident), 17 * GB as u64);
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), resident), resident - 1);
-        assert_eq!(host_room(None, resident), u64::MAX);
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Normal)), None, resident), u64::MAX);
+        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Normal)), None, resident), 17 * GB as u64);
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), None, resident), resident - 1);
+        assert_eq!(host_room(None, None, resident), u64::MAX);
+    }
+
+    // what this catches (the M5 2026-12-12): a host steady at warn letting a parked mind go every pass and paging one
+    // back at nearly every bind, or a host displacing pages at warn left unrelieved
+    #[test]
+    fn warn_gives_back_only_while_the_os_displaces_pages() {
+        let resident = 20 * GB as u64;
+        let calm = reading(10, 5, OsMemoryPressure::Warn);
+        assert_eq!(host_room(Some(calm), Some(calm), resident), resident, "nothing displaced: what is resident holds");
+        let swapping = HostMemoryReading { swapped_out_bytes: calm.swapped_out_bytes + 1, ..calm };
+        assert_eq!(host_room(Some(swapping), Some(calm), resident), resident - 1, "swapping: a mind goes");
+        let compressing = HostMemoryReading { compressed_bytes: calm.compressed_bytes + 1, ..calm };
+        assert_eq!(host_room(Some(compressing), Some(calm), resident), resident - 1, "compressing: a mind goes");
     }
 }
