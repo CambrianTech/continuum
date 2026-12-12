@@ -9,13 +9,18 @@
 //! - [`hf`]: Hugging Face as a source: a repo read at one pinned commit, every file with the
 //!   digest its download is verified against, and the one HF token reader.
 //!
+//! - [`placed`]: a file kept in git verified by its blob id, and bytes already on this node
+//!   linked into place instead of downloaded again.
+//!
 //! Every crate that fetches depends on this one (card 3154adcc, slice 1b): never a second
 //! downloader beside it.
 
 pub mod downloader;
 pub mod hf;
+pub mod placed;
 pub mod rate_limit;
 pub mod ranged;
 
 pub use downloader::{DownloadError, Downloader, NoopProgress, ProgressSink};
+pub use placed::{git_blob_id, place_local};
 pub use ranged::RangedFetch;

@@ -396,7 +396,7 @@ pub fn device_fit_cache_dir(model_id: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    Some(storage_root()?.join("device-fit").join(slug))
+    Some(crate::paths::large_data_root()?.join("device-fit").join(slug))
 }
 
 fn local_model_roots() -> Vec<PathBuf> {
@@ -412,13 +412,6 @@ fn local_model_roots() -> Vec<PathBuf> {
         }
     }
     out
-}
-
-/// Where large derived data lives: the configured storage tier, else the continuum home
-/// (both resolved by `paths`, the one owner). `None` with neither: there is no root to
-/// write to, never a guessed `/tmp`.
-fn storage_root() -> Option<PathBuf> {
-    crate::paths::configured_storage_root().or_else(|| crate::paths::continuum_home().ok())
 }
 
 /// Split a model or directory name into normalized identity tokens: lowercase,

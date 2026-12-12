@@ -10,7 +10,7 @@ export type PullReport = {
  */
 gguf_file: string, 
 /**
- * Absolute path to the GGUF on disk (in the HF cache).
+ * Absolute path to the GGUF on disk (in the model store).
  */
 gguf_path: string, 
 /**

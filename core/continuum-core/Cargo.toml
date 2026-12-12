@@ -198,7 +198,6 @@ tokenizers = { workspace = true, features = ["onig"] }
 
 # Model loading (for inference module)
 safetensors.workspace = true  # Model weight files
-hf-hub.workspace = true       # HuggingFace model downloads
 half = { workspace = true }                  # f16/bf16 handling for LoRA
 earshot = { workspace = true }  # Fast VAD (WebRTC-style)
 tracing.workspace = true
