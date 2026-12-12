@@ -190,12 +190,13 @@ impl Generation {
 
 /// The manifest a stop publishes: every mind written this generation, and every other mind of the
 /// last complete generation, as she was. An entry leaves only when a newer write replaces it: a mind
-/// whose write failed, whose resume was refused (a smaller window at boot), or who had no turn before
-/// this stop keeps her last entry and her file (nothing this stop wrote has its name). Codex on #6159:
-/// a refused restore followed by a stop must never delete her last saved blocks.
-pub(super) fn next_manifest(last: &[PreservedMind], written: &[PreservedMind]) -> Vec<PreservedMind> {
+/// whose write failed, or who had no turn before this stop keeps her last entry and her file (nothing
+/// this stop wrote has its name). An entry this core `held` (its resume refused it) is never replaced:
+/// it stays beside her newer one, so what she last had outlives a build that cannot read it. Codex on
+/// #6159: a refused restore followed by a stop must never delete her last saved blocks.
+pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], written: &[PreservedMind]) -> Vec<PreservedMind> {
     let replaced: HashSet<uuid::Uuid> = written.iter().map(|mind| mind.persona).collect();
-    let kept = last.iter().filter(|mind| !replaced.contains(&mind.persona)).cloned();
+    let kept = last.iter().filter(|mind| held.contains(mind) || !replaced.contains(&mind.persona)).cloned();
     written.iter().cloned().chain(kept).collect()
 }
 
@@ -234,6 +235,11 @@ pub(super) struct Preserved {
     /// The minds this core holds custody of, from her restore (or her first stop) to the end of the
     /// process: one OS lock per mind, so two cores never both move her files (mind_files.rs).
     custody: std::collections::HashMap<uuid::Uuid, continuum_host::durable::Lock>,
+    /// Entries this core could not read at its resume (another layout, a smaller window): what each of those minds last
+    /// had. Every manifest it publishes carries them as they are, beside her newer entry, so their files are never
+    /// swept, and a core that can read one resumes her from it (the M5, 2026-12-12 14:02Z: a build that refused four
+    /// minds' 300-800k-token state served them cold, and its next stop deleted that state as unnamed).
+    held: Vec<PreservedMind>,
 }
 
 impl Preserved {
@@ -248,7 +254,7 @@ impl Preserved {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new() })
+        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
     }
 
     /// The last complete generation, as loaded at start.
@@ -258,6 +264,15 @@ impl Preserved {
 
     pub(super) fn last(&self) -> &[PreservedMind] {
         &self.last
+    }
+
+    /// Her entry, refused at this resume: kept in every manifest this core publishes.
+    pub(super) fn hold(&mut self, mind: PreservedMind) {
+        self.held.push(mind);
+    }
+
+    pub(super) fn held(&self) -> &[PreservedMind] {
+        &self.held
     }
 
     /// The path of a block file named by a manifest or a generation.
@@ -348,8 +363,29 @@ mod tests {
     #[test]
     fn a_mind_not_written_this_stop_keeps_her_last_complete_entry() {
         let last = vec![mind(1, "a.old.cpb"), mind(2, "b.old.cpb"), mind(3, "c.old.cpb")];
-        let next = next_manifest(&last, &[mind(1, "a.new.cpb")]);
+        let next = next_manifest(&last, &[], &[mind(1, "a.new.cpb")]);
         assert_eq!(next, vec![mind(1, "a.new.cpb"), mind(2, "b.old.cpb"), mind(3, "c.old.cpb")], "written: new; the rest: as they were");
+    }
+
+    // regression for the M5, 2026-12-12 14:02Z: a refused entry replaced, and its files swept, once the build that refused
+    // her served her cold and stopped. Her held entry stays beside her new one, and its files outlive the publish.
+    #[test]
+    fn a_refused_entry_outlives_her_cold_restart_and_its_files_are_kept() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        for file in ["a.deep.cpb", "a.deep.kv", "a.cold.cpb", "b.old.cpb"] {
+            std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
+        }
+        let deep = PreservedMind { kv: Some("a.deep.kv".into()), ..mind(1, "a.deep.cpb") };
+        preserved.remember(&[deep.clone(), mind(2, "b.old.cpb")]);
+        preserved.hold(deep.clone());
+        let manifest = next_manifest(preserved.last(), preserved.held(), &[mind(1, "a.cold.cpb")]);
+        assert_eq!(manifest, vec![mind(1, "a.cold.cpb"), deep, mind(2, "b.old.cpb")], "her cold entry, her held one, the rest as they were");
+        let kept = preserved.publish(&ServedModel { model: "m".into() }, &manifest).expect("test: publish"); // expect: the test's own precondition
+        assert!(kept.is_empty(), "{kept:?}");
+        for file in ["a.deep.cpb", "a.deep.kv", "a.cold.cpb", "b.old.cpb"] {
+            assert!(preserved.path(file).exists(), "{file} kept");
+        }
     }
 
     // what this catches (Codex on #6159, the highest-risk path): a refused restore followed by a stop
@@ -375,7 +411,7 @@ mod tests {
         assert!(matches!(loaded, Loaded::Matched(_)), "her manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
         refused_at.remember(&loaded.0);
-        let manifest = next_manifest(refused_at.last(), &[]);
+        let manifest = next_manifest(refused_at.last(), refused_at.held(), &[]);
         let unremoved = refused_at.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "{unremoved:?}");
 

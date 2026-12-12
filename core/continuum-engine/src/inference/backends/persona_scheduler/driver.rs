@@ -213,8 +213,10 @@ struct Driver<'c, 'm> {
 
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
 /// each verified first (her model through the manifest, her token history's length and checksum
-/// here, her owner, epoch and memory layout in the fork). A mind that does not verify is named and
-/// left on disk; she starts cold.
+/// here, her owner, epoch and memory layout in the fork). A mind may have several entries (one an
+/// earlier core held): the deepest is tried first, and the first that verifies is hers. An entry that
+/// does not verify is named and held, so it stays on disk and in every manifest this core publishes;
+/// with none verified she starts cold.
 fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
     // The saved-state contract's verdict: anything but a matched value resumes nobody,
     // and the store probes which verdict it was (`state.load.<outcome>`). Every outcome is also
@@ -230,10 +232,15 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
+    let mut minds = minds;
+    minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
     let mut parked = HashMap::new();
     for mind in minds {
         let id = PersonaId(mind.persona);
         let epoch = Epoch(mind.epoch);
+        if parked.contains_key(&id) {
+            continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
+        }
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
@@ -247,8 +254,9 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {
-                log.warn(&format!("preserved mind {} did not verify and starts cold: {refused}", mind.persona));
-                continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, why = %refused, "a preserved mind did not verify; she starts cold");
+                log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
+                continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
+                preserved.hold(mind);
             }
         }
     }
