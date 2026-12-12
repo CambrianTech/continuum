@@ -534,6 +534,15 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   (`cuMemAddressReserve`/`cuMemMap`), filled from her host block through the staging ring under the Dedicated
   contract; Metal on a discrete GPU (no device virtual memory) is measured before it is built. Consumers never
   branch on which.
+- **CUDA is unverified until measured (Codex, 03:44Z, the 5090 on WDDM 610.88, 32,607 MiB):** ggml-cuda's VMM
+  allocator reserves one contiguous VA pool and appends mappings, which shows neither independent per-mind release nor
+  graph correctness across remaps. Before the CUDA adapter is built the validator queries VMM support and the
+  minimum and recommended granularity, then proves: stable-VA remap with different sentinel contents; real attention
+  output equal before and after; old readers fenced before unmap; changed row tables and addresses with graph update
+  or recapture; eviction during a pending copy; cancellation; a clean checkpoint and restart. It reports, for baseline
+  and candidate, the geometry, pinned and device peak bytes, transfer bytes and fence latency each way,
+  switch-to-first-token p50/p95/max, turns completed per mind, refusals, output equivalence and post-restart
+  checksums, with cold prefill reported apart from the warm over-subscribed replay.
 
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
