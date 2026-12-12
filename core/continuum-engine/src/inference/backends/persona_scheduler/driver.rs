@@ -349,6 +349,16 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut lane = lane;
     lane.resume(store.dir(), &config.model);
     let live = instance.dir().to_path_buf();
+    // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
+    // `allocated` past this context's own model, context and compute
+    match ctx.device_account() {
+        Some(account) => continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
+            working_set = account.working_set, allocated = account.allocated, model = account.model, context = account.context,
+            compute = account.compute, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
+            "the device at this engine's launch: its own model, context and compute against everything the device holds"),
+        None => continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
+            "this device says nothing of its allocations"),
+    }
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now

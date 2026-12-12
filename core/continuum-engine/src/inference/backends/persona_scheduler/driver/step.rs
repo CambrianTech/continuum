@@ -82,6 +82,11 @@ impl Driver<'_, '_> {
         self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched });
         if let Ok(Advanced::Done { tokens_generated, .. }) = advanced {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
+            if let Some(account) = self.engine.tier().device_account() {
+                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", allocated = account.allocated,
+                    working_set = account.working_set, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
+                    "the device at a turn's end: what it holds beyond this engine's own model, context and compute");
+            }
         }
         if decoding {
             turn.spent.decode += took;

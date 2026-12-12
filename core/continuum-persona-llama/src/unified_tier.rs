@@ -281,6 +281,11 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         Ok(token)
     }
 
+    /// The device as this engine's context sees it: its own model, context and compute against all the device holds.
+    pub fn device_account(&self) -> Option<llama::DeviceAccount> {
+        self.ctx.device_account()
+    }
+
     /// The bytes `mind`'s stream holds, while she is bound (her footprint in the context).
     pub fn state_bytes_of(&self, mind: MindId) -> Option<u64> {
         self.stream_of(mind).map(|stream| self.ctx.seq_state_bytes(stream.seq()))

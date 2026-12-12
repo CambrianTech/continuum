@@ -26,6 +26,8 @@ pub use learn::{BufferType, Demoted, Finished, FreshGeometry, Label, ShadowMeasu
 mod persona;
 pub use persona::{BindRefusal, DeviceMemory, IoFailure, IoStep, MoveDirection, MoveReceipt, MoveTime, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, PoolMindsRefused, PoolRowsRefused, Residency, ResidencyHandle, ResidencyRefused};
 mod decode_refusal;
+mod device_account;
+pub use device_account::DeviceAccount;
 pub use decode_refusal::DecodeRefusal;
 mod position;
 mod routing;
