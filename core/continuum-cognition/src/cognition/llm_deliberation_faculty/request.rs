@@ -176,6 +176,7 @@ impl LlmDeliberationFaculty {
                     cause_root: ws.cause.root(),
                     replay_of: None,
                     thread: None,
+                    terms: super::super::prompt_capture::CapturedTerms::of(&terms),
                 },
                 // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
                 &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),

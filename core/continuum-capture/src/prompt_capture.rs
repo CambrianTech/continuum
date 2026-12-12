@@ -13,7 +13,7 @@ use crate::capture_writer::Delivery;
 #[path = "capture_owner.rs"]
 pub mod owner;
 
-pub use crate::call_frames::{CallStatus, InputComparison, ReplaySource, ToolSchemaComparison};
+pub use crate::call_frames::{CallStatus, CapturedTerms, InputComparison, ReplaySource, ToolSchemaComparison};
 pub use crate::call_playback::{decode, CallHeader, CapturedCall, CapturedEnd, CapturedSubmission, DecodeRefusal, Playback, PlaybackDetail, PlaybackError, PlaybackPage};
 
 #[derive(Debug, Serialize)]
@@ -33,6 +33,8 @@ pub struct PromptCall {
     /// The room thread this request's history was rendered from; None where it had none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<crate::call_frames::ThreadRef>,
+    /// The terms the call is dispatched under.
+    pub terms: crate::call_frames::CapturedTerms,
 }
 
 /// A submitted call's identity, held by its lease until the call ends, with the place reserved for
@@ -201,6 +203,7 @@ impl PromptCaptureSink for FramePromptCaptureSink {
             cause_root: call.cause_root,
             model: request.model.clone(),
             thread: call.thread.clone(),
+            terms: Some(call.terms),
         };
         // Both records' places first: neither the submission nor its end can be displaced.
         let [submission, terminal] = match self.delivery.reserve::<2>() {
@@ -252,7 +255,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn call(persona: Uuid, room: Uuid, id: continuum_engine::ai::RequestId) -> PromptCall {
-        PromptCall { request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None }
+        PromptCall { request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None, terms: crate::call_frames::CapturedTerms { think: continuum_engine::ai::types::Think::ModelDefault, after: None } }
     }
 
     /// Every byte under `dir`, by path (`fs::metadata`, never a listing's size: on Windows a listing

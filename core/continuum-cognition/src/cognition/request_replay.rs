@@ -277,6 +277,12 @@ fn prepare(
     }
     let prompt_capture::CapturedCall { head, mut request, response } = prompt_capture::decode(detail).map_err(|refusal| CommandError::Invalid(refusal.to_string()))?;
     let context_window = head.context_window;
+    let terms = head.terms.ok_or_else(|| {
+        CommandError::Invalid("this call was captured before its dispatch terms were recorded: a replay would guess her think and whether it continues her turn".into())
+    })?;
+    if terms.after.is_some() && matches!(p.identity, ReplayIdentity::Isolated) {
+        return Err(CommandError::Invalid("this call continues a generation of hers (its messages are only her turn's tail): only her own mind holds it, replay it as resident".into()));
+    }
     let input_comparison = compare_input(&mut request, p)?;
     let original = response.as_ref().map(ReplayOutcome::from);
     // An implicit provider default is only reproducible when the terminal receipt
@@ -326,6 +332,7 @@ fn prepare(
             cause_root: None,
             replay_of: Some(provenance.source()),
             thread: None,
+            terms,
         },
         original,
         original_max_tokens,
@@ -395,10 +402,8 @@ async fn execute(
         })?
         .to_string();
     let replay_max_tokens = request.max_tokens;
-    // No faculty invocation, tool executor, memory writer or learning update.
-    // A capture keeps no think term yet, so a replay states the model's own default, as it always
-    // resent (measured per-purpose think budgets: card, owner Fable).
-    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+    // No faculty invocation, tool executor, memory writer or learning update. The terms are the captured call's.
+    let terms = call.terms.terms();
     let response = adapter.generate_under(request, terms).await.map_err(|e| e.to_string());
     match response {
         Ok(response) => {
@@ -477,6 +482,7 @@ mod tests {
             cause_root: None,
             replay_of: None,
             thread: None,
+            terms: crate::cognition::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None },
         };
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let mut capture = CaptureLease::start(Arc::new(sink), &call, &request);

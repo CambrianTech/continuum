@@ -1627,6 +1627,22 @@ Each concern is measured once, where it happens, and published as a typed snapsh
 Every fault becomes a replay scenario before it is fixed live; a simulator result is followed by the 15-minute live
 read on real residents.
 
+**The live form** (Joel, 2026-12-12: "replay or simulate the live form and not some dumbed down low resources simple
+model, so we could iterate quickly and solve misses, vacancies, drops, rejects, stalls"). The synthetic replay
+(`serving/replay`: lockstep rounds of made-up prose, think off) proves residency mechanics but cannot reproduce what
+minds do. `window-replay` (`continuum-serving/src/bin/window_replay`) replays a window of the node's own traffic:
+- *state:* the live core is stopped (its stop preserves every mind), the home is cloned copy-on-write, and the engine
+  starts on the clone as the core starts it, resuming every mind at her real depth;
+- *calls:* each mind's captured calls in the window, the exact requests under their captured terms (her think, and the
+  generation a call continues), at their recorded offsets and one at a time per mind. A context is a FIFO, so an
+  earlier window's prompts are prefixes of her preserved state: after her first act she appends as she did live. A call
+  captured before its terms were recorded is counted and left out, never sent under guessed terms;
+- *judged:* by the one account. The clone carries the node's account log, so one store holds the live window and the
+  replay's, and `compare` reads them with one algorithm.
+
+An iteration is: change, build, replay the fault's window on a fresh clone of the same base, compare. The live node
+is read only after the replay beats the live window.
+
 ## Former section numbers
 
 Code and older documents cite this chapter by earlier numbers. They resolve as follows:

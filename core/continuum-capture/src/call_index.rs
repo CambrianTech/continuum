@@ -168,6 +168,7 @@ mod tests {
             cause_root: None,
             model: None,
             thread: None,
+            terms: None,
         };
         Submission { head, request, replay: None }.record(Uuid::nil(), at).expect("test: record")
     }

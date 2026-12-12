@@ -19,7 +19,10 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[cfg(not(target_env = "msvc"))]
 #[allow(non_upper_case_globals)]
-#[unsafe(export_name = "malloc_conf")]
+// tikv-jemalloc-sys prefixes every jemalloc symbol with `_rjem_` (its unprefixed feature is off), so jemalloc reads
+// `_rjem_malloc_conf`: the unprefixed name was never read, and these settings never applied until 2026-12-12 (the M5's
+// binary carried no `malloc_conf` symbol at all, only jemalloc's own `__rjem_malloc_conf`).
+#[unsafe(export_name = "_rjem_malloc_conf")]
 pub static malloc_conf: &[u8] = b"dirty_decay_ms:1000,muzzy_decay_ms:2000\0";
 
 use continuum_core::live::transport::bridge_client::LiveKitAgentManager;

@@ -68,6 +68,26 @@ pub struct CallKey {
     pub request_id: continuum_engine::ai::RequestId,
 }
 
+/// The terms a call was dispatched under, as a replay needs them: her think, and the generation of hers it
+/// continues (its messages are then only her turn's tail). The admission guard is not kept: a grant is this
+/// process's, and a replay's engine admits by its own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedTerms {
+    pub think: continuum_engine::ai::types::Think,
+    pub after: Option<continuum_engine::ai::RequestId>,
+}
+
+impl CapturedTerms {
+    pub fn of(terms: &continuum_engine::ai::types::DispatchTerms) -> Self {
+        Self { think: terms.think, after: terms.after }
+    }
+
+    /// The terms to dispatch a replay under: what the call ran under, with the replay engine's own admission.
+    pub fn terms(self) -> continuum_engine::ai::types::DispatchTerms {
+        continuum_engine::ai::types::DispatchTerms { admission: None, think: self.think, after: self.after }
+    }
+}
+
 /// A submission's typed fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubmittedHead {
@@ -85,6 +105,10 @@ pub struct SubmittedHead {
     /// no thread (and in a frame written before this field existed: none was recorded).
     #[serde(default)]
     pub thread: Option<ThreadRef>,
+    /// The terms it was dispatched under. Absent in a frame written before they were recorded: a replay refuses
+    /// such a call rather than guess them.
+    #[serde(default)]
+    pub terms: Option<CapturedTerms>,
 }
 
 /// Which room thread a request was rendered from (Fable's thread-history slice sets it).
@@ -225,6 +249,7 @@ mod tests {
             cause_root: None,
             model: None,
             thread: Some(thread.clone()),
+            terms: None,
         };
         let request = TextGenerationRequest::mint(Vec::new());
         let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 1).expect("test: record");
@@ -267,6 +292,7 @@ mod tests {
             cause_root: None,
             model: Some("qwen".into()),
             thread: None,
+            terms: None,
         };
         let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 7).expect("test: record");
         assert_eq!(record.runs.len(), 2 + 3, "the rest, the replay, one run per message");

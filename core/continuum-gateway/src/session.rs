@@ -75,6 +75,7 @@ pub(crate) fn record(session: Uuid, wire: &'static str, request: &TextGeneration
         cause_root: None,
         replay_of: None,
         thread: None,
+        terms: continuum_capture::prompt_capture::CapturedTerms::of(&crate::route::passthrough()),
     };
     let lease = CaptureLease::start(sink, &call, request);
     match lease.cursor() {
