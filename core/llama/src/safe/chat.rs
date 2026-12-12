@@ -11,12 +11,14 @@
 //! across Rust.
 
 mod message;
+mod read_back;
 mod render;
 #[cfg(test)]
 mod tests;
 mod turn_sampler;
 
 pub use message::{ChatCall, ChatMessage};
+pub use read_back::{Part, ReadBack, ReadBackMiss};
 pub use render::{ChatRender, Said};
 pub use turn_sampler::{SamplingKnobs, TurnSampler};
 
@@ -124,13 +126,16 @@ pub struct ChatTemplates {
 unsafe impl Send for ChatTemplates {}
 
 impl ChatTemplates {
-    /// The templates of `model`, or `override_template` in place of the GGUF's own.
+    /// The templates of `model`, or `override_template` in place of the GGUF's own, refused unless they read back a
+    /// turn their template writes ([`Self::read_back`]): a model whose format we read wrong never serves a mind.
     pub fn new(model: &Model, override_template: Option<&str>) -> Result<Self, ChatRefusal> {
         let override_template = override_template.map(|text| c_text("init", text)).transpose()?;
         let template = override_template.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
         let mut reply = Reply::new();
         let status = unsafe { continuum_chat_init(model.as_ptr(), template, &mut reply) };
-        Ok(Self { ptr: reply.taken("init", status)? })
+        let templates = Self { ptr: reply.taken("init", status)? };
+        templates.read_back(model)?;
+        Ok(templates)
     }
 
     /// Render an OpenAI-shaped request (`messages`, `tools`, `tool_choice`, `json_schema`,
