@@ -183,9 +183,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         //   2. the Rust catalog (catalog.rs) `chat_template` field (memento's registry —
         //      authoritative when GGUF is silent).
         // No in-code constant. Adding a new model = catalog row, never an
-        // adapter edit. If both sources are absent, render_chat passes
-        // None to llama.cpp which is its own loud failure (chatml default
-        // doesn't match qwen3.5's special tokens — output corruption).
+        // adapter edit. If both sources are absent the model is refused
+        // (`llama::NO_TEMPLATE`), never rendered as llama.cpp's ChatML default.
         // Looked up only where it is used: the media path's plain template, and the chat render's
         // one-time init when the GGUF has neither a default nor a named tool_use template (Codex on
         // #6145, common/chat.cpp:761-776). A text turn copies no template string.
@@ -356,8 +355,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
             // bottlenecks. Bracketing it lets the operator subtract it
             // from `inference.forward.*` cleanly.
             let prompt = continuum_base::time_sync!("inference.render_chat", {
-                let template = backend.model_chat_template().or_else(&registry_template);
-                llama::render_chat(template.as_deref(), &messages, true)
+                let template = backend.model_chat_template().or_else(&registry_template).ok_or(llama::NO_TEMPLATE)?;
+                llama::render_chat(&template, &messages, true)
             })?;
             (prompt, collected_media, None)
         };

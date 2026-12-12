@@ -69,6 +69,10 @@ struct Utterance {
     partial: c_int,
 }
 
+/// Why a model with no chat template is refused, at both chat entry points (`ChatTemplates::new`, `render_chat`).
+pub const NO_TEMPLATE: &str = "the model carries no chat template (tokenizer.chat_template): its reasoning, answer and \
+                               calls cannot be told apart, so it is not servable";
+
 /// The chat handling refused: which step, and what the native side said.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("chat {step} refused: {message}")]
@@ -112,8 +116,14 @@ pub struct ChatTemplates {
 unsafe impl Send for ChatTemplates {}
 
 impl ChatTemplates {
-    /// The templates of `model`, or `override_template` in place of the GGUF's own.
+    /// The templates of `model`, or `override_template` in place of the GGUF's own. A model with neither its own
+    /// template (default or named `tool_use`) nor an override is refused: upstream would read it as ChatML, which
+    /// renders no reasoning and no tools, so her thinking reached the room as speech and her calls never parsed
+    /// (Soren on the IntelMac, `qwen3.5-4b-code-forged`, 2026-12-12: no `tokenizer.chat_template` in the GGUF).
     pub fn new(model: &Model, override_template: Option<&str>) -> Result<Self, ChatRefusal> {
+        if override_template.is_none() && !model.has_chat_template(None) && !model.has_chat_template(Some(c"tool_use")) {
+            return Err(ChatRefusal { step: "init", message: NO_TEMPLATE.into() });
+        }
         let override_template = override_template.map(|text| c_text("init", text)).transpose()?;
         let template = override_template.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
         let mut reply = Reply::new();

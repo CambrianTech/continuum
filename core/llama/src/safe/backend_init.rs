@@ -257,9 +257,9 @@ pub struct ChatMsg {
 /// template directly so it's unit-testable without loading a GGUF.
 ///
 /// `template`: the model's `tokenizer.chat_template` string, typically
-/// obtained from `Model::chat_template()`. If you pass a non-existent
-/// template string llama.cpp falls back to a chatml default — prefer
-/// making the caller decide what to do when the model doesn't carry one.
+/// obtained from `Model::chat_template()`. Required: a model that carries
+/// none is refused by its caller ([`crate::NO_TEMPLATE`]), never rendered
+/// through llama.cpp's built-in ChatML default.
 ///
 /// `add_assistant`: append the assistant-turn-start tokens, telling the
 /// model "now generate a reply." Set true for inference, false for
@@ -271,20 +271,14 @@ pub struct ChatMsg {
 /// to emit the boundary tokens as text (the `<|im_end<|>` leak we saw
 /// in Teacher AI output 2026-04-20).
 pub fn render_chat(
-    template: Option<&str>,
+    template: &str,
     messages: &[ChatMsg],
     add_assistant: bool,
 ) -> Result<String, String> {
     if messages.is_empty() {
         return Err("render_chat: messages empty".to_string());
     }
-    // None → pass NULL to llama.cpp; it falls back to its built-in chatml
-    // default. Useful for GGUFs that don't embed a template in metadata
-    // (continuum-ai/qwen3.5-4b-code-forged is one such model — see
-    // forge recipe TODO to add tokenizer.chat_template at next bake).
-    let tmpl_c = template
-        .map(|t| CString::new(t).map_err(|e| format!("template has nul byte: {e}")))
-        .transpose()?;
+    let tmpl_c = CString::new(template).map_err(|e| format!("template has nul byte: {e}"))?;
     let owned: Vec<(CString, CString)> = messages
         .iter()
         .map(|m| {
@@ -301,10 +295,7 @@ pub fn render_chat(
         })
         .collect();
 
-    let tmpl_ptr = tmpl_c
-        .as_ref()
-        .map(|c| c.as_ptr())
-        .unwrap_or(std::ptr::null());
+    let tmpl_ptr = tmpl_c.as_ptr();
     let render = |buf: &mut Vec<i8>| -> i32 {
         unsafe {
             sys::llama_chat_apply_template(

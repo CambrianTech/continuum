@@ -160,8 +160,8 @@ fn qwen2_vl_describes_image_via_rust_pipeline() {
         role: "user".to_string(),
         content: user_content,
     }];
-    let template = backend.model_chat_template();
-    let prompt = llama::render_chat(template.as_deref(), &messages, true)
+    let template = backend.model_chat_template().expect("test: the model carries its chat template");
+    let prompt = llama::render_chat(&template, &messages, true)
         .expect("render_chat with model's embedded template");
     eprintln!("[vision-int] rendered prompt: {prompt:?}");
 

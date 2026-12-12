@@ -73,7 +73,7 @@ async fn qwen35_persona_style_chat_produces_coherent_short_reply() {
             content: "What is 12 times 7?".to_string(),
         },
     ];
-    let prompt = render_chat(Some(CHATML), &messages, true).expect("render_chat");
+    let prompt = render_chat(CHATML, &messages, true).expect("render_chat");
     eprintln!("[full] rendered prompt ({} chars):\n{prompt}", prompt.len());
 
     // Sampler config matches what the live persona pipeline gets:
@@ -156,7 +156,7 @@ async fn qwen35_scheduler_json_grammar_returns_object() {
             content: "Report whether the cognition pipeline is live.".to_string(),
         },
     ];
-    let prompt = render_chat(Some(CHATML), &messages, true).expect("render_chat");
+    let prompt = render_chat(CHATML, &messages, true).expect("render_chat");
     let sampling = SamplingConfig {
         grammar: Some(JSON_GRAMMAR.to_string()),
         ..SamplingConfig::chat()
