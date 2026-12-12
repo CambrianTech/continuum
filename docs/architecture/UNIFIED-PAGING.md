@@ -540,6 +540,24 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
     current mind's steps run (the Dedicated contract above); the outgoing mind drains the same way. At her switch her
     view is resident, so the swap is again a pointer.
   Consumers never branch on which.
+- **The fork's cut (Fable, 2026-12-12 05:40Z): stream slots are registers, each pointed at a mind.** The pointer
+  swap already exists (`llama_kv_cache::persona_view`: the layer tensors repointed at her storage, zero bytes), but only
+  at one stream (`persona_by_pointer`: `n_stream == 1 && !pool`). The Core left one stream for batching: decode 62 tok/s
+  at 1 stream, 99 at 2, 140 at 4 (`llama-batched-bench` 512+32, the M5, 12-10, fca073513d), so the cut keeps batching.
+  The 4D K/V view over one contiguous tensor (`get_k`/`get_v`, `cpy_k`'s merged `set_rows`) is what forces every mind
+  into one buffer; the slices:
+  1. Per-stream repoint: `persona_view(stream, storage)` points stream `s`'s K and V at the mind bound there.
+  2. Per-stream reads and writes: where streams are separately backed, attention runs once per stream on that stream's
+     tensors (q, mask and row list viewed per stream, outputs joined on tokens), and the K/V write is a `set_rows` per
+     stream with local row indices. Fork files, with one named hook in `build_attn_mha` and the cache's write.
+  3. The cache allocates no K/V of its own: every stream always views some mind's storage (her sparse mapped file on
+     unified, her device view on Dedicated), sized to her window and resident only as touched.
+  4. Delete the pool (`llama-kv-cache-pool.cpp`, `KvLayout::Pool`) and every copy-in and copy-out path; `engine.swap`
+     by Copy no longer exists.
+  Gate for each: `test-persona-blocks` and `test-persona-pool` on the tiny random models (plain KV, qwen35moe hybrid,
+  qwen4exp), byte-identical logits after every move, in seconds; then `serving/replay` on the M5 and the 5090 with
+  zero bytes moved per switch on unified. Open: whether a reused graph reads a repointed tensor's new address or must
+  be rebuilt per switch (the fork drops graphs after every move today); measured in slice 1.
 - **Placement is one decision, ranked by measured reuse (Joel, 05:10Z: "it has to go to the right place ... the blocks
   reused between ... as highest priority, or most reused"):** where a block lives (VRAM, pinned, flash) is the block
   layer's residency case, never the lane's or the step's. A block's worth is its touch rate summed over every mind that
