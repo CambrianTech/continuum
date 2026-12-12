@@ -9,6 +9,9 @@
 //! - [`hf`]: Hugging Face as a source: a repo read at one pinned commit, every file with the
 //!   digest its download is verified against, and the one HF token reader.
 //!
+//! - [`publish`]: files committed to a Hugging Face repo as one commit on a pinned parent, the
+//!   mirror of a snapshot read; no node needs the `hf` CLI.
+//!
 //! - [`placed`]: a file kept in git verified by its blob id, and bytes already on this node
 //!   linked into place instead of downloaded again.
 //!
@@ -18,6 +21,7 @@
 pub mod downloader;
 pub mod hf;
 pub mod placed;
+pub mod publish;
 pub mod rate_limit;
 pub mod ranged;
 
