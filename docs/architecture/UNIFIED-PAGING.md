@@ -553,6 +553,19 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   the unmap): the output follows B's sentinel, or it does not. Passing makes the unified adapter pointer-only; failing
   means unified needs the rebind-after-remap path CUDA needs, and the two adapters are one design. It runs in seconds
   on the M5 and the 5090 before the adapter is built.
+  **Measured, the M5 Pro, 04:38-04:40Z (sage `fable/remap-probe` 2561effee):** stale. Metal pins the pages a host buffer
+  sees at its creation, so on unified memory too a switch is a remap plus a rebind: one design with CUDA. The rebind (a
+  new no-copy buffer over the remapped range) reads the new pages, in 0.05 ms at 1 MiB, 2.7 ms at 256 MiB, 16.6 ms at
+  1 GiB and 17.7 ms at 2 GB, against 100-240 ms for today's copy swap of a 2.1 GB mind (`engine.swap`, the same hour).
+- **Why the first replay took 30 minutes (04:03-04:36Z, 830975fc26):** the engine thread was busy 1,875 of 1,886 s
+  (prefill 1,677, switch 144, decode 54) with the CPUs 88% idle, and 911 copy swaps moved 1.95 TB. The engine path
+  prefilled at ~415 tok/s at 100-200k depth against `llama-bench` on the same build of 1,247 (depth 0), 1,034 (16k)
+  and 932 (64k): about half, lost to switching minds every chunk with a 2 GB copy each. And a validator that
+  prefills its minds cold spends its time on a cost the residency change does not touch: the replay builds one mind
+  once, preserves her, and clones her files (APFS clone, `cp --reflink`, a plain copy elsewhere) as the others, so an
+  iteration is a resume and a few short acts, minutes, never a cold build.
+- **Stop and resume, the same window:** the stop with the replay running took 27 s and preserved 5 minds, none
+  retained (one mind's checkpoints 1.19 GB in 2.46 s); the restart answered in 4 s.
 
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
