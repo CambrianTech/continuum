@@ -192,6 +192,8 @@ fn a_census_under_the_guard_never_finds_a_lane_in_neither_list_during_handoff() 
 // dir is right there.
 #[test]
 fn an_unreadable_registry_skips_the_migration_entirely() {
+    // Serialize against the retirement test, which keeps live state in PAGE_DIR_GUARD.
+    let _page_guard_lock = super::PAGE_GUARD_TEST_LOCK.lock();
     let root = tempfile::tempdir().expect("tempdir");
     let registry = tempfile::tempdir().expect("tempdir");
     let stale = root.path().join("closed-model--c32768");
