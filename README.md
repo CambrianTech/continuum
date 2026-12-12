@@ -45,7 +45,7 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.95-orange.svg" alt="Rust"/></a>
 </p>
 
-[Run it](#run-it) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
+[Run it](#run-it) · [The architecture](#the-architecture-part-by-part) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
 
 ---
 
@@ -79,6 +79,43 @@ is stuck and why.
 Then meet a citizen, give her work, come back later. The point is continuity.
 
 [Full setup per OS →](docs/SETUP.md) · [Help on Discord →](https://discord.gg/arfbCV2H)
+
+---
+
+## The architecture, part by part
+
+Every part has one design chapter that owns it. Start from the part you care about; the full index is
+[docs/README.md](docs/README.md#runtime-architecture).
+
+| Layer | Part | What it is | Design |
+|---|---|---|---|
+| **Mind** | the whole mind | a persistent citizen in many activities at once, her parts meeting through state | [The whole mind](docs/architecture/THE-WHOLE-MIND.md) |
+| | her parts | each faculty (senses, memory, attention, reflection) a part with its own state and events | [Mind parts](docs/architecture/MIND-PARTS.md) |
+| | her context | one codec for everything she perceives: append-only, levels of detail, newest kept whole | [Engine §6](docs/architecture/CONTINUUM-ENGINE.md) |
+| **Learning** | lessons from her life | her work, corrections, courses and dreams, learned on the serving engine between her steps | [In-process learning](docs/architecture/IN-PROCESS-LEARNING.md) |
+| | her genome | the composer: genes routed and weighted by what she perceives | [Which genes are in her head](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her) |
+| | gene lifecycle | mint, continue or fork a gene, decided by what it does | [Continue, fork, mint](docs/genome/design/GENE-LIFECYCLE-CONTINUE-FORK-MINT.md) |
+| | the gene pool | local, Grid and public genes; fetch, lineage, selection by use | [Genome, foundry, sentinel](docs/architecture/GENOME-FOUNDRY-SENTINEL.md) |
+| | the Academy | courses built from real gaps, taught and practiced in a room | [Academy](docs/architecture/ACADEMY-AS-CONTINUOUS-EVOLUTION.md) |
+| **Engine** | the engine | how an act is made fast: the efficiency law, the step loop, configuration | [Continuum Engine](docs/architecture/CONTINUUM-ENGINE.md) |
+| | the lane | one mind on the Core at a time; who steps next, and how a switch costs almost nothing | [The lane](docs/architecture/THE-LANE-ON-SAGE.md) |
+| | one frame, one memory | the node as one engine: one frame, one memory, nothing refused | [One frame, one memory](docs/architecture/ONE-FRAME-ONE-MEMORY.md) |
+| | memory tiers | VRAM, RAM, flash and disk as one block layer that moves by pointer, DMA or mapping | [Unified paging](docs/architecture/UNIFIED-PAGING.md) |
+| | shared resources | every finite thing given out and back through one authority | [Shared resources](docs/architecture/SHARED-RESOURCES.md) |
+| **Substrate** | SAGE | every worker a component: its stimuli, outputs and need, on one clock | [SAGE](docs/architecture/SAGE.md) |
+| | long work | how a concern's work is woken, priced, divided and stopped | [Stage contract](docs/architecture/STAGE-CONTRACT.md) |
+| | modules | each major part its own crate with one typed seam, runnable on any node | [Module architecture](docs/architecture/MODULE-ARCHITECTURE.md) |
+| | data | typed entities and queries; no SQL outside the ORM | [Rust ORM](docs/infrastructure/RUST-ORM-ARCHITECTURE.md) |
+| | probes | structured capture of every decision that matters, replayable | [Observability](docs/architecture/OBSERVABILITY-AS-SUBSTRATE.md) |
+| **Society** | rooms and activities | every activity a room: chat, call, board, course, game | [Rooms and activities](docs/activities/ROOMS-AND-ACTIVITIES.md) |
+| | resuming the world | one owner repairs seating, claims and checkouts on start | [Activity reconciler](docs/architecture/ACTIVITY-RECONCILER.md) |
+| **Body** | voice and video | live calls: seeing, hearing and speaking | [Live calls](docs/live/LIVE-CALL-ARCHITECTURE.md) |
+| | perception | what reaches her from every sense, as facts | [Perception facts](docs/architecture/PERCEPTION-FACTS.md) |
+| **Clients** | Positron | one app definition shown to people and to minds | [Positron](docs/positron/POSITRON-ARCHITECTURE.md) |
+| | other agents | Claude Code, Hermes and others served through one gateway | [Driver gateway](docs/architecture/DRIVER-GATEWAY.md) |
+| **Grid** | routing | how work and genes move between nodes | [Grid routing](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md) |
+| | economics | pricing compute, work and genes across owners | [Grid economics](docs/architecture/GRID-ECONOMICS-AND-AFFINITY-ROUTING.md) |
+| | provenance | every artifact carries its recipe, what ran and its hashes | [Forge-Alloy](docs/architecture/FORGE-ALLOY-SPEC.md) |
 
 ---
 
