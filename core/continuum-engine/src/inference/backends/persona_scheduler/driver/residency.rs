@@ -30,6 +30,15 @@ pub(in crate::inference::backends::persona_scheduler) enum Unroomed {
     NoProgress { giver: PersonaId, asked: u32 },
 }
 
+/// What the pool looked like to a step it could not seat: its free cells and the minds bound. Residency's next
+/// decision can differ only once one of them has (a shrink, a mind in or out, a turn's rows grown or cut), so a turn
+/// blocked on it is offered again then, never polled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Room {
+    free: u32,
+    bound: usize,
+}
+
 /// The residency owner of one engine: its decision, and when each mind last stepped (what the decision weighs).
 pub(super) struct Pool {
     decider: Decider<Residency<PersonaId>>,
@@ -111,6 +120,20 @@ impl Driver<'_, '_> {
         continuum_base::probe!(class = "persona.engine.rows_in", persona = %mind.0, rows = u64::from(rows), took_us = loading.elapsed().as_micros() as u64,
             "her rows out came back before her step");
         Ok(())
+    }
+
+    /// The pool as residency sees it now.
+    pub(super) fn room(&mut self) -> Room {
+        Room { free: self.engine.free_cells(), bound: self.bound() }
+    }
+
+    /// `turn` could not be seated: she goes back to the run queue blocked on the pool as it stands, her wait aging.
+    pub(super) fn reschedule(&mut self, turn: &mut Turn, why: &TurnError) {
+        let room = self.room();
+        turn.blocked = Some(room);
+        continuum_base::probe!(class = "persona.engine.rescheduled", persona = %turn.id.0, free = u64::from(room.free), bound = room.bound as u64,
+            waited_ms = super::record::whole_ms(turn.ready_since.elapsed()), why = %why,
+            "the pool could not seat her step now: she waits for it to change, aging, never refused");
     }
 
     /// The most cells one step adds to the pool: the lane's step size (`decide::cases::lane::step_tokens`), what a step

@@ -284,6 +284,7 @@ impl Driver<'_, '_> {
         // The mind on the Core mid-generation is offered as running: continuing her is a choice the lane makes and records.
         let running = self.generating(turns);
         let learning_waiting = self.learning.waiting_jobs();
+        let room = self.room();
         let holding = self.engine.holding();
         let lanes = &mut self.lane;
         lanes.tokens = self.batch.get();
@@ -297,6 +298,9 @@ impl Driver<'_, '_> {
             if running == Some(index) {
                 let _seated = lanes.core.offer(seen(turn, holding), true); // the running seat is always taken
                 continue;
+            }
+            if turn.blocked == Some(room) {
+                continue; // blocked on a pool that has not changed: offered again once it has
             }
             if lanes.core.offer(seen(turn, holding), false) {
                 lanes.slots.push(index);

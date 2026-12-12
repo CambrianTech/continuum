@@ -573,8 +573,11 @@ impl Execute for UnifiedTier<'_, '_> {
 
     fn held(&mut self, mind: MindId) -> Option<std::ops::Range<u32>> {
         let seq = self.stream_of(mind)?.seq();
-        let (low, high) = (self.ctx.memory_seq_pos_min(seq)?, self.ctx.memory_seq_pos_max(seq)?);
-        Some(low.get()..high.get() + 1)
+        let span = llama::PersonaBlocks::pool_span(self.ctx, seq)?;
+        match (u32::try_from(*span.start()), u32::try_from(*span.end())) {
+            (Ok(low), Ok(high)) => Some(low..high.saturating_add(1)),
+            _ => None, // the fork names positions a sequence addresses; a negative one is no span of hers
+        }
     }
 }
 

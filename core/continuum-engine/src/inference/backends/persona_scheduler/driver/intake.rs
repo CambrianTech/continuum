@@ -215,7 +215,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, halt });
+        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, halt, blocked: None });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

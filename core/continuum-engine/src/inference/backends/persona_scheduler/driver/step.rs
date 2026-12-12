@@ -75,6 +75,9 @@ impl Driver<'_, '_> {
         let stepped = Instant::now();
         turn.ready_since = stepped;
         self.residency.stepped(turn.id, stepped);
+        if advanced.is_ok() {
+            turn.blocked = None;
+        }
         let took = stepped.saturating_duration_since(stepping);
         // what the step moved: one token decoded, or the prefill chunk up to where she now stands
         let tokens = match (prefill_from, &turn.phase) {

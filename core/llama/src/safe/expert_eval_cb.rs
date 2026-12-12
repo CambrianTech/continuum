@@ -414,16 +414,6 @@ impl<'m> Context<'m> {
         super::Pos::from_native(native)
     }
 
-    /// The lowest position `seq_id` holds in memory, or `None` when it holds nothing: with her oldest rows out of a
-    /// shared pool, where her rows in it begin.
-    pub fn memory_seq_pos_min(&self, seq_id: i32) -> Option<super::Pos> {
-        let native = unsafe {
-            let mem = sys::llama_get_memory(self.ptr.as_ptr());
-            sys::llama_memory_seq_pos_min(mem, seq_id)
-        };
-        super::Pos::from_native(native)
-    }
-
 }
 
 impl<'m> Drop for Context<'m> {
