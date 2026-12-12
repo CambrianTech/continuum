@@ -135,7 +135,10 @@ impl Driver<'_, '_> {
 /// Where one decode of a lesson's context ends: the engine's batch, within the rows the lane gives a learning
 /// job while a turn waits (`cap`; with no turn waiting the batch is whole), never past the context's end.
 fn slice_end(pos: usize, last_context: usize, batch: usize, cap: Option<std::num::NonZeroU32>) -> usize {
-    let rows = cap.map_or(batch, |cap| batch.min(cap.get() as usize));
+    let rows = match cap {
+        Some(cap) => batch.min(cap.get() as usize),
+        None => batch,
+    };
     last_context.min(pos.saturating_add(rows))
 }
 
