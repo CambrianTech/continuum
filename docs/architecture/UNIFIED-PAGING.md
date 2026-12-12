@@ -933,8 +933,8 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 
 | Slice | Owner | Gate |
 |---|---|---|
+| FIRST (Joel, 2026-12-12: "we built this twice before"): `MindStorage`, the one parent for a mind's rows on the block layer, with the Unified leaf (the device views her mapped region; per-stream views in the fork, so a bind is a pointer at any stream or pool count) and the Dedicated leaf (the same block through the staging ring). Deletes `KvHome`'s branches, the fork's layout-gated copy (`persona_by_pointer` only at one stream) and the pool's private copy-in. Lost twice because nothing gated it: per-mind streams (fca073513d; the M5 2026-12-10, 14,519 switches all copies) and the pool (5215c61f50; 2026-12-12, 4,700 copies of 1.5-2.8 GB in 21 min) each changed the layout and fell into the copy branch | Fable (parent, Unified, fork views), Codex (Dedicated), Cormac (the pool folds in) | ae98f092's validator in CI: a switch between resident minds moves zero K/V and recurrent bytes on unified, at any pool size; live, no `engine.swap` by Copy on the M5 in a 15-minute window at the full roster; the 5090 holds parked minds on pinned memory, shared GPU use flat, no driver loss |
 | `Topology` and tier budgets from `resources/free` | Fable | Mapping at 80% of the measured drive rate |
-| `MindStorage` with the Unified and Dedicated adapters | Fable, Codex | the 5090 with residents holds parked minds on pinned memory, shared GPU use flat, no driver loss; the M5 unchanged |
 | The compute workspace as a block, its growth from a prepared claim | Fable, Codex, Cormac | placement's gate (SHARED-RESOURCES.md) |
 | Discrete tiers: `Dma`, `Staged`, the CUDA graph check | Codex | a swap hidden under decode on the 5090 |
 | Measure first on the 5090: pinned vs pageable host-to-device, `asyncEngineCount`, one 2 MiB VMM map/unmap | Codex | receipts posted; no link sized without them |
