@@ -540,6 +540,20 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
     current mind's steps run (the Dedicated contract above); the outgoing mind drains the same way. At her switch her
     view is resident, so the swap is again a pointer.
   Consumers never branch on which.
+- **Paged K/V below every model (Joel, 05:50Z: "they can't be optimized, via adjustments upstream?"; "it speeds up
+  any qwen model and others ... If they work as levers to speed up anything it's worth it"):** the cut below routed
+  graph code per model, the wrong level. Qwen4's QSA, its indexer writes and pooled-key gathers, and the DeepSeek paths
+  each address the cache as one contiguous tensor, so every model would need its own routing. Instead the cache gives
+  K/V to every model as a paged tensor: a small table of base addresses, one per stream (later per block), each
+  pointing at the bound mind's own memory, the block table of vLLM's paged attention (the fork's row-list attention,
+  `flash_attn_ext_rows`, is half of it). The ops that touch the cache honor the table: `set_rows` and `get_rows`, the
+  4D view, flash attention. A swap rewrites one entry, so it moves zero bytes, needs no rebind and no graph change, for
+  every model, upstream-shaped (a capability of the cache and backends, offered upstream as a PR). Metal reads through
+  GPU virtual addresses, which the fork already resolves (`ggml_metal_buffer_gpu_va`, the MoE gather); CUDA kernels
+  take raw pointers, and the staging ring fills a mind's blocks before her entry points at them. Order: Metal
+  `set_rows`/`get_rows` through the table, then flash attention and views, each gated on the tiny-model suites
+  including `test-persona-blocks-indexer` (which the per-model cut failed, 05:20Z); then CUDA (Codex). The per-stream
+  registers below become the cache side of the table; the `build_attn` hook is deleted.
 - **The fork's cut (Fable, 2026-12-12 05:40Z): stream slots are registers, each pointed at a mind.** The pointer
   swap already exists (`llama_kv_cache::persona_view`: the layer tensors repointed at her storage, zero bytes), but only
   at one stream (`persona_by_pointer`: `n_stream == 1 && !pool`). The Core left one stream for batching: decode 62 tok/s
