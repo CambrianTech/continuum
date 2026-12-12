@@ -1,5 +1,5 @@
-//! The process ending itself. One owner, because each copy got a different part wrong: the memory
-//! guard called `std::process::exit`, which runs the C++ static destructors of the engine it is
+//! The process ending itself. One owner, because each copy got a different part wrong: a memory
+//! guard (deleted 2026-12-12) called `std::process::exit`, which runs the C++ static destructors of the engine it is
 //! linked with while other threads still log through thread-locals already torn down (the M5,
 //! 2026-12-10 23:33Z: `ggml_metal_device_free` -> a native log line -> a panic inside the panic
 //! hook -> abort; 18 such aborts in one error log), and it said why only through the async log,
@@ -23,12 +23,6 @@ pub enum Cause<'a> {
     Stop(&'a str),
     /// The operator's shutdown commit, after the save receipt it acknowledged.
     ShutdownCommit,
-    /// The host is at critical memory pressure and this process holds most of what is in use.
-    MemoryCritical {
-        rss_bytes: u64,
-        used_bytes: u64,
-        total_bytes: u64,
-    },
     /// The boot could not complete; the text is the refusal the operator repairs.
     Boot(&'a str),
 }
@@ -38,7 +32,7 @@ impl Cause<'_> {
     pub fn code(self) -> i32 {
         match self {
             Cause::Stop(_) | Cause::ShutdownCommit => 0,
-            Cause::MemoryCritical { .. } | Cause::Boot(_) => 1,
+            Cause::Boot(_) => 1,
         }
     }
 }
@@ -50,17 +44,6 @@ impl fmt::Display for Cause<'_> {
             Cause::ShutdownCommit => {
                 f.write_str("shutdown commit: the save receipt was acknowledged")
             }
-            Cause::MemoryCritical {
-                rss_bytes,
-                used_bytes,
-                total_bytes,
-            } => write!(
-                f,
-                "memory critical: this process holds {} MiB of the {} MiB in use on a {} MiB host",
-                rss_bytes >> 20,
-                used_bytes >> 20,
-                total_bytes >> 20
-            ),
             Cause::Boot(why) => write!(f, "boot refused: {why}"),
         }
     }
@@ -101,14 +84,9 @@ mod tests {
     // figures): the 2026-12-10 M5 restarts were attributed only through macOS crash reports.
     #[test]
     fn the_line_names_the_time_the_code_and_the_figures() {
-        let cause = Cause::MemoryCritical {
-            rss_bytes: 36 << 30,
-            used_bytes: 60 << 30,
-            total_bytes: 64 << 30,
-        };
         assert_eq!(
-            line("continuum-core", cause, Some(1_796_945_600_000)),
-            "[continuum-core] exit 1 at unix_ms=1796945600000: memory critical: this process holds 36864 MiB of the 61440 MiB in use on a 65536 MiB host\n"
+            line("continuum-core", Cause::Boot("no model"), Some(1_796_945_600_000)),
+            "[continuum-core] exit 1 at unix_ms=1796945600000: boot refused: no model\n"
         );
         assert_eq!(Cause::Stop("SIGTERM").code(), 0);
     }

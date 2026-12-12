@@ -4,21 +4,21 @@
 //! `MapViewOfFile`), `FlushViewOfFile` then `FlushFileBuffers` to write back, `VirtualUnlock` on the
 //! unlocked view to drop its pages from the working set (documented: on pages that are not locked it
 //! removes them from the working set, and fails with ERROR_NOT_LOCKED, which is the expected answer),
-//! and `PrefetchVirtualMemory` to read ahead.
+//! and `PrefetchVirtualMemory` to read ahead, over the file's allocated ranges (`FSCTL_QUERY_ALLOCATED_RANGES`).
 
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::ptr::NonNull;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_LOCKED, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_NOT_LOCKED, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FlushViewOfFile, MapViewOfFile, PrefetchVirtualMemory, UnmapViewOfFile, VirtualUnlock, FILE_MAP_READ, FILE_MAP_WRITE,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, WIN32_MEMORY_RANGE_ENTRY,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
-use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+use windows_sys::Win32::System::Ioctl::{FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// The file mapping object, closed after the view is unmapped.
@@ -80,6 +80,38 @@ pub(super) fn release(_file: &File, base: NonNull<u8>, len: usize) -> io::Result
     Ok(())
 }
 
+/// The file's allocated byte ranges below `len` (`FSCTL_QUERY_ALLOCATED_RANGES`, a sparse file's written extents),
+/// asked again from the last range's end while the answer filled its buffer.
+pub(super) fn written(file: &File, len: usize) -> io::Result<Vec<std::ops::Range<usize>>> {
+    let end = i64::try_from(len).map_err(|_| io::Error::other("a region past i64"))?;
+    let mut ranges = Vec::new();
+    let mut from = 0i64;
+    let mut out = [FILE_ALLOCATED_RANGE_BUFFER { FileOffset: 0, Length: 0 }; 64];
+    while from < end {
+        let ask = FILE_ALLOCATED_RANGE_BUFFER { FileOffset: from, Length: end - from };
+        let mut returned = 0u32;
+        // SAFETY: an open file handle; one input range and an output array of `out.len()` entries.
+        let answered = unsafe {
+            DeviceIoControl(file.as_raw_handle() as HANDLE, FSCTL_QUERY_ALLOCATED_RANGES, std::ptr::from_ref(&ask).cast(), std::mem::size_of_val(&ask) as u32,
+                out.as_mut_ptr().cast(), std::mem::size_of_val(&out) as u32, &mut returned, std::ptr::null_mut())
+        };
+        let more = answered == 0 && io::Error::last_os_error().raw_os_error() == Some(ERROR_MORE_DATA as i32);
+        if answered == 0 && !more {
+            return Err(io::Error::last_os_error());
+        }
+        let count = returned as usize / std::mem::size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
+        for range in &out[..count] {
+            let stop = (range.FileOffset + range.Length).min(end);
+            ranges.push(range.FileOffset as usize..stop as usize);
+            from = stop;
+        }
+        if !more || count == 0 {
+            break;
+        }
+    }
+    Ok(ranges)
+}
+
 pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
     let range = WIN32_MEMORY_RANGE_ENTRY { VirtualAddress: base.as_ptr().cast(), NumberOfBytes: len };
     // SAFETY: one range of a live view of this process.
@@ -89,15 +121,15 @@ pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn resident(base: NonNull<u8>, len: usize) -> io::Result<usize> {
+/// Whether each `page`-sized page of the view is in the working set (`QueryWorkingSetEx`).
+pub(super) fn in_memory(base: NonNull<u8>, len: usize, page: usize) -> io::Result<Vec<bool>> {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_BLOCK, PSAPI_WORKING_SET_EX_INFORMATION};
     // Asked a batch of pages at a time, so a 9 GB file costs one buffer of BATCH entries, not one per page.
     const BATCH: usize = 64 * 1024;
-    let page = crate::page::size()?;
     let pages = len.div_ceil(page);
     let blank = PSAPI_WORKING_SET_EX_INFORMATION { VirtualAddress: std::ptr::null_mut(), VirtualAttributes: PSAPI_WORKING_SET_EX_BLOCK { Flags: 0 } };
     let mut batch = vec![blank; BATCH.min(pages)];
-    let mut resident = 0usize;
+    let mut resident = Vec::with_capacity(pages);
     for first in (0..pages).step_by(BATCH) {
         let count = BATCH.min(pages - first);
         for (i, entry) in batch[..count].iter_mut().enumerate() {
@@ -109,9 +141,9 @@ pub(super) fn resident(base: NonNull<u8>, len: usize) -> io::Result<usize> {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: Flags is the whole union as one word; bit 0 is Valid, the page is in the working set.
-        resident += batch[..count].iter().filter(|entry| unsafe { entry.VirtualAttributes.Flags } & 1 != 0).count();
+        resident.extend(batch[..count].iter().map(|entry| unsafe { entry.VirtualAttributes.Flags } & 1 != 0));
     }
-    Ok(resident * page)
+    Ok(resident)
 }
 
 pub(super) fn unmap(map: &Map, base: NonNull<u8>, _len: usize) {

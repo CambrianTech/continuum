@@ -11,6 +11,12 @@ continuum-host = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-mind = { workspace = true }
 continuum-dreaming = { workspace = true }
+serving-replay = { path = "../serving-replay" } # serving/replay: the synthetic minds it drives through the node's engine
+continuum-capture = { workspace = true } # window-replay: each mind's captured calls and the terms they ran under
+continuum-vitals = { workspace = true } # window-replay: the one account judges the live window and the replay's
+continuum-sage = { workspace = true } # window-replay: the account runs as a node part, as in the core
+continuum-flow = { workspace = true }
+thiserror.workspace = true
 expert-pager-policy = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
@@ -33,12 +39,15 @@ windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus"] }
 [dev-dependencies]
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build gets the per-process continuum home (card d11d9827)
 continuum-engine = { workspace = true, features = ["test-fixtures"] }
-continuum-sage = { workspace = true }
 continuum-mind = { workspace = true, features = ["test-fixtures"] }
 continuum-dreaming = { workspace = true, features = ["test-fixtures"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 axum = { workspace = true }
+
+[[bin]]
+name = "window-replay"
+path = "src/bin/window_replay/main.rs"
 
 [features]
 default = []

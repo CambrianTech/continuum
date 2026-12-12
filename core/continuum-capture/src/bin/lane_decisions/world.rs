@@ -367,6 +367,17 @@ struct Result {
     worst_wait: Duration,
     /// Turns still open at the cutoff (counted in `turns` at their age).
     open: usize,
+    /// Each bounded mind's own account, so a total cannot hide one starved resident (Codex, 2026-12-12).
+    minds: HashMap<PersonaId, Resident>,
+}
+
+/// One bounded mind's account in a run: her turns finished, the longest she waited before her turn's first step, and the
+/// longest she waited for any step.
+#[derive(Debug, Default, Clone, Copy)]
+struct Resident {
+    finished: usize,
+    first_step: Duration,
+    worst_wait: Duration,
 }
 
 /// The node-wide costs the whole-situation regression measured: a step's fixed part, and a switch beyond it.
@@ -523,6 +534,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 active = Some(*mind);
                 served = Duration::ZERO;
             }
+            if !started && turn.urgency.wait_bound().is_some() {
+                let first = &mut out.minds.entry(*mind).or_default().first_step;
+                *first = (*first).max(now.saturating_sub(began));
+            }
             if !started {
                 core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
             }
@@ -565,6 +580,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
             if prompt_left == 0 && decode_left == 0 {
                 core.observe(Observation::TurnEnded { mind: *mind, decoded: turn.decode });
+                if turn.urgency.wait_bound().is_some() {
+                    out.minds.entry(*mind).or_default().finished += 1;
+                }
                 if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now + took_total - began);
                 let index = next_turn[mind] + 1;
                 next_turn.insert(*mind, index);
@@ -583,7 +601,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         for (mind, s) in &state {
             if let State::Ready { turn, ready_since, .. } = s {
                 if turn.urgency.wait_bound().is_some() && !stepped.contains(mind) {
-                    out.worst_wait = out.worst_wait.max((now + took_total).saturating_sub(*ready_since));
+                    let waited = (now + took_total).saturating_sub(*ready_since);
+                    out.worst_wait = out.worst_wait.max(waited);
+                    let worst = &mut out.minds.entry(*mind).or_default().worst_wait;
+                    *worst = (*worst).max(waited);
                 }
             }
         }
@@ -637,5 +658,10 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
             result.prefill_tokens as f64 / result.busy.as_secs_f64().max(f64::MIN_POSITIVE),
             result.worst_wait.as_secs_f64(), result.busy.as_secs_f64(), result.decode_busy.as_secs_f64(), 100.0 * result.decode_busy.as_secs_f64() / result.busy.as_secs_f64().max(f64::MIN_POSITIVE), result.transfer.as_secs_f64()
         );
+        let mut minds: Vec<_> = result.minds.iter().collect();
+        minds.sort_by_key(|(mind, _)| **mind);
+        for (mind, resident) in minds {
+            println!("    {mind:?}: {} turns finished, first step after at most {:.1} s, worst wait {:.1} s", resident.finished, resident.first_step.as_secs_f64(), resident.worst_wait.as_secs_f64());
+        }
     }
 }

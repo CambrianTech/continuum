@@ -126,7 +126,7 @@ impl InProcessEngine {
     }
 
     /// The geometry the engine's context measured, while it serves.
-    async fn geometry(&self) -> Result<EngineGeometry, LlamaServerError> {
+    pub async fn geometry(&self) -> Result<EngineGeometry, LlamaServerError> {
         let guard = self.loaded.lock().await;
         let loaded = guard
             .as_ref()
@@ -163,7 +163,6 @@ impl InProcessEngine {
         let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
         let n_ubatch = NonZeroU32::new(ceiling).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let streams = NonZeroU32::new(target.lanes).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
-        let minds = NonZeroU32::new(target.resident_minds).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
             .engine_cache_type()
@@ -179,7 +178,6 @@ impl InProcessEngine {
             // How many minds bind at once is serving's fit (`WholeWindows::that_fit`): a whole window each,
             // weights once, against every room read.
             streams,
-            minds,
             // One decode call per micro-batch: always a whole number of them, as the learner needs.
             n_batch: n_ubatch,
             n_ubatch,

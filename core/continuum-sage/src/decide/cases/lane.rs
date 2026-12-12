@@ -81,6 +81,10 @@ pub struct Mind<K> {
     pub depth: Known<f64>,
     /// Her prefix cache's hit rate: how much of her work reuses what is warm.
     pub prefix_hit: Measured<f64>,
+    /// Engine frames since she last stepped (`LaneHistory::frame`, one a step of any mind): her wait on the engine's
+    /// own clock, the one number the lane and the block layer's pager age her by. A decision or a move in is not a
+    /// step. Unmeasured: she has not stepped in this incarnation.
+    pub unserved: Measured<u64>,
 }
 
 impl<K> Mind<K> {
@@ -206,6 +210,25 @@ pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Opt
         .min()
 }
 
+/// The room a step of `stepped`'s may fill: the queue's room ([`room`]), and at least the work the switch after it costs
+/// (the most pressed waiter's measured switch-in), so transitions never take more of the Core than service (rent or buy
+/// at the step). A pointer switch costs microseconds and the slack decides as before; a copy is paid for by the step it
+/// ends. Only a step's size reads this: when a waiter is overdue is still the queue's room alone. Sized to the slack
+/// alone, a crowd already past its bound left no room, every step shrank to a token and every token paid a copy (the M5
+/// on 9d2d4c883f, 2026-12-12 00:58-01:19Z: 4,700 copies of 1.5-2.8 GB, 10.3 TB in 21 min; its replay, 2 tokens a step).
+pub fn step_room<K: PartialEq>(situation: &Situation<K>, stepped: &K) -> Option<Duration> {
+    let room = room(situation, Some(stepped))?;
+    Some(match pressed_other(situation, stepped).and_then(|waiter| waiter.switch_in.measured()) {
+        Some(switch) => room.max(switch),
+        None => room,
+    })
+}
+
+/// The bounded mind with the least slack other than `stepped`, running or ready: who the switch after her step serves.
+fn pressed_other<'a, K: PartialEq>(situation: &'a Situation<K>, stepped: &K) -> Option<&'a Mind<K>> {
+    situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(|mind| &mind.mind != stepped).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left))).min_by_key(|&(_, left)| left).map(|(mind, _)| mind)
+}
+
 /// A batch for the running mind and the ready mind in `slot` with the other decoding ready minds, the most pressed
 /// first, as many as the streams beside her hold; `None` when she or the running mind does not decode, or the Core
 /// binds one stream. A batch is one decode step: a mind still prefilling is never in one.
@@ -255,7 +278,7 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// adds (`Rising`). The most tokens whose cost at the margin stays inside the room. When not one token fits beside the
 /// fixed part, one token: a step always advances her (the lane's minimum quantum).
 pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
-    let Some(room) = room(situation, Some(&stepped.mind)) else { return alone(stepped, most) };
+    let Some(room) = step_room(situation, &stepped.mind) else { return alone(stepped, most) };
     // the running mind's tenure is hers to use whole: a waiter is not switched in before it ends anyway
     let tenure = match (situation.running.as_ref().filter(|running| running.mind == stepped.mind), pressed(situation)) {
         (Some(running), Some(waiter)) => tenure(running, waiter),

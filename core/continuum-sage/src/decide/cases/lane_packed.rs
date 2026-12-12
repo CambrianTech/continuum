@@ -17,13 +17,14 @@ use super::super::packed::{put_duration, put_f64, put_u64, Bytes, Packed, Unpack
 use super::lane::{self, Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
 
 /// The bytes one mind takes.
-const MIND: usize = 24 + 13 * 8;
+const MIND: usize = 24 + 14 * 8;
 
 /// A mind's flag bits: which of her facts that may be absent are present.
 const DEADLINE: u8 = 1;
 const KV: u8 = 1 << 1;
 const COLD: u8 = 1 << 2;
 const PREFIX_HIT: u8 = 1 << 3;
+const UNSERVED: u8 = 1 << 4;
 
 fn flag<T>(measured: &Measured<T>, bit: u8) -> u8 {
     match measured {
@@ -89,7 +90,7 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         Phase::Prefill { remaining, at } => (0u8, remaining, at),
         Phase::Decode => (1, 0, 0),
     };
-    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT);
+    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT) | flag(&mind.unserved, UNSERVED);
     let bases = [mind.remaining.basis(), mind.step.basis(), mind.switch_in.basis(), mind.overhead.basis(), mind.on_core.basis(), mind.depth.basis()]
         .into_iter()
         .enumerate()
@@ -113,6 +114,7 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
     put_duration(out, mind.on_core.value())?;
     put_f64(out, fact(mind.prefix_hit, 0.0));
     put_f64(out, mind.depth.value());
+    put_u64(out, fact(mind.unserved, 0));
     Ok(())
 }
 
@@ -131,6 +133,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
     let (kv, cold, remaining) = (b.u64()?, b.u64()?, b.u64()?);
     let (step, switch_in, overhead, on_core) = (b.duration()?, b.duration()?, b.duration()?, b.duration()?);
     let (prefix_hit, depth) = (b.f64()?, b.f64()?);
+    let unserved = b.u64()?;
     Ok(Mind {
         mind: K::from(key),
         urgency,
@@ -150,6 +153,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         on_core: Known::new(on_core, basis_of(bases, 4)?),
         depth: Known::new(depth, basis_of(bases, 5)?),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
+        unserved: read_measured(has(UNSERVED), unserved),
     })
 }
 
@@ -158,7 +162,7 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
     /// A head (running present, ready count, background owed, padding, batch width) and at most SLOTS + 1 minds.
     const SITUATION: usize = 8 + (SLOTS + 1) * MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
@@ -275,6 +279,7 @@ mod tests {
             overhead: known(Duration::from_millis(127)),
             depth: Known::new(2.4e-8, basis),
             prefix_hit: if measured { Measured::Value(0.9) } else { Measured::Unmeasured },
+            unserved: if measured { Measured::Value(41) } else { Measured::Unmeasured },
         }
     }
 

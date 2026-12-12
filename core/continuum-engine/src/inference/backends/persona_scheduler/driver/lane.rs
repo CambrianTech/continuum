@@ -193,6 +193,11 @@ impl Lanes {
             .filter_map(|other| other.deadline.map(|bound| bound.saturating_sub(other.waited))).min()
     }
 
+    /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
+    pub(super) fn frame(&self) -> u64 {
+        self.core.frame()
+    }
+
     /// How many tokens the step just picked may move.
     pub(super) fn step_tokens(&self) -> usize {
         self.tokens
@@ -206,6 +211,17 @@ impl Lanes {
             self.save(); // cold: a turn's end, only while a verdict's write has failed
             self.retrying = self.unkept();
         }
+    }
+}
+
+/// The lane answers the horizon's clock: its history's frame and each mind's frames unserved.
+impl continuum_sage::readiness::Served<PersonaId> for Lanes {
+    fn now(&self) -> continuum_sage::readiness::Frame {
+        continuum_sage::readiness::Frame(self.core.frame())
+    }
+
+    fn unserved(&self, mind: &PersonaId) -> continuum_sage::decide::Measured<u64> {
+        self.core.unserved(mind)
     }
 }
 

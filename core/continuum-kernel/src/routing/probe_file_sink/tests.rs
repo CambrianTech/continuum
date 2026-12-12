@@ -10,7 +10,8 @@
     /// back as parsed JSON Values (none when it wrote nothing). Lets tests
     /// assert on field presence / content without re-implementing the
     /// on-disk shape.
-    fn read_jsonl(dir: &Path) -> Vec<Value> {
+    fn read_jsonl(dir: &Path, ledger: &super::LineWriter) -> Vec<Value> {
+        assert!(ledger.settled(), "the ledger's writer answers its barrier");
         let rolled = std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -56,6 +57,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -65,7 +68,7 @@
             continuum_base::probe!(class = "cognition.analyze.cache_hit", model_used = "test");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 2);
 
         let classes: Vec<&str> = lines.iter().map(|l| l["class"].as_str().unwrap()).collect();
@@ -94,6 +97,8 @@
         allowed.insert("persona".to_string());
 
         let sink = JsonlProbeFileSink::new_rolling(&path, allowed, DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -105,7 +110,7 @@
             continuum_base::probe!(class = "cognition.analyze.parse", "dropped");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(
             lines.len(),
             2,
@@ -131,6 +136,8 @@
         allowed.insert("*".to_string());
 
         let sink = JsonlProbeFileSink::new_rolling(&path, allowed, DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -141,7 +148,7 @@
             continuum_base::probe!(class = "timing", "kept");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 3, "wildcard must capture every class");
     }
 
@@ -159,6 +166,8 @@
         allowed.insert("persona.turn".to_string()); // namespace
 
         let sink = JsonlProbeFileSink::new_rolling(&path, allowed, DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -171,7 +180,7 @@
             continuum_base::probe!(class = "persona.response.enter", "dropped");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 3);
     }
 
@@ -220,6 +229,8 @@
         allowed.insert("persona.render.exit".to_string());
 
         let sink = JsonlProbeFileSink::new_rolling(&path, allowed, DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -230,7 +241,7 @@
             continuum_base::probe!(class = "persona.render.exit", "also kept");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 2, "filter must drop the cache_hit line");
         assert!(lines.iter().all(|l| l["class"] == "persona.render.exit"));
     }
@@ -245,6 +256,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -254,7 +267,7 @@
             continuum_base::probe!(class = "persona.render.exit", "this IS a probe");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["class"], "persona.render.exit");
     }
@@ -270,6 +283,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -280,7 +295,7 @@
             continuum_base::probe!(class = "persona.render.exit", "inside dispatch");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 1);
         let chain = lines[0]["uri_chain"].as_array().unwrap();
         assert_eq!(chain.len(), 1);
@@ -298,6 +313,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -308,7 +325,7 @@
             let _result: i32 = continuum_base::time_sync!("test_phase", 21 * 2);
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 1, "exactly one timing record expected");
         assert_eq!(lines[0]["class"], "timing");
         assert_eq!(lines[0]["fields"]["seam"], "test_phase");
@@ -327,6 +344,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -344,7 +363,7 @@
                 runtime.block_on(async { continuum_base::time_probe!("async_test_phase", produces()) });
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["class"], "timing");
         assert_eq!(lines[0]["fields"]["seam"], "async_test_phase");
@@ -361,6 +380,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -372,7 +393,7 @@
             drop(span);
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert!(
             lines.is_empty(),
             "non-timing spans must not produce JSONL records: {lines:?}"
@@ -405,6 +426,8 @@
         let path = dir.path().to_path_buf();
 
         let sink = JsonlProbeFileSink::new_rolling(&path, HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let router = ProbeRouterLayer::new();
         let mut rx = router.subscribe("timing");
 
@@ -433,7 +456,7 @@
             .clone();
 
         // Sink side
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 1, "exactly one timing line on disk");
         assert_eq!(lines[0]["class"], "timing");
         assert_eq!(lines[0]["fields"]["seam"], "composition_phase");
@@ -465,6 +488,8 @@
         allowed.insert("persona.render.exit".to_string());
 
         let sink = JsonlProbeFileSink::new_rolling(&path, allowed, DEFAULT_MAX_LOG_FILES).unwrap();
+
+        let ledger = sink.ledger();
         let subscriber = tracing_subscriber::registry()
             .with(crate::routing::UriCaptureLayer::new())
             .with(sink);
@@ -474,7 +499,7 @@
             continuum_base::probe!(class = "persona.render.exit", "kept");
         });
 
-        let lines = read_jsonl(&path);
+        let lines = read_jsonl(&path, &ledger);
         assert_eq!(lines.len(), 1, "timing line must be filtered out");
         assert_eq!(lines[0]["class"], "persona.render.exit");
     }
@@ -493,6 +518,7 @@
     fn new_rolling_writes_to_dated_file_in_target_dir() {
         let dir = tempdir().unwrap();
         let sink = JsonlProbeFileSink::new_rolling(dir.path(), HashSet::new(), DEFAULT_MAX_LOG_FILES).unwrap();
+        let ledger = sink.ledger();
         // target() reports the DIRECTORY in rolling mode, not a file.
         assert_eq!(sink.target(), dir.path());
 
@@ -546,10 +572,12 @@
     // silently, so a stop's settle claimed its records reached the log when none did.
     #[test]
     fn a_line_the_sink_cannot_write_is_counted() {
-        let sink = JsonlProbeFileSink { target: PathBuf::from("refuses"), writer: Mutex::new(Box::new(Refuses)), allowed_classes: HashSet::new() };
+        let writer = std::sync::Arc::new(super::LineWriter::spawn(Box::new(Refuses), 1 << 20).expect("the writer thread starts")); // expect: the test needs its writer
+        let sink = JsonlProbeFileSink { target: PathBuf::from("refuses"), writer: std::sync::Arc::clone(&writer), allowed_classes: HashSet::new() };
         let before = continuum_base::probe_writes::Reading::now();
         tracing::subscriber::with_default(tracing_subscriber::registry().with(sink), || {
             continuum_base::probe!(class = "persona.engine.turn", "a turn row");
         });
+        assert!(writer.settled(), "the writer answers its barrier");
         assert!(continuum_base::probe_writes::Reading::now().since(before) >= 1, "the refused write is counted");
     }

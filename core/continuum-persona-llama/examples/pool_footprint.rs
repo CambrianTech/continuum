@@ -15,14 +15,13 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 20) as f64
 }
 
-/// `pool`: the rows one mind holds and the minds one step carries, which a pool is told and streams already are.
-fn read(model: &Model, name: &str, n_ctx: u32, sequences: u32, ubatch: u32, kv: KvLayout, cells: KvCacheType, pool: Option<(u32, u32)>) -> Result<(), String> {
+/// `pool`: the rows one mind holds, which a pool is told and streams already are (its step's minds are in `kv`).
+fn read(model: &Model, name: &str, n_ctx: u32, sequences: u32, ubatch: u32, kv: KvLayout, cells: KvCacheType, pool: Option<u32>) -> Result<(), String> {
     let params = ContextParams { n_ctx, n_batch: ubatch, n_ubatch: ubatch, n_seq_max: sequences, kv, type_k: cells, type_v: cells, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
     // each word retakes the worst-case reserve before it returns (fork 942656ec2), so what is read next is held
-    if let Some((rows, step)) = pool {
+    if let Some(rows) = pool {
         PersonaBlocks::set_pool_rows(&mut ctx, rows).map_err(|e| e.to_string())?;
-        PersonaBlocks::set_pool_minds(&mut ctx, step).map_err(|e| e.to_string())?;
     }
     let mut held = Held::default();
     ctx.held(&mut held).map_err(|e| e.to_string())?;
@@ -50,5 +49,6 @@ fn main() -> Result<(), String> {
     let cells = window.checked_mul(windows).ok_or("the windows exceed a context")?;
     let model = Model::load(path, ModelParams { n_gpu_layers: 99, load: WeightLoad::ByDevice, purpose: llama::Purpose::Serves }).map_err(|e| e.to_string())?;
     read(&model, "streams", cells, windows, ubatch, KvLayout::Streams, kv_type, None)?;
-    read(&model, "pool", cells, minds, ubatch, KvLayout::Pool, kv_type, Some((window, step)))
+    let step = std::num::NonZeroU32::new(step).ok_or("a step carries at least one mind")?;
+    read(&model, "pool", cells, minds, ubatch, KvLayout::Pool { step }, kv_type, Some(window))
 }

@@ -94,7 +94,8 @@ pub(super) fn llama_server_frontier() -> Vec<Model> {
                 Capability::Vision,
                 Capability::Streaming,
             ],
-            gguf_hint: Some("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF"),
+            // the form its receipts above were measured on and its MTP draft matches (the repo also ships Q8_0)
+            gguf_hint: Some("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"),
             hf_source: Some("Qwen/Qwen4-35B-A3B"),
             // Embedded template + --jinja; its end of turn is <|im_end|> (token 248046, read from the GGUF).
             chat_template: None,

@@ -333,7 +333,17 @@ impl PooledContextPlanner {
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
-        let context = self.0.new_pooled_context(params)?;
+        Self::bytes_of(&self.0.new_pooled_context(params)?)
+    }
+
+    /// What a generation context with `params` would allocate (KV, compute, outputs), read without allocating it: the
+    /// serving engine's context priced before it is made.
+    pub fn quote_generation(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
+        let context = self.0.build_context(params, false)?;
+        Self::bytes_of(&context)
+    }
+
+    fn bytes_of(context: &Context<'_>) -> Result<ContextBufferBytes, ContextQuoteError> {
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
         // SAFETY: the context and writable result both outlive this synchronous query.
         if unsafe { sys::llama_context_get_buffer_bytes(context.ptr.as_ptr(), &mut bytes) } {
@@ -482,7 +492,10 @@ impl Model {
         ffi.n_batch = params.n_batch;
         ffi.n_ubatch = params.n_ubatch;
         ffi.n_seq_max = params.n_seq_max;
-        ffi.kv_unified = matches!(params.kv, KvLayout::Pool);
+        (ffi.kv_unified, ffi.n_seq_step) = match params.kv {
+            KvLayout::Streams => (false, 0),
+            KvLayout::Pool { step } => (true, step.get()),
+        };
         ffi.flash_attn_type = match params.flash_attn {
             FlashAttn::Auto => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_AUTO,
             FlashAttn::Enabled => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED,

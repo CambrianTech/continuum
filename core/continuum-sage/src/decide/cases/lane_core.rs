@@ -197,6 +197,16 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         &mut self.decider
     }
 
+    /// Steps this Core has taken in this incarnation (`LaneHistory::frame`): the engine's frame, counted once, here.
+    pub fn frame(&self) -> u64 {
+        self.history.frame()
+    }
+
+    /// Frames since `mind` last stepped (`LaneHistory::unserved`).
+    pub fn unserved(&self, mind: &K) -> Measured<u64> {
+        self.history.unserved(mind)
+    }
+
     pub fn situation(&self) -> &Situation<K> {
         &self.situation
     }
@@ -344,7 +354,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let mut sized = None;
         let mut tokens = most.get();
         if let Some(mind) = stepped {
-            tokens = match (lane::chunk_cost(mind), lane::room(&self.situation, Some(&mind.mind))) {
+            tokens = match (lane::chunk_cost(mind), lane::step_room(&self.situation, &mind.mind)) {
                 (Some(cost), Some(room)) => {
                     let calibrated = match self.chunk.margin() {
                         Margin::Warm { ratio, .. } => Some(ratio),

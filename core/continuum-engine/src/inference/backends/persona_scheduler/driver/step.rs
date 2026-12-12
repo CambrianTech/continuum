@@ -23,15 +23,16 @@ impl Driver<'_, '_> {
             let switching = Instant::now();
             self.switch_to(turn.id, turn.one_off)?;
             let took = switching.elapsed();
-            self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch });
+            self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch, frame: self.lane.frame() });
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
             turn.spent.switch += took;
             turn.spent.switches += 1;
+            self.hosted.say(switching + took, &self.lane); // the Core changed mind: who has gone unserved changed
         }
         if matches!(turn.phase, Phase::Waiting) {
             let resuming = Instant::now();
             let resumed = self.resume(turn);
-            self.record.send(record::Fact::Busy { started: resuming, ended: Instant::now(), work: Work::Resume });
+            self.record.send(record::Fact::Busy { started: resuming, ended: Instant::now(), work: Work::Resume, frame: self.lane.frame() });
             let from = resumed?;
             self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.prompt.len() as u64 });
             if from >= turn.prompt.len() {
@@ -88,7 +89,7 @@ impl Driver<'_, '_> {
             turn.spent.prefill += took;
         }
         prefill_rate::observe(turn, prefill_from);
-        self.record.send(record::Fact::Busy { started: stepping, ended: stepped, work: if decoding { Work::Decode } else { Work::Prefill } });
+        self.record.send(record::Fact::Busy { started: stepping, ended: stepped, work: if decoding { Work::Decode } else { Work::Prefill }, frame: self.lane.frame() });
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
             self.transition(turn, progress);

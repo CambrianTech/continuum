@@ -17,7 +17,7 @@ mod foundation_modules;
 mod inference_modules;
 mod listeners;
 mod live_call;
-mod memory_guard;
+mod rss_peak;
 mod model_registry_boot;
 mod persona_host_reconciler;
 mod persona_hosting;
@@ -304,7 +304,7 @@ pub fn start_server(
         &persona_bootstrap_room_name,
     )
     .map_err(std::io::Error::other)?;
-    memory_guard::spawn_memory_guard(&state, &pressure_monitor);
+    rss_peak::spawn_rss_peak(&state, &pressure_monitor);
 
     accept_loop::serve_connections(state, listener)
 }

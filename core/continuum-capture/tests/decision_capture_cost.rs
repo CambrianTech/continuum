@@ -34,6 +34,7 @@ fn mind(n: u128) -> Mind<PersonaId> {
         on_core: Measured::Unmeasured,
         overhead: Measured::Unmeasured,
         prefix_hit: Measured::Value(0.9),
+        unserved: Measured::Value(3),
     }
 }
 

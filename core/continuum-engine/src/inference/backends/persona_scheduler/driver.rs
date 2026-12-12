@@ -66,16 +66,6 @@ impl TurnError {
             _ => false,
         }
     }
-
-    /// Whether the pool had no cells for her step: nothing was applied, and a mind that gives room lets it run.
-    fn no_room(&self) -> bool {
-        match self {
-            Self::Decode(DecodeError::Tier(refusal)) | Self::Batch(BatchError::Tier(refusal)) | Self::Tier(refusal) => {
-                matches!(refusal.native, continuum_persona_engine::residency::Native::NoRoom)
-            }
-            _ => false,
-        }
-    }
 }
 
 /// Why one mind was not preserved at a stop. She stays in the engine's custody, and the stop
@@ -101,10 +91,6 @@ enum StartError {
     ZeroBatch,
     #[error("{streams} streams of a {window}-token window overflow a context")]
     WindowTimesStreams { window: u32, streams: u32 },
-    #[error("the pool refused a mind's window as her storage: {0}")]
-    MindRows(llama::PoolRowsRefused),
-    #[error("the pool refused the minds a step carries: {0}")]
-    StepMinds(llama::PoolMindsRefused),
     #[error("no home for minds' KV and preserved state: {0}")]
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
@@ -184,8 +170,8 @@ struct Driver<'c, 'm> {
     batch: NonZeroUsize,
     /// Distinct sequences allowed by the compute reserve and the token capacity.
     step_minds: NonZeroUsize,
-    /// How many minds are resident at once, each a sequence of the pool (the context's `n_seq_max`, the launch's roster).
-    minds: usize,
+    /// How many minds are bound at once, each on a stream of her own (the context's `n_seq_max`).
+    streams: usize,
     /// The most one mind holds, her window (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
@@ -227,8 +213,10 @@ struct Driver<'c, 'm> {
 
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
 /// each verified first (her model through the manifest, her token history's length and checksum
-/// here, her owner, epoch and memory layout in the fork). A mind that does not verify is named and
-/// left on disk; she starts cold.
+/// here, her owner, epoch and memory layout in the fork). A mind may have several entries (one an
+/// earlier core held): the deepest is tried first, and the first that verifies is hers. An entry that
+/// does not verify is named and held, so it stays on disk and in every manifest this core publishes;
+/// with none verified she starts cold.
 fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
     // The saved-state contract's verdict: anything but a matched value resumes nobody,
     // and the store probes which verdict it was (`state.load.<outcome>`). Every outcome is also
@@ -244,10 +232,15 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
+    let mut minds = minds;
+    minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
     let mut parked = HashMap::new();
     for mind in minds {
         let id = PersonaId(mind.persona);
         let epoch = Epoch(mind.epoch);
+        if parked.contains_key(&id) {
+            continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
+        }
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
@@ -261,8 +254,9 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {
-                log.warn(&format!("preserved mind {} did not verify and starts cold: {refused}", mind.persona));
-                continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, why = %refused, "a preserved mind did not verify; she starts cold");
+                log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
+                continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
+                preserved.hold(mind);
             }
         }
     }
@@ -361,7 +355,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         model,
         batch,
         step_minds: batch.min(streams),
-        minds: config.minds.get() as usize, // u32 to usize: lossless on every target this runs on
+        streams: config.streams.get() as usize, // u32 to usize: lossless on every target this runs on
         capacity,
         engine: PersonaEngine::new(tier),
         parked,
@@ -377,14 +371,15 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         learning: learning::Learning::default(),
         in_work: config.in_work.clone().map(Arc::new),
         on_board: on_board::CoreHeld::new(),
-        lane,
         // registered once Ready: its snapshot is every resident's latest need, and a change after it wakes the queue
         hosted: residents::Hosted::register(
             crate::inference::resident_need::Residents::node(),
             residents::HorizonSayer::node(),
             Box::new(move || wake.upgrade().is_some_and(|requests| requests.send(Submission::NeedsChanged).is_ok())),
             Instant::now(),
+            &lane,
         ),
+        lane,
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each
@@ -455,7 +450,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
         let Some(index) = driver.pick(&turns) else { continue };
-        if driver.minds > 1 {
+        if driver.streams > 1 {
             // every bound mind mid-generation decodes in one step; a prefilling active mind's chunk leads it
             let outcomes = match turns[index].phase {
                 Phase::Decoding { .. } => {
@@ -471,9 +466,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 // a member's end removes her turn: highest index first, so the others' indices hold
                 let mut ended: Vec<(usize, Ending)> = Vec::new();
                 let mut failed = None;
-                // the pool had no cells for the step: a mind beside goes out once, and every member's step is asked again
-                let room = outcomes.iter().any(|(_, outcome)| outcome.as_ref().is_err_and(TurnError::no_room))
-                    && matches!(driver.give_room(turns[index].id), Ok(true));
                 for (at, outcome) in outcomes {
                     match outcome {
                         Ok(Advanced::Continues) => {
@@ -481,7 +473,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                         }
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => failed = Some(refused.to_string()),
-                        Err(refused) if room && refused.no_room() => {}
                         Err(refused) => {
                             log.warn(&format!("turn refused: {refused}"));
                             ended.push((at, Ending::Refused(refused)));
@@ -508,18 +499,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
-            Err(refused) if refused.no_room() => match driver.give_room(turns[index].id) {
-                // her step is asked again with the cells the mind who went out held
-                Ok(true) => continue,
-                Ok(false) => {
-                    log.warn(&format!("turn refused, no mind can give room: {refused}"));
-                    Ending::Refused(refused)
-                }
-                Err(moving) => {
-                    log.warn(&format!("turn refused, the mind giving room did not move: {moving}"));
-                    Ending::Refused(refused)
-                }
-            },
             Err(refused) if refused.device_failed() => {
                 // The device refuses every later step on this context: end this incarnation, with why, rather
                 // than refuse each turn after it. Serving recreates the engine and resumes every mind from what
@@ -540,24 +519,24 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     }
 }
 
-/// The Core's one context: one pool of `window * streams` cells, and every resident mind a sequence of it attending
-/// to her own cells through her row list (card f3f7b030). A mind takes only the cells she uses, so `minds` of them
-/// are resident in the cells `streams` whole windows hold, and taking turns moves nothing. The fork refuses the
-/// context on a backend whose row-list attention probe fails, never a mask over every mind's cells.
+/// The Core's one context: `streams` streams of a whole window each, and a mind bound to one reads her own storage
+/// through its page tables (the fork's `llama-kv-cache-pages.cpp`): binding her rewrites a table entry, no byte of her
+/// moves, and the minds bound together decode in one step. Every other mind is parked in her own storage. The fork
+/// refuses the context on a backend without flash attention by name.
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
     let streams = config.streams.get();
     let n_ctx = config.n_ctx.checked_mul(streams).ok_or(StartError::WindowTimesStreams { window: config.n_ctx, streams })?;
-    let mut context = model
+    let context = model
         .new_context(ContextParams {
             n_ctx,
             n_batch: config.n_batch,
             n_ubatch: config.n_ubatch,
-            n_seq_max: config.minds.get(),
-            kv: llama::KvLayout::Pool,
-            // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
-            // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
-            // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V
-            // untransposed; a backend without it refuses this context by name (`Refused`).
+            n_seq_max: streams,
+            kv: llama::KvLayout::Streams,
+            // Required: a mind's storage is her rows untransposed (the fork refuses to move a mind
+            // out of a transposed V cache, "backend status 3: transposed_v", the M5 2026-11-18
+            // 22:26Z), and attention reads her pages through the flash-attention kernels. A backend
+            // without it refuses this context by name (`Refused`).
             flash_attn: FlashAttn::Enabled,
             // The fused Gated Delta Net graphs, the fork's defaults (llama-context.cpp:3601-3602)
             // and what llama-bench measures: Qwen3.6 is mostly GDN layers. The launch had turned
@@ -573,16 +552,6 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             expert_observer: None,
         })
         .map_err(StartError::Context)?;
-    // A mind's storage holds her window, never the pool's width (the M5, 2026-12-10: at the pool's width each
-    // mind's file mapped 3,091 MiB where her stream's mapped 787). The node's one memory budget sets this per
-    // mind from her measured need once it owns it (speed path S4); until then every mind's is her window.
-    // The minds one step carries, said BEFORE the rows (a reserve never shrinks, llama-context-persona.cpp): at most the
-    // pool's streams, the whole windows its cells hold, so no step needs more rows than the pool has. Unsaid, the
-    // compute was reserved for every sequence of the roster at her rows: 12,416,887,008 bytes of Metal compute on the
-    // M5 (core.held device_compute, 2026-12-11 08:05:35Z) outside the core's RSS, and every start from 07:57Z took the
-    // host to the memory guard (host available 3.1 GB at 11:11:53Z and 11:16:30Z, exits at 11:12:46Z and 11:17Z).
-    llama::PersonaBlocks::set_pool_minds(&mut context, streams).map_err(StartError::StepMinds)?;
-    llama::PersonaBlocks::set_pool_rows(&mut context, config.n_ctx).map_err(StartError::MindRows)?;
     Ok(context)
 }
 

@@ -148,14 +148,12 @@ pub struct ModelFetchPlan {
     pub quant: Option<String>,
 }
 
-/// Normalize a `gguf_hint` to a bare `org/name` HF repo id (strip scheme + host + slashes).
+/// Normalize a `gguf_hint` to a bare `org/name` HF repo id (strip scheme + host + slashes, and a served form named
+/// after the repo, `…/X-GGUF:Q4_K_M`).
 pub fn normalize_repo(hint: &str) -> String {
-    hint.trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("huggingface.co/")
-        .trim_matches('/')
-        .to_string()
+    let repo = hint.trim().trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("huggingface.co/");
+    let repo = repo.split_once(':').map_or(repo, |(repo, _form)| repo);
+    repo.trim_matches('/').to_string()
 }
 
 /// The direct download URL for one file in a repo (main branch).
@@ -451,6 +449,7 @@ mod tests {
             "bartowski/Foo-GGUF"
         );
         assert_eq!(normalize_repo("bartowski/Foo-GGUF/"), "bartowski/Foo-GGUF");
+        assert_eq!(normalize_repo("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"), "ggml-org/Qwen4-35B-A3B-GGUF");
         assert_eq!(
             resolve_file_url("huggingface.co/bartowski/Foo-GGUF", "Foo-Q4_K_M.gguf"),
             "https://huggingface.co/bartowski/Foo-GGUF/resolve/main/Foo-Q4_K_M.gguf"

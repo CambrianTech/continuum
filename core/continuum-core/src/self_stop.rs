@@ -1,9 +1,9 @@
 //! This core stopping itself with its state saved: one owner of the sequence, because the copy that
-//! skipped it lost every mind. The memory guard ended the process directly (`self_exit::end`), so
+//! skipped it lost every mind. A memory guard (deleted 2026-12-12) ended the process directly, so
 //! no module saved, and on the 5090 (2026-12-11 01:49Z, RSS 42,794 MiB) both residents started cold:
 //! "unified KV file absent or wrong length".
 //!
-//! Every self-chosen end goes through here: an OS stop edge, the memory guard, the operator's
+//! Every self-chosen end goes through here: an OS stop edge, the operator's
 //! shutdown commit. The save is the kernel's one idempotent shutdown operation
 //! (`runtime::run_signal_shutdown`: every module saves and joins in parallel under its own bound,
 //! and a second caller joins the operation already running), then the sentinels (children, not

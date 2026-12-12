@@ -84,7 +84,7 @@ fn run() -> Result<(), String> {
     let cells = u32::try_from(2 * (head.len() + tail_tokens + 2 * steps + 64)).map_err(|e| e.to_string())?;
     // one pool of two minds, each mind's storage holding half its cells (her window)
     let pool = || -> Result<llama::Context<'_>, String> {
-        let params = ContextParams { n_ctx: cells, n_batch: 2048, n_ubatch: 2048, n_seq_max: 2, kv: KvLayout::Pool, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
+        let params = ContextParams { n_ctx: cells, n_batch: 2048, n_ubatch: 2048, n_seq_max: 2, kv: KvLayout::Pool { step: std::num::NonZeroU32::MIN.saturating_add(1) }, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
         let mut ctx = model.new_context(params)?;
         llama::PersonaBlocks::set_pool_rows(&mut ctx, cells / 2).map_err(|e| e.to_string())?;
         Ok(ctx)

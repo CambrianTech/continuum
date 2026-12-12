@@ -16,7 +16,7 @@ pub use backend_init::*;
 mod expert_eval_cb;
 pub use expert_eval_cb::*;
 mod chat;
-pub use chat::{ChatCall, ChatMessage, ChatRefusal, ChatRender, ChatTemplates, ReasoningFormat, Said, SamplingKnobs, TurnSampler};
+pub use chat::{ChatCall, ChatMessage, ChatRefusal, ChatRender, ChatTemplates, Part, ReadBack, ReadBackMiss, ReasoningFormat, Said, SamplingKnobs, TurnSampler};
 mod held;
 pub use held::{BufferHeld, Held, Unaccounted};
 mod learn;

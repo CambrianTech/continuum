@@ -52,7 +52,7 @@ impl DispatchTerms {
 /// What a generation's think may be. The one fact the body's thinking levers read
 /// (`inference::request_body::apply_think`): a response format, a purpose or a gateway flag never
 /// decide it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Think {
     /// Bounded at this budget; zero is the caller's explicit no-think.
     Budget(ThinkBudget),

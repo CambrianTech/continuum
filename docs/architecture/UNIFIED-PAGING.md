@@ -499,6 +499,146 @@ graph run in it) is a block keyed by its allocator generation and backing alloca
 Its growth is consumed from a prepared claim at the scheduler's admission callback, never asked on the engine thread
 (the claim and its law are placement's).
 
+**MindStorage on SAGE Readiness (2026-12-12; Fable building, Codex the Dedicated leaf).** A mind's KV rows are one
+kind of block under the Pager, the memory leaf of SAGE `readiness::Readiness`: it hears the lane's horizon (slack, aged
+on the frame clock), works the most pressed mind first, and publishes one table the lane reads. Making room is the
+Pager's relief (least worth first, a mind's oldest tiles first, never anyone's newest); bringing a mind in is readiness
+ahead of her step, never a fault at it; who gives is SAGE's `decide::cases::residency`. The only difference between
+devices is the `Link`: `Unified` views her mapped region in place (row-list attention, zero bytes), `Dedicated` moves the
+same block through the staging ring. Consumers (driver, turn, step) hold a handle and never move bytes.
+- **Dedicated contract (Codex, 03:14Z):** the Pager owns the typed KV block and its placement generation; bounded pinned
+  staging bytes are charged to the placer before enqueue; the source writer's completion precedes the copy, and source
+  and destination claims are held until the transfer completes; a staging slot is released only after its last
+  consumer fence (host copies included); ready is published through the existing completion owner after the
+  destination is visible; stale generations are rejected, and outstanding fences are drained before reuse on
+  cancellation; CUDA graph replay waits for ready and rebinds changed addresses or row mappings before launch, keeping
+  the old backing until the last graph reader retires; Unified and Dedicated return the same readiness result.
+- **What the interim tile mover taught (slice b2, the M5, 2026-12-12 01:58-03:15Z, reverted at f2ef36f3c1):** a bind is
+  sized by her saved rows (`llama_persona_saved_rows`), never her token receipts; a hybrid's `seq_pos_min` is its
+  recurrent part's, so held rows come from the pool's attention span (`llama_persona_pool_span`); minds whose contexts
+  together exceed the pool thrash when the lane switches every step and the bring-in is not in the switch's price (822
+  rows out, 435 in, 0 turns in 15 minutes); and the fork refuses to save a mind with rows out (status 21), so a retire
+  or a stop must save her in-pool rows beside those already in her storage (4 minds not preserved at the 03:13Z stop).
+- **Gate before any resident, on every node a clone runs on (Joel, 03:50Z: "This has to work for repo users"):** the
+  validator is a core command, never an example with hand flags. Like cognition eval it takes the fleet lease
+  (`quiesce_fleet`), runs synthetic minds through the node's own engine (`node_engine()`: the model, window, KV type and
+  placement its planner chose), and reports turns completed, act time, refused binds and saves, bytes moved per switch,
+  and a stop and resume; then it releases the fleet. Its minds' contexts are sized from the node's window so together
+  they exceed what the node keeps resident, the case that thrashed. An example run at the M5's geometry
+  (`scheduler_replay`, 03:24Z) showed why the sizes come from the node: seven cold minds over a 1,048,576-cell pool are
+  ~30 minutes of prefill at the node's ~770 tok/s before the first round ends, so the command builds its minds once
+  and resumes them warm in later runs. It passes on the M5 and the 5090 before the first deploy.
+- **Every memory, one contract (ae98f092; corrected by Joel, 05:00Z: "Swaps are supposed to be instantaneous. They get
+  the whole core, whole GPU to themselves"; "universal so the non unified 5090 cram case works"):** a swap is the step's
+  graph pointing at the next mind's K/V view. It is never a copy, and never a remap or rebind at the switch. Each mind
+  owns her device view, made once when she is admitted; the shared pool that rows are copied into and out of is
+  deleted. The adapters differ only in how a view becomes resident:
+  - `Unified` (the M5): her view is a buffer made once over her mapped file (`buffer_from_host_ptr`, 17.7 ms for 2 GB,
+    paid at admission and never per switch). Always resident; a swap moves 0 bytes.
+  - `Dedicated` (the 5090, including the cram case where VRAM cannot hold the weights plus every mind): the lane names
+    who runs next, and her blocks stream from pinned memory into her device view through the staging ring while the
+    current mind's steps run (the Dedicated contract above); the outgoing mind drains the same way. At her switch her
+    view is resident, so the swap is again a pointer.
+  Consumers never branch on which.
+- **Paged K/V below every model (Joel, 05:50Z: "they can't be optimized, via adjustments upstream?"; "it speeds up
+  any qwen model and others ... If they work as levers to speed up anything it's worth it"):** the cut below routed
+  graph code per model, the wrong level. Qwen4's QSA, its indexer writes and pooled-key gathers, and the DeepSeek paths
+  each address the cache as one contiguous tensor, so every model would need its own routing. Instead the cache gives
+  K/V to every model as a paged tensor: a small table of base addresses, one per stream (later per block), each
+  pointing at the bound mind's own memory, the block table of vLLM's paged attention (the fork's row-list attention,
+  `flash_attn_ext_rows`, is half of it). The ops that touch the cache honor the table: `set_rows` and `get_rows`, the
+  4D view, flash attention. A swap rewrites one entry, so it moves zero bytes, needs no rebind and no graph change, for
+  every model, upstream-shaped (a capability of the cache and backends, offered upstream as a PR). Metal reads through
+  GPU virtual addresses, which the fork already resolves (`ggml_metal_buffer_gpu_va`, the MoE gather); CUDA kernels
+  take raw pointers, and the staging ring fills a mind's blocks before her entry points at them. Order: Metal
+  `set_rows`/`get_rows` through the table, then flash attention and views, each gated on the tiny-model suites
+  including `test-persona-blocks-indexer` (which the per-model cut failed, 05:20Z); then CUDA (Codex). The per-stream
+  registers below become the cache side of the table; the `build_attn` hook is deleted.
+- **The fork's cut (Fable, 2026-12-12 05:40Z): stream slots are registers, each pointed at a mind.** The pointer
+  swap already exists (`llama_kv_cache::persona_view`: the layer tensors repointed at her storage, zero bytes), but only
+  at one stream (`persona_by_pointer`: `n_stream == 1 && !pool`). The Core left one stream for batching: decode 62 tok/s
+  at 1 stream, 99 at 2, 140 at 4 (`llama-batched-bench` 512+32, the M5, 12-10, fca073513d), so the cut keeps batching.
+  The 4D K/V view over one contiguous tensor (`get_k`/`get_v`, `cpy_k`'s merged `set_rows`) is what forces every mind
+  into one buffer; the slices:
+  1. Per-stream repoint: `persona_view(stream, storage)` points stream `s`'s K and V at the mind bound there.
+  2. Per-stream reads and writes: where streams are separately backed, attention runs once per stream on that stream's
+     tensors (q, mask and row list viewed per stream, outputs joined on tokens), and the K/V write is a `set_rows` per
+     stream with local row indices. Fork files, with one named hook in `build_attn_mha` and the cache's write.
+  3. The cache allocates no K/V of its own: every stream always views some mind's storage (her sparse mapped file on
+     unified, her device view on Dedicated), sized to her window and resident only as touched.
+  4. Delete the pool (`llama-kv-cache-pool.cpp`, `KvLayout::Pool`) and every copy-in and copy-out path; `engine.swap`
+     by Copy no longer exists.
+  Gate for each: `test-persona-blocks` and `test-persona-pool` on the tiny random models (plain KV, qwen35moe hybrid,
+  qwen4exp), byte-identical logits after every move, in seconds; then `serving/replay` on the M5 and the 5090 with
+  zero bytes moved per switch on unified. Open: whether a reused graph reads a repointed tensor's new address or must
+  be rebuilt per switch (the fork drops graphs after every move today); measured in slice 1.
+- **Placement is one decision, ranked by measured reuse (Joel, 05:10Z: "it has to go to the right place ... the blocks
+  reused between ... as highest priority, or most reused"):** where a block lives (VRAM, pinned, flash) is the block
+  layer's residency case, never the lane's or the step's. A block's worth is its touch rate summed over every mind that
+  references it, times the cost of fetching it back; no fixed order. What it ranks, on the 5090:
+  1. Blocks shared between minds (the common prefix: system, tools, room head), held once and referenced by many minds.
+     Their touches sum across minds, so they score highest.
+  2. The running mind's full-attention K/V. Decode reads all of it every token, so it is resident while she runs
+     (streaming it in per step would cost ~40 ms a token at PCIe 5 rates for 2 GB: an estimate, to be measured).
+     Prefill may stream layer by layer, overlapped with compute. A hybrid's recurrent layers carry only a small state.
+  3. The next mind's blocks, prefetched during the current turn.
+  4. Everyone else: pinned memory, then flash.
+  On the 5090 the model (30.6 GiB at Q4_K_M) nearly fills the 32 GB card, so hot experts (S8, placed by measured
+  routing) and K/V compete for the same bytes: one budget, one score, one decide case, never two managers.
+  **It never blocks anything (Joel, 05:20Z: "not stop other things like dreaming or anything else scheduled. Can't
+  block. Better to be slightly less hits like when you run out of ram and it pages to disk").** Every block is always
+  addressable by the device; residency changes only how fast. A block on pinned memory is read by the GPU across the
+  bus (CUDA mapped pinned memory, one address space), one on unified memory in place, one on flash is read in by the
+  block layer when touched. Running short of VRAM costs hit rate, the way virtual memory pages to disk, never a
+  refusal, a wait for room, a reservation or a seat. Dreaming, learning and every other scheduled part hold their
+  blocks (adapter, optimizer moments, labelled rows) in the same ranking by the same score, so a running mind never
+  locks them out and they never lock her out; the lane schedules who steps, and placement only decides which bytes are
+  fastest.
+  **Priority is a duty cycle, and waiting raises it (Joel, 05:25Z: "Lower priority just means less duty cycle, time
+  division, not lockout ... Priority is increased over time for those who wait in a traffic light problem").** In the
+  lane and in placement alike, lower priority is a smaller share of time on the Core or in the fastest tier, never zero:
+  a part's worth rises with how long it has waited, so every waiter gets its turn, as a traffic light serves the quiet
+  road too. The lane's envelope already does this (`decide/cases/lane.rs`: priority classes with aging as the bound,
+  nobody starves); `decide/cases/residency.rs` is still a scaffold that ranks only parked minds, with no shared blocks,
+  no other parts and no aging, and is built to this rule.
+- **CUDA is unverified until measured (Codex, 03:44Z, the 5090 on WDDM 610.88, 32,607 MiB):** ggml-cuda's VMM
+  allocator reserves one contiguous VA pool and appends mappings, which shows neither independent per-mind release nor
+  graph correctness across remaps. Before the CUDA adapter is built the validator queries VMM support and the
+  minimum and recommended granularity, then proves: stable-VA remap with different sentinel contents; real attention
+  output equal before and after; old readers fenced before unmap; changed row tables and addresses with graph update
+  or recapture; eviction during a pending copy; cancellation; a clean checkpoint and restart. It reports, for baseline
+  and candidate, the geometry, pinned and device peak bytes, transfer bytes and fence latency each way,
+  switch-to-first-token p50/p95/max, turns completed per mind, refusals, output equivalence and post-restart
+  checksums, with cold prefill reported apart from the warm over-subscribed replay.
+- **Slice 1 is a probe, not the adapter: does a device see a remap under a live buffer?** The pool's K/V is one
+  backend buffer per buffer type with every layer packed (`llama-kv-cache.cpp:288`), so the unified extent adapter is
+  how that buffer is made: a reserved anonymous range the device views without a copy (as mmap'd weights are), each
+  layer's tensor page-aligned, each mind's file mapped `MAP_FIXED` at her rows. Whether Metal reads pages replaced
+  under a buffer made over host memory, or pinned the originals at creation, is unknown, the same question Codex
+  named for CUDA's stable-VA remap. The probe maps file A, wraps the range as a device buffer, runs an op over it,
+  remaps file B at the same address and runs it again (and once more through a captured graph, with a fence before
+  the unmap): the output follows B's sentinel, or it does not. Passing makes the unified adapter pointer-only; failing
+  means unified needs the rebind-after-remap path CUDA needs, and the two adapters are one design. It runs in seconds
+  on the M5 and the 5090 before the adapter is built.
+  **Measured, the M5 Pro, 04:38-04:40Z (sage `fable/remap-probe` 2561effee):** stale. Metal pins the pages a host buffer
+  sees at its creation, so a shared pool remapped under one buffer cannot switch minds. A new no-copy buffer over the
+  range reads the new pages, in 0.05 ms at 1 MiB, 2.7 ms at 256 MiB, 16.6 ms at 1 GiB and 17.7 ms at 2 GB. That is the
+  cost of making a mind's own view once at admission (the contract above), never a per-switch cost; today's copy swap
+  of a 2.1 GB mind is 100-240 ms (`engine.swap`, the same hour).
+- **Why the first replay took 30 minutes (04:03-04:36Z, 830975fc26):** the engine thread was busy 1,875 of 1,886 s
+  (prefill 1,677, switch 144, decode 54) with the CPUs 88% idle, and 911 copy swaps moved 1.95 TB. The engine path
+  prefilled at ~415 tok/s at 100-200k depth against `llama-bench` on the same build of 1,247 (depth 0), 1,034 (16k)
+  and 932 (64k): about half, lost to switching minds every chunk with a 2 GB copy each. And a validator that
+  prefills its minds cold spends its time on a cost the residency change does not touch: the replay builds one mind
+  once, preserves her, and clones her files (APFS clone, `cp --reflink`, a plain copy elsewhere) as the others, so an
+  iteration is a resume and a few short acts, minutes, never a cold build.
+- **Stop and resume, the same window:** the stop with the replay running took 27 s and preserved 5 minds, none
+  retained (one mind's checkpoints 1.19 GB in 2.46 s); the restart answered in 4 s.
+  But none of the seven replay minds, mid-prefill after 33 minutes without one finished act, was among the 5: each
+  refused "the engine is stopping: her state is preserved" while nothing of hers was kept. A stop saves a mind's
+  computed rows whatever her turn's stage, exactly as a swap keeps them. A resident's first turn after the restart
+  resumed warm (294,948 prompt tokens, 294,766 reused, 1.0 s prefill); the engine loaded 22 s after start.
+
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
 A mind's KV at a stop is the only memory whose save and restore are whole: identity stamped (owner, epoch, layout,
@@ -695,6 +835,69 @@ the gate), and a gene's generation and the gene block move onto it, deleting `co
 write, the bespoke sweeps and the inferred intent. Owners: Fable (the lifecycle, a mind's stop, the gene block),
 Cormac (a generation as a handover, the trainer's sweeps).
 
+## Drives are cache levels: every file is a block (Joel, 2026-12-11)
+
+"Hard drives are levels of cache not a clusterfuck." "Everything that gains in disk space must also lose or drain."
+"If you can't manage resources for NON TECHNICAL USERS, we are ruined." A drive is a tier like any other: each volume
+`Topology` finds (an internal SSD, an external flash drive, a 16 TB disk) is a `Flash { volume }` or `Cold { volume }`
+tier ranked by its measured rate. Every file the system writes is a block of the one tree, so the same controller,
+worth and history govern a model shard and a mind's KV alike.
+
+What it replaced (the M5, 2026-12-11 17:50Z, the data volume 815 of 926 GB):
+- 172 GB of airc card checkouts in 437 directories. airc's own drain would have removed one of the 326 it classified,
+  so relief, asking at 90% per volume, had nothing to take;
+- 100 GB of models placed by hand;
+- unbounded event stores (6.9 GB and 2.0 GB `events.sqlite`, plus a 1.4 GB archive);
+- per-directory `ResourcePool`s with `evict_at_least` (cargo targets, dev and airc worktrees, tool output, logs),
+  each its own policy, threshold and walk, and most consumers with none at all.
+
+**Built on what exists, never beside it:**
+- `system_resources/drives.rs` already detects each drive and its kind (flash, spinning). `Topology`'s volumes are
+  those drives, ranked by measured rate instead of by kind.
+- `disk_pressure` already publishes every poll's drives as one frame (`resources/disk`).
+- `disk_relief`, a SAGE component, already asks only the holders on the pressured volume, most to give first.
+
+What changes: relief asks blocks ranked by worth, not `ResourcePool`s, and the fixed 80/90/95% levels become the
+smooth cost of a volume's fill against its budget (a wall is a policy nothing can meet).
+STORAGE-SERVING-TIER-GOVERNOR.md's `NvmeServingTierPool` is the same idea written as one more pool. It folds here as
+model blocks whose levels are the NVMe tier and the cold drive.
+
+**The rules:**
+- *Every writer declares its block, never a cleaner.* A store that writes to a drive declares its key, its forms, its
+  parent in the tree (a checkout under the card and the activity that made it; a model under the catalog; a mind's
+  files under her), and its *remake*: what bringing it back costs once it is gone from every tier. Nothing else.
+  The controller places, demotes and drops it by worth (remake cost over bytes, discounted by the next read) against
+  each volume's live budget.
+- *Demotion goes one tier down; only a block with a remake leaves the bottom.* A block whose remake is `Fetch`
+  (a catalog model, a pushed and verified commit, a crate) may be dropped from the slowest tier holding it, because
+  it can come back. A block whose remake is `None` is her only copy (an adapter she trained, her KV and record, an
+  unpublished checkout, an event span no peer has acknowledged). It is demoted to the coldest volume and never
+  deleted. When the coldest volume is full of such blocks, the node is out of room: that is a refusal the operator
+  is told about, in words a non-technical person understands, never a silent deletion.
+- *Growth and drain are one ledger.* Every byte written is charged to its block on its volume, and every byte freed
+  is credited when its block leaves. The volume's budget is `resources/free` for that volume: other processes'
+  bytes rising (a person's photos) shrink it, exactly as a game shrinks the VRAM budget.
+- *Levels of detail before deletion.* A block can declare cheaper forms, which the controller tries before dropping
+  it:
+  - a model shard: Q8, then Q4, then Q3 experts (+1.1% perplexity, Cormac 2026-12-11), then gone-but-fetchable;
+  - an event span: the span, then its replay index, once peers have acknowledged it;
+  - a build cache: whole, then gone.
+
+**Contracts the owners gave (2026-12-11):**
+
+| Block | Remake | Pinned while | Notes |
+|---|---|---|---|
+| airc card checkout (Codex) | `Fetch` only when its exact HEAD and every local ref are on a verified remote or a retained bundle | a writer is active in it | dirty, untracked or unpublished state is `None`: it goes to cold intact, never dropped; an unknown or expired card proves nothing |
+| airc event span (Codex) | `None` until a peer and replay acknowledgement boundary covers it, then the index is kept and the span is `Fetch` | it is in the live WAL or an in-flight write | the ORM owns the `(lamport, event_id)` cursors and `resume_from` |
+| catalog model (Cormac) | `Fetch` from its catalog source | a Core has it loaded | which models a node wants is the catalog's decision; where they live is the controller's |
+| trained adapter, optimizer moments (Cormac) | `None` | a step reads it | demoted to cold, never dropped |
+| a mind's record, KV, tokens, checkpoints | `None` | she is bound | the durable-block lifecycle above |
+| cargo target, tool-output spill, logs, probes | `Rebuild`, or `None` for receipts a card cites | a build or reader holds it | a cargo target is a cache; dropping it costs only its rebuild time |
+
+**Gate:** the M5 runs a day with no operator disk step, and its data volume stays inside its budget with every
+`None` block intact. A replayed 1.5x growth (the 12-11 day) drains to budget, and the drain's log names each
+dropped block, its remake, and the worth it was ranked by.
+
 ## Other copies of us
 
 Built: each running core holds an OS file lock on its own lease file; the lock is the liveness truth, released by
@@ -870,8 +1073,8 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 
 | Slice | Owner | Gate |
 |---|---|---|
+| FIRST (Joel, 2026-12-12: "we built this twice before"): `MindStorage`, the one parent for a mind's rows on the block layer, with the Unified leaf (the device views her mapped region; per-stream views in the fork, so a bind is a pointer at any stream or pool count) and the Dedicated leaf (the same block through the staging ring). Deletes `KvHome`'s branches, the fork's layout-gated copy (`persona_by_pointer` only at one stream) and the pool's private copy-in. Lost twice because nothing gated it: per-mind streams (fca073513d; the M5 2026-12-10, 14,519 switches all copies) and the pool (5215c61f50; 2026-12-12, 4,700 copies of 1.5-2.8 GB in 21 min) each changed the layout and fell into the copy branch | Fable (parent, Unified, fork views), Codex (Dedicated), Cormac (the pool folds in) | ae98f092's validator in CI: a switch between resident minds moves zero K/V and recurrent bytes on unified, at any pool size; live, no `engine.swap` by Copy on the M5 in a 15-minute window at the full roster; the 5090 holds parked minds on pinned memory, shared GPU use flat, no driver loss |
 | `Topology` and tier budgets from `resources/free` | Fable | Mapping at 80% of the measured drive rate |
-| `MindStorage` with the Unified and Dedicated adapters | Fable, Codex | the 5090 with residents holds parked minds on pinned memory, shared GPU use flat, no driver loss; the M5 unchanged |
 | The compute workspace as a block, its growth from a prepared claim | Fable, Codex, Cormac | placement's gate (SHARED-RESOURCES.md) |
 | Discrete tiers: `Dma`, `Staged`, the CUDA graph check | Codex | a swap hidden under decode on the 5090 |
 | Measure first on the 5090: pinned vs pageable host-to-device, `asyncEngineCount`, one 2 MiB VMM map/unmap | Codex | receipts posted; no link sized without them |
@@ -882,6 +1085,8 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 | llama-server's page IO onto `Mapping`, or deleted with the HTTP lanes | Codex | no `fread` of a page body |
 | Genes and experts as blocks | Cormac (genes), the expert pager's owner | page-in at the link's rate |
 | `PressureBroker`'s eviction folded into the pager; pools that moved bytes deleted | Fable, Codex | no `evict_at_least` on a tier the pager owns |
+| Volumes as tiers (`Topology` per volume, budget from `resources/free`) and files as blocks with a declared remake; the per-directory pools deleted | Fable | the drive gate above |
+| Writers declare their blocks: checkouts and event spans (Codex), models and adapters (Cormac), minds' files and caches (Fable) | each owner | no cleaner, cron or threshold outside the controller |
 
 ## Open questions
 

@@ -1,6 +1,6 @@
 //! The six calls on Unix: `mincore` for which pages are in memory, `set_len` to extend (a hole: Unix file systems extend sparsely), `mmap` shared, `msync` synchronously, `msync(MS_INVALIDATE)` and `madvise(MADV_DONTNEED)` (and on Linux
 //! `posix_fadvise(DONTNEED)`, its page cache) to drop clean pages (a shared file mapping reads them back from the file on the next touch), and
-//! `madvise(MADV_WILLNEED)` to read ahead.
+//! `madvise(MADV_WILLNEED)` to read ahead, over the file's allocated ranges (`lseek` `SEEK_DATA`/`SEEK_HOLE`).
 
 use std::fs::File;
 use std::io;
@@ -58,17 +58,49 @@ fn drop_cached(_file: &File, _len: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// The file's allocated byte ranges below `len`, by `lseek` from each hole to the next data and back (APFS, ext4,
+/// xfs and btrfs report holes; a file system that does not reports one range, the whole file).
+pub(super) fn written(file: &File, len: usize) -> io::Result<Vec<std::ops::Range<usize>>> {
+    let fd = file.as_raw_fd();
+    let end = libc::off_t::try_from(len).map_err(|_| io::Error::other("a region past off_t"))?;
+    let mut ranges = Vec::new();
+    let mut at: libc::off_t = 0;
+    while at < end {
+        // SAFETY: an open descriptor; lseek only reads the file's extent map.
+        let data = unsafe { libc::lseek(fd, at, libc::SEEK_DATA) };
+        if data < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENXIO) {
+                break; // no data at or past `at`: the rest is a hole
+            }
+            return Err(error);
+        }
+        if data >= end {
+            break;
+        }
+        // SAFETY: as above.
+        let hole = unsafe { libc::lseek(fd, data, libc::SEEK_HOLE) };
+        if hole < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stop = hole.min(end);
+        ranges.push(data as usize..stop as usize);
+        at = stop;
+    }
+    Ok(ranges)
+}
+
 pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
     // SAFETY: as above; advice only.
     check(unsafe { libc::madvise(base.as_ptr().cast(), len, libc::MADV_WILLNEED) })
 }
 
-pub(super) fn resident(base: NonNull<u8>, len: usize) -> io::Result<usize> {
-    let page = crate::page::size()?;
+/// Whether each `page`-sized page of the mapping is in memory (`mincore`).
+pub(super) fn in_memory(base: NonNull<u8>, len: usize, page: usize) -> io::Result<Vec<bool>> {
     let mut core = vec![0u8; len.div_ceil(page)];
     // SAFETY: `base..base+len` is a live mapping owned by the caller; `core` holds one byte per page of it.
     check(unsafe { libc::mincore(base.as_ptr().cast(), len, core.as_mut_ptr().cast()) })?;
-    Ok(core.iter().filter(|&&state| state & 1 != 0).count() * page)
+    Ok(core.into_iter().map(|state| state & 1 != 0).collect())
 }
 
 pub(super) fn unmap(_map: &Map, base: NonNull<u8>, len: usize) {

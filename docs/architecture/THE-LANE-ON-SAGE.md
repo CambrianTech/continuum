@@ -112,6 +112,13 @@ At every step boundary the lane chooses one action from an extensible set: `Cont
   step only moved KV (the 5090 on 78c8cdc26a, 2026-12-08 00:17-00:32Z: 1000 of 1000 decisions a forced one-token
   switch, switch-ins of 241 and 820 ms, 845 s of 900 switching, no turn finished). A dream holds no tenure against an
   act. Meeting the bound there is the block layer's job (her hot pages stay in VRAM, minds batch), never the envelope's.
+  The same rule sizes the step: the step before a switch carries at least that switch's measured cost of her work
+  (`lane::step_room`), so a crowd already past its bound is not served by one-token steps that each pay a copy. When a
+  waiter is overdue is still decided by the queue's room alone. The M5 on 9d2d4c883f, 2026-12-12 00:58-01:19Z, with
+  the pool refusing a fourth bound mind: 4,700 copies of 1.5-2.8 GB in 21 min, 2 prefill tokens a step. Replayed with
+  `lane_decisions --world` on that record (`linear-ucb`, two runs each), turns finished 14-15 of 20 (5 open) went to
+  20 (none open), turn p50 659-670 s to 42 s, swaps 6,433-6,528 to 596-664, and every resident's worst wait fell or
+  held (two finished none before; each finished 3-6 after).
 - **What a policy estimates**, over the next window: continuing (her progress per engine-second in her phase, and
   what is left of her turn from her own history); switching to another (her progress plus the waiting it relieves,
   steepening near each deadline, less the switch's measured cost); batching (the measured aggregate rate at that

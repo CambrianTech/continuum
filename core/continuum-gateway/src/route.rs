@@ -46,7 +46,7 @@ fn served_models_of(registry: &continuum_engine::ai::AdapterRegistry) -> Vec<Str
 
 /// An external client's request passes through with no think term of ours: the model's own
 /// default, the client's body deciding.
-fn passthrough() -> continuum_engine::ai::types::DispatchTerms {
+pub(crate) fn passthrough() -> continuum_engine::ai::types::DispatchTerms {
     continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault)
 }
 

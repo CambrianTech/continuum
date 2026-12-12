@@ -120,14 +120,14 @@
         let mmproj = model_dir.join("mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf");
         write_empty_gguf(&mmproj);
 
-        let picked = find_ggufs_under_snapshots(snap.path()).expect("main model resolves");
+        let picked = find_ggufs_under_snapshots(snap.path(), None).expect("main model resolves");
         assert_eq!(picked, main, "projector must not out-mtime the model");
         let proj = find_mmproj_beside(&model_dir).expect("projector still discoverable");
         assert_eq!(proj, mmproj);
         // A directory holding ONLY a projector resolves no main model — blind
         // beats serving CLIP as a mind.
         std::fs::remove_file(&main).unwrap();
-        assert!(find_ggufs_under_snapshots(snap.path()).is_none());
+        assert!(find_ggufs_under_snapshots(snap.path(), None).is_none());
     }
 
     // what this catches: #440 — the ggml-org Qwen3.8 snapshot ships main + `mtp-*.gguf`
@@ -149,7 +149,7 @@
         let draft = model_dir.join("mtp-Qwen3.8-27B-Q4_0.gguf");
         write_empty_gguf(&draft);
 
-        let picked = find_ggufs_under_snapshots(snap.path()).expect("main model resolves");
+        let picked = find_ggufs_under_snapshots(snap.path(), None).expect("main model resolves");
         assert_eq!(picked, main, "draft head must not out-mtime the model");
         let found = find_mtp_draft_beside(&model_dir).expect("draft head still discoverable");
         assert_eq!(found, draft);
@@ -157,6 +157,33 @@
         // spec-decode flags and serving is byte-identical to pre-#440.
         std::fs::remove_file(&draft).unwrap();
         assert!(find_mtp_draft_beside(&model_dir).is_none());
+    }
+
+    // what this catches: the M5's Qwen4 folder (2026-12-11), two forms in three shards each, written Q4_K_M first. Newest
+    // mtime picked Q8_0's last shard: the engine could not load it, the row was sized as the whole Q8_0 set, and the
+    // planner never chose Qwen4. A later shard is never the model, and a hint naming a form resolves only that form.
+    #[test]
+    fn a_split_set_resolves_by_its_first_shard_and_a_hint_names_the_form() {
+        let snap = tempfile::tempdir().unwrap();
+        let dir = snap.path().join("snapshots").join("qwen4");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut written = Vec::new();
+        for form in ["Q4_K_M", "Q8_0"] {
+            for shard in 1..=3 {
+                let path = dir.join(format!("Qwen4-35B-A3B-{form}-0000{shard}-of-00003.gguf"));
+                write_empty_gguf(&path);
+                written.push(path);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        let q4 = dir.join("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf");
+        let q8 = dir.join("Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf");
+        assert_eq!(find_ggufs_under_snapshots(snap.path(), None), Some(q8), "no form named: the newest set, by its first shard");
+        assert_eq!(find_ggufs_under_snapshots(snap.path(), Some("Q4_K_M")), Some(q4), "the hint's form");
+        assert_eq!(find_ggufs_under_snapshots(snap.path(), Some("IQ2_XS")), None, "a form not on disk resolves nothing");
+        assert_eq!(served_form(Some("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M")), Some("Q4_K_M"));
+        assert_eq!(served_form(Some("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF")), None);
+        assert_eq!(served_form(Some("docker.io/ai/qwen2.5:7B-Q4_K_M")), None, "a docker tag is not a served form");
     }
 
     // what this catches: tier-1 resolution — an explicitly declared projector resolves

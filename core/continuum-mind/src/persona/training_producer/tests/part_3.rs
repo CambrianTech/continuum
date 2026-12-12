@@ -53,6 +53,7 @@ use super::*;
             cause_root: None,
             replay_of: None,
             thread: None,
+            terms: crate::cognition::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None },
         };
         let mut lease = CaptureLease::start(Arc::new(sink), &call, &request);
         let submitted = lease.cursor().expect("durable submission").to_owned();

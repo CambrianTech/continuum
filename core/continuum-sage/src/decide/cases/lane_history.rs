@@ -111,6 +111,8 @@ struct Track<K> {
     /// What bringing her in copies: all the attention rows she holds and her recurrent state. Set by her move in,
     /// grown by what each move out copied (only her new rows), so it follows her as she writes.
     holds: Measured<(u64, u64)>,
+    /// The Core's frame at her last step; unmeasured before her first in this incarnation.
+    stepped_at: Measured<u64>,
 }
 
 /// Every mind the lane has seen, a linear table: a Core serves a handful of minds, and a scan of a few
@@ -143,6 +145,9 @@ pub struct LaneHistory<K> {
     switch_fit: Ridge<2, 1>,
     /// Bytes a move out copies on this Core: the running mind's leaving, which any switch pays beside her coming in.
     leaving: Ewma,
+    /// Steps this Core has taken in this incarnation, any mind's: the engine's frame, the clock a mind's wait is
+    /// counted on ([`Mind::unserved`]). Never saved: a new incarnation starts at zero.
+    frame: u64,
 }
 
 /// The name the history's saved state is refused under.
@@ -194,11 +199,24 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
     }
 
     /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
     /// prices one, else this Core's; `None` while neither does.
+    /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
+    pub fn unserved(&self, mind: &K) -> Measured<u64> {
+        match self.tracks.iter().find(|track| track.mind == *mind).map(|track| track.stepped_at) {
+            Some(Measured::Value(at)) => Measured::Value(self.frame.saturating_sub(at)),
+            Some(Measured::Unmeasured) | None => Measured::Unmeasured,
+        }
+    }
+
+    /// Steps this Core has taken in this incarnation: the frame a mind's wait is counted on.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
     pub fn chunk(&self, mind: &K, ask: ChunkAsk) -> Option<u64> {
         let own = self.tracks.iter().find(|track| track.mind == *mind).and_then(|track| track.curve.choose(ask));
         own.or_else(|| self.curve.choose(ask))
@@ -210,7 +228,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured });
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -244,7 +262,10 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                         self.curve.observe(Chunk { tokens, at, took });
                     }
                 }
+                self.frame += 1;
+                let frame = self.frame;
                 let track = self.track(mind);
+                track.stepped_at = Measured::Value(frame);
                 if !prefill {
                     track.decoded += tokens;
                 }
@@ -339,6 +360,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             overhead,
             depth,
             prefix_hit,
+            unserved: self.unserved(&seen.mind),
         }
     }
 

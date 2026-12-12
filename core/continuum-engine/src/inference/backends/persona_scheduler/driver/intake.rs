@@ -43,7 +43,7 @@ impl Driver<'_, '_> {
                 None
             }
             Submission::NeedsChanged => {
-                for (answer, need) in self.hosted.fold(Instant::now()) {
+                for (answer, need) in self.hosted.fold(Instant::now(), &self.lane) {
                     if let Some(turn) = turns.iter_mut().find(|turn| turn.answer == answer) {
                         turn.req.urgency = need;
                     }
@@ -98,7 +98,7 @@ impl Driver<'_, '_> {
             }
         }
         let preserved = entries.len();
-        let manifest = preserve::next_manifest(store.last(), &entries);
+        let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
         let served = preserve::ServedModel { model: self.model_id.clone() };
         match store.publish(&served, &manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
