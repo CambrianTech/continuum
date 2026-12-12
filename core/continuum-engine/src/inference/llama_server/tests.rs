@@ -285,6 +285,8 @@ use super::process::{tail_or_hang_marker};
 
 use super::progress::{restore_progress, restore_probe_response};
 
+use super::readiness::{ready_budget, ReadyLoadProgress, LoadProgressSample, LoadingHealth};
+
 use super::smoke::{counts_upward};
 
 use super::vision::{main_lane_mmproj_decision};
