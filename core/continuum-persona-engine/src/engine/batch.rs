@@ -39,7 +39,7 @@ where
         self.roles.bound_mut(persona)
     }
 
-    pub(super) fn landed_or(&self) -> Result<(), BatchError> {
+    fn landed_or(&self) -> Result<(), BatchError> {
         match self.active() {
             Some(active) if !self.decode_landed() => Err(BatchError::DecodeInFlight { active }),
             _ => Ok(()),

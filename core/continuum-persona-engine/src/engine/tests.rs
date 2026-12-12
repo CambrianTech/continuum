@@ -122,22 +122,6 @@ impl Execute for Recording {
     fn clear(&mut self, _mind: MindId) -> Result<(), TierRefusal> {
         Ok(())
     }
-    // the recording tier has no shared pool: every mind has her own stream, so nothing is ever out
-    fn shrink(&mut self, mind: MindId, _blocks: &mut (), _below: u32) -> Result<u32, TierRefusal> {
-        Err(TierRefusal { tier: "recording", mind, reason: "no shared pool", native: Native::NotAsked })
-    }
-    fn restore_rows(&mut self, mind: MindId, _blocks: &mut (), _from: u32) -> Result<(), TierRefusal> {
-        Err(TierRefusal { tier: "recording", mind, reason: "no shared pool", native: Native::NotAsked })
-    }
-    fn fault(&mut self, _mind: MindId) -> Option<std::ops::Range<u32>> {
-        None
-    }
-    fn free_cells(&mut self) -> u32 {
-        0
-    }
-    fn held(&mut self, _mind: MindId) -> Option<std::ops::Range<u32>> {
-        None
-    }
 }
 
 /// Land the most recent entry of `log`.

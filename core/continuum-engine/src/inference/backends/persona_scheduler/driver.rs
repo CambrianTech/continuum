@@ -56,8 +56,6 @@ pub(super) enum TurnError {
     NothingDecoded,
     #[error("the caller released this turn")]
     CallerReleased,
-    #[error(transparent)]
-    Unroomed(#[from] residency::Unroomed),
 }
 
 impl TurnError {
@@ -109,8 +107,6 @@ enum StartError {
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
     Lane(continuum_sage::decide::Unknown),
-    #[error("residency has no algorithm named {name}", name = .0.name)]
-    Residency(continuum_sage::decide::Unknown),
 }
 
 /// One mind this scheduler serves: the unit that travels (CONTINUUM-ENGINE 4.17). Her blocks are her
@@ -148,7 +144,6 @@ mod facts;
 mod switch;
 mod turn;
 mod residents;
-mod residency;
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 
@@ -226,8 +221,6 @@ struct Driver<'c, 'm> {
     stopping: bool,
     /// Every resident hosted here, between her turns too (driver/residents.rs).
     hosted: residents::Hosted,
-    /// Who is resident in the pool's cells (driver/residency.rs).
-    residency: residency::Pool,
 }
 
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
@@ -323,15 +316,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             return;
         }
     };
-    let residency = match residency::Pool::new(continuum_sage::decide::cases::residency::LAST_BACK) {
-        Ok(residency) => residency,
-        Err(unknown) => {
-            let refused = StartError::Residency(unknown);
-            refuse(&refused);
-            refuse_all(refused.to_string());
-            return;
-        }
-    };
     let mut ctx = match context(model, config) {
         Ok(ctx) => ctx,
         Err(refused) => {
@@ -400,7 +384,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             &lane,
         ),
         lane,
-        residency,
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each
@@ -487,11 +470,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 // a member's end removes her turn: highest index first, so the others' indices hold
                 let mut ended: Vec<(usize, Ending)> = Vec::new();
                 let mut failed = None;
-                // the pool had no cells for the step: residency makes room for it from minds it did not carry, and every
-                // member's step is asked again
-                let carried: Vec<PersonaId> = outcomes.iter().map(|&(at, _)| turns[at].id).collect();
+                // the pool had no cells for the step: a mind beside goes out once, and every member's step is asked again
                 let room = outcomes.iter().any(|(_, outcome)| outcome.as_ref().is_err_and(TurnError::no_room))
-                    && driver.step_rows().and_then(|rows| driver.make_room(turns[index].id, rows, &carried)).is_ok();
+                    && matches!(driver.give_room(turns[index].id), Ok(true));
                 for (at, outcome) in outcomes {
                     match outcome {
                         Ok(Advanced::Continues) => {
@@ -526,12 +507,16 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
-            Err(refused) if refused.no_room() => match driver.step_rows().and_then(|rows| driver.make_room(turns[index].id, rows, &[turns[index].id])) {
-                // her step is asked again with the cells others' oldest rows held
-                Ok(()) => continue,
-                Err(unroomed) => {
-                    log.warn(&format!("turn refused, the pool could not be made to hold her step: {unroomed}"));
-                    Ending::Refused(unroomed)
+            Err(refused) if refused.no_room() => match driver.give_room(turns[index].id) {
+                // her step is asked again with the cells the mind who went out held
+                Ok(true) => continue,
+                Ok(false) => {
+                    log.warn(&format!("turn refused, no mind can give room: {refused}"));
+                    Ending::Refused(refused)
+                }
+                Err(moving) => {
+                    log.warn(&format!("turn refused, the mind giving room did not move: {moving}"));
+                    Ending::Refused(refused)
                 }
             },
             Err(refused) if refused.device_failed() => {

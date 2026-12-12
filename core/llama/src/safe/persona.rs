@@ -305,28 +305,6 @@ impl PersonaBlocks {
         unsafe { sys::llama_persona_pool_free_cells(ctx.as_ptr()) }
     }
 
-    /// Put her oldest rows out of a unified pool: her cells at positions below `below` that she alone holds go to her
-    /// attached storage and free their cells; her newer rows stay. What residency shrinks so another mind's step fits
-    /// (UNIFIED-PAGING, "the pager makes room"). While rows of hers are out her decode is refused until
-    /// [`Self::pool_load_from`] brings them back ([`Self::pool_fault`] names them).
-    pub fn pool_save_below(&mut self, ctx: &mut Context<'_>, seq: i32, below: i32) -> Result<(), PersonaRefusal> {
-        // SAFETY: `ctx` and her blocks are live; the fork checks the sequence, layout and storage.
-        status(unsafe { sys::llama_persona_pool_save_below(ctx.as_ptr(), seq, below, self.ptr.as_ptr()) })
-    }
-
-    /// Bring back her rows out at positions at or past `from`, the newest of those out, into free cells.
-    pub fn pool_load_from(&mut self, ctx: &mut Context<'_>, seq: i32, from: i32) -> Result<(), PersonaRefusal> {
-        // SAFETY: as `pool_save_below`.
-        status(unsafe { sys::llama_persona_pool_load_from(ctx.as_ptr(), seq, from, self.ptr.as_ptr()) })
-    }
-
-    /// The positions of hers out of the pool her next decode needs back, `None` when all of her is in.
-    pub fn pool_fault(ctx: &mut Context<'_>, seq: i32) -> Option<std::ops::Range<i32>> {
-        let (mut p0, mut p1) = (0, 0);
-        // SAFETY: `ctx` is live; the fork only reads her cells and writes the two positions.
-        unsafe { sys::llama_persona_pool_fault(ctx.as_ptr(), seq, &mut p0, &mut p1) }.then_some(p0..p1)
-    }
-
     /// Build her KV storage over `memory..memory+len`, once, before her first bind: from then on binding
     /// her points the stream at it and saving her points it away, and no byte of KV is copied.
     /// `unsupported` where a KV device cannot wrap host memory; `layout_mismatch` when `len` is short.

@@ -53,30 +53,6 @@ impl Driver<'_, '_> {
     fn batch_step(&mut self, turns: &mut [Turn], lead: Option<(usize, Chunk)>, members: &[usize]) -> Vec<Stepped> {
         let stepping = Instant::now();
         let mut outcomes: Vec<Stepped> = Vec::with_capacity(members.len() + 1);
-        // every mind the step carries has her rows in the pool first, room made from minds it does not carry
-        // (driver/residency.rs); one whose rows cannot come in is refused alone, the rest step
-        let carried: Vec<PersonaId> = lead.iter().map(|(index, _)| turns[*index].id).chain(members.iter().map(|&index| turns[index].id)).collect();
-        let mut kept: Vec<usize> = Vec::with_capacity(members.len());
-        let lead = lead.and_then(|(index, chunk)| {
-            let Ok(rows) = u32::try_from(chunk.end - chunk.pos) else {
-                outcomes.push((index, Err(TurnError::TooLong)));
-                return None;
-            };
-            match self.bring_in(turns[index].id, rows, &carried) {
-                Ok(()) => Some((index, chunk)),
-                Err(unroomed) => {
-                    outcomes.push((index, Err(unroomed)));
-                    None
-                }
-            }
-        });
-        for &index in members {
-            match self.bring_in(turns[index].id, 1, &carried) {
-                Ok(()) => kept.push(index),
-                Err(unroomed) => outcomes.push((index, Err(unroomed))),
-            }
-        }
-        let members = kept.as_slice();
         // (index, position, generated, token) of each member whose token is decoded, in the engine's caller order
         let mut going: Vec<(usize, Pos, usize, i32)> = Vec::with_capacity(members.len());
         let mut steps: Vec<(PersonaId, Step)> = Vec::with_capacity(members.len() + 1);

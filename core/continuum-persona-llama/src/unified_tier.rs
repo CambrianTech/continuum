@@ -128,11 +128,6 @@ pub enum HandOverRefusal {
 }
 
 impl Blocks {
-    /// The rows she holds: one per token of her history, what binding her whole takes in a pool's cells.
-    pub fn rows(&self) -> usize {
-        self.native.tokens().len()
-    }
-
     /// Hand her blocks to the next start (UNIFIED-PAGING slice 2, custody by rename). Her record goes to
     /// `record`, stamped with the stop's `generation` and made durable. Then, where her storage is her
     /// mapped file: the fork's view of it released, every dirty page written and the file synced, the
@@ -539,41 +534,6 @@ impl Execute for UnifiedTier<'_, '_> {
             return Err(refused(mind, "the engine could not empty her sequence"));
         }
         Ok(())
-    }
-
-    /// Her oldest rows out through the fork's tiles (`llama_persona_pool_save_below`), into her attached storage.
-    fn shrink(&mut self, mind: MindId, blocks: &mut Blocks, below: u32) -> Result<u32, TierRefusal> {
-        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
-        let below = i32::try_from(below).map_err(|_| refused(mind, "a position past what a sequence addresses"))?;
-        self.settle()?; // her rows are read by no step in flight when they move
-        let before = llama::PersonaBlocks::pool_free_cells(self.ctx);
-        blocks.native.pool_save_below(self.ctx, stream.seq(), below).map_err(|refusal| native(mind, "the fork refused her rows out", refusal))?;
-        Ok(llama::PersonaBlocks::pool_free_cells(self.ctx).saturating_sub(before))
-    }
-
-    fn restore_rows(&mut self, mind: MindId, blocks: &mut Blocks, from: u32) -> Result<(), TierRefusal> {
-        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
-        let from = i32::try_from(from).map_err(|_| refused(mind, "a position past what a sequence addresses"))?;
-        blocks.native.pool_load_from(self.ctx, stream.seq(), from).map_err(|refusal| native(mind, "the fork refused her rows back", refusal))
-    }
-
-    fn fault(&mut self, mind: MindId) -> Option<std::ops::Range<u32>> {
-        let stream = self.stream_of(mind)?;
-        let out = llama::PersonaBlocks::pool_fault(self.ctx, stream.seq())?;
-        match (u32::try_from(out.start), u32::try_from(out.end)) {
-            (Ok(start), Ok(end)) => Some(start..end),
-            _ => None, // the fork names positions a sequence addresses; a negative one is no range of hers
-        }
-    }
-
-    fn free_cells(&mut self) -> u32 {
-        llama::PersonaBlocks::pool_free_cells(self.ctx)
-    }
-
-    fn held(&mut self, mind: MindId) -> Option<std::ops::Range<u32>> {
-        let seq = self.stream_of(mind)?.seq();
-        let (low, high) = (self.ctx.memory_seq_pos_min(seq)?, self.ctx.memory_seq_pos_max(seq)?);
-        Some(low.get()..high.get() + 1)
     }
 }
 
