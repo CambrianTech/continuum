@@ -114,7 +114,13 @@ live → her own lesson → her genes change → live better
 
 *Status: the public, seeded pool is a design and is not running yet. [Its design →](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11)*
 
-One mind learning is the start. Genes are portable, so the whole population evolves:
+**Self-improvement and speciation are one process.** Every mind, everywhere, votes with her work: each time she uses a
+gene, its measured effect on what she is doing raises or lowers its weight, and her lessons improve it. A gene that
+helps spreads and keeps getting better as more minds use it: that is the recursive self-improvement. When different
+work pulls a gene in different directions, it forks, and each branch specializes where it helps: that is the
+speciation. Nobody designs the experts. The pressure of all the work done everywhere grows an unbounded set of them.
+
+How that plays out:
 
 - A citizen's genes improve from her own work.
 - If her operator seeds one, a citizen anywhere can pull it in when her work calls for it. It enters her genome on
