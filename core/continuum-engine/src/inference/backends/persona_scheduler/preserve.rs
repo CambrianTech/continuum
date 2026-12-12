@@ -266,6 +266,11 @@ impl Preserved {
         &self.last
     }
 
+    /// Her entry names nothing left (its history is gone): no manifest this core publishes carries it.
+    pub(super) fn retire(&mut self, mind: &PreservedMind) {
+        self.last.retain(|kept| kept != mind);
+    }
+
     /// Her entry, refused at this resume: kept in every manifest this core publishes.
     pub(super) fn hold(&mut self, mind: PreservedMind) {
         self.held.push(mind);

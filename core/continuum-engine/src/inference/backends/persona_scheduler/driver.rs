@@ -259,6 +259,14 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 let parts = Parts { blocks, tokens, genome, learning: in_work::InWork::resumed(mind.shadow), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
+            // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
+            // not tried again at every start (the M5 2026-12-12: entries naming .tok files deleted at 14:02Z were
+            // refused at each of the day's starts)
+            Err(refused) if refused.names_nothing() => {
+                continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
+                    "a preserved entry names a history that is gone: it is retired, and another of hers, or her context, serves her");
+                preserved.retire(&mind);
+            }
             Err(refused) => {
                 log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
                 continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");

@@ -37,6 +37,13 @@ pub(in crate::inference::backends::persona_scheduler) enum RestoreRefusal {
     Tier(#[from] TierRefusal),
 }
 
+impl RestoreRefusal {
+    /// Her token history is gone: the entry names nothing she can come back from, so holding it protects nothing.
+    pub(in crate::inference::backends::persona_scheduler) fn names_nothing(&self) -> bool {
+        matches!(self, Self::Tokens { source, .. } if source.kind() == io::ErrorKind::NotFound)
+    }
+}
+
 /// Why a stop did not hand a mind over. Her entry from the last complete generation stands.
 #[derive(Debug, thiserror::Error)]
 pub(in crate::inference::backends::persona_scheduler) enum HandOverError {
@@ -242,5 +249,9 @@ mod tests {
         assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held.to_vec()); // expect: the test's own precondition
         let torn = preserved.read_tokens("her.tok", 4).expect_err("test: torn is refused"); // expect: the test's own precondition
         assert!(matches!(torn, RestoreRefusal::TokenLength { found: 12, count: 4, expected: 16, .. }), "{torn}");
+        assert!(!torn.names_nothing(), "a torn history is still on disk: its entry is held");
+        // regression for the M5 2026-12-12: entries naming histories deleted at 14:02Z were refused and held at every start
+        let gone = preserved.read_tokens("gone.tok", 3).expect_err("test: a missing history is refused"); // expect: the test's own precondition
+        assert!(gone.names_nothing(), "a history that is gone names nothing: its entry is retired, never held");
     }
 }
