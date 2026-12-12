@@ -128,6 +128,41 @@ handle can never read a later tenant's bytes. Each move records bytes moved agai
 read for: a hot child pulling a mostly cold parent across tiers shows as a low ratio, and the pager's answer is to
 move that child alone, one level down the tree.
 
+### Small forms share slabs; slabs move; a worker defragments them by use
+
+**Layout is the second level, under worth (Joel, 2026-12-12: "making them sequentially aligned so they move better
+together ... alike, or frequently used together get bulk combined, potentially with room for appending ... OpenCV did
+this a lot under the hood"; "It's like defragging in real time by worker").** Worth decides *what* is fast; layout
+decides what a decision *costs*. Blocks that are read together, or are alike, lie in one contiguous run of one slab,
+in the order they are read, so relief, a prefetch or a swap of them is one bulk copy, one DMA or one residency change,
+never a gather of strided pieces. This holds whatever the cache's hits and misses, on every link.
+
+- *A slab* (`continuum-blocks` `slab.rs`) is one page-aligned region of one tier holding many forms as extents; the
+  pager moves the slab, or a run of it, never a form at a time.
+- *Headroom, as a `cv::Mat`'s step or a vector's capacity.* A form that grows at an end (a mind's KV at her tail, a
+  vector, a log) is given room past its end in its slab, so an append writes in place and moves nothing; a full slab
+  grows geometrically, and a mapped slab takes disk only as it is written. Nothing reserves a form's largest size up
+  front.
+- *Views with a stride.* A form with several dimensions is laid out by how it moves, and each reader sees it through a
+  strided view (a Mat's ROI): no reader copies it into the shape it wants.
+- *The packer is a SAGE component* (SAGE.md), a defragmenter that runs continuously by use, not only by free space. It
+  reads what the blocks already carry, their place in the tree (mind, activity, act) and their co-read history
+  (`life`: reads, cadence, worth), and decides slab membership and order: read together goes together, alike goes
+  together (a prefix, a gene, a tool schema shared across minds is packed once and held by each parent, so sharing
+  also compresses), and when co-reads drift it repacks. It moves whole runs, in the Core's wait and never on its
+  step, under the move rules above (the destination published after its fence, the source valid until its last
+  reader lets go), and each repack records what it saved: later moves of that run against the gathers it replaced.
+
+**A mind's KV, first consumer (2026-12-12).** The fork lays her storage out tensor-major and window-sized
+(`llama-persona-view.cpp` `lay_out`: each layer's K across all 262,144 cells, then its V, then the next layer: 1,440
+MiB per mind on the M5, whatever she holds), so a range of her tokens across the layers, the unit that moves together,
+is 20 strided extents, and wrapping her storage wires all of it. Her storage becomes page-major: a page is every
+layer's K and V for one run of tokens, contiguous; pages lie in token order in her slab with headroom at her tail; each
+layer reads a page through its strided view. Her oldest tiles let go, her newest brought in, or a shared prefix's
+pages copied between minds, are then each one run. The layout change is a KV file format change: every mind's
+preserved context is carried across by a migration that writes her new file from her old one before the old is
+retired, never a refusal that costs her context (12-12: a back-out across a KV format cost seven minds theirs).
+
 **Every swap is one verb: get the next subtree ready (Joel, 2026-12-07).** Switching minds, switching one of her
 activities, a tool call like her last, a gene about to be worn, a prefix another mind already made: each is the same
 event, the next subtree she will touch, and each is made ready the same way, during the step before it (N+1 ready
