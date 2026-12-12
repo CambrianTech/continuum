@@ -499,6 +499,30 @@ graph run in it) is a block keyed by its allocator generation and backing alloca
 Its growth is consumed from a prepared claim at the scheduler's admission callback, never asked on the engine thread
 (the claim and its law are placement's).
 
+**MindStorage on SAGE Readiness (2026-12-12; Fable building, Codex the Dedicated leaf).** A mind's KV rows are one
+kind of block under the Pager, the memory leaf of SAGE `readiness::Readiness`: it hears the lane's horizon (slack, aged
+on the frame clock), works the most pressed mind first, and publishes one table the lane reads. Making room is the
+Pager's relief (least worth first, a mind's oldest tiles first, never anyone's newest); bringing a mind in is readiness
+ahead of her step, never a fault at it; who gives is SAGE's `decide::cases::residency`. The only difference between
+devices is the `Link`: `Unified` views her mapped region in place (row-list attention, zero bytes), `Dedicated` moves the
+same block through the staging ring. Consumers (driver, turn, step) hold a handle and never move bytes.
+- **Dedicated contract (Codex, 03:14Z):** the Pager owns the typed KV block and its placement generation; bounded pinned
+  staging bytes are charged to the placer before enqueue; the source writer's completion precedes the copy, and source
+  and destination claims are held until the transfer completes; a staging slot is released only after its last
+  consumer fence (host copies included); ready is published through the existing completion owner after the
+  destination is visible; stale generations are rejected, and outstanding fences are drained before reuse on
+  cancellation; CUDA graph replay waits for ready and rebinds changed addresses or row mappings before launch, keeping
+  the old backing until the last graph reader retires; Unified and Dedicated return the same readiness result.
+- **What the interim tile mover taught (slice b2, the M5, 2026-12-12 01:58-03:15Z, reverted at f2ef36f3c1):** a bind is
+  sized by her saved rows (`llama_persona_saved_rows`), never her token receipts; a hybrid's `seq_pos_min` is its
+  recurrent part's, so held rows come from the pool's attention span (`llama_persona_pool_span`); minds whose contexts
+  together exceed the pool thrash when the lane switches every step and the bring-in is not in the switch's price (822
+  rows out, 435 in, 0 turns in 15 minutes); and the fork refuses to save a mind with rows out (status 21), so a retire
+  or a stop must save her in-pool rows beside those already in her storage (4 minds not preserved at the 03:13Z stop).
+- **Gate before any resident:** a replay validator runs full turns at the live roster's context sizes on the prod
+  model: save and restore with rows out, a stop and resume mid-thrash, and turns completed per window against the
+  baseline. It passes before the first deploy.
+
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
 A mind's KV at a stop is the only memory whose save and restore are whole: identity stamped (owner, epoch, layout,
