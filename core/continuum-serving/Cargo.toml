@@ -11,6 +11,8 @@ continuum-host = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-mind = { workspace = true }
 continuum-dreaming = { workspace = true }
+serving-replay = { path = "../serving-replay" } # serving/replay: the synthetic minds it drives through the node's engine
+thiserror.workspace = true
 expert-pager-policy = { workspace = true }
 tokio.workspace = true
 serde.workspace = true

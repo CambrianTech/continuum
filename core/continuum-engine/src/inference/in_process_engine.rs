@@ -126,7 +126,7 @@ impl InProcessEngine {
     }
 
     /// The geometry the engine's context measured, while it serves.
-    async fn geometry(&self) -> Result<EngineGeometry, LlamaServerError> {
+    pub async fn geometry(&self) -> Result<EngineGeometry, LlamaServerError> {
         let guard = self.loaded.lock().await;
         let loaded = guard
             .as_ref()
