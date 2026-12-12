@@ -320,6 +320,12 @@ impl PersonaBlocks {
         status(unsafe { sys::llama_persona_pool_load_from(ctx.as_ptr(), seq, from, self.ptr.as_ptr()) })
     }
 
+    /// The attention rows her saved blocks hold: what binding her whole takes in a pool's free cells (0 never saved).
+    pub fn saved_rows(&self) -> u32 {
+        // SAFETY: her blocks are live; the fork only reads them.
+        unsafe { sys::llama_persona_saved_rows(self.ptr.as_ptr()) }
+    }
+
     /// The positions of hers out of the pool her next decode needs back, `None` when all of her is in.
     pub fn pool_fault(ctx: &mut Context<'_>, seq: i32) -> Option<std::ops::Range<i32>> {
         let (mut p0, mut p1) = (0, 0);
