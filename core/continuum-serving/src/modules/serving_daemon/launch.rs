@@ -240,6 +240,15 @@ impl ServingDaemonModule {
             model,
             context_window: per_sequence,
             lanes: sequences,
+            // a llama-server lane seats a mind per slot; the Core's pool holds the whole roster as sequences
+            resident_minds: match self.server.stream_layout() {
+                // One Core serves one mind, who has all of it; the rest are swapped, never divided (Joel, 2026-12-11).
+                // The pool's sequences are the minds seated here, one arriving and those leased in: a mind past them
+                // is swapped in, never given a slot in advance. The 12-10 trial's x4 (card 854f9202) made 20 sequences
+                // for 5 residents, and Qwen4's indexer priced each (fork c1250f958).
+                StreamLayout::PersonaScheduler => roster,
+                StreamLayout::Roster => sequences,
+            },
             adapters: desired_adapters,
             // The living persona lane: GPU-resident for throughput (every
             // offloadable layer). [[LanePlacement]].

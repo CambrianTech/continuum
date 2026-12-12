@@ -23,7 +23,7 @@ impl Driver<'_, '_> {
             self.engine.swap_active(id)?;
             return Ok(());
         }
-        let mind = match self.parked.remove(&id) {
+        let mut mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
                 let first = MindId { persona: id, epoch: Epoch(1) };
@@ -32,17 +32,25 @@ impl Driver<'_, '_> {
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: super::in_work::InWork::default(), decode: tenure })
             }
         };
-        // a stream free: she binds beside the active mind into it (her storage paged in: a table entry, no byte moved),
-        // and nobody moves out; every stream taken, the active mind goes out and she comes in by the handoff below
-        if self.engine.active().is_some() && self.bound() >= self.streams {
-            continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, streams = self.streams as u64,
-                "every stream is bound: the active mind goes out and she comes in");
+        // a sequence free: she binds beside the active mind into the pool's free cells, and nobody moves out. A pool
+        // without the cells for her rows refuses the bind (the fork's no_free_cell, nothing changed); until the block
+        // layer owns that (slice b2, card "The block layer owns who is in the KV pool"), she then comes in by the
+        // handoff below, exactly as when every stream was taken: the active mind out, her in.
+        if self.engine.active().is_some() && self.bound() >= self.minds {
+            continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, minds = self.minds as u64,
+                "every sequence of the pool is bound: the active mind goes out and she comes in");
         }
-        if self.engine.active().is_some() && self.bound() < self.streams {
+        if self.engine.active().is_some() && self.bound() < self.minds {
             match self.engine.bind_beside(mind) {
                 Ok(()) => {
                     self.engine.swap_active(id)?;
                     return Ok(());
+                }
+                Err(refused) if refused.reason.no_room() => {
+                    // loud: a mind who could not come in beside costs two copies on every switch from here on
+                    continuum_base::probe!(class = "persona.engine.beside_refused", persona = %id.0, reason = %refused.reason,
+                        bound = self.bound() as u64, minds = self.minds as u64, "the pool had no room to bind her beside: the active mind goes out and she comes in");
+                    mind = refused.returned;
                 }
                 Err(refused) => {
                     self.parked.insert(refused.returned.id(), refused.returned);
@@ -65,9 +73,29 @@ impl Driver<'_, '_> {
                 return Err(refused);
             }
         }
-        if let Err(refused) = self.engine.stage(mind) {
-            self.parked.insert(id, refused.returned);
-            return Err(refused.reason.into());
+        // The active mind's cells alone may not hold her rows: minds beside then go out through `give_room`, one at a
+        // time, until her blocks fit or nobody is left beside. Without it her bind was refused for want of cells on
+        // every retry, forever (the M5 #7863, 2026-12-11 17:34-18:49Z: 75ece751 retried 2,145 times with zero acts).
+        let mut mind = mind;
+        loop {
+            let refused = match self.engine.stage(mind) {
+                Ok(()) => break,
+                Err(refused) => refused,
+            };
+            let no_room = refused.reason.no_room();
+            mind = refused.returned;
+            let given = if no_room { self.give_room(id) } else { Ok(false) };
+            match given {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.parked.insert(id, mind);
+                    return Err(refused.reason.into());
+                }
+                Err(moving) => {
+                    self.parked.insert(id, mind);
+                    return Err(moving);
+                }
+            }
         }
         self.engine.settle()?;
         match self.engine.handoff() {
@@ -77,7 +105,26 @@ impl Driver<'_, '_> {
         self.retire_previous()
     }
 
-    /// How many minds are bound now: the active one and those beside her, each on a stream of her own.
+    /// The pool refused `stepping`'s step for want of cells: one mind bound beside her goes out to RAM through the one
+    /// copy-out path and is parked, as a switch parks a retired mind, and her step is asked again. `false` when no mind
+    /// can go now (none beside, a retirement or a decode in flight): her turn is refused as before. A mind's window is
+    /// her address space and the pool only decides who is resident; nothing gave room before, so once the bound
+    /// minds' contexts filled the pool every step was refused (the M5, 2026-12-11 09:51Z on: 1,048,569 of 1,048,576
+    /// cells held by seven minds, 405 decodes refused in 15 minutes and no resident turn). Until the block layer owns
+    /// residency (card f3f7b030, slice b2) the mind beside who goes is the first the engine lists.
+    pub(super) fn give_room(&mut self, stepping: PersonaId) -> Result<bool, TurnError> {
+        if self.engine.retiring().is_some() || !self.engine.decode_landed() {
+            return Ok(false);
+        }
+        let Some(out) = self.engine.beside().find(|&id| id != stepping) else { return Ok(false) };
+        self.engine.unbind_beside(out)?;
+        continuum_base::probe!(class = "persona.engine.room_given", persona = %stepping.0, out = %out.0, bound = self.bound() as u64,
+            minds = self.minds as u64, "the pool had no cells for her step: a mind beside went out to RAM and her step runs again");
+        self.retire_previous()?;
+        Ok(true)
+    }
+
+    /// How many minds are bound now: the active one and those beside her, each a sequence of the pool.
     pub(super) fn bound(&self) -> usize {
         usize::from(self.engine.active().is_some()) + self.engine.beside().count()
     }
@@ -110,7 +157,7 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// A one-off whose turn is over and who is still bound beside leaves her stream, one a switch (a retirement is one at
+    /// A one-off whose turn is over and who is still bound beside leaves the pool, one a switch (a retirement is one at
     /// a time): she goes out through the one copy-out path and is dropped where it lands (`retire_previous`), and her
     /// sequence is a resident's again. Nothing unbound her before, so every one-off kept a sequence for the life of
     /// the engine: on the M5 (2026-12-11 02:08-02:28Z) 35 one-offs filled the pool's 20 sequences in 16 minutes, and
@@ -124,8 +171,8 @@ impl Driver<'_, '_> {
         let finished = beside.into_iter().find(|id| !self.live_one_offs.contains(id) && self.engine.bound_mut(*id).is_some_and(|her| !resident(her)));
         let Some(finished) = finished else { return Ok(()) };
         self.engine.unbind_beside(finished)?;
-        continuum_base::probe!(class = "persona.engine.one_off_left", persona = %finished.0, bound = self.bound() as u64, streams = self.streams as u64,
-            "a finished one-off left her stream: it is free");
+        continuum_base::probe!(class = "persona.engine.one_off_left", persona = %finished.0, bound = self.bound() as u64, minds = self.minds as u64,
+            "a finished one-off left the pool: her sequence is free");
         self.retire_previous()
     }
 

@@ -111,6 +111,7 @@ fn the_sidecar_headroom_is_planned_not_a_relaunch_window_free_read() {
         model,
         context_window: 59_392,
         lanes: 6,
+        resident_minds: 6,
         adapters: Vec::new(),
         placement: crate::inference::llama_server::main_lane_placement(),
         expert_placement: None,

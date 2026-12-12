@@ -60,6 +60,8 @@ pub struct EngineLaunch {
     /// How many minds the Core binds at once, each in her own stream at the whole `context`: the launch plan's
     /// measured admission (Codex), never a constant. One is the single-stream engine.
     pub streams: NonZeroU32,
+    /// How many minds are resident at once, each a sequence of the Core's pool (`ServingTarget::resident_minds`).
+    pub minds: NonZeroU32,
     /// Tokens per decode call. A whole number of ubatches (the learner's chunk walk needs it).
     pub n_batch: NonZeroU32,
     /// The physical micro-batch a prefill runs in.
@@ -122,7 +124,7 @@ impl LlamaCppAdapter {
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),
-            generation: GenerationSupport::Enabled { context: launch.context.get(), streams: launch.streams },
+            generation: GenerationSupport::Enabled { context: launch.context.get(), streams: launch.streams, minds: launch.minds },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default().with_active(launch.kv.k, launch.kv.v),
             n_seq_max_override: None,
             n_ubatch_override: None,
@@ -136,9 +138,10 @@ impl LlamaCppAdapter {
     pub(super) fn allocation(&self) -> Result<GenerationAllocation, String> {
         match self.generation {
             GenerationSupport::EmbeddingOnly => Err("embedding-only adapter does not support text generation".into()),
-            GenerationSupport::Enabled { context, streams } => Ok(GenerationAllocation::new(
+            GenerationSupport::Enabled { context, streams, minds } => Ok(GenerationAllocation::pool(
                 std::num::NonZeroU32::new(context).ok_or("invalid zero generation allocation")?,
                 streams,
+                minds,
             )),
         }
     }
