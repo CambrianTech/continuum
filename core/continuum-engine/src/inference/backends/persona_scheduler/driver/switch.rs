@@ -35,7 +35,10 @@ impl Driver<'_, '_> {
         };
         // a stream free: she binds beside the active mind into it (her storage paged in: a table entry, no byte moved),
         // and nobody moves out; every stream taken, the active mind goes out and she comes in by the handoff below
-        if self.engine.active().is_some() && self.bound() >= self.streams {
+        // a pool of streams filled (one-offs holding sequences, 2026-12-11); one stream is the handoff by design, and
+        // probing each of its switches filled the probe file in minutes (13,450 rows on the M5 2026-12-12, so each
+        // file rotated before a fault could be read back)
+        if self.engine.active().is_some() && self.streams > 1 && self.bound() >= self.streams {
             continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, streams = self.streams as u64,
                 "every stream is bound: the active mind goes out and she comes in");
         }
