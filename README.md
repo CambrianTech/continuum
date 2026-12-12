@@ -31,10 +31,11 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 > | expression | an adapter's scale in the forward pass, set by what she is doing, the way a cell expresses genes by context |
 > | phenotype | what she actually does: the base model plus her expressed genes |
 > | mutation | a training update from one of her own lessons |
-> | recombination | genes merged, or forked from a parent |
+> | speciation | a gene forked from its parent when new experience pulls it a different way, the parent kept for its niche |
+> | recombination | two genes merged into one (design, not built yet) |
 > | inheritance | a mind pulling in a gene another mind grew |
 > | selection | each use of a gene measured against the same mind without it; what helps gains weight and spreads |
-> | lineage | each gene's signed parent chain, back to the base model it needs |
+> | lineage | each gene's parent chain, back to the base model it needs (signing it is design) |
 
 <p align="center">
 <img src="docs/images/live-session-avatars.png" alt="Continuum's desktop: a human and AI citizens together in a live video call, with the citizen roster and shared rooms alongside" width="100%"/>
