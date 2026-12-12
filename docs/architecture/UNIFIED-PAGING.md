@@ -268,10 +268,13 @@ with every other decision, and a new law is tried against recorded history witho
 **Live first cut and what it becomes (2026-12-12, 6ae748247f; Joel: "stream in the next needs for the next mind,
 activity or swap, preserve as much overlap as required, evict minimally what's needed ... know priority of what is
 optimally expendable ... generically across vram, unified and swap").** After the M5's 16:41Z out-of-memory fault,
-`UnifiedTier::keep_resident` (continuum-persona-llama `unified_tier/residency.rs`, called beside every submitted step)
-keeps parked minds' reached pages resident in the horizon's order within the device's own working set and ends the
-rest's Metal residency (fork `llama_persona_set_resident`). It is the law above at its coarsest, on one link, outside
-the pager; each step below replaces part of it and deletes that part:
+minds' KV residency is owned by the KV pager (continuum-persona-llama `kv_pager.rs`, 45e6706d8c), a leaf of SAGE
+readiness on its own worker. It hears the lane's horizon (`Readies::heard`), so it keeps the soonest-needed parked
+minds' pages resident within the device's own working set and the host's free target, ends the rest's residency
+(fork `llama_persona_set_resident`, on her pages or her whole storage's buffer) latest-needed first, and brings a
+let-go mind back while the Core decodes another; a bind that finds her away brings her itself and is counted
+(`persona.kv_pager.missed`). The driver tells it facts (Parked, Bound, Grew) and decides no memory. It is the law
+above at its coarsest, on one link and a mind as the unit; each step below refines it in place:
 1. *Granularity is the page, not the mind.* Her storage is already pages (fork `persona_reach`); relief lets go her
    oldest tiles first and never her newest, so a mind due back soon keeps the rows her next step reads and reloads
    only what she has not touched in longest. The minimal eviction is the fewest bytes of the least worth.
@@ -285,9 +288,9 @@ the pager; each step below replaces part of it and deletes that part:
    fast drive is cheap to drop; a dirty one costs its write first. One number, learned on recorded traces (`decide`).
 5. *One law, three links.* The pager decides; the link differs: Unified ends or requests residency (zero bytes copied),
    Dedicated (the 5090, Windows) moves the page by DMA through the staging ring, Flash is the mapping the OS pages.
-   `keep_resident` becomes the Unified link's relief and readiness and is deleted as a separate owner.
-6. *Misses are counted, never refused.* A step whose pages are not in is a readiness miss: the lane steps a ready mind
-   while they land, and the miss, its bytes and its wait feed the law above.
+   The KV pager's relief and readiness are the Unified link's; a Dedicated leaf moves the same decisions by DMA.
+6. *Misses are counted, never refused.* A step whose pages are not in is a readiness miss (counted now): the lane is
+   to read the pager's table and step a ready mind while they land, and the miss, its bytes and its wait feed the law above.
 Learning rides the same law (fa998f73): its labelled rows and her optimizer moments are blocks with worth, scheduled
 by priority and traffic beside serving, never a seat that admission can refuse.
 
