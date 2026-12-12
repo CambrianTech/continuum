@@ -265,6 +265,32 @@ Its law, once, at every rung:
 The law is a `decide::Policy`, so placement shares the decide module's records, replay and checkpointed learning
 with every other decision, and a new law is tried against recorded history without changing the pager.
 
+**Live first cut and what it becomes (2026-12-12, 6ae748247f; Joel: "stream in the next needs for the next mind,
+activity or swap, preserve as much overlap as required, evict minimally what's needed ... know priority of what is
+optimally expendable ... generically across vram, unified and swap").** After the M5's 16:41Z out-of-memory fault,
+`UnifiedTier::keep_resident` (continuum-persona-llama `unified_tier/residency.rs`, called beside every submitted step)
+keeps parked minds' reached pages resident in the horizon's order within the device's own working set and ends the
+rest's Metal residency (fork `llama_persona_set_resident`). It is the law above at its coarsest, on one link, outside
+the pager; each step below replaces part of it and deletes that part:
+1. *Granularity is the page, not the mind.* Her storage is already pages (fork `persona_reach`); relief lets go her
+   oldest tiles first and never her newest, so a mind due back soon keeps the rows her next step reads and reloads
+   only what she has not touched in longest. The minimal eviction is the fewest bytes of the least worth.
+2. *Overlap is held once.* A page shared by several minds (a prefix, `shared_blocks.rs`; a gene; a tool schema) is one
+   block held by each parent; its worth is the sum of its holders', so it leaves only when no near holder needs it.
+3. *What comes next is a subtree, not a mind.* The horizon names the next mind; her next activity's block names what
+   she will read (her focus stream's pages, its genes, its prefix). The pager brings that subtree during the step
+   before it, as the "one verb" paragraph above says, and nothing else of hers.
+4. *Expendability is worth.* Seconds saved per byte held: the chance it is read before it would come back (horizon
+   slack, activity, the tree's co-read history) times its reload cost over the link's measured rate. A clean page on a
+   fast drive is cheap to drop; a dirty one costs its write first. One number, learned on recorded traces (`decide`).
+5. *One law, three links.* The pager decides; the link differs: Unified ends or requests residency (zero bytes copied),
+   Dedicated (the 5090, Windows) moves the page by DMA through the staging ring, Flash is the mapping the OS pages.
+   `keep_resident` becomes the Unified link's relief and readiness and is deleted as a separate owner.
+6. *Misses are counted, never refused.* A step whose pages are not in is a readiness miss: the lane steps a ready mind
+   while they land, and the miss, its bytes and its wait feed the law above.
+Learning rides the same law (fa998f73): its labelled rows and her optimizer moments are blocks with worth, scheduled
+by priority and traffic beside serving, never a seat that admission can refuse.
+
 ## A mind's memory: the first consumer
 
 **Built: her storage is hers for life, and the Core's stream is a view of it.** Each mind's KV and recurrent state
