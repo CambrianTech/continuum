@@ -553,6 +553,15 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   4. Everyone else: pinned memory, then flash.
   On the 5090 the model (30.6 GiB at Q4_K_M) nearly fills the 32 GB card, so hot experts (S8, placed by measured
   routing) and K/V compete for the same bytes: one budget, one score, one decide case, never two managers.
+  **It never blocks anything (Joel, 05:20Z: "not stop other things like dreaming or anything else scheduled. Can't
+  block. Better to be slightly less hits like when you run out of ram and it pages to disk").** Every block is always
+  addressable by the device; residency changes only how fast. A block on pinned memory is read by the GPU across the
+  bus (CUDA mapped pinned memory, one address space), one on unified memory in place, one on flash is read in by the
+  block layer when touched. Running short of VRAM costs hit rate, the way virtual memory pages to disk, never a
+  refusal, a wait for room, a reservation or a seat. Dreaming, learning and every other scheduled part hold their
+  blocks (adapter, optimizer moments, labelled rows) in the same ranking by the same score, so a running mind never
+  locks them out and they never lock her out; the lane schedules who steps, and placement only decides which bytes are
+  fastest.
 - **CUDA is unverified until measured (Codex, 03:44Z, the 5090 on WDDM 610.88, 32,607 MiB):** ggml-cuda's VMM
   allocator reserves one contiguous VA pool and appends mappings, which shows neither independent per-mind release nor
   graph correctness across remaps. Before the CUDA adapter is built the validator queries VMM support and the
