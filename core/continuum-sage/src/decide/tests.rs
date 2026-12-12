@@ -680,6 +680,12 @@ fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
     assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH, super::Margin::None), 4_096, "no one else waits: the whole batch, inside the act bound");
     let overdue = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
     assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH, super::Margin::None), 1, "no slack left: one token, so she still advances");
+    // regression for the M5 on 9d2d4c883f, 2026-12-12 00:58-01:19Z (4,700 copies, 10.3 TB in 21 min): an overdue waiter
+    // whose switch is a copy is not served by one-token steps each paying that copy; the step carries the copy's worth
+    let copied = lane::Situation { running: Some(prefilling), ready: vec![Mind { switch_in: hers(Duration::from_millis(300)), ..mind(2, 1_500) }], batch_width: 1, background_owed: false };
+    let paid = lane::within(&prefilling, Duration::from_millis(300), BATCH, super::Margin::None);
+    assert!(paid > 1_000, "300 ms of her prefill at 0.2 ms a token: {paid}");
+    assert_eq!(lane::step_tokens(&copied, &prefilling, BATCH, super::Margin::None), paid, "the step before a copy carries that copy's worth of her work");
     let unmeasured = Mind { step: initial(Duration::ZERO), ..prefilling };
     assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH, super::Margin::None), 1, "the Core's first step moves one token, which measures it");
 }

@@ -344,7 +344,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let mut sized = None;
         let mut tokens = most.get();
         if let Some(mind) = stepped {
-            tokens = match (lane::chunk_cost(mind), lane::room(&self.situation, Some(&mind.mind))) {
+            tokens = match (lane::chunk_cost(mind), lane::step_room(&self.situation, &mind.mind)) {
                 (Some(cost), Some(room)) => {
                     let calibrated = match self.chunk.margin() {
                         Margin::Warm { ratio, .. } => Some(ratio),
