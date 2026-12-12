@@ -18,16 +18,19 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 > - **Gene pool:** the genes a mind can draw on. Yours is local and private: the genes learned on your machines stay
 >   there. Any gene you choose to **seed** joins the public pool, shared peer to peer across the internet, where
 >   anyone can test it, improve it and seed the improvement back ([public seeding is design, not running yet](#the-gene-pool-evolves)).
-> - **Genome:** one mind's own mix of genes in use right now (technically a mixture of experts: the composer picks and
->   weights genes from her pools, local and public, by what each does for her current work). Nobody picks her genes
->   by hand, including her.
+> - **Genome:** her genes combined by one algorithm, the composer, and reassembled as what she is doing and thinking
+>   changes. Each gene has a region in embedding space, learned from what trained it. Whatever she perceives right now
+>   is embedded, and every gene whose region it falls inside runs, weighted by how deep inside it is, the way a
+>   mixture of experts routes. The weights are normalized so several genes together never exceed one adapter's
+>   strength, and a gene at a region's edge is held so it does not flicker. Nobody picks her genes by hand,
+>   including her.
 >
 > **The biology words are exact, not a metaphor.** Each one names the same mechanism it names in a cell:
 >
 > | Word | In Continuum, technically |
 > |---|---|
 > | gene | a LoRA adapter: a discrete, copyable unit of learned behavior |
-> | genome | the set of adapters a mind expresses, each at its own weight |
+> | genome | the composer's weighted mix of her adapters, routed by what she is perceiving |
 > | expression | an adapter's scale in the forward pass, set by what she is doing, the way a cell expresses genes by context |
 > | phenotype | what she actually does: the base model plus her expressed genes |
 > | mutation | a training update from one of her own lessons |
