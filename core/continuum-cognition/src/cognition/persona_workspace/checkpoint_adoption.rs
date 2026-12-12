@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{volatile_path, PersistedVolatile};
+use super::volatile_path;
 
 // context-budget-exempt: bounds offline untrusted file decoding, not inference.
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;

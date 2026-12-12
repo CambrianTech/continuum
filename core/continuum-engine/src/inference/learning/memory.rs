@@ -5,12 +5,11 @@ use std::cell::Cell;
 use llama::{BufferType, MemoryRole, MemoryRow, OptimizerLease, ReplyAdmission, Role, Slot};
 
 use crate::inference::llama_server::LeaseKind;
-use crate::resources::{LeaseGuard, LeaseView, ResourceKind};
+use crate::resources::{LeaseGuard, ResourceKind};
 
 /// Built from the same measured rows and guarded leases used to admit the command.
 pub struct LearningMemory {
     rows: Vec<(MemoryRow, Cell<u64>)>,
-    leases: Vec<(LeaseKind, u64, LeaseView)>,
 }
 
 impl LearningMemory {
@@ -25,7 +24,6 @@ impl LearningMemory {
         {
             return Err("already-held workspace is evidence, not a reservation");
         }
-        let mut views = Vec::with_capacity(leases.len());
         for (kind, resource, host) in [
             (LeaseKind::Ram, ResourceKind::Ram, true),
             (LeaseKind::Vram, ResourceKind::Vram, false),
@@ -44,7 +42,6 @@ impl LearningMemory {
                     if view.kind() != resource {
                         return Err("learning grant covers another memory class");
                     }
-                    views.push((kind, bytes, view));
                 }
                 _ => return Err("learning rows do not match the guarded reservation"),
             }
@@ -54,7 +51,6 @@ impl LearningMemory {
         }
         Ok(Self {
             rows: rows.into_iter().map(|row| (row, Cell::new(0))).collect(),
-            leases: views,
         })
     }
 
