@@ -73,14 +73,6 @@ impl Driver<'_, '_> {
                 }
                 Action::Unfit => {
                     self.residency.decider.outcome(id, Outcome { asked: 0, freed: 0 });
-                    // who holds the pool, so an Unfit names its cause: bound minds' rows against the cells no bound
-                    // mind accounts for (shared prefixes, lesson rows, a holder residency does not see)
-                    let all = self.holders(now, &[]);
-                    let held: u64 = all.iter().map(|holder| u64::from(holder.held)).sum();
-                    let listed: Vec<String> = all.iter().map(|holder| format!("{}:{}:{}", holder.mind.0, holder.held, holder.givable())).collect();
-                    continuum_base::probe!(class = "persona.engine.unfit", persona = %stepping.0, need = u64::from(need), free = u64::from(situation.free),
-                        bound_held = held, bound = all.len() as u64, carried = carried.len() as u64, holders = %listed.join(","),
-                        "residency found no holder able to cover a step: who holds the pool");
                     return Err(Unroomed::Unfit { persona: stepping, need, free: situation.free }.into());
                 }
                 Action::Shrink { slot, rows } => (slot, rows),
@@ -130,7 +122,7 @@ impl Driver<'_, '_> {
                 Some(&at) => now.saturating_duration_since(at),
                 None => Duration::MAX, // never stepped on this engine: back on the Core last of all
             };
-            holders.push(Holder { mind, held: held.end.saturating_sub(held.start), oldest: held.start, ready: self.lane.waiting(mind), idle, slack: self.lane.slack_of(mind) });
+            holders.push(Holder { mind, held: held.end.saturating_sub(held.start), oldest: held.start, ready: self.lane.waiting(mind), idle });
         }
         holders
     }

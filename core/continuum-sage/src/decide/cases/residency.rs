@@ -33,9 +33,6 @@ pub struct Holder<K> {
     /// She has a turn waiting for the Core (the lane will step her), and how long she has been without a step.
     pub ready: bool,
     pub idle: Duration,
-    /// Her slack before her wait bound as the lane sees it (bound less what she has waited: aging shrinks it, so a mind
-    /// waiting longer is more urgent); `None` when no bound applies to her.
-    pub slack: Option<Duration>,
 }
 
 impl<K> Holder<K> {
@@ -109,10 +106,8 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Residency<K> {
     }
 }
 
-/// The mind back on the Core last gives first, as an OS pages out the process it will run last: one with no turn
-/// waiting before one the lane will step; among those waiting, the most slack before her wait bound (the lane's
-/// priority with aging: the longer she has waited, the less she gives); then the longest without a step. The baseline
-/// a learned order (cost per byte moved against when she steps) is measured against.
+/// The mind back on the Core last gives first: one with no turn waiting before one the lane will step, and among
+/// either the longest without a step. The baseline a learned order is measured against.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LastBack;
 
@@ -133,14 +128,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Residency<K>> for Last
             .iter()
             .enumerate()
             .filter_map(|(at, action)| holder(action).map(|holder| (at, holder)))
-            .max_by_key(|(_, holder)| {
-                // no bound on her wait is the least urgent there is
-                let slack = match holder.slack {
-                    Some(slack) => slack,
-                    None => Duration::MAX,
-                };
-                (!holder.ready, slack, holder.idle)
-            })
+            .max_by_key(|(_, holder)| (!holder.ready, holder.idle))
             .map(|(at, _)| at);
         match index {
             Some(index) => Choice { index, expected: None },
@@ -168,7 +156,7 @@ mod tests {
     }
 
     fn holder(mind: u8, held: u32, ready: bool, idle_s: u64) -> Holder<u8> {
-        Holder { mind, held, oldest: 0, ready, idle: Duration::from_secs(idle_s), slack: None }
+        Holder { mind, held, oldest: 0, ready, idle: Duration::from_secs(idle_s) }
     }
 
     // what this catches (the M5, 2026-12-12 01:43-01:58Z: 4,102 whole-mind copies in 15 min): a step short of cells
@@ -183,10 +171,6 @@ mod tests {
         assert_eq!(admissible, vec![Action::Shrink { slot: 1, rows: 500 }, Action::Shrink { slot: 2, rows: 299 }, Action::Shrink { slot: 3, rows: 500 }], "never the stepping mind, at most the deficit, never a holder's newest row");
         let chosen = LastBack.choose(&situation, &admissible);
         assert_eq!(admissible[chosen.index], Action::Shrink { slot: 3, rows: 500 }, "no turn waiting and idle longest gives first");
-        // among minds the lane will step, the one with the most slack gives: aging makes a long waiter keep her rows
-        let waiting = Situation { holders: vec![holder(1, 5_000, true, 0), Holder { slack: Some(Duration::from_millis(200)), ..holder(2, 3_000, true, 90) }, Holder { slack: Some(Duration::from_secs(4)), ..holder(3, 3_000, true, 1) }], ..situation.clone() };
-        let (_, offered) = envelope(&waiting);
-        assert_eq!(offered[LastBack.choose(&waiting, &offered).index], Action::Shrink { slot: 2, rows: 500 }, "the mind nearest her bound keeps her rows");
         let fits = Situation { free: 900, ..situation.clone() };
         assert_eq!(envelope(&fits).0, Gate::Forced(Action::Fits));
         let unfit = Situation { need: 20_000, ..situation };
