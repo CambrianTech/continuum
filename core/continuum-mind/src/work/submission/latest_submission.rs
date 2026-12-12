@@ -137,7 +137,7 @@ pub struct WorkSubmitParams {
     /// Generation that issued this work; not with staged_revision_id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub generation_request_id: Option<String>,
+    pub generation_request_id: Option<crate::ai::RequestId>,
     /// Submodule paths you mean to move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

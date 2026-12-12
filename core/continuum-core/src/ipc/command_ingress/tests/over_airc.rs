@@ -376,8 +376,9 @@ async fn abandon_a_held_generation(
                 role: "user".to_string(),
                 content: MessageContent::Text(HOLD.to_string()),
                 name: None,
+                generated: None,
             }],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         },
     );
     transport.send_request(request).await

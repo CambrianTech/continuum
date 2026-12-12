@@ -113,6 +113,16 @@ pub fn write_replace_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
     staged.replace(Path::new(name))
 }
 
+/// Makes a directory's name durable, with every ancestor's: a child's sync does not persist its own
+/// entry in its parent, so each directory from `path` up has its entries synced. Covers the first
+/// use of a tree and a `create_dir_all` a crash interrupted, without guessing which levels it made.
+pub fn fence_directory_chain(path: &Path) -> io::Result<()> {
+    for directory in path.ancestors().filter(|d| !d.as_os_str().is_empty()) {
+        os::sync_entries(directory)?;
+    }
+    Ok(())
+}
+
 /// Completes the durability fence of the existing file at `path`: reopened writable (Windows
 /// flushes through the handle, and refuses a read-only handle's flush), then [`fence`].
 pub fn fence_path(path: &Path) -> io::Result<()> {

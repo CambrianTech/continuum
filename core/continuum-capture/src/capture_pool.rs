@@ -18,9 +18,21 @@ thread_local! {
     static ANOTHER_ROLL_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The captures held in one disk class, freed oldest first under pressure.
+/// How much of one owner's history is its measured need, never offered under pressure: its newest generations until
+/// they hold at least `records` records (ONE-BUDGET.md: a claim's floor is the need its consumer measured). A decider's
+/// is two records for each decision it is judged over (an issue and an outcome); records, never bytes, because each
+/// generation's index counts them exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Horizon {
+    pub owner: uuid::Uuid,
+    pub records: u64,
+}
+
+/// The captures held in one disk class, freed oldest first under pressure, past each owner's horizon.
 pub struct CapturesPool {
     class: ClassWriter,
+    /// The owners whose newest history is kept whatever is asked (none for prompt captures).
+    keep: Vec<Horizon>,
 }
 
 /// One closed generation that may be removed: its files, their bytes and when it was last written.
@@ -46,7 +58,12 @@ fn size(path: &Path) -> Option<u64> {
 
 impl CapturesPool {
     pub fn new(class: &ClassWriter) -> Self {
-        Self { class: class.clone() }
+        Self { class: class.clone(), keep: Vec::new() }
+    }
+
+    /// A pool that keeps each of `keep`'s owners' horizons: under any pressure, only history past them is offered.
+    pub fn keeping(class: &ClassWriter, keep: &[Horizon]) -> Self {
+        Self { class: class.clone(), keep: keep.to_vec() }
     }
 
     /// Every generation of every owner, live ones included, as (index, frames, its owner's newest).
@@ -69,12 +86,34 @@ impl CapturesPool {
             .collect()
     }
 
+    /// The generations each horizon keeps: an owner's newest, back until they hold its records. A generation whose
+    /// count cannot be read is kept (a need not measured is never assumed away).
+    fn kept(&self) -> std::collections::HashSet<PathBuf> {
+        let mut kept = std::collections::HashSet::new();
+        for horizon in &self.keep {
+            let scoped = self.class.owned_by(horizon.owner);
+            let gens = capture_log::generations(&scoped).unwrap_or_default(); // unwrap_or_default: an owner with no generations keeps nothing
+            let mut held = 0u64;
+            for generation in gens.into_iter().rev() {
+                if held >= horizon.records {
+                    break;
+                }
+                held += capture_log::entry_count(&scoped, generation).map_or(horizon.records, u64::from); // map_or: an unreadable count holds the horizon
+                if let Ok(frames) = scoped.path(Path::new(&format!("{generation:016}.frames"))) {
+                    kept.insert(frames);
+                }
+            }
+        }
+        kept
+    }
+
     /// The closed generations, oldest written first.
     fn closed(&self) -> Vec<Closed> {
+        let kept = self.kept();
         let mut closed: Vec<Closed> = self
             .generations()
             .into_iter()
-            .filter(|(_, frames, ..)| !capture_log::is_live(frames))
+            .filter(|(_, frames, ..)| !capture_log::is_live(frames) && !kept.contains(frames))
             .filter_map(|(index, frames, newest, scoped, generation)| {
                 let modified = std::fs::metadata(&frames).and_then(|m| m.modified()).ok()?;
                 let (index_bytes, frames_bytes) = (size(&index)?, size(&frames)?);
@@ -93,7 +132,7 @@ impl ResourcePool for CapturesPool {
     }
 
     fn tier_name(&self) -> &str {
-        "captures"
+        self.class.class()
     }
 
     /// No budget of its own: relief asks it by its volume's pressure.
@@ -163,6 +202,32 @@ mod tests {
     use crate::frame::FrameKind;
     use continuum_kernel::system_resources::disk_reporters::TrackedDir;
 
+    // what this catches (the M5, 2026-11-29 04:47Z: relief asked 143.9 GB of a volume that could not reach its warning
+    // line, and took the whole 108,943-byte decision log): a pool asked more than it can ever give, handing over the
+    // history its consumer needs to be judged. A decider with a horizon of 5 records and four closed generations of 2
+    // records each, beside an owner with no horizon: relief at an impossible target removes the decider's history past
+    // its horizon (the oldest generation) and keeps the newest three (6 records), and removes all of the other owner's.
+    #[test]
+    fn relief_at_any_pressure_keeps_each_horizon_and_takes_only_what_is_past_it() {
+        let dir = tempfile::tempdir().expect("test: dir");
+        let class = TrackedDir::new("decisions-pool-test", dir.path().to_path_buf()).writer();
+        let (decider, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for owner in [decider, other] {
+            for _ in 0..4 {
+                let mut closed = CaptureLog::open(class.owned_by(owner)).expect("test: open");
+                for at in 0..2 {
+                    closed.append(FrameKind::DecisionIssued, &("r",), &[&[7u8; 256]], at).expect("test: append");
+                }
+            }
+        }
+        let pool = CapturesPool::keeping(&class, &[Horizon { owner: decider, records: 5 }]);
+        pool.evict_at_least(u64::MAX);
+        let kept = |owner| capture_log::generations(&class.owned_by(owner)).expect("test: generations");
+        assert_eq!(kept(decider), vec![1, 2, 3], "the decider keeps its newest generations until they hold its 5 records");
+        let other_left: u64 = kept(other).iter().map(|g| u64::from(capture_log::entry_count(&class.owned_by(other), *g).expect("test: count"))).sum();
+        assert_eq!(other_left, 0, "an owner with no horizon keeps nothing under pressure (its newest is emptied, never renumbered)");
+    }
+
     // what this catches: retention that deletes the generation a live log is still appending to (its
     // frames would vanish beneath the sink), that frees the newest history before the oldest, or that
     // reports bytes it did not free.
@@ -218,8 +283,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: dir");
         let persona = uuid::Uuid::new_v4();
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
-        let call = PromptCall { request_id: "r".into(), persona_id: persona, room_id: uuid::Uuid::new_v4(), cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None };
-        let request = continuum_engine::ai::types::TextGenerationRequest::default();
+        let call = PromptCall { request_id: continuum_engine::ai::RequestId::mint(), persona_id: persona, room_id: uuid::Uuid::new_v4(), cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None };
+        let request = continuum_engine::ai::types::TextGenerationRequest::mint(Vec::new());
         let token = sink.submitted(&call, &request).expect("test: submitted");
         sink.terminal(token, crate::call_frames::CallStatus::Completed, None, None, 1);
 

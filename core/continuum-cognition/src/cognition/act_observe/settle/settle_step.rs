@@ -107,14 +107,14 @@ pub async fn settle_step(
     // the old one, the lane refused, and the refusal read as serene silence).
     if let Some(error) = ws.prompt_capacity_refusal() {
         let replay_input = step_receipts.is_empty() && metrics.is_none();
-        return (
+        return reported(cycle, (
             SettleStep::CapacityRefused {
                 error,
                 replay_input,
             },
             metrics,
             step_receipts,
-        );
+        ));
     }
     if let Some(error) = ws.deliberation_fault() {
         // 2026-08-29: 18 solve attempts died on this path in six hours with ZERO
@@ -126,7 +126,7 @@ pub async fn settle_step(
             error = %error,
             "deliberation generation FAILED — surfacing before the step returns"
         );
-        return (
+        return reported(cycle, (
             SettleStep::InferenceFailed {
                 error: error.to_string(),
             },
@@ -136,7 +136,7 @@ pub async fn settle_step(
             // dispatched a generation, and dropping the receipt here would make a
             // failed call indistinguishable from one that never happened.
             step_receipts,
-        );
+        ));
     }
     let step = match ws.decision().cloned() {
         Some(Decision::Act { calls, intent, origin }) => {
@@ -355,17 +355,30 @@ pub async fn settle_step(
             }
             if echoed_a_peer {
                 SettleStep::Passed {
-                    reason: Some(format!(
-                        "{}peer_echo:near_identical: the draft near-duplicated a peer's line in this burst",
-                        crate::cognition::workspace::GATE_REFUSAL_PREFIX
-                    )),
+                    reason: Some("peer_echo:near_identical: the draft near-duplicated a peer's line in this burst".to_string()),
+                    by: crate::cognition::workspace::PassBy::Gate {
+                        gate: crate::cognition::workspace::Gate::PeerEcho,
+                        marker: "near_identical".to_string(),
+                    },
                 }
             } else {
                 SettleStep::Spoke(text)
             }
         }
-        Some(Decision::Pass { reason }) => SettleStep::Passed { reason },
-        None => SettleStep::Passed { reason: None },
+        Some(Decision::Pass { reason, by }) => SettleStep::Passed { reason, by },
+        None => SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
     };
-    (step, metrics, step_receipts)
+    reported(cycle, (step, metrics, step_receipts))
+}
+
+/// The step as it ended, said on her bus as one typed report first (MIND-PARTS §8b): EmptyAct, Repetition and Settle
+/// hear every act, whichever way the step ended. Every live path (the turn frame, the settle loop) settles here.
+fn reported(
+    cycle: &WorkspaceCycle,
+    settled: (SettleStep, Option<TurnMetrics>, Vec<crate::ai::provenance::GenerationReceipt>),
+) -> (SettleStep, Option<TurnMetrics>, Vec<crate::ai::provenance::GenerationReceipt>) {
+    if let Some(body) = cycle.acting() {
+        super::super::act_report::say(body.persona_id, super::super::ActReport::of(&settled.0));
+    }
+    settled
 }

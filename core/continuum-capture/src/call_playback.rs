@@ -47,19 +47,17 @@ pub fn cursor_of(key: &CallKey) -> String {
 /// The call a cursor names.
 pub fn key_of(cursor: &str) -> Result<CallKey, PlaybackError> {
     let bad = || PlaybackError::BadCursor(cursor.to_owned());
-    let (session, request_id) = cursor.split_once('/').ok_or_else(bad)?;
+    let (session, request) = cursor.split_once('/').ok_or_else(bad)?;
     let session_id = Uuid::parse_str(session).map_err(|_| bad())?;
-    if request_id.is_empty() {
-        return Err(bad());
-    }
-    Ok(CallKey { session_id, request_id: request_id.to_owned() })
+    let request_id = request.parse().map_err(|_| bad())?;
+    Ok(CallKey { session_id, request_id })
 }
 
 /// One call as the glass box lists it.
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export, export_to = "../../../protocol/typescript/cognition/CallHeader.ts")]
 pub struct CallHeader {
-    pub request_id: String,
+    pub request_id: continuum_engine::ai::RequestId,
     #[ts(type = "string")]
     pub session_id: Uuid,
     #[ts(type = "number | null")]

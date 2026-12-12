@@ -63,3 +63,8 @@ mod volatile_checkpoint;
 mod mind_results_reporter;
 pub use mind_results_reporter::MindResultsReporter;
 use volatile_checkpoint::*;
+
+/// Give the result store the one owner that can list an old checkpoint's handles (`list_unlisted_checkpoint`).
+pub fn install_checkpoint_lister() {
+    crate::cognition::result_store::checkpoint_handles::list_with(volatile_checkpoint::list_unlisted_checkpoint);
+}

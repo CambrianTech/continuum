@@ -24,6 +24,11 @@ pub trait Execute: Tier {
     /// is not bound here at that epoch.
     fn submit(&mut self, mind: MindId, work: Self::Work) -> Result<Self::Done, TierRefusal>;
 
+    /// Submit several bound minds' work as one decode step, each on the stream she is bound to (THE-LANE-ON-SAGE.md,
+    /// open question 1): output `i` is the `i`-th of them that asked for logits. Refused, submitting nothing, when one
+    /// is not bound here or their work cannot share one step (different genes). A single mind's step is a batch of one.
+    fn submit_batch(&mut self, steps: &[(MindId, &Self::Work)]) -> Result<Self::Done, TierRefusal>;
+
     /// Wait until every step submitted so far has finished on the device, so each completion it
     /// returned reports landed. A backend whose submit returns before the device finishes (libllama
     /// synchronizes only on result retrieval) waits here; the engine settles before a handoff.
@@ -40,6 +45,14 @@ pub trait Execute: Tier {
     /// Put `persona` back at `from`'s position: what she holds past it is cut. Refused (and she is
     /// left as she was) when she is not bound here at `epoch` or the checkpoint is ahead of her.
     fn rewind(&mut self, mind: MindId, from: &Self::Checkpoint) -> Result<(), TierRefusal>;
+
+    /// `her`, bound here and holding nothing, takes `donor`'s state as it stood at `head`, a checkpoint the donor took
+    /// and still holds: the prefix is held once and she prefills only what follows it (CONTINUUM-ENGINE section 6,
+    /// "The pool is the page table"). Her last position it leaves her holding. That the two minds' contexts agree
+    /// through `head` is the caller's proof (`SharedBlocks`), never checked here. Refused, changing nothing, when
+    /// either is not bound here, she holds anything, the donor has cut at or below the checkpoint, or the tier's
+    /// sequences do not share one pool.
+    fn share(&mut self, donor: MindId, her: MindId, head: &Self::Checkpoint) -> Result<u32, TierRefusal>;
 
     /// Empty her sequence: she holds nothing, attention or recurrent, and her next step starts at 0.
     /// Confirmed against the engine's own memory, never assumed.

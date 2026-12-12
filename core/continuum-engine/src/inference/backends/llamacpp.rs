@@ -16,17 +16,21 @@ use std::time::Instant;
 
 use llama::{FlashAttn, KvCacheType, LoraAdapter, Model, ModelParams};
 
-use super::persona_scheduler::{GenerationRequest, Scheduler, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
+use super::persona_scheduler::{GenerationRequest, Prompt, Scheduler, TurnRequest, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
 use super::SamplingConfig;
 use crate::runtime;
 
 mod validate_embedding_model;
 pub use validate_embedding_model::*;
 mod llama_cpp_backend;
-pub use llama_cpp_backend::{Answer, TurnAnswer, TurnPrompt};
+pub use llama_cpp_backend::{Answer, PromptText, TurnAnswer, TurnPrompt};
 mod embedding_lane;
 mod embedding_batch;
 mod learn_port;
+mod model_encoder;
+pub use model_encoder::ModelEncoder;
+mod turn_blocks;
+pub use turn_blocks::{TurnBlockRefused, TurnBlocks};
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};
 
 #[cfg(test)]

@@ -15,24 +15,11 @@
 
 use uuid::Uuid;
 
-/// The namespace her mind room id is derived in. Fixed forever: changing it would move
-/// every citizen's mind room.
-const MIND_ROOM_NAMESPACE: Uuid = Uuid::from_bytes([
-    0x6d, 0x69, 0x6e, 0x64, 0x2d, 0x72, 0x6f, 0x6f, 0x6d, 0x2d, 0x6f, 0x66, 0x2d, 0x68, 0x65, 0x72,
-]);
-
-/// Her mind room's id: the same on every boot and every node she lives on, and different
-/// for every citizen.
-pub fn mind_room_id(persona: Uuid) -> Uuid {
-    Uuid::new_v5(&MIND_ROOM_NAMESPACE, persona.as_bytes())
-}
-
-/// THE gate every capture sink asks: is this turn of `persona` in her mind room? When it
-/// is, the sink writes nothing (or writes into her private space), and says so in a probe
-/// that names the sink and never the content.
-pub fn is_private_room(persona: Uuid, room: Uuid) -> bool {
-    room == mind_room_id(persona)
-}
+// Her mind room's id and THE gate every capture sink asks live at the floor
+// (`continuum_base::mind_room`), so the engine keys her private stream by the same function. When
+// a turn is private, a sink here writes nothing (or into her private space) and says so with
+// `note_withheld`, naming the sink and never the content.
+pub use continuum_base::mind_room::{is_private_room, mind_room_id, MIND_ROOM_NAMESPACE};
 
 /// The one probe a gated sink emits: THAT a private turn skipped it, never WHAT the turn said.
 pub fn note_withheld(persona: Uuid, sink: &'static str) {
@@ -55,20 +42,6 @@ pub fn continuation_record_id(persona: Uuid) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // what this catches: a mind room id that drifts between boots or nodes (her private
-    // space would lose its room), or that two citizens share (one could read the other's
-    // private turns as her own).
-    #[test]
-    fn her_mind_room_is_stable_hers_alone_and_no_other_room_is_private() {
-        let kimi = Uuid::new_v4();
-        let saoirse = Uuid::new_v4();
-        assert_eq!(mind_room_id(kimi), mind_room_id(kimi), "stable");
-        assert_ne!(mind_room_id(kimi), mind_room_id(saoirse), "hers alone");
-        assert!(is_private_room(kimi, mind_room_id(kimi)));
-        assert!(!is_private_room(saoirse, mind_room_id(kimi)), "her room is not private for anyone else");
-        assert!(!is_private_room(kimi, Uuid::new_v4()), "an ordinary room is open");
-    }
 
     // what this catches: her continuation record moving between boots (a restart could
     // not find what she sealed) or colliding with another citizen's.

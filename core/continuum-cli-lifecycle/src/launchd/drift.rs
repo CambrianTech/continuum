@@ -19,6 +19,8 @@ pub enum MacDrift {
     KillsLanes,
     /// The plist's `ProcessType` is not [`PROCESS_TYPE`]: Background throttles the engine.
     Throttled,
+    /// The plist lacks [`KEEP_ALIVE`]: the core's own exit 1 (the memory guard) leaves the node down.
+    StaysDownAfterFailure,
     /// The job exists but the core on the socket is not its pid (or nothing answers).
     NotOwned {
         job_pid: Option<u32>,
@@ -55,6 +57,9 @@ pub fn mac_drift(
     }
     if !plist.contains(PROCESS_TYPE) {
         out.push(MacDrift::Throttled);
+    }
+    if !plist.contains(KEEP_ALIVE) {
+        out.push(MacDrift::StaysDownAfterFailure);
     }
     match supervision_verdict(Some(domain.clone()), job_pid, core_pid, on_demand_only) {
         SupervisionVerdict::Supervised { .. } => {}

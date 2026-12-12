@@ -166,13 +166,14 @@ async fn round_trip() {
             estimated_cost: None,
         },
         response_time_ms: 123,
-        request_id: "test-req-1".to_string(),
+        request_id: continuum_engine::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         routing: None,
         error: None,
         reasoning: None,
         timing: None,
+        generated: None,
     };
 
     // peer_a = remote substrate; the barrier signals once its inbox is open.
@@ -197,12 +198,13 @@ async fn round_trip() {
             role: "user".to_string(),
             content: MessageContent::Text("ping?".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: Some("you are a substrate-side echo".to_string()),
         model: Some("qwen3.5-4b-code-forged".to_string()),
         temperature: Some(0.7),
         max_tokens: Some(64),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let started = std::time::Instant::now();

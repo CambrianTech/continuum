@@ -21,7 +21,7 @@ impl Source<String> for Reads {
             .enumerate()
             .map(|(seq, path)| {
                 let body = format!("// {path}\n") + &"fn parse(&mut self) -> Result<Tree, Error> { self.step()?; }\n".repeat(60);
-                let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes };
+                let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes, refused: None };
                 Item::rendered(ElementId::of(&[b"read", &seq.to_be_bytes()]), Cause::Unrecorded, seq.to_string(), body.clone(), Content::Hashed(ContentHash::of(&body)))
                     .with_pointer(format!("[#{seq} code/read {path}: collapsed]"))
                     .with_act(act)

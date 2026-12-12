@@ -275,12 +275,6 @@ impl PersonaConversation for AircPersonaConversation {
         &mut self,
     ) -> Result<&std::collections::VecDeque<Arc<IncomingMessage>>, String> {
         for _ in 0..CATCH_UP_PAGE {
-            if self.perceived_backlog.len() >= INBOX_CAPACITY {
-                return Err(
-                    "retained room attention reached inbox capacity; input remains queued"
-                        .to_string(),
-                );
-            }
             match Box::pin(self.next_message_inner(false, false)).await? {
                 Some(message) => self.perceived_backlog.push_back(Arc::new(message)),
                 None => break,
@@ -356,7 +350,7 @@ pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingM
     // AircRagSource's existing presence folding and filled active turns with
     // other residents' work broadcasts. Media-bearing messages remain input.
     if turn.media.is_empty()
-        && crate::cognition::presence_glyph::is_presence_line(&turn.text)
+        && continuum_airc_protocol::LineKind::of(event.kind, &event.headers) == continuum_airc_protocol::LineKind::Receipt
     {
         return Err("work_presence");
     }

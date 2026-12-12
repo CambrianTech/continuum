@@ -477,12 +477,12 @@ async fn apply_act_abstains_when_the_hand_fails() {
 async fn an_acts_calls_carry_the_generation_that_issued_them() {
     #[derive(Clone)]
     struct StampingExecutor {
-        issued: Option<String>,
-        seen: Arc<Mutex<Vec<Option<String>>>>,
+        issued: Option<crate::ai::RequestId>,
+        seen: Arc<Mutex<Vec<Option<crate::ai::RequestId>>>>,
     }
     #[async_trait]
     impl ToolExecutor for StampingExecutor {
-        fn issued_by(&self, generation: String) -> Option<Arc<dyn ToolExecutor>> {
+        fn issued_by(&self, generation: crate::ai::RequestId) -> Option<Arc<dyn ToolExecutor>> {
             Some(Arc::new(Self { issued: Some(generation), seen: self.seen.clone() }))
         }
         async fn execute_native_batch(
@@ -527,12 +527,13 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
         ToolCall { id: "submit-2".into(), name: "work/submit".into(), input: serde_json::json!({"card_id": "b"}) },
     ];
 
+    let generation = crate::ai::RequestId::mint();
     let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(Arc::new(exec.clone()), admission()));
-    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some("gen-1".into())).await;
+    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some(generation)).await;
     assert!(matches!(stamped, ActOutcome::Acted { .. }), "{stamped:?}");
-    assert_eq!(seen_of(&exec), vec![Some("gen-1".to_string()); 2], "one act, one issuing generation, every call");
+    assert_eq!(seen_of(&exec), vec![Some(generation); 2], "one act, one issuing generation, every call");
 
     let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
@@ -543,6 +544,6 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
 
     let plain = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(body(plain, admission()));
-    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some("gen-2".into())).await;
+    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some(crate::ai::RequestId::mint())).await;
     assert!(matches!(acted, ActOutcome::Acted { .. }), "hands that cannot stamp still act: {acted:?}");
 }

@@ -44,7 +44,8 @@ async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::He
         Ok(adapter) => adapter,
         Err(error) => return refused::<W>(error),
     };
-    let id = format!("{}_{}", prefix::<W>(), uuid::Uuid::new_v4().simple());
+    // the wire names the call by its request: one id, in the driver's own prefix
+    let id = format!("{}_{}", prefix::<W>(), call.request.request_id.as_uuid().simple());
     let session = crate::session::session_of(&call.request);
     // The session is a mind: its id keys a warm page the engine pins, saves and restores.
     // Opt-in (`x-continuum-session: on`) until a driver mind is seated by MindMemory instead of
@@ -58,7 +59,7 @@ async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::He
         tools = call.request.tools.as_deref().map_or(0, <[_]>::len) as u64, messages = call.request.messages.len() as u64,
         "an agent's call reached the engine through the gateway");
     // Recorded or refused: an agent's call is never served outside the one capture.
-    let mut lease = match crate::session::record(session, &id, W::NAME, &call.request) {
+    let mut lease = match crate::session::record(session, W::NAME, &call.request) {
         Ok(lease) => lease,
         Err(unavailable) => return capture_refused::<W>(&unavailable),
     };

@@ -134,6 +134,11 @@ vision_base_url?: string,
  */
 vision_model?: string, 
 /**
+ * The window a verified describe SIDECAR serves at, so the footprint ledger charges what was
+ * spawned. `None` when there is no sight or the main lane's own model sees.
+ */
+vision_sidecar_window?: number, 
+/**
  * THE MODEL THIS NODE IS BRINGING UP RIGHT NOW, if a lane is loading.
  *
  * Before this field the snapshot was BINARY — ready with a model, or not-ready with

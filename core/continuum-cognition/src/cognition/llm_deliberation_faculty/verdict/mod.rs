@@ -1,21 +1,10 @@
 use super::*;
 
 mod contribute;
+mod held_act;
 mod newest_refit;
 
-/// The working-memory record of a cut act: that it did not land, how long it ran, and what
-/// she was composing, so the next generation starts from it rather than re-deriving it. The
-/// payload's level of detail is the one codec's (`continuum_context::levels`, its head and tail
-/// with the count between when that is at most a quarter of it), never a cut chosen here: the
-/// record and her view decide together what of it she reads. Pure.
-pub(super) fn cut_act_fact(text: &str) -> String {
-    let chars = text.chars().count();
-    let composing = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
-    format!(
-        "my last act was CUT at the output limit after {chars} chars before a tool call was committed — it did not land, nothing ran. I was composing: {}",
-        composing.as_deref().unwrap_or(text) // unwrap_or: no summary of its shape is smaller, so the payload is its own level
-    )
-}
+pub(crate) use held_act::{Held, HeldAct};
 
 impl LlmDeliberationFaculty {
     /// Turn an emitted tool-call into an [`Decision::Act`] verdict — the persona
@@ -30,10 +19,15 @@ impl LlmDeliberationFaculty {
         activity_room: Uuid,
     ) -> Contribution {
         if let Some(memory) = &self.working_memory {
-            let native = resp.tool_calls.as_deref().filter(|original| {
-                matches!(resp.finish_reason, FinishReason::ToolUse)
-                    && original.iter().map(|call| &call.id).eq(calls.iter().map(|call| &call.id))
-            }).unwrap_or_default();
+            let native: &[crate::ai::types::ToolCall] = match resp.tool_calls.as_deref() {
+                Some(original)
+                    if matches!(resp.finish_reason, FinishReason::ToolUse)
+                        && original.iter().map(|call| &call.id).eq(calls.iter().map(|call| &call.id)) =>
+                {
+                    original
+                }
+                _ => &[], // a text-rendered act carries no native call receipts
+            };
             // Every new action replaces pending provenance, including legacy/text
             // decisions after an executor-wide failure produced no receipt.
             memory.record_native_action_statement(
@@ -49,13 +43,10 @@ impl LlmDeliberationFaculty {
         // cross-copied each other's names (Anwen's turn narrating "because Asha is
         // acting" — the identity bleed). An empty intent renders a receipt with no
         // "because" clause: nothing template-shaped to imitate.
-        let intent = resp
-            .reasoning
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_default();
+        let intent = match resp.reasoning.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(reasoning) => reasoning.to_string(),
+            None => String::new(), // no stated reason: the receipt renders no "because" clause
+        };
         Contribution::verdict(
             Decision::Act { calls, intent, origin: crate::ai::types::CallOrigin::Generated(resp.finish_reason.generation_end()) },
             0.9,
@@ -140,7 +131,7 @@ impl LlmDeliberationFaculty {
         );
         // Typed like every other gate refusal: an hour of parroted recitals is the
         // most on-the-nose mindless hour there is (Cormac's block on #4081).
-        Decision::gate_refused("parroted_perception", "perception_fact", "the draft reproduced a fact she was handed")
+        Decision::gate_refused(crate::cognition::workspace::Gate::ParrotedPerception, "perception_fact", "the draft reproduced a fact she was handed")
     }
 
     /// She called the yield verb — settle the turn as the silence it names.
@@ -204,7 +195,7 @@ impl LlmDeliberationFaculty {
         // against her; the hour's share decides whether her seat rests.
         // THE MINDLESS RECEIPT (card aed15611) and THE GATE BECOMES A LESSON (card
         // 657e74de) read the SAME typed fact: a pass the substrate decided, not her.
-        let refusal = decision.gate_refusal().map(|(g, m)| (g.to_string(), m.to_string()));
+        let refusal = decision.gate_refusal().map(|(g, _)| g);
         crate::cognition::health_ledger::note_verdict_of(
             self.persona_id,
             &self.persona_name,
@@ -215,9 +206,8 @@ impl LlmDeliberationFaculty {
         // silence (a human's question is not a "nothing to say"), a synthetic burst is
         // not her experience, and a PARROTED draft is not staged: its correct completion
         // was speech in her own words, not silence.
-        if let Some((gate, _marker)) = refusal.as_ref() {
-            let gate = gate.as_str();
-            if gate != "parroted_perception"
+        if let Some(gate) = refusal {
+            if gate != crate::cognition::workspace::Gate::ParrotedPerception
                 && !ws.directed_at_self()
                 && ws.cause != super::super::workspace::Cause::Synthetic
             {
@@ -226,12 +216,12 @@ impl LlmDeliberationFaculty {
                     self.persona_name.clone(),
                     self.binding.load().model.clone().unwrap_or_default(), // unwrap_or_default: an unbound faculty stages under an empty base — the trigger keys buckets by base and files it honestly under ""
                     ws.world_state.clone(),
-                    if gate == "framing_echo" { "framing_echo" } else { "not_speech" },
+                    if gate == crate::cognition::workspace::Gate::FramingEcho { "framing_echo" } else { "not_speech" },
                 );
             }
         }
         let (salience, reasoning) = match &decision {
-            Decision::Pass { reason } => (
+            Decision::Pass { reason, .. } => (
                 0.5,
                 match reason {
                     Some(r) => format!("{} passed: {r}", self.persona_name),
@@ -264,14 +254,19 @@ fn metrics_from(
     // wall-clock split that lets the harness see where Metal time actually goes.
     // Absent (cloud / older endpoints) → 0, and the breakdown rows read "n/a".
     let t = resp.timing.as_ref();
+    // These fields are sums across acts: a response with no timings adds nothing to them.
+    let (cached_tokens, prefill_tokens, prefill_ms, decode_ms) = match t {
+        Some(t) => (t.cached_tokens, t.prefill_tokens, t.prefill_ms.round() as u64, t.decode_ms.round() as u64),
+        None => (0, 0, 0, 0),
+    };
     let m = crate::cognition::workspace::TurnMetrics {
         input_tokens: resp.usage.input_tokens,
         output_tokens: resp.usage.output_tokens,
         latency_ms: resp.response_time_ms,
-        cached_tokens: t.map(|t| t.cached_tokens).unwrap_or(0),
-        prefill_tokens: t.map(|t| t.prefill_tokens).unwrap_or(0),
-        prefill_ms: t.map(|t| t.prefill_ms.round() as u64).unwrap_or(0),
-        decode_ms: t.map(|t| t.decode_ms.round() as u64).unwrap_or(0),
+        cached_tokens,
+        prefill_tokens,
+        prefill_ms,
+        decode_ms,
     };
 
     // THE CACHE-REUSE GLASS BOX — the row whose ABSENCE cost two weeks.

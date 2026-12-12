@@ -16,18 +16,25 @@ pub use backend_init::*;
 mod expert_eval_cb;
 pub use expert_eval_cb::*;
 mod chat;
-pub use chat::{ChatRefusal, ChatRender, ChatTemplates, ReasoningFormat, SamplingKnobs, TurnSampler};
+pub use chat::{ChatCall, ChatMessage, ChatRefusal, ChatRender, ChatTemplates, ReasoningFormat, Said, SamplingKnobs, TurnSampler};
 mod held;
 pub use held::{BufferHeld, Held, Unaccounted};
 mod learn;
 mod optimizer_slots;
 pub use optimizer_slots::{OptimizerLease, Role, Slot};
-pub use learn::{BufferType, Finished, FreshGeometry, Label, ShadowMeasure, LearnRefusal, LearnRun, Learner, MemoryRole, MemoryRow, Optimizer, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow, Walk};
+pub use learn::{BufferType, Demoted, Finished, FreshGeometry, Label, ShadowMeasure, LearnRefusal, LearnRun, Learner, MemoryRole, MemoryRow, Flushed, Optimizer, OptimizerBlock, OptimizerStorage, OptimizerStore, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow, Walk, WalkUnit, Walked, Walking};
 mod persona;
-pub use persona::{BindRefusal, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal};
+pub use persona::{BindRefusal, IoFailure, IoStep, MoveDirection, MoveReceipt, MoveTime, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, PoolMindsRefused, PoolRowsRefused};
 mod decode_refusal;
 pub use decode_refusal::DecodeRefusal;
 mod position;
+mod routing;
+pub use routing::{RoutingCapture, RoutingCaptureRefused};
+mod graph_slots;
+mod encode_replay;
+pub use encode_replay::EncodeCounts;
+mod seq_genes;
+pub use seq_genes::SeqGenesRefusal;
 pub use position::{Pos, PosOutOfRange};
 
 // ─── Tests ───────────────────────────────────────────────────────────────

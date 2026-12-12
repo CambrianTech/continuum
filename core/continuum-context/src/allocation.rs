@@ -158,6 +158,9 @@ pub struct ActClaims {
     pub reply: FlexClaim,
     /// Each source of her view, `view/<source>`, at the source's priority.
     pub view: Vec<ViewClaim>,
+    /// Everything her live view's epoch holds in the engine, charged (`View::held_total`): what a turnover releases
+    /// and re-prefills. The one figure of what she holds; each view claim's min is only its share.
+    pub view_held: u32,
     /// What holding context costs her act on the node and model serving her ([`crate::price`]):
     /// the allocation holds the window where her value per second peaks ([`priced`]).
     /// `Unmeasured` prices nothing and fills the window as before.
@@ -274,8 +277,26 @@ pub fn first_guess(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> V
 
 /// THE allocation of one act: the window her act holds ([`priced::hold`]: where her value per
 /// second peaks, never past `window`), shared across `claims`.
-pub fn allocate(window: u32, claims: ActClaims) -> ActPlan {
+pub fn allocate(window: u32, mut claims: ActClaims) -> ActPlan {
+    seat_view_held(&mut claims);
     priced::hold(window, claims)
+}
+
+/// Seat what her view's epoch holds beyond its sources' shares (sent events no source still offers: acts her tail
+/// joined that her actions no longer list, her own turns) in the view source with the most room to grow, the one her
+/// tail feeds: held there, the plan grants her view what it holds instead of giving that room to another part and
+/// turning her epoch over (Atlas, the M5, 2026-12-05 03:28:43Z).
+fn seat_view_held(claims: &mut ActClaims) {
+    let share = |claim: &FlexClaim| claim.min_tokens.max(claim.floor_tokens);
+    let shares = claims.view.iter().map(|view| share(&view.claim)).fold(0u32, u32::saturating_add);
+    let residue = claims.view_held.saturating_sub(shares);
+    if residue == 0 {
+        return;
+    }
+    if let Some(view) = claims.view.iter_mut().max_by_key(|view| view.claim.max_tokens.saturating_sub(share(&view.claim))) {
+        view.claim.min_tokens = share(&view.claim).saturating_add(residue);
+        view.claim.max_tokens = view.claim.max_tokens.max(view.claim.min_tokens);
+    }
 }
 
 /// Every hard limit of `claims` that the search never reduces: framing, the required input, her
@@ -318,7 +339,7 @@ fn hold_arrived(window: u32, claims: &mut ActClaims) {
 fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     hold_arrived(window, &mut claims);
     let hard = hard_limits(&claims);
-    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, price: _, trained: _ } = claims;
+    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, view_held: _, price: _, trained: _ } = claims;
     // Her newest result is irreducible at its WHOLE: chosen before the search, against every other
     // part at its HARD LIMIT (the reply's measured need included), so the detail above any part's
     // hard limit and every optional part collapse before it (goal 7; Cormac on #5779). Only past
@@ -593,12 +614,7 @@ impl ActPlan {
     /// its receipt); the consumer of the report is admission (ONE-ACT stage 3/4: her need grows,
     /// admission places her on a larger window, or she waits).
     pub fn irreducible_shortfall(&self) -> Option<IrreducibleShortfall> {
-        overflow(self.window, &self.limits, &[]).map(|over| IrreducibleShortfall {
-            needed: over.needed,
-            window: over.window,
-            binding: over.binding,
-            binding_limit: over.binding_limit,
-        })
+        overflow(self.window, &self.limits, &[])
     }
 
     /// The levels the allocation chose for the leveled part `id` (framing, tools, grounding): one
@@ -722,4 +738,4 @@ pub fn start_shares(start: u32, sources: &[StartSource]) -> Result<Vec<u32>, Sta
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

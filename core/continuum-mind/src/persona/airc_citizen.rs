@@ -187,35 +187,6 @@ pub trait AircCitizen:
         Ok(())
     }
 
-    /// Write a held card's lifecycle state — the WRITE half of the work board
-    /// (the read supertraits only observe). This is what lets the deterministic
-    /// held-work settle edge conclude a card the moment she passes it "done",
-    /// through the SAME change+emit path the `work/state` verb uses, so the
-    /// owning recipe's outcome reactor fires exactly as it would for the verb.
-    /// Default is a hard error, not a silent no-op: a citizen with no
-    /// board-write capability advancing a card would be an invisible loss
-    /// ([[fallbacks-are-illegal-fail-loud]]); only the production runtime
-    /// overrides this. Recipe-general — the card may be a benchmark, a code
-    /// task, or any other activity's work item.
-    async fn advance_card_to(
-        &self,
-        _card_id: airc_lib::WorkCardId,
-        _state: airc_lib::CardState,
-    ) -> Result<(), String> {
-        Err("this citizen has no work-board write capability".to_string())
-    }
-
-    /// Hand a held card back — the substrate's half of "write or release" (the
-    /// governor in `act_question`). Rides `work/release` as this citizen, the same
-    /// verb her own tool call would use. Default: no capability.
-    async fn release_card(
-        &self,
-        _card_id: airc_lib::WorkCardId,
-        _claim_id: airc_lib::ClaimId,
-        _reason: &str,
-    ) -> Result<(), String> {
-        Err("this citizen has no work-board write capability".to_string())
-    }
 
     /// The rooms this citizen is RESIDENT in (her durable subscription set). This is
     /// the pull-eligibility source: a card is content of the room it was posted in,
@@ -231,6 +202,10 @@ pub trait AircCitizen:
     /// without walking a single board while nothing changed. No default: a citizen that
     /// answered "none" by default would read idle while holding work.
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError>;
+
+    /// Her standing board when she joins (`board_index::Standing`): her cards, Review included,
+    /// and the open review cards in her rooms. Seeds her senses; they keep it from what she hears after.
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError>;
 }
 
 /// Where a reply for `room_id` should be published — the ONE place
@@ -265,19 +240,22 @@ pub fn publish_target_for(room_id: Uuid) -> airc_lib::PublishTarget {
 /// THE implementation of [`AircCitizen::say_in`] over a raw airc
 /// handle. Same reason as `routing::airc_subscription::subscribe_every_room`: the nil-room
 /// contract and the no-auto-join publish target are decided once.
-pub async fn publish_text_in_room(
+/// `line` is what the publisher says the line IS, required of every caller: a spoken line is a Message, a receipt an
+/// Event carrying its class, so every reader (a mind's wake, airc's hooks and unread counts) routes it without
+/// reading its text.
+pub async fn publish_line_in_room(
     airc: &airc_lib::Airc,
     room_id: Uuid,
+    line: continuum_airc_protocol::LineKind,
     text: &str,
 ) -> Result<EventId, AircError> {
-    airc.publish(
-        publish_target_for(room_id),
-        airc_protocol::FrameKind::Message,
-        airc_core::Body::text(text),
-        airc_core::Headers::default(),
-    )
-    .await
-    .map(|receipt| receipt.event_id)
+    let kind = match line {
+        continuum_airc_protocol::LineKind::Spoken => airc_protocol::FrameKind::Message,
+        continuum_airc_protocol::LineKind::Receipt => airc_protocol::FrameKind::Event,
+    };
+    airc.publish(publish_target_for(room_id), kind, airc_core::Body::text(text), line.headers())
+        .await
+        .map(|receipt| receipt.event_id)
 }
 
 /// A node's telemetry line into a room: an Event frame (never the conversational Message plane)
@@ -343,11 +321,6 @@ pub struct StubAircCitizen {
     boards: std::collections::HashMap<Uuid, Vec<airc_lib::WorkCard>>,
     /// Whole boards for her held-work read (`AircWorkReader::boards`): none by default.
     board_snapshots: Vec<std::sync::Arc<airc_work::BoardSnapshot>>,
-    /// Records every `advance_card_to` call so a test can assert the held-work
-    /// completion edge concluded the right card with the right state — the
-    /// WRITE half the read supertraits can't observe. Shared `Arc` so the test
-    /// holds a clone and reads it after driving the turn.
-    advanced: std::sync::Arc<std::sync::Mutex<Vec<(airc_lib::WorkCardId, airc_lib::CardState)>>>,
 }
 
 impl StubAircCitizen {
@@ -361,7 +334,6 @@ impl StubAircCitizen {
             held: Vec::new(),
             boards: std::collections::HashMap::new(),
             board_snapshots: Vec::new(),
-            advanced: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
@@ -388,14 +360,6 @@ impl StubAircCitizen {
     pub fn with_board(mut self, room: Uuid, cards: Vec<airc_lib::WorkCard>) -> Self {
         self.boards.insert(room, cards);
         self
-    }
-
-    /// A handle to the `advance_card_to` recording — clone before moving the
-    /// stub behind an `Arc<dyn AircCitizen>`, then read after driving the turn.
-    pub fn advance_recorder(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<Vec<(airc_lib::WorkCardId, airc_lib::CardState)>>> {
-        self.advanced.clone()
     }
 
     /// Convenience: a `runtime_lookup` closure for
@@ -554,22 +518,17 @@ impl AircCitizen for StubAircCitizen {
         ))
     }
 
-    /// Record the transition instead of hitting a daemon, so a test can assert
-    /// the held-work completion edge concluded the right card.
-    async fn advance_card_to(
-        &self,
-        card_id: airc_lib::WorkCardId,
-        state: airc_lib::CardState,
-    ) -> Result<(), String> {
-        self.advanced
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) // a stub's record of calls: a panicked test's poison still holds every call it made
-            .push((card_id, state));
-        Ok(())
-    }
-
     async fn subscribed_rooms(&self) -> Result<Vec<Uuid>, AircError> {
         Ok(self.rooms.clone())
+    }
+
+    /// Her seeded claims' cards; a stub board opens no reviews.
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
+        Ok(crate::persona::work_board::board_index::Standing {
+            her_cards: self.held.iter().map(|card| card.card_id.as_uuid()).collect(),
+            open_reviews: Vec::new(),
+            review_links: Vec::new(),
+        })
     }
 
     /// Each seeded claim with the seeded board that carries it, whether or not the stub is

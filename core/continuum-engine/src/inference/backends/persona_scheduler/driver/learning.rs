@@ -4,8 +4,9 @@
 //!
 //! A seat goes Measure (a dry run: nothing allocated) → Load (its weights, then its optimizer and
 //! workspace measured) → Seat (retained under the optimizer lease) → Learn / Checkpoint → Release.
-//! A lesson binds her and learns on her own sequence from the longest prefix she holds, asking
-//! between chunks whether a turn is waiting; one waiting drains it, so a turn waits at most one chunk.
+//! A lesson learns on her own sequence when she holds its whole context and on its own stream otherwise
+//! (`lesson_stream`), asking between chunks whether a turn is waiting; one waiting drains it, so a turn
+//! waits at most one chunk.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -15,9 +16,12 @@ use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::LessonRows;
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
+use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
 use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk};
 
+use super::lesson_stream::Place;
 use super::Driver;
+
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
     say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
@@ -50,6 +54,7 @@ pub(crate) struct Lesson {
     pub(crate) seat: SeatId,
     pub(crate) step: StepId,
     pub(crate) rendered: Rendered,
+    pub(crate) tile: std::num::NonZeroU32,
     pub(crate) admission: Box<dyn ReplyAdmission>,
 }
 
@@ -63,6 +68,7 @@ impl Job {
             Job::Told(Told::Seat(_)) => "seat",
             Job::Told(Told::Checkpoint { .. }) => "checkpoint",
             Job::Told(Told::Release { .. }) => "release",
+            Job::Told(Told::Demote { .. }) => "demote",
         }
     }
 
@@ -79,7 +85,7 @@ impl Job {
             Job::Told(Told::Load { seat, .. }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
             Job::Told(Told::Seat(seated)) => say(Said::Seat { seat: seated.seat, state: SeatState::Kept { why } }),
             Job::Told(Told::Checkpoint { seat, .. }) => say(Said::Generation { seat, outcome: GenerationOutcome::Refused { why } }),
-            Job::Told(Told::Release { seat }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
+            Job::Told(Told::Release { seat }) | Job::Told(Told::Demote { seat }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
         }
     }
 }
@@ -89,9 +95,17 @@ impl Job {
 pub(super) struct Learning {
     seats: HashMap<SeatId, Entry>,
     waiting: VecDeque<Job>,
+    /// What the job being worked has prefilled and optimized so far: taken when it ends, for the lane.
+    prefilled: Option<Prefilled>,
+    optimized: Option<std::time::Duration>,
 }
 
 impl Learning {
+    /// A slice of a lesson's context prefill ran in the job being worked.
+    pub(super) fn prefilled(&mut self, slice: Prefilled) {
+        self.prefilled = Some(slice);
+    }
+
     pub(super) fn queue(&mut self, job: Job) {
         self.waiting.push_back(job);
     }
@@ -121,6 +135,13 @@ impl Learning {
 }
 
 /// One seat: whose, how it learns, how long a lesson it is sized for, and how far along it is.
+/// A seat's own facts, its shadow loaded and not yet measured within a fit.
+struct Unmeasured {
+    mind: PersonaId,
+    optimizer: Optimizer,
+    rows: LessonRows,
+}
+
 struct Entry {
     mind: PersonaId,
     optimizer: Optimizer,
@@ -130,11 +151,12 @@ struct Entry {
 
 enum Phase {
     Measured { source: ShadowSource },
-    Loaded { shadow: Shadow },
-    Seated { shadow: Shadow },
+    Loaded { shadow: Arc<Shadow> },
+    /// Her prefill rows learn into it as she serves (`learns_for`), and the tier holds it while it trains.
+    Seated { shadow: Arc<Shadow> },
     /// Held until a release proves it gone: a detach, a reply's restoration or a release was not
     /// confirmed, so the shadow may still be attached and, when `retained`, holds an optimizer.
-    Quarantined { shadow: Shadow, retained: bool },
+    Quarantined { shadow: Arc<Shadow>, retained: bool },
 }
 
 fn mind_of(persona: PersonaId) -> MindId {
@@ -142,23 +164,55 @@ fn mind_of(persona: PersonaId) -> MindId {
 }
 
 impl Driver<'_, '_> {
-    /// Work the oldest waiting job. `go_on` says whether no turn waits.
-    pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
+    /// Her shadow's optimizer block (MIND-PARTS §8c point 3): a file in this core's live directory, mapped by the block layer
+    /// for the optimizer's life. A generation that saved one starts from its copy (a clone on APFS: no bytes move).
+    /// `None` on a node with no home: native code allocates her optimizer state, and it lives only as long as the engine.
+    fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, GeneBlockUnplaced> {
+        if self.store.is_none() {
+            return Ok(None);
+        }
+        let path = gene_block_path(&self.live, mind, seat);
+        let gene = match source {
+            ShadowSource::Fresh(_) => continuum_persona_llama::GeneBlock::fresh(&path),
+            ShadowSource::Generation(dir) => {
+                let saved = dir.join("optimizer.block");
+                match std::fs::copy(&saved, &path) {
+                    Ok(_) => continuum_persona_llama::GeneBlock::restore(&path),
+                    // a generation saved before blocks carries its weights only: its optimizer starts fresh
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => continuum_persona_llama::GeneBlock::fresh(&path),
+                    Err(failed) => return Err(GeneBlockUnplaced { saved, failed }),
+                }
+            }
+        };
+        let block: Box<dyn llama::OptimizerStorage> = Box::new(gene);
+        Ok(Some(Box::new(std::sync::Mutex::new(block))))
+    }
+
+    /// Work the oldest waiting job. `go_on` says whether no new turn arrived; `turns_wait` whether turns were
+    /// already waiting when the lane gave learning this slice (a lesson's context then advances one batch).
+    pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         // timed whole: the lane's background class counts it as service and learns a job's cost
         let started = std::time::Instant::now();
         let kind = self.learning.waiting.front().map(Job::kind);
-        self.work_next(go_on);
+        self.work_next(go_on, turns_wait);
         let took = started.elapsed();
-        self.lane.learned(took);
-        // each job's engine-thread time, by kind: how much of a slow turn was learning (Cormac, the 5090's
-        // 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads)
-        continuum_base::probe!(class = "learning.job", kind = kind.unwrap_or("none"), ms = took.as_millis() as u64, // unwrap_or: no job was waiting, the pass did nothing
+        self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn });
+        let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: self.learning.optimized.take() };
+        self.lane.learned(job);
+        // each job's engine-thread time, by kind and by what it went to: how much of a slow turn was learning
+        // (Cormac, the 5090's 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads), and
+        // for the lane's share, a lesson's prefill rows done and left apart from the optimizer's step and control
+        continuum_base::probe!(class = "learning.job", kind = ?kind, ms = took.as_millis() as u64, // None: no job was waiting, the pass did nothing
+            waiting_jobs = self.learning.waiting.len() as u64,
+            prefill_rows = ?job.prefill.map(|prefill| prefill.rows), prefill_remaining = ?job.prefill.map(|prefill| prefill.remaining),
+            prefill_ms = ?job.prefill.map(|prefill| prefill.took.as_millis()), optimizer_ms = ?job.optimizer.map(|step| step.as_millis()),
+            control_ms = job.control().as_millis() as u64,
             "one learning job on the engine thread");
         // a job may grow the workspace or add or free a seat's buffers: the board holds what the Core holds now
         self.on_board.read(self.engine.tier());
     }
 
-    fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
+    fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         let Some(job) = self.learning.waiting.pop_front() else { return };
         match job {
             Job::Measure(sized) => self.measure(sized),
@@ -171,7 +225,8 @@ impl Driver<'_, '_> {
             Job::Told(Told::Seat(seated)) => self.seat(seated),
             Job::Told(Told::Checkpoint { seat, into, binding }) => self.checkpoint(seat, &into, &binding),
             Job::Told(Told::Release { seat }) => self.release(seat),
-            Job::Learn(lesson) => self.lesson(lesson, go_on),
+            Job::Told(Told::Demote { seat }) => self.demote(seat),
+            Job::Learn(lesson) => self.lesson(lesson, go_on, turns_wait),
             // A lesson is rendered before it is queued; one that arrives unrendered is refused.
             told @ Job::Told(Told::Learn(_)) => told.refuse("the lesson reached the engine unrendered"),
         }
@@ -224,6 +279,9 @@ impl Driver<'_, '_> {
         };
         let source = match entry.phase {
             Phase::Measured { source } => source,
+            // loaded already, told a smaller fit (what it measured no longer leases beside what others took since):
+            // its shadow is measured again within it, a smaller tile of her reply, never reloaded
+            Phase::Loaded { shadow } => return self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit),
             phase => return self.keep(seat, Entry { phase, ..entry }, "load of a seat past measuring"),
         };
         let loaded = match &source {
@@ -244,21 +302,45 @@ impl Driver<'_, '_> {
             ShadowSource::Generation(dir) => self.model.load_lora(dir.join("adapter.gguf")),
         };
         let shadow = match loaded {
-            Ok(adapter) => Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: false, walk: Walk::default() },
+            // Recompute on: the backward keeps each layer's residual and recomputes the rest (fork 095ae6d89, the
+            // 5090: training graph 692 -> 277 MiB on a 1.5B and 718 -> 407 MiB on the qwen35 hybrid, losses equal,
+            // +5-15% time). Off, Atlas's step asked 19.9 GB of governed VRAM with 1.5 GB free (the M5, 2026-11-30
+            // 04:37Z) and no step committed: learning in place has to fit beside serving, and time is the cheaper lever.
+            Ok(adapter) => {
+                let storage = match self.gene_block(entry.mind, seat, &source) {
+                    Ok(storage) => storage,
+                    Err(unplaced) => return say(Said::Seat { seat, state: SeatState::Refused { why: unplaced.to_string().into() } }),
+                };
+                Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default(), storage })
+            }
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
-        let mind = mind_of(entry.mind);
-        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry.rows, fit));
+        self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit);
+    }
+
+    /// Measure a loaded `shadow` within `fit` and say it Loaded: on its first load, and again when the trainer tells
+    /// a smaller fit because what it measured no longer leases beside what others took since.
+    fn measure_seat(&mut self, seat: SeatId, entry: Unmeasured, shadow: Arc<Shadow>, fit: Fit) {
+        let Unmeasured { mind: persona, optimizer: rate, rows: entry_rows } = entry;
+        let mind = mind_of(persona);
+        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry_rows, fit));
         // Off the context before the shadow can be dropped; if that is not confirmed, the engine
         // holds it until a release proves it off.
         if let Err(attached) = self.engine.detach_shadow(mind) {
-            self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: false }, ..entry });
+            self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Quarantined { shadow, retained: false } });
             return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
         }
         match measured {
             Ok((optimizer, workspace, rows)) => {
-                self.learning.seats.insert(seat, Entry { rows, phase: Phase::Loaded { shadow }, ..entry });
-                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole() } });
+                let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
+                continuum_base::probe!(class = "learning.seat.measured", persona = %persona.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
+                    optimizer_device = bytes(llama::MemoryRole::OptimizerStatic), workspace_required = bytes(llama::MemoryRole::SharedComputeRequired),
+                    workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
+                    host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
+                    "what one learning step was measured to need, by role: where its memory goes");
+                // her whole reply kept: a refit measures from it again, and it bounds what an elastic workspace wants
+                self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Loaded { shadow } });
+                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole(), reply: entry_rows.reply() } });
             }
             Err(refusal) => {
                 // Detached: the last reference goes before the trainer hears nothing remains.
@@ -268,22 +350,17 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// Measure `shadow`'s optimizer and workspace for the most of `rows` that `fit` holds: the whole
-    /// lesson when it fits, otherwise fewer lesson rows with her reply kept whole (each Learn then
-    /// renders the lesson collapsed to them). Each probe is scaled down by the measured overshoot and
-    /// is at most half the last, so the probes end by the reply alone, at most log2(whole / reply) + 1
-    /// of them, each a dry run that allocates nothing. Past the fit with the reply alone, the seat is
-    /// measured as it is: the trainer's hold decides between a wait and a defect.
+    /// Measure `shadow`'s optimizer and workspace for the largest tile of her reply that `fit` holds, her whole lesson
+    /// read: the reply learns in tiles of that many rows through the exact walk (`LearnRun::tile`), the same update as
+    /// one graph, so a short fit is met by a smaller tile, never by cutting what she reads. Each probe is scaled down by
+    /// the measured overshoot and is at most half the last, so they end at a one-row tile, at most log2(reply) + 1 of
+    /// them, each a dry run that allocates nothing. (The 5090 12-08: Kimi's 3,059-row correction measured as one graph
+    /// asked 12.90 GB of workspace growth with 30 MB grantable.)
     fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<(Vec<llama::MemoryRow>, Vec<llama::MemoryRow>, LessonRows), continuum_persona_engine::residency::TierRefusal> {
         let mut rows = rows;
         loop {
             let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, rows)?;
-            let reply = rows.reply();
-            let whole = rows.whole().get();
-            let smaller = fit.overshoot(&[&optimizer, &workspace]).filter(|_| whole > reply.get()).and_then(|over| {
-                let scaled = (f64::from(whole) / over) as u32; // floor; an infinite overshoot is 0
-                LessonRows::new(reply, std::num::NonZeroU32::new(scaled.min(whole / 2).max(reply.get()))?)
-            });
+            let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| LessonRows::new(smaller_tile(rows.reply(), over)?, rows.whole()));
             match smaller {
                 Some(next) => rows = next,
                 None => return Ok((optimizer, workspace, rows)),
@@ -320,7 +397,23 @@ impl Driver<'_, '_> {
         say(Said::Generation { seat, outcome });
     }
 
+    /// Page a seated shadow's optimizer out: it stays seated. A device whose optimizer is native memory (no block of
+    /// ours, until the staging ring carries it) keeps it, said as Kept, so the trainer's lease stays whole.
+    fn demote(&mut self, seat: SeatId) {
+        let state = match self.learning.seats.get(&seat) {
+            Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.demote_shadow(mind_of(*mind), shadow) {
+                Ok(llama::Demoted::Paged { resident }) => SeatState::Demoted { resident },
+                Ok(llama::Demoted::NotGiven) => SeatState::Kept { why: "her optimizer is native memory on this device: nothing of ours to page".into() },
+                Err(refusal) => SeatState::Kept { why: refusal.to_string().into() },
+            },
+            Some(_) => SeatState::Kept { why: "demote of a seat not seated".into() },
+            None => SeatState::Refused { why: "demote of a seat this engine does not hold".into() },
+        };
+        say(Said::Seat { seat, state });
+    }
+
     fn release(&mut self, seat: SeatId) {
+        self.end_lesson_stream(seat);
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return say(Said::Seat { seat, state: SeatState::Released });
         };
@@ -351,11 +444,21 @@ impl Driver<'_, '_> {
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
+        // her live optimizer block goes with the seat: what lasts is the generation a checkpoint cloned from it
+        if self.store.is_some() {
+            let path = gene_block_path(&self.live, entry.mind, seat);
+            if let Err(kept) = std::fs::remove_file(&path) {
+                if kept.kind() != std::io::ErrorKind::NotFound {
+                    continuum_base::probe!(class = "learning.gene_block_kept", path = %path.display(), error = %kept,
+                        "a released seat's optimizer block stays on disk");
+                }
+            }
+        }
         say(Said::Seat { seat, state: SeatState::Released });
     }
 
-    fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool) {
-        let Lesson { seat, step, rendered, admission } = lesson;
+    fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
+        let Lesson { seat, step, rendered, tile, admission } = lesson;
         let refused = |why: String| say(Said::Step { seat, step, outcome: StepOutcome::Refused { why: why.into() } });
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return refused("a lesson for a seat never seated".into());
@@ -369,7 +472,7 @@ impl Driver<'_, '_> {
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on);
+        let (outcome, quarantined) = self.learn_seated(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
         let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
         self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
         if let Some(why) = quarantined {
@@ -378,40 +481,78 @@ impl Driver<'_, '_> {
         say(Said::Step { seat, step, outcome });
     }
 
-    /// Bind her, attach her shadow, learn one rendered lesson, and take the shadow off: the step's
-    /// outcome, and why the seat is quarantined when native code could not confirm her restoration or
-    /// the shadow's detach.
-    fn learn_seated(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> (StepOutcome, Option<Arc<str>>) {
+    /// Learn one rendered lesson into her shadow where it belongs (`lesson_stream::place_of`): on her own
+    /// sequence when she holds its whole context, otherwise on the seat's lesson stream, which is done with
+    /// unless the lesson is told again (`Unchanged`). The step's outcome, and why the seat is quarantined
+    /// when native code could not confirm the restoration or the shadow's detach.
+    fn learn_seated(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
+        let seat = seated.seat;
+        let learned = self.learn_placed(seated, admission, go_on, turns_wait);
+        if !matches!(learned.0, StepOutcome::Unchanged) {
+            self.end_lesson_stream(seat);
+        }
+        learned
+    }
+
+    fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
         if let Err(unbound) = self.switch_to(seated.mind, false) {
             return refused(format!("she could not be bound to learn: {unbound}"));
         }
-        let mind = mind_of(seated.mind);
-        // native learning begins only when her state ends at the lesson's context: what she holds of it
-        // is reused, the rest prefilled forward-only (no shadow, no gradient)
-        match self.bring_to_lesson_context(seated.rendered) {
-            Ok(()) => {}
-            Err(Unbrought::WouldCut(cut)) => return (cut, None),
-            Err(Unbrought::Refused(why)) => return refused(format!("she could not be brought to the lesson's context: {why}")),
-        }
-        // her history read where it lies (130k tokens is 520 KB): never cloned to be read; it now ends at
-        // the lesson's context, so the reply is her reply rows alone and restores no tail (her next turn
-        // rewinds to the checkpoint kept where her own history and the lesson part)
+        // her genes and what she holds, read while she is the active mind: a resumed mind's adapters are loaded again
+        // from the files kept with her blocks, so she learns whether or not a turn of hers has handed them back
+        let Some(her) = self.engine.active_mut() else {
+            return refused("she was not bound to learn".into());
+        };
+        let place = match super::lesson_stream::place_of(her.parts().tokens.tokens(), seated.rendered, !self.model.has_recurrent_state()) {
+            Ok(place) => place,
+            Err(why) => return refused(why.into()),
+        };
+        let brought = match place {
+            // her cache: her state ends at the lesson's context, nothing prefilled
+            Place::HerCache => {
+                let context = seated.rendered.reply_from.saturating_sub(1);
+                self.reposition_to_served_prefix(context).map(|()| seated.mind).map_err(|why| Unbrought::Refused(format!("her held prefix: {why}")))
+            }
+            Place::ItsOwnStream { shared, context, held } => {
+                let reply = seated.rendered.tokens.len().saturating_sub(seated.rendered.reply_from);
+                continuum_base::probe!(class = "learning.lesson.own_stream", seat = %seated.seat.0, persona = %seated.mind.0,
+                    shared = shared as u64, context = context as u64, held = held as u64, reply = reply as u64,
+                    "a lesson of another context learns on its own stream: her sequence is not cut");
+                let basis = her.parts().genome.clone();
+                match her.parts_mut().genome.held_or_loaded(self.model) {
+                    Ok(genes) => match self.bind_lesson_stream(seated.seat) {
+                        Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream),
+                        Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
+                    },
+                    Err(why) => Err(Unbrought::Refused(why)),
+                }
+            }
+        };
+        let mind = match brought {
+            Ok(on) => mind_of(on),
+            // a turn waits: what was prefilled stays on the lesson's stream, so the lesson told again starts there
+            Err(Unbrought::Yielded) => return (StepOutcome::Unchanged, None),
+            Err(Unbrought::Refused(why)) => return refused(format!("the lesson's context could not be reached: {why}")),
+        };
+        // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
+        // end at the lesson's context, so the reply is the reply rows alone
         let reply = match self.engine.active_mut() {
-            Some(her) => reply_for(mind, &her.parts().tokens.held, seated.rendered),
-            None => return refused("she was not bound after reaching the lesson's context".into()),
+            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, seated.tile),
+            None => return refused("nothing was bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
             return refused("the lesson has no reply past its context".into());
         };
-        // her workspace was sized for a reply and a lesson of these rows: a longer one on either is measured again
+        // her workspace was sized for a tile of her reply over a lesson of these rows: a reply of any length learns in
+        // those tiles; a longer lesson is measured again
         let Some(lesson) = seated.rendered.rows() else {
             return refused("the lesson renders to no rows a seat can hold".into());
         };
-        let reply_fits = u32::try_from(reply.tokens.len()).is_ok_and(|rows| rows <= seated.rows.reply().get());
-        if !reply_fits || !seated.rows.holds(lesson) {
+        if lesson.whole() > seated.rows.whole() {
             return (StepOutcome::TooLong { need: lesson.whole() }, None);
         }
+        let stepping = std::time::Instant::now();
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
             Ok(()) => match self.engine.learn_active(seated.shadow, &reply, admission, go_on) {
                 Ok(Finished::Learned { steps, loss, .. }) => (StepOutcome::Learned { steps, loss }, None),
@@ -424,6 +565,7 @@ impl Driver<'_, '_> {
             },
             Err(refusal) => refused(refusal.to_string()),
         };
+        self.learning.optimized = Some(stepping.elapsed());
         match self.engine.detach_shadow(mind) {
             Ok(()) => learned,
             Err(attached) => (learned.0, Some(attached.to_string().into())),
@@ -431,73 +573,10 @@ impl Driver<'_, '_> {
     }
 }
 
-impl Driver<'_, '_> {
-    /// Her lesson's context, forward only: what she does not already hold of it is prefilled into her
-    /// KV under her own genes with no shadow attached (plain KV, no gradient), after a checkpoint where
-    /// her own history and the lesson part, so her next turn rewinds there. The step then trains only
-    /// her reply against that KV, so its workspace is her reply against her context, never the whole
-    /// lesson from scratch (the 5090, 2026-11-26: seats quoted 244 GB to 48.8 TB of workspace, a
-    /// 100k-token lesson measured as a 100k-row training graph). Gradients do not reach the context's
-    /// own keys and values: the frozen-prefix approximation that makes learning a small addition.
-    fn bring_to_lesson_context(&mut self, rendered: &Rendered) -> Result<(), Unbrought> {
-        let her = self.engine.active_mut().ok_or("she is not bound")?;
-        let prefix = lesson_prefix(&her.parts().tokens.held, rendered)?;
-        let LessonPrefix { shared, last_context } = prefix;
-        // before anything of hers moves (Codex on #6286): a lesson of another context would cut her
-        // whole history for its own
-        if let Some(cut) = would_cut_her_context(&her.parts().tokens.held, prefix, rendered) {
-            return Err(Unbrought::WouldCut(cut));
-        }
-        // a resumed mind's adapters are loaded again from the files kept with her blocks, so she learns
-        // whether or not a turn of hers has handed them back (the M5, 2026-11-26)
-        let genes = her.parts_mut().genome.held_or_loaded(self.model)?;
-        let basis = her.parts().genome.clone();
-        self.reposition_to_served_prefix(shared).map_err(|why| format!("she could not be brought to her held prefix: {why}"))?;
-        if shared == last_context {
-            return Ok(());
-        }
-        // what she holds past the shared prefix is not the lesson's: her history ends there
-        self.record(|her| her.tokens.cut(shared)).map_err(|why| why.to_string())?;
-        // a resume point where her history and the lesson part, for every model (a rewind needs one):
-        // her KV must end exactly there when it is taken (the native rewind checks it). A hybrid's state
-        // stands there after reposition; an attention-only mind's KV still runs past it, so her last
-        // shared token is decoded again at its own position, which truncates her KV there (one token).
-        if shared > 0 {
-            if !self.model.has_recurrent_state() {
-                let last = *rendered.tokens.get(shared - 1).ok_or("the shared prefix is past the lesson")?;
-                let at = llama::Pos::try_from(shared - 1).map_err(|_| "a prefix past what a sequence can address".to_string())?;
-                self.engine
-                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes) })
-                    .map_err(|why| why.to_string())?;
-                self.engine.settle().map_err(|why| why.to_string())?;
-            }
-            let history = &mut self.engine.active_mut().ok_or("she is not bound")?.parts_mut().tokens;
-            if let Some(mut blocks) = history.capture_buffer(super::history::Boundary::Learned, shared) {
-                if matches!(self.engine.checkpoint_active(&mut blocks), Ok(pos) if pos as usize + 1 == shared) {
-                    self.record(|her| her.tokens.save(super::history::Boundary::Learned, blocks, shared, &basis)).map_err(|why| why.to_string())?;
-                }
-            }
-        }
-        let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
-        let mut pos = shared;
-        while pos < last_context {
-            let end = last_context.min(pos + self.batch.get());
-            let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
-            self.engine
-                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes) })
-                .map_err(|why| why.to_string())?;
-            self.engine.settle().map_err(|why| why.to_string())?;
-            self.record(|her| her.tokens.held.extend_from_slice(&context[pos..end])).map_err(|why| why.to_string())?;
-            pos = end;
-        }
-        Ok(())
-    }
-}
-
-/// Why she was not brought to a lesson's context: the lesson would cut hers (a typed step outcome the
-/// trainer holds the lesson off on, Cormac on #6286), or the engine refused a step of it.
-enum Unbrought {
-    WouldCut(StepOutcome),
+/// Why a lesson's context was not reached: a turn waited between two batches of its prefill, or the
+/// engine refused a step of it.
+pub(super) enum Unbrought {
+    Yielded,
     Refused(String),
 }
 
@@ -513,36 +592,13 @@ impl From<&str> for Unbrought {
     }
 }
 
-/// How much of a lesson's context she holds: `shared` tokens of the `last_context` the lesson needs.
-#[derive(Clone, Copy)]
-struct LessonPrefix {
-    shared: usize,
-    last_context: usize,
-}
-
-/// What she holds of a lesson's context: the prefix ends one token before
-/// her reply, so the reply's first token is sampled from a re-decoded context token.
-fn lesson_prefix(held: &[i32], rendered: &Rendered) -> Result<LessonPrefix, &'static str> {
-    let last_context = rendered.reply_from.checked_sub(1).ok_or("the lesson has no context before its reply")?;
-    Ok(LessonPrefix { shared: common_prefix(held, &rendered.tokens).min(last_context), last_context })
-}
-
-/// The lesson's outcome when learning it on her own sequence would discard more of the `held` tokens
-/// she holds than its reply replaces. A lesson holding her whole context (`shared == last_context`)
-/// takes the existing restore path and is never refused here (Codex on #6286).
-fn would_cut_her_context(held: &[i32], LessonPrefix { shared, last_context }: LessonPrefix, rendered: &Rendered) -> Option<StepOutcome> {
-    if shared >= last_context {
-        return None;
-    }
-    let discarded = held.len().saturating_sub(shared);
-    let reply = rendered.tokens.len().saturating_sub(rendered.reply_from);
-    (discarded > reply).then(|| StepOutcome::WouldCutHerContext { shared: shared as u64, held: held.len() as u64, reply: reply as u64 })
-}
-
 /// A seated lesson's inputs: whose, how long a lesson it was measured for, its shadow and its tokens.
 struct Seated<'a> {
+    seat: SeatId,
     mind: PersonaId,
     rows: LessonRows,
+    /// The reply rows a tile learns at once, as the trainer sized it from what her lease holds now.
+    tile: std::num::NonZeroU32,
     shadow: &'a Shadow,
     rendered: &'a Rendered,
 }
@@ -550,7 +606,15 @@ struct Seated<'a> {
 /// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
 /// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
 /// on every one whose next token is hers, and the tail she held past that prefix, restored after.
-fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered) -> Option<LearnReply> {
+/// The next tile to probe for a reply measured `over` times past its fit: scaled down by the overshoot, at most half
+/// the last and at least one row; `None` at one row, where a smaller fit cannot shrink it.
+fn smaller_tile(tile: std::num::NonZeroU32, over: f64) -> Option<std::num::NonZeroU32> {
+    let half = std::num::NonZeroU32::new(tile.get() / 2)?;
+    let scaled = (f64::from(tile.get()) / over) as u32; // floor; an infinite overshoot is 0
+    std::num::NonZeroU32::new(scaled.clamp(1, half.get()))
+}
+
+fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::NonZeroU32) -> Option<LearnReply> {
     let last_context = rendered.reply_from.checked_sub(1)?;
     let n_cached = common_prefix(held, &rendered.tokens).min(last_context);
     let tokens = rendered.tokens[n_cached..].to_vec();
@@ -561,38 +625,23 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered) -> Option<LearnRep
         })
         .collect();
     let restore = held[n_cached..].to_vec();
-    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore })
+    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // what this catches (the M5, 2026-11-27 04:28Z): a lesson of another context cutting her whole held
-    // history for its own (Aiko: 226,638 held, 1 shared, her next turn prefilled all of it), while a
-    // lesson of her latest act, which replaces only her reply, still learns.
+    // what this catches (Codex on 5e4c8c1429, 2026-12-08): an overshoot past the tile (a zero fit is infinite) floored
+    // the probe to 0 rows, and the measure kept the whole 3,059-row tile instead of probing one row
     #[test]
-    fn a_lesson_may_discard_only_what_its_reply_replaces() {
-        // through the caller's own prefix (capped one token before her reply), as bring_to_lesson_context
-        // computes it (Codex and Cormac on #6286: the capped prefix once refused her own latest act)
-        let check = |held: &[i32], lesson: &Rendered| {
-            would_cut_her_context(held, lesson_prefix(held, lesson).expect("the lesson has a context"), lesson)
-        };
-        let context: Vec<i32> = (0..1_000).collect();
-        let act: Vec<i32> = context.iter().copied().chain(5_000..5_200).collect();
-        let latest = Rendered { tokens: act.clone(), reply_from: context.len() };
-        // her latest act: she holds her context and her reply, the lesson is the same tokens
-        assert_eq!(check(&act, &latest), None);
-        // she holds only the context (her reply not yet held)
-        assert_eq!(check(&context, &latest), None);
-        // she holds a suffix past the lesson (a newer act of hers): the lesson's context is still hers whole
-        let newer: Vec<i32> = act.iter().copied().chain(7_000..7_400).collect();
-        assert_eq!(check(&newer, &latest), None);
-        // an academy lesson sharing one token of her long history, with a 300-token reply
-        let history: Vec<i32> = (0..226_638).collect();
-        let academy: Vec<i32> = std::iter::once(0).chain(900_000..902_836).collect();
-        let lesson = Rendered { tokens: academy, reply_from: 2_537 };
-        assert_eq!(check(&history, &lesson), Some(StepOutcome::WouldCutHerContext { shared: 1, held: 226_638, reply: 300 }));
+    fn a_tile_past_its_fit_shrinks_to_one_row_and_stops_there() {
+        let rows = |n| std::num::NonZeroU32::new(n).expect("test: rows");
+        assert_eq!(smaller_tile(rows(3059), f64::INFINITY), Some(rows(1)), "a zero fit probes one row");
+        assert_eq!(smaller_tile(rows(3059), 4000.0), Some(rows(1)), "past the tile, one row");
+        assert_eq!(smaller_tile(rows(3059), 1.5), Some(rows(1529)), "at most half the last");
+        assert_eq!(smaller_tile(rows(3059), 4.0), Some(rows(764)), "scaled by the overshoot");
+        assert_eq!(smaller_tile(rows(1), f64::INFINITY), None, "one row is terminal");
     }
 
     // what this catches: a reply that labels her context (teaching her what she was told), misses
@@ -601,7 +650,7 @@ mod tests {
     fn her_reply_learns_from_the_prefix_she_holds_and_restores_her_tail() {
         let rendered = Rendered { tokens: vec![1, 2, 3, 4, 50, 51], reply_from: 4 };
         let held = [1, 2, 9, 9];
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered, std::num::NonZeroU32::MIN).expect("test: a reply");
         assert_eq!(reply.n_cached, 2, "learned from the prefix she holds");
         assert_eq!(reply.tokens, vec![3, 4, 50, 51]);
         assert_eq!(reply.labels, vec![Label::Unlabelled, Label::Target(50), Label::Target(51), Label::Unlabelled], "only her reply is a target");
@@ -613,9 +662,23 @@ mod tests {
     #[test]
     fn a_lesson_she_holds_whole_still_learns_her_reply_from_its_first_token() {
         let rendered = Rendered { tokens: vec![1, 2, 3, 50], reply_from: 3 };
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered, std::num::NonZeroU32::MIN).expect("test: a reply");
         assert_eq!(reply.n_cached, 2);
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);
         assert_eq!(reply.restore, vec![3, 50, 7]);
     }
+}
+
+/// Her live optimizer block for one seat, in this core's live directory.
+/// Her saved optimizer block could not be copied into place for this seat: where it was, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("her saved optimizer block {} could not be copied: {failed}", saved.display())]
+struct GeneBlockUnplaced {
+    saved: std::path::PathBuf,
+    #[source]
+    failed: std::io::Error,
+}
+
+fn gene_block_path(home: &std::path::Path, mind: PersonaId, seat: SeatId) -> std::path::PathBuf {
+    home.join(format!("{}.{}.opt", mind.0, seat.0))
 }

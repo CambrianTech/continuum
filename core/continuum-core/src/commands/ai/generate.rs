@@ -68,7 +68,7 @@ pub struct AiGenerateResult {
     pub usage: UsageMetrics,
     #[ts(type = "number")]
     pub response_time_ms: u64,
-    pub request_id: String,
+    pub request_id: crate::ai::RequestId,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub content: Option<Vec<ContentPart>>,
@@ -116,7 +116,7 @@ crate::action_command! {
         // The one shape check serde cannot express on today's `Vec`: an empty conversation.
         // Follow-up (Fable): `TextGenerationRequest::messages` becomes non-empty by type.
         if request.messages.is_empty() {
-            return Err(crate::sdk_codegen::CommandError::Invalid("ai/generate: the request has no messages".into()));
+            return Err(crate::sdk_codegen::CommandError::Invalid("the request has no messages".into()));
         }
 
         let registry = this.registry.read().await;

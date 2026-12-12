@@ -33,7 +33,7 @@ pub async fn execute(
     ctx: &mut ExecutionContext,
     pipeline_ctx: &PipelineContext<'_>,
 ) -> Result<StepResult, String> {
-    let is_agent = params.agent_mode.unwrap_or(false);
+    let is_agent = params.agent_mode == Some(true);
 
     if is_agent {
         execute_agent_mode(params, index, ctx, pipeline_ctx).await
@@ -78,7 +78,7 @@ async fn execute_generate_mode(
             adapters
                 .iter()
                 .map(|adapter| {
-                    let raw = serde_json::to_string(adapter)
+                    let raw = serde_json::to_string(adapter) // text-interpolation boundary: ${} placeholders resolve in the adapter config's text form
                         .map_err(|e| format!("[{}] active adapter does not encode: {e}", pipeline_ctx.handle_id))?;
                     let interpolated = interpolation::interpolate(&raw, ctx);
                     serde_json::from_str::<continuum_engine::ai::ActiveAdapterRequest>(&interpolated) // decode boundary: the step's adapter config, typed
@@ -92,6 +92,7 @@ async fn execute_generate_mode(
             role: "user".to_string(),
             content: continuum_engine::ai::MessageContent::Text(interpolated_prompt.clone()),
             name: None,
+            generated: None,
         }],
         system_prompt: interpolated_system,
         model: params.model.map(str::to_string),
@@ -99,9 +100,10 @@ async fn execute_generate_mode(
         max_tokens: params.max_tokens,
         temperature: params.temperature,
         active_adapters,
-        ..Default::default()
+        ..continuum_engine::ai::TextGenerationRequest::mint(Vec::new())
     };
-    let ai_params = serde_json::to_value(&request).map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
+    let ai_params = serde_json::to_value(&request) // command-module boundary: ai/generate's handle_command takes the wire Value
+        .map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
 
     let (module, cmd) = pipeline_ctx
         .registry
@@ -234,10 +236,7 @@ async fn execute_agent_mode(
 
     let duration_ms = start.elapsed().as_millis() as u64;
 
-    let success = json
-        .get("success")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let success = json.get("success").and_then(|v| v.as_bool()) == Some(true);
     let text = json
         .get("text")
         .and_then(|v| v.as_str())
@@ -246,15 +245,14 @@ async fn execute_agent_mode(
         .get("error")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let iterations = json.get("iterations").and_then(|v| v.as_u64()).unwrap_or(0);
+    let iterations = json.get("iterations").and_then(|v| v.as_u64());
     let tool_calls_count = json
         .get("toolCalls")
         .and_then(|v| v.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
+        .map(|a| a.len());
 
     log.info(&format!(
-        "[{}] LLM agent step complete: success={}, iterations={}, tool_calls={}, {}ms",
+        "[{}] LLM agent step complete: success={}, iterations={:?}, tool_calls={:?}, {}ms",
         pipeline_ctx.handle_id, success, iterations, tool_calls_count, duration_ms
     ));
 

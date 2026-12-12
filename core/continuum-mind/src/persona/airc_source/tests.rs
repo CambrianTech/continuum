@@ -1,7 +1,8 @@
 #![cfg(test)]
     use super::*;
     use airc_lib::AircError;
-    use continuum_grounding::room_thread::said;
+    use continuum_airc_protocol::LineKind;
+    use continuum_grounding::room_thread::{as_receipt, said};
     use std::sync::Mutex;
     use uuid::Uuid;
 
@@ -34,8 +35,25 @@
     }
 
     /// Her thread of `room` holding `lines` (sender, text), lamports 1.. in order.
-    fn thread_of(room: Uuid, lines: &[(Uuid, String)]) -> Arc<RoomThread> {
-        let lines = lines.iter().enumerate().map(|(i, (sender, text))| said(room, 1000 + i as u128, i as u64 + 1, *sender, text));
+    /// A room line in a test: who, what kind its publisher declared, and its text.
+    type Said = (Uuid, LineKind, String);
+
+    fn says(sender: Uuid, text: impl Into<String>) -> Said {
+        (sender, LineKind::Spoken, text.into())
+    }
+
+    fn receipt(sender: Uuid, thought: &str, act: &str) -> Said {
+        (sender, LineKind::Receipt, format!("💭 {thought}\n⚙ {act}"))
+    }
+
+    fn thread_of(room: Uuid, lines: &[Said]) -> Arc<RoomThread> {
+        let lines = lines.iter().enumerate().map(|(i, (sender, kind, text))| {
+            let spoken = said(room, 1000 + i as u128, i as u64 + 1, *sender, text);
+            match kind {
+                LineKind::Spoken => spoken,
+                LineKind::Receipt => as_receipt(spoken),
+            }
+        });
         Arc::new(RoomThread::new(room).with(lines, usize::MAX).unwrap_or_else(|| RoomThread::new(room)))
     }
 
@@ -57,11 +75,11 @@
     #[tokio::test]
     async fn the_pinned_thread_is_delivered_whole_and_airc_is_not_read() {
         let room = Uuid::from_u128(9);
-        let lines: Vec<(Uuid, String)> = (1..=20).map(|n| (peer(2), format!("turn number {n}"))).collect();
+        let lines: Vec<Said> = (1..=20).map(|n| says(peer(2), format!("turn number {n}"))).collect();
         let thread = thread_of(room, &lines);
         let (source, reader) = source();
         let delivery = source.deliver(&ctx_pinning(&thread)).await;
-        assert_eq!(texts(&delivery), lines.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>());
+        assert_eq!(texts(&delivery), lines.iter().map(|(_, _, t)| t.clone()).collect::<Vec<_>>());
         assert!(!delivery.truncated);
         assert!(reader.advanced.lock().unwrap().is_empty(), "delivery is not reading");
         assert_eq!(reader.paged.load(std::sync::atomic::Ordering::Relaxed), 0, "nor paging airc");
@@ -72,21 +90,17 @@
     #[tokio::test]
     async fn every_turn_arrives_whole_at_any_length() {
         let long = |tag: &str| format!("{tag}: {}", "lorem ipsum dolor sit amet ".repeat(15));
-        let lines: Vec<(Uuid, String)> = std::iter::once(long("OPERATOR your card is 0b1a6230"))
+        let lines: Vec<Said> = std::iter::once(long("OPERATOR your card is 0b1a6230"))
             .chain((0..4).map(|i| long(&format!("peer essay {i}"))))
             .chain(std::iter::once(long("newest peer question")))
-            .map(|t| (peer(2), t))
+            .map(|t| says(peer(2), t))
             .collect();
         let thread = thread_of(Uuid::from_u128(9), &lines);
         let delivery = source().0.deliver(&ctx_pinning(&thread)).await;
-        assert_eq!(texts(&delivery), lines.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), "every turn, whole, in order");
+        assert_eq!(texts(&delivery), lines.iter().map(|(_, _, t)| t.clone()).collect::<Vec<_>>(), "every turn, whole, in order");
     }
 
-    fn receipt(thought: &str, act: &str) -> String {
-        format!("💭 {thought}\n⚙ {act}")
-    }
-
-    fn render(lines: &[(Uuid, String)], working: bool) -> Vec<String> {
+    fn render(lines: &[Said], working: bool) -> Vec<String> {
         AircRagSource::thread_items(&thread_of(Uuid::from_u128(9), lines), working).into_iter().map(|i| i.content).collect()
     }
 
@@ -97,17 +111,17 @@
     fn a_receipt_run_ends_at_speech_and_an_earlier_run_never_changes() {
         let (kira, atlas) = (peer(2), peer(3));
         let mut lines = vec![
-            (kira, "Kira: morning".to_string()),
-            (atlas, receipt("thought one", "code/read a ✓")),
-            (atlas, receipt("thought two", "code/read b ✓")),
-            (kira, "Kira: how is it going".to_string()),
-            (atlas, receipt("thought three", "code/shell ls ✓")),
+            says(kira, "Kira: morning"),
+            receipt(atlas, "thought one", "code/read a ✓"),
+            receipt(atlas, "thought two", "code/read b ✓"),
+            says(kira, "Kira: how is it going"),
+            receipt(atlas, "thought three", "code/shell ls ✓"),
         ];
         let before = render(&lines, false);
         assert_eq!(before.len(), 4, "{before:?}");
         assert!(before[1].starts_with("💭 thought two") && before[1].contains("2 act batches"), "the first run, folded, at its start: {:?}", before[1]);
         assert!(before[3].contains("thought three"), "the run after Kira's line is its own line: {:?}", before[3]);
-        lines.push((atlas, receipt("thought four", "code/shell cat ✓")));
+        lines.push(receipt(atlas, "thought four", "code/shell cat ✓"));
         let after = render(&lines, false);
         assert_eq!(after.len(), 4);
         assert_eq!(&after[..3], &before[..3], "every line before the open run is byte-identical");
@@ -118,7 +132,7 @@
     // as one folded line at its first receipt, so the window's head holds.
     #[test]
     fn an_open_run_at_the_window_start_stays_one_line_while_it_grows() {
-        let lines: Vec<(Uuid, String)> = (1..=4).map(|l| (peer(3), receipt(&format!("thought {l}"), "code/read a ✓"))).collect();
+        let lines: Vec<Said> = (1..=4).map(|l| receipt(peer(3), &format!("thought {l}"), "code/read a ✓")).collect();
         let items = render(&lines, false);
         assert_eq!(items.len(), 1);
         assert!(items[0].starts_with("💭 thought 4") && items[0].contains("4 act batches"), "{:?}", items[0]);
@@ -130,13 +144,13 @@
     #[tokio::test]
     async fn a_run_of_work_receipts_collapses_to_the_latest_thought_plus_a_tally() {
         let (atlas, lorcan, kira) = (peer(3), peer(4), peer(2));
-        let mut lines = vec![(kira, "OPERATOR: card 678b8f5c is yours".to_string())];
+        let mut lines = vec![says(kira, "OPERATOR: card 678b8f5c is yours")];
         for l in 2..=5 {
-            lines.push((atlas, receipt(&format!("thought {l}"), "code/shell ls ✓")));
-            lines.push((lorcan, receipt(&format!("lorcan {l}"), "code/read x ✓")));
+            lines.push(receipt(atlas, &format!("thought {l}"), "code/shell ls ✓"));
+            lines.push(receipt(lorcan, &format!("lorcan {l}"), "code/read x ✓"));
         }
-        lines.push((atlas, receipt("thought six", "code/github/issue-create  ✗")));
-        lines.push((kira, "Kira: Atlas, stop filing issues".to_string()));
+        lines.push(receipt(atlas, "thought six", "code/github/issue-create  ✗"));
+        lines.push(says(kira, "Kira: Atlas, stop filing issues"));
         let delivery = source().0.deliver(&ctx_pinning(&thread_of(Uuid::from_u128(9), &lines))).await;
         let seen = texts(&delivery);
         assert_eq!(seen.len(), 4, "operator line + ONE unit per working author + Kira: {seen:?}");
@@ -151,7 +165,7 @@
     // would refuse never enters her burst, in either packing mode; real speech is untouched.
     #[test]
     fn a_line_the_speak_gate_would_refuse_never_enters_her_burst() {
-        let lines: Vec<(Uuid, String)> = [
+        let lines: Vec<Said> = [
             "Kira: the fix is in models.py:44",
             "[code/run]\n[invalid] command_run: unsupported lang",
             "[wake] You are Paige, awake on the continuum grid.",
@@ -160,7 +174,7 @@
             "Atlas: to run it you'd write code/shell({\"cmd\":\"ls\"}) — note the braces.",
         ]
         .iter()
-        .map(|t| (peer(2), t.to_string()))
+        .map(|t| says(peer(2), *t))
         .collect();
         for working in [false, true] {
             let seen = render(&lines, working);
@@ -174,7 +188,7 @@
     // node-wide copy once needed is now a comparison of two values).
     #[tokio::test]
     async fn another_persona_no_pin_or_another_rooms_thread_delivers_nothing() {
-        let thread = thread_of(Uuid::from_u128(9), &[(peer(2), "secret".to_string())]);
+        let thread = thread_of(Uuid::from_u128(9), &[says(peer(2), "secret")]);
         let (source, _) = source();
         let mut other = ctx_pinning(&thread);
         other.substrate.persona_id = Uuid::new_v4();
@@ -190,7 +204,7 @@
     #[tokio::test]
     async fn the_receipt_moves_her_cursor_to_the_event_it_names() {
         use crate::cognition::llm_deliberation_faculty::ReadReceipt;
-        let thread = thread_of(Uuid::from_u128(9), &[(peer(2), "one".into()), (peer(2), "two".into())]);
+        let thread = thread_of(Uuid::from_u128(9), &[says(peer(2), "one"), says(peer(2), "two")]);
         let (source, reader) = source();
         source.read_through(thread.room, &thread.items()[1].record).await;
         assert_eq!(*reader.advanced.lock().unwrap(), vec![2]);

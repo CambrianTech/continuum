@@ -28,7 +28,7 @@ fn act(wm: &WorkingMemory, count: u64) {
 /// Her view's start, as `release_folded` reads it: the newest `unfolded` acts stay unfolded, the
 /// rest are its fold run. The number is the test's view; production reads the start's measured edge.
 fn start(wm: &WorkingMemory, unfolded: u64) {
-    wm.release_through(wm.actions_taken().saturating_sub(unfolded));
+    wm.release_through(wm.actions_taken().saturating_sub(unfolded), |_| true);
 }
 
 /// The archive directory's files, by suffix.
@@ -140,7 +140,7 @@ fn a_restore_loads_only_her_resident_acts_and_an_older_one_pages_in() {
 fn an_unbound_memory_keeps_its_log() {
     let wm = WorkingMemory::new(8);
     act(&wm, 20);
-    assert_eq!(wm.release_through(15), 0);
+    assert_eq!(wm.release_through(15, |_| true), 0);
     assert_eq!(wm.resident_acts(), 20);
 }
 
@@ -157,7 +157,7 @@ fn a_fold_past_the_file_she_is_editing_leaves_its_read_resident() {
     super::open_views::record_read_and_edit(&wm);
     act(&wm, 5);
     assert_eq!(wm.in_hand().reads, std::collections::HashSet::from([ActSeq(read)]), "precondition: her edit holds the read");
-    wm.release_through(wm.actions_taken() - 1);
+    wm.release_through(wm.actions_taken() - 1, |_| true);
     assert_eq!(wm.resident_acts() as u64, wm.actions_taken() - (read - 1), "every act from the read on stays resident");
 }
 
@@ -170,14 +170,14 @@ fn her_thoughts_drain_through_her_views_fold_edge() {
     let persona = Uuid::new_v4();
     let wm = archived_mind(persona);
     for n in 0..6 {
-        wm.record(&format!("thought {n}"));
+        wm.record(&format!("thought {n}"), uuid::Uuid::nil());
     }
     wm.save_unsaved_thoughts(persona);
-    wm.record("thought 6, not yet saved");
+    wm.record("thought 6, not yet saved", uuid::Uuid::nil());
     let occurrences: Vec<u64> = wm.thoughts().iter().map(|thought| thought.occurrence).collect();
     let key_of = |occurrence| crate::cognition::context_streams::thoughts::Thoughts::key_of(persona, occurrence);
     let kept = std::collections::HashSet::from([ThoughtOccurrence(occurrences[1])]);
-    let released = wm.thoughts.lock().drain_through(key_of, &key_of(occurrences[3]), &kept);
+    let released = wm.thoughts.lock().drain_through(key_of, &key_of(occurrences[3]), &kept, |_| true);
     assert_eq!(released, [0, 2, 3].map(|index| key_of(occurrences[index])).into_iter().collect::<std::collections::HashSet<String>>(), "saved thoughts up to the edge leave, her note in hand stays");
     let left: Vec<u64> = wm.thoughts().iter().map(|thought| thought.occurrence).collect();
     assert_eq!(left, vec![occurrences[1], occurrences[4], occurrences[5], occurrences[6]], "past the edge, and unsaved, they stay");

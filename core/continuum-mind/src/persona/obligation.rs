@@ -283,6 +283,8 @@ pub fn newly_interrupted(rows: &[PersonaObligation]) -> impl Iterator<Item = &Pe
 /// one cannot exist. Every store failure is a probe, never a failed turn (slice 1 measures).
 pub struct Obligations {
     persona_id: Uuid,
+    /// Her cycles: an interrupted row's notice is pinned on the cycle her turns in its room run on.
+    cycles: crate::cognition::persona_workspace::HerCycles,
     persona_name: String,
     conn: Arc<Connection<crate::runtime::InProcessTransport>>,
     /// Consecutive store failures, shared with the turn marks: the backoff and the health
@@ -312,15 +314,47 @@ pub(crate) fn test_store_executor() -> Arc<CommandExecutor> {
     executor
 }
 
+/// A resident with hands, so her live cycle has the working memory notices are pinned in.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn test_resident(persona: Uuid) -> crate::cognition::persona_workspace::HerCycles {
+    test_resident_with(persona, crate::ai::HeuristicInferenceAdapter::new())
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn test_resident_with(persona: Uuid, adapter: crate::ai::HeuristicInferenceAdapter) -> crate::cognition::persona_workspace::HerCycles {
+    let cfg = crate::cognition::persona_workspace::PersonaBrainConfig {
+        persona_id: persona,
+        persona_name: "Rhea".into(),
+        system_prompt: "You are Rhea.".into(),
+        admission: Arc::new(crate::cognition::admission_state::AdmissionState::new(Arc::new(
+            crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
+        ))),
+        adapter: Arc::new(adapter),
+        grounding_sources: Vec::new(),
+        embedder: None,
+        tool_executor: Some(Arc::new(crate::cognition::act_observe::test_support::ScriptedExecutor::new(["ok"]))),
+        experience: None,
+        // Roomy enough for framing + tools + a reply: a refused prompt is not what these test.
+        context_window: 65_536,
+        defer_recall: false,
+        defer_grounding: false,
+        suppress_recall: false,
+        forked: false,
+        read_receipt: None,
+    };
+    crate::cognition::persona_workspace::global().register_from_cfg(cfg).unwrap() // unwrap: test fixture
+}
+
 mod effects;
 mod recover;
 pub use effects::ObligationMark;
 pub use recover::Interrupted;
 
 impl Obligations {
-    pub fn new(executor: &Arc<CommandExecutor>, persona_id: Uuid, persona_name: &str) -> Self {
+    pub fn new(executor: &Arc<CommandExecutor>, cycles: crate::cognition::persona_workspace::HerCycles, persona_name: &str) -> Self {
         Self {
-            persona_id,
+            persona_id: cycles.persona(),
+            cycles,
             persona_name: persona_name.to_string(),
             conn: Arc::new(substrate_connection(executor)),
             failures: Arc::default(),
@@ -478,7 +512,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_store_reports_unknown_not_zero() {
         let executor = Arc::new(CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new())));
-        let obligations = Obligations::new(&executor, Uuid::new_v4(), "no-store");
+        let obligations = Obligations::new(&executor, test_resident(Uuid::new_v4()), "no-store");
         assert!(obligations.report_interrupted(1).await.is_none());
     }
 

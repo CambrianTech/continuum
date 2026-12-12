@@ -1,0 +1,99 @@
+//! A turn in flight and where its time went.
+
+use super::*;
+
+/// A turn in flight: what she asked, its token ids, and how far it has come. The frame loop
+/// advances it a step at a time; between steps another mind may be bound, and her blocks hold
+/// exactly what her turn has computed so far.
+pub(super) struct Turn {
+    pub(super) req: TurnRequest,
+    pub(super) id: PersonaId,
+    pub(super) one_off: bool,
+    pub(super) prompt: std::sync::Arc<[i32]>,
+    /// Where her blocks ended when this act followed a generation of hers: she must still hold through it when bound.
+    pub(super) seam: Option<usize>,
+    pub(super) basis: Basis,
+    pub(super) genes: Genes,
+    pub(super) phase: Phase,
+    pub(super) submitted: Instant,
+    pub(super) ready_since: Instant,
+    pub(super) spent: Spent,
+    /// Where her view ends in `prompt` (CONTINUUM-ENGINE 4.15): a prefill chunk ends exactly there
+    /// and she is checkpointed, so her next act resumes from it. `None` for a turn with no view.
+    pub(super) boundaries: Boundaries,
+    /// Her answer, as Emit numbers it.
+    pub(super) answer: emit::AnswerSeq,
+    /// Raised by Emit when her answer has ended on a stop sequence or her caller hung up; read at
+    /// each step without a lock.
+    pub(super) halt: Arc<emit::Halt>,
+}
+
+/// Where a turn stands.
+pub(super) enum Phase {
+    /// Not bound yet: what her prefill starts from is decided against her blocks when she is.
+    Waiting,
+    /// Her prompt from `pos` is still to prefill.
+    Prefilling { pos: usize },
+    /// `token` is sampled and not yet emitted; it is decoded at `pos` if she goes on.
+    Decoding { token: i32, pos: Pos, generated: usize },
+}
+
+/// Where a turn's time went, for its one probe row.
+#[derive(Default)]
+pub(super) struct Spent {
+    /// Her once-only transitions: first frame started, first native progress.
+    pub(super) milestones: transition::Milestones,
+    pub(super) reused: usize,
+    /// This turn checkpointed a view end past her previous one: unanswered, it takes it back (`Driver::withdraw_view`).
+    pub(super) advanced_view: bool,
+    pub(super) shared_prefix_tokens: usize,
+    /// How her prefill started; `None` until her bind decides it.
+    pub(super) start: Option<crate::inference::engine_turn::Start>,
+    pub(super) checkpoint_ms: u64,
+    /// Her prefill time when this turn last kept a checkpoint: what a rung on her ladder is spaced by.
+    pub(super) kept_at: std::time::Duration,
+    /// A rung this turn tried was refused: it takes no more, so a failing capture is not retried at every step.
+    pub(super) rungs: Rungs,
+    pub(super) first_step: Option<std::time::Duration>,
+    pub(super) longest_gap: std::time::Duration,
+    pub(super) switch: std::time::Duration,
+    pub(super) prefill: std::time::Duration,
+    pub(super) decode: std::time::Duration,
+    /// Of `decode`: the forward pass to its landed result (decode and sync), and the sampler. What
+    /// is left of `decode` is the frame's own work around them (CONTINUUM-ENGINE 4.16: the M5 at
+    /// 7f67dc28d0 decoded ~10 ms/token slower than llama-bench on the same GGUF and KV type).
+    pub(super) forward: std::time::Duration,
+    /// Of `decode`: waiting for the forward pass to land on the GPU.
+    pub(super) gpu: std::time::Duration,
+    pub(super) sample: std::time::Duration,
+    /// Of her decoded tokens, how many reused a built graph instead of rebuilding it on the CPU.
+    pub(super) graphs_reused: u64,
+    /// Of her decoded tokens' command buffers, how the device encoded them (`None` where it has no encoder replay).
+    pub(super) encodes: Option<llama::EncodeCounts>,
+    pub(super) switches: u64,
+}
+
+/// Whether this turn may still capture a rung on her ladder.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rungs {
+    #[default]
+    Open,
+    /// A rung was refused: the turn takes no more.
+    Refused,
+}
+
+impl Rungs {
+    pub(super) fn refused(self) -> bool {
+        self == Rungs::Refused
+    }
+}
+
+/// What a step did to its turn.
+pub(super) enum Advanced {
+    Continues,
+    /// She answered: what her `TokenEvent::Done` will say.
+    /// `held`: the tokens her stream holds as it ends, read where it ended (the position her undecoded last token
+    /// would have taken): her prompt and every token of hers the engine decoded, never a count inferred from `end`.
+    Done { tokens_generated: usize, end: super::super::TurnEnd, held: usize },
+}
+

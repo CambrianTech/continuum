@@ -62,12 +62,10 @@ fn directedness_flip_keeps_the_grounding_inside_the_reusable_prefix() {
         !directed.system.contains("ROSTER: alice") && tail_has(&directed, "ROSTER: alice"),
         "grounding renders in the messages, not the system prefix"
     );
-    // The presence variants ride the conversation tail (facts phase,
-    // before the ask) — directed carries its marker, undirected does not.
+    // Her presence rides the conversation tail, the same block whatever woke her (law 9).
     assert!(
-        tail_has(&directed, "This message names you")
-            && !tail_has(&undirected, "This message names you"),
-        "the directed presence variant renders as a conversation turn, never in the system prefix"
+        tail_has(&directed, "[Presence]") && tail_has(&undirected, "[Presence]") && !tail_has(&directed, "This message names you"),
+        "one presence, never a variant, and never in the system prefix"
     );
 }
 
@@ -76,10 +74,11 @@ fn directedness_flip_keeps_the_grounding_inside_the_reusable_prefix() {
 // rooms; on the M5 (2026-10-23) her KV pages were keyed per room because the system message
 // closed with the room's assembled context, so a room switch rewrote the start of her
 // prompt and her warm page could not serve the other room. Her system message must be
-// byte-identical across rooms, the second room's prompt must open with everything her
-// first act's view held (the engine reuses it whole), and each room's grounding must still
-// reach her when she acts there: its doctrine as a block of her view, a context no source
-// marked as a view block in the tail after it.
+// byte-identical across rooms, and each room's grounding must reach her when she acts there: its
+// doctrine as a block of her view, a context no source marked as a view block in the tail after it.
+// Focus (THE-WHOLE-MIND.md §7): each room is its own activity with its own view, so B's prompt holds
+// nothing of A's (the one shared view piled every room into every prompt: Aris 259k chars, Atlas 559k,
+// the M5 2026-12-02), and returning to A extends exactly what A held.
 #[test]
 fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> Result<(), String> {
     use crate::cognition::workspace::Burst;
@@ -92,9 +91,9 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         BurstTurn::attributed(true, "Ivar", "I saw it land.", Some(1_700_000_060_000)),
         BurstTurn::attributed(false, "Operator", "what's next on the board?", Some(1_700_000_120_000)),
     ];
-    let act_in = |room_uuid: Uuid, turns: Vec<BurstTurn>, doctrine: &str, roster: &str| -> Result<DeliberationPromptView, String> {
+    let act_in = |room_uuid: Uuid, turns: &[BurstTurn], doctrine: &str, roster: &str| -> Result<DeliberationPromptView, String> {
         let room = crate::identity::ActivityRoom::from_uuid(room_uuid).map_err(|_| "a non-nil room".to_string())?;
-        let mut ws = Workspace::new(Burst::from_turns(room, turns));
+        let mut ws = Workspace::new(Burst::from_turns(room, turns.to_vec()));
         ws.now_ms = Some(1_700_000_180_000);
         // Marked exactly as `RagSourceFaculty::contribute` marks a standing source's bid.
         ws.broadcast.push(
@@ -111,22 +110,27 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         );
         Ok(faculty.prompt_view(&ws))
     };
-    let a = act_in(Uuid::new_v4(), turns.clone(), "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
-    let mut later = turns;
+    let (room_a, room_b) = (Uuid::new_v4(), Uuid::new_v4());
+    let a = act_in(room_a, &turns, "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
+    let mut later = turns.to_vec();
     later.push(BurstTurn::attributed(false, "Operator", "and in this room?", Some(1_700_000_240_000)));
-    let b = act_in(Uuid::new_v4(), later, "DOCTRINE-B: ship the demo", "ROSTER-B: bob")?;
+    let b = act_in(room_b, &later, "DOCTRINE-B: ship the demo", "ROSTER-B: bob")?;
+    let mut back = turns;
+    back.push(BurstTurn::attributed(false, "Operator", "back to the review", Some(1_700_000_300_000)));
+    let a_again = act_in(room_a, &back, "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
 
     // Her head is hers: identical across the two rooms, and no room's bytes in it.
     assert_eq!(a.system, b.system, "the system message is a function of the persona alone");
     for needle in ["DOCTRINE-A", "DOCTRINE-B", "ROSTER-A", "ROSTER-B", "[What you are working with"] {
         assert!(!a.system.contains(needle), "`{needle}` in the system message:\n{}", a.system);
     }
-    // Her view leads both prompts, and the second room's opens with all of the first's.
+    // Her view leads each prompt; B's holds nothing of A's; back in A, her prompt extends what A held.
     let texts = |v: &DeliberationPromptView| v.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>();
-    let (ta, tb) = (texts(&a), texts(&b));
+    let (ta, tb, ta2) = (texts(&a), texts(&b), texts(&a_again));
     let view_a = a.refit.grounding_at;
     assert!(view_a > 0, "her view leads the messages:\n{ta:#?}");
-    assert_eq!(tb.get(..view_a), ta.get(..view_a), "room B's prompt must open with room A's whole view");
+    assert!(!tb.iter().any(|m| m.contains("DOCTRINE-A")), "room B's prompt holds nothing of room A's view:\n{tb:#?}");
+    assert_eq!(ta2.get(..view_a), ta.get(..view_a), "back in room A, her prompt opens with A's whole view");
 
     // Each room still grounds her where she acts: its doctrine is the newest version of the
     // block in her view, and its unmarked context rides the tail after the view.

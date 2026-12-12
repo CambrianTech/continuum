@@ -30,7 +30,7 @@ impl From<Snapshot<AwarenessSnapshot>> for Strip {
 }
 
 /// The moment of her room the digest was built from: the room, its newest timed moment, its unread.
-type Built = (Uuid, u64, u32);
+type Built = (Uuid, Option<u64>, u32);
 
 pub(super) struct Digest {
     pub(super) persona: Uuid,
@@ -60,7 +60,7 @@ impl Component for Digest {
         // appears on her strip.
         let moment = match moment {
             Some(moment) => moment,
-            None => (room, 0, 0),
+            None => (room, None, 0),
         };
         if self.built.novelty(&moment) == continuum_sage::component::Novelty::KNOWN {
             ctx.need(Urgency::Content);
@@ -84,6 +84,13 @@ impl Component for Digest {
         }
         ctx.need(Urgency::Content);
     }
+}
+
+/// Her channel digest is a Sense. It says nothing on her bus yet: it writes the shared digest buffer grounding,
+/// nav and vitals read, until that buffer is her `mind/digest` topic (MIND-PARTS.md, step 4).
+impl continuum_sage::mind::MindPart for Digest {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] = &[];
 }
 
 #[cfg(test)]
@@ -157,7 +164,7 @@ mod tests {
             name: "general".into(),
             unread,
             salience: Salience::QUIET,
-            last_activity_ms,
+            last_activity_ms: Some(last_activity_ms),
             surprise: Default::default(),
             waiting_on_me: Vec::new(),
         }

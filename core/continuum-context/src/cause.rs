@@ -60,6 +60,11 @@ fn length_prefixed_digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8;
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
+    /// Its 32 bytes, as an identity another owner keys by (SAGE's `ActKey`).
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+
     /// The fingerprint of an act's calls, each `(verb, canonical arguments)`, in the order made.
     pub fn of<'a>(calls: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
         Self(length_prefixed_digest(
@@ -72,12 +77,20 @@ impl Fingerprint {
 /// command in the kernel's descriptor and read here.
 pub use continuum_base::tool_effect::ToolEffect;
 
-/// What an act asked for and what its tool declares it does: the producer's half of invariant 4.
-/// Whether its outcome was unchanged is decided by the view, from this and the item's content.
+/// A refusal's typed identity, on the floor beside the effect: the producer's evidence that a call changed nothing.
+pub use continuum_base::refusal_key::RefusalKey;
+
+/// What an act asked for, what its tool declares it does, and whether its producer refused it before any effect: the
+/// producer's half of invariant 4. Whether its outcome was unchanged is decided by the view, from this and the item's
+/// content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Act {
     pub fingerprint: Fingerprint,
     pub effect: ToolEffect,
+    /// `Some` only when the producer refused the call before any effect (THE-WHOLE-MIND.md §7, "One history"): the
+    /// same request refused with the same key is a repeat, whatever `effect` declares. An error after dispatch is
+    /// `None`.
+    pub refused: Option<RefusalKey>,
 }
 
 /// What an element follows from.
@@ -122,7 +135,18 @@ pub struct ContentHash([u8; 32]);
 impl ContentHash {
     /// The hash of a whole's text.
     pub fn of(whole: &str) -> Self {
-        Self(Sha256::digest(whole.as_bytes()).into())
+        Self::of_bytes(whole.as_bytes())
+    }
+
+    /// The hash of a whole's bytes.
+    pub fn of_bytes(whole: &[u8]) -> Self {
+        Self(Sha256::digest(whole).into())
+    }
+
+    /// The hash of a whole born as token ids under tokenizer revision `revision`: its identity before it has bytes.
+    pub fn of_tokens(revision: u64, ids: &[i32]) -> Self {
+        let ids: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        Self(length_prefixed_digest([b"tokens".as_slice(), &revision.to_le_bytes(), &ids]))
     }
 
     /// The address a stored whole is filed under: the hash's leading 64 bits as 16 hex digits,

@@ -126,6 +126,11 @@ impl ResourceGovernor {
         self.ledger.set_physical_sample(kind, sample)
     }
 
+    /// Take the latest walk of this process's mapped files (`resources/mapped`).
+    pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
+        self.ledger.set_mapped(reading);
+    }
+
     /// The holder of `lease_id` declares its bytes resident.
     pub fn landed(&mut self, lease_id: &str, from: super::observed::Observed) -> Result<(), LeaseError> {
         self.ledger.landed(lease_id, from)
@@ -367,6 +372,11 @@ impl ResourceGovernor {
         self.ledger.make_elastic(lease_id, elastic)
     }
 
+    /// A holder completed a deferred shrink (the ledger's `complete_shrink`).
+    pub fn complete_shrink(&mut self, due: &super::ledger::ShrinkDue, resident: u64) -> Result<super::ledger::Completed, LeaseError> {
+        self.ledger.complete_shrink(due, resident)
+    }
+
     /// A holder refused to give back (the ledger's `refused`).
     pub fn refused(&mut self, lease_id: &str) -> Result<(), LeaseError> {
         self.ledger.refused(lease_id)
@@ -386,9 +396,9 @@ impl ResourceGovernor {
         self.ledger.prioritize(ask, priority);
     }
 
-    /// The law's shrink asks due for this authority's leases (the ledger's `shrinks_due`).
-    pub fn shrinks_due(&mut self, out: &mut Vec<super::ledger::ShrinkDue>) {
-        self.ledger.shrinks_due(out);
+    /// The law's resizes due for this authority's leases, shrinks and offers of room (the ledger's `resizes_due`).
+    pub fn resizes_due(&mut self, shrinks: &mut Vec<super::ledger::ShrinkDue>, grows: &mut Vec<super::ledger::GrowDue>) {
+        self.ledger.resizes_due(shrinks, grows);
     }
 
     /// The live lease by id, from the ledger the board is built from (card 26df).

@@ -1,6 +1,6 @@
 use super::super::*;
 
-/// llama-server frontier/work-tier rows (Qwen3.8-27B, Qwen3.6-35B-A3B, Ornith, Flash-Next, Hermes-3) and the ds4 DeepSeek sidecar.
+/// llama-server frontier/work-tier rows (Qwen3.8-27B, Qwen4-35B-A3B, Qwen3.6-35B-A3B, Ornith, Flash-Next, Hermes-3) and the ds4 DeepSeek sidecar.
 pub(super) fn llama_server_frontier() -> Vec<Model> {
     vec![
         // QWEN3.8-27B — the FRONTIER-TIER lane (Joel, 2026-08-15: "open models just got
@@ -68,6 +68,39 @@ pub(super) fn llama_server_frontier() -> Vec<Model> {
                         // AA Intelligence Index v4.2 (2026-09-05 chart): 42.
             serving: ModelServingPrefs { measured_capability: Some(42), ..ModelServingPrefs::default() },
 ..ModelSpec::default()
+        }),
+        // QWEN4-35B-A3B: the residents' model (Joel, 2026-12-08: "better for our project... we will learn better and
+        // be able to offer larger context windows when necessary"). Hybrid MoE (arch qwen4exp): one attention layer in
+        // four with a sparse indexer, 30 recurrent layers, 256 experts (8 used), a 20B PLE n-gram table the engine
+        // reads lazily from disk, an MTP head, 1M context. ggml-org ships main (3 shards) + mtp + mmproj in one
+        // snapshot, so `models/pull` acquires all of them.
+        // MEASURED on this M5 Pro (2026-12-08 03:14-03:21Z, fork f9ec23cbe = pin c779bf631 + tests, Metal, fa on,
+        // q8_0 KV, Q4_K_M, no MTP): pp4096 936 / 958 / 909 t/s and tg128 57.3 / 49.7 / 51.7 t/s at depth 0 / 16k / 64k
+        // (llama-bench, 2 reps). Loaded with one slot: 24.6 GB RSS and 3.65 GB private footprint at 262k, 35.2 GB and
+        // 14 GB at 1M (about 13 KB of KV per token; ~21 GB of weights resident, the PLE table mostly on disk).
+        model(ModelSpec {
+            id: "ggml-org/Qwen4-35B-A3B-GGUF",
+            name: "Qwen4-35B-A3B (hybrid MoE: 1M context, image + video)",
+            provider: "llama-server",
+            arch: Arch::Qwen4,
+            context_window: 1_048_576,
+            max_output_tokens: 16_384,
+            // The single-stream expectation the #441 collapse alarm reads: tg128 at 16k depth, MTP off (above).
+            tokens_per_second: 49.7,
+            capabilities: &[
+                Capability::TextGeneration,
+                Capability::Chat,
+                Capability::ToolUse,
+                Capability::Vision,
+                Capability::Streaming,
+            ],
+            gguf_hint: Some("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF"),
+            hf_source: Some("Qwen/Qwen4-35B-A3B"),
+            // Embedded template + --jinja; its end of turn is <|im_end|> (token 248046, read from the GGUF).
+            chat_template: None,
+            multi_party_strategy: MultiPartyChatStrategy::ProperChatMlSingleParty,
+            stop_sequences: &["<|im_end|>"],
+            ..ModelSpec::default()
         }),
         // QWEN3.6-35B-A3B — the MoE successor to Qwen3.5-35B-A3B with native image and video
         // input, packaged like the 27B (ggml-org: main + mtp draft + mmproj in one snapshot).

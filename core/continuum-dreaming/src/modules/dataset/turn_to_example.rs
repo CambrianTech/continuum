@@ -91,7 +91,7 @@ pub(super) fn capture_to_example(
     if assistant.is_empty() {
         return None;
     }
-    let acted = crate::ai::json_in_prompt_tools::parse_tool_call(assistant).is_some() || response.has_tool_calls();
+    let acted = crate::ai::json_in_prompt_tools::spells_a_call(assistant) || response.has_tool_calls();
     let skill_axis = if acted { "operational" } else { "domain" };
     let mut messages: Vec<Value> = Vec::new();
     if let Some(sys) = request.system_prompt.as_deref().map(str::trim).filter(|sys| include_system && !sys.is_empty()) {

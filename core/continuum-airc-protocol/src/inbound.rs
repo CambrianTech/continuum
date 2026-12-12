@@ -117,13 +117,85 @@ impl ProtocolEnvelope {
     }
 }
 
+/// The body hint a citizen's act receipt carries (`⚙ verb object ✓`, her `💭` line beside it): her trace of
+/// work, written for the room's readers, never addressed to anyone. Every reader routes it by this header,
+/// never by its glyph: a receipt that arrived as a plain message woke hooks, counted as unread and sat in the
+/// inbox as conversation (the M5, 2026-12-09 20:13Z).
+pub const ACT_RECEIPT_BODY_HINT: &str = "continuum.act.receipt.v1";
+
+/// What a line in a room IS, decided by its publisher and read from its header, never from its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// Said to the room: it may wake a mind.
+    Spoken,
+    /// A citizen's trace of her own work ([`ACT_RECEIPT_BODY_HINT`]): perceived, never a turn's trigger.
+    Receipt,
+}
+
+impl LineKind {
+    /// The line an arriving event is, from airc's required transcript kind, every kind named so a kind airc adds
+    /// fails this build instead of landing in a default. A receipt rides airc's `System` kind (a published Event
+    /// frame) with its class header until airc's FrameKind carries Presence (card 3d6b72bf).
+    pub fn of(kind: TranscriptKind, headers: &airc_core::Headers) -> Self {
+        match kind {
+            TranscriptKind::Presence => Self::Receipt,
+            TranscriptKind::System if headers.get(HEADER_CONTINUUM_BODY_HINT).is_some_and(|hint| hint == ACT_RECEIPT_BODY_HINT) => Self::Receipt,
+            TranscriptKind::Message
+            | TranscriptKind::Attachment
+            | TranscriptKind::System
+            | TranscriptKind::Command
+            | TranscriptKind::CommandResult
+            | TranscriptKind::Receipt
+            | TranscriptKind::SessionControl
+            | TranscriptKind::PeerArrived
+            | TranscriptKind::PeerDeparted
+            | TranscriptKind::WireEstablished
+            | TranscriptKind::WireLost
+            | TranscriptKind::RoomJoined
+            | TranscriptKind::RoomParted
+            | TranscriptKind::SubscriptionAdvanced
+            | TranscriptKind::IdentityPublished
+            | TranscriptKind::DoctrinePublished
+            | TranscriptKind::WallPostPublished
+            | TranscriptKind::ChannelPurposePublished => Self::Spoken,
+        }
+    }
+
+    /// The headers a publisher stamps for this line; a spoken line carries none. The one owner of what makes a
+    /// line a receipt on the wire: the publisher stamps these, [`Self::of`] reads them, a test declares through them.
+    pub fn headers(self) -> airc_core::Headers {
+        match self {
+            Self::Spoken => airc_core::Headers::new(),
+            Self::Receipt => airc_core::Headers::from([(HEADER_CONTINUUM_BODY_HINT.to_string(), ACT_RECEIPT_BODY_HINT.to_string())]),
+        }
+    }
+
+    /// A record declared this line the way a reader receives it: a spoken line as a Message, a receipt (published as
+    /// an Event) as System with its headers. For a fixture, so none restates the wire.
+    pub fn declare(self, record: &mut TranscriptEvent) {
+        record.kind = match self {
+            Self::Spoken => TranscriptKind::Message,
+            Self::Receipt => TranscriptKind::System,
+        };
+        record.headers.extend(self.headers());
+    }
+}
+
 /// Something said or done in a room: the only thing a mind's perception takes.
 #[derive(Debug, Clone)]
-pub struct ConversationEvent(Arc<TranscriptEvent>);
+pub struct ConversationEvent {
+    event: Arc<TranscriptEvent>,
+    line: LineKind,
+}
 
 impl ConversationEvent {
     pub fn event(&self) -> &Arc<TranscriptEvent> {
-        &self.0
+        &self.event
+    }
+
+    /// What the line is, as its header said.
+    pub fn line(&self) -> LineKind {
+        self.line
     }
 }
 
@@ -146,7 +218,10 @@ pub fn classify(event: Arc<TranscriptEvent>) -> InboundEvent {
                 addressing,
             })
         }
-        None => InboundEvent::Conversation(ConversationEvent(event)),
+        None => {
+            let line = LineKind::of(event.kind, &event.headers);
+            InboundEvent::Conversation(ConversationEvent { event, line })
+        }
     }
 }
 
@@ -156,7 +231,7 @@ fn protocol_kind(transport: TranscriptKind, headers: &airc_core::Headers) -> Opt
         TranscriptKind::CommandResult => return Some(ProtocolKind::CommandResult),
         _ => {}
     }
-    if let Some(hint) = headers.get(HEADER_CONTINUUM_BODY_HINT) {
+    if let Some(hint) = headers.get(HEADER_CONTINUUM_BODY_HINT).filter(|hint| hint.as_str() != ACT_RECEIPT_BODY_HINT) {
         return Some(match hint.as_str() {
             EVENT_SUBSCRIBE_BODY_HINT => ProtocolKind::EventSubscribe,
             EVENT_DELIVER_BODY_HINT => ProtocolKind::EventDeliver,
@@ -222,6 +297,21 @@ mod tests {
             classify(event(TranscriptKind::System, MentionTarget::All, airc_core::Headers::new(), line())),
             InboundEvent::Conversation(_)
         ), "the route is the header, never the text");
+    }
+
+    // what this catches (the M5, 2026-12-09 20:13Z): a resident's act receipt sent as a plain message, so
+    // hooks woke on it, the inbox counted it unread and every reader sniffed its glyph. With the receipt
+    // hint it is a Receipt by its header alone; the same glyph text without it is Spoken.
+    #[test]
+    fn an_act_receipt_is_a_receipt_by_its_header_never_its_glyph() {
+        let line = || Body::text("⚙ code/edit src/lib.rs ✓");
+        let hinted = LineKind::Receipt.headers();
+        let classified = |headers| match classify(event(TranscriptKind::System, MentionTarget::All, headers, line())) {
+            InboundEvent::Conversation(said) => said.line(),
+            InboundEvent::Protocol(protocol) => panic!("a receipt is perceived, never protocol: {:?}", protocol.kind()),
+        };
+        assert_eq!(classified(hinted), LineKind::Receipt);
+        assert_eq!(classified(airc_core::Headers::new()), LineKind::Spoken, "the class is the header, never the glyph");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::claim::{Claim, ClaimId, Generation, Need, Owner};
 use super::component::{Act, AskId, Asks, Domain, Shortfall, Status};
-use super::ledger::{Answer, Ledger, NeverNow, Refusal, ShrinkTo};
+use super::ledger::{Answer, GrowTo, Ledger, NeverNow, Refusal, ShrinkTo};
 use super::quantity::Quantity;
 use super::recording::{Recorded, Recording};
 
@@ -38,6 +38,7 @@ pub struct PlacerCore<D: Domain> {
     granted: Vec<Claim<D::Place, D::Quantity>>,
     never: Vec<NeverNow<D::Place, D::Quantity>>,
     shrinks: Vec<ShrinkTo<D::Place, D::Quantity>>,
+    grows: Vec<GrowTo<D::Place, D::Quantity>>,
     /// The last acts applied, for a field recording (capacity 0 by default: recording is the owner's choice).
     recording: Recording<D::Place, D::Quantity>,
 }
@@ -52,6 +53,7 @@ impl<D: Domain> Default for PlacerCore<D> {
             granted: Vec::new(),
             never: Vec::new(),
             shrinks: Vec::new(),
+            grows: Vec::new(),
             recording: Recording::new(0),
         }
     }
@@ -106,12 +108,12 @@ impl<D: Domain> PlacerCore<D> {
                 }
             }
             &Act::Room { place, capacity, budget } => self.ledger.place(place, capacity, budget, &mut self.never),
-            &Act::Elastic { ask, place, floor, priority } => {
-                self.told(ask, |ledger, id| ledger.elastic(id, place, floor, priority));
+            &Act::Elastic { ask, place, floor, want, priority } => {
+                self.told(ask, |ledger, id| ledger.elastic(id, place, floor, want, priority));
                 // a holding declared anew answers to the law afresh: a shrink asked before no longer stands,
                 // so the next one is said even at the same target
                 if let Some(table) = self.owners.get_mut(&ask.owner) {
-                    if let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq && matches!(entry.status, Status::Shrink { .. })) {
+                    if let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq && matches!(entry.status, Status::Resize { .. })) {
                         entry.status = Status::Committed;
                         table.changed = true;
                     }
@@ -150,13 +152,24 @@ impl<D: Domain> PlacerCore<D> {
             let Some(ask) = self.asks_of.get(&shrink.id).copied() else { continue };
             let Some(table) = self.owners.get_mut(&ask.owner) else { continue };
             let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq) else { continue };
-            if matches!(entry.status, Status::Shrink { place, to } if place == shrink.place && to == shrink.to) {
+            if matches!(entry.status, Status::Resize { place, to } if place == shrink.place && to == shrink.to) {
                 continue; // already asked: said once
             }
-            entry.status = Status::Shrink { place: shrink.place, to: shrink.to };
+            entry.status = Status::Resize { place: shrink.place, to: shrink.to };
             table.changed = true;
             continuum_base::probe!(class = "place.shrink.asked", placer = D::NAME, owner = ask.owner.0, place = ?shrink.place, to = shrink.to.units(),
                 "a holding was asked to shrink so a higher wait fits: the law's feedback, with place.shrunk when it lands");
+        }
+        // and the other way: room no wait needs is offered to the holdings below their want, charged first
+        self.ledger.grows(&mut self.grows);
+        for grow in &self.grows {
+            let Some(ask) = self.asks_of.get(&grow.id).copied() else { continue };
+            let Some(table) = self.owners.get_mut(&ask.owner) else { continue };
+            let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq) else { continue };
+            entry.status = Status::Resize { place: grow.place, to: grow.to };
+            table.changed = true;
+            continuum_base::probe!(class = "place.grow.offered", placer = D::NAME, owner = ask.owner.0, place = ?grow.place, to = grow.to.units(),
+                "a holding was offered room no wait needs, charged to it: the law's other direction");
         }
         let short = Shortfall(self.ledger.shortfalls().filter(|need| need.amount.units() > 0).collect());
         let changed = short != self.short;
@@ -198,7 +211,7 @@ impl<D: Domain> PlacerCore<D> {
             // a later incarnation: its predecessor's holdings stay charged as retired, everything else of it is gone
             table.generation = generation;
             table.entries.retain_mut(|entry| match entry.status {
-                Status::Granted(_) | Status::Committed | Status::Shrink { .. } => {
+                Status::Granted(_) | Status::Committed | Status::Resize { .. } => {
                     entry.status = Status::Retired;
                     true
                 }

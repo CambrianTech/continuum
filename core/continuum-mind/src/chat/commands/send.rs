@@ -71,7 +71,7 @@ crate::action_command! {
         if let (Some(caller), Some(named)) = (ctx.caller.as_ref(), p.sender_id) {
             if caller.peer_id.as_uuid() != named {
                 return Err(CommandError::Denied(format!(
-                    "chat/send: caller {} may not speak as {named}; omit senderId to speak as yourself",
+                    "caller {} may not speak as {named}; omit senderId to speak as yourself",
                     caller.peer_id.as_uuid()
                 )));
             }
@@ -207,11 +207,10 @@ async fn publish_as_sender(
     params: &ChatSendParams,
 ) -> Result<(), String> {
     if params.media.is_empty() {
-        return crate::persona::airc_citizen::publish_text_in_room(
-            airc, params.room_id, &params.text,
+        return crate::persona::airc_citizen::publish_line_in_room(airc, params.room_id, continuum_airc_protocol::LineKind::Spoken, &params.text,
         ).await.map(|_| ()).map_err(|e| e.to_string());
     }
-    let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value(
+    let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value( // airc wire boundary: the shared chat envelope is the JSON wire shape, decoded here to the typed publish codec
         crate::cognition::conversation::room_event::chat_transcript_envelope(
             message_id,
             &params.transcript_line(),

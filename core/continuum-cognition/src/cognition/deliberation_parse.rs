@@ -7,7 +7,7 @@
 //! rules — silence-token handling, chain-of-thought stripping — are the load-bearing
 //! part and deserve their own home + tests).
 
-use super::workspace::Decision;
+use super::workspace::{Decision, Gate};
 use crate::cognition::prompt_assembly::{looks_like_silence_token, SILENCE_TOKEN};
 use continuum_text_analysis::clean_response;
 
@@ -37,9 +37,7 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
     // — <why>" form the held-work burst asks for.
     let raw_trimmed = text.trim();
     if starts_with_silence_token(raw_trimmed) {
-        return Decision::Pass {
-            reason: pass_reason(raw_trimmed),
-        };
+        return Decision::her_pass(pass_reason(raw_trimmed));
     }
     if is_yield_written_as_a_call(raw_trimmed) {
         continuum_base::probe!(
@@ -61,7 +59,7 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
             chars = trimmed.chars().count() as u64,
             "response reflected the turn's own framing — a pass, never posted"
         );
-        return Decision::gate_refused("framing_echo", marker, "the response reflects the turn's own prompt");
+        return Decision::gate_refused(Gate::FramingEcho, marker, "the response reflects the turn's own prompt");
     }
     // A first-person claim of a PRESENT peer's name (card d41b6fc1) — the framing
     // gate keys on HER name; this keys on everyone else's she can see. Same seam,
@@ -74,7 +72,7 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
             chars = trimmed.chars().count() as u64,
             "response spoke in the first person under a present peer's name — a pass, never posted"
         );
-        return Decision::gate_refused("identity_claim", "present_peers_name", "the response claims a present peer's name");
+        return Decision::gate_refused(Gate::IdentityClaim, "present_peers_name", "the response claims a present peer's name");
     }
     // A reply that is not speech at all — a raw tool envelope, or another peer's
     // transcript line worn as her own — is a PASS for the same reason and at the same
@@ -97,7 +95,7 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
             chars = trimmed.chars().count() as u64,
             "response was not first-person prose addressed to the room — a pass, never posted"
         );
-        return Decision::gate_refused("not_speech", marker, "the response is a tool envelope or another peer's voice");
+        return Decision::gate_refused(Gate::NotSpeech, marker, "the response is a tool envelope or another peer's voice");
     }
     if trimmed.is_empty()
         || looks_like_silence_token(trimmed)
@@ -111,9 +109,7 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
         // token or an empty generation carries no reason (`None`); a narrated pass
         // ("done — patch ready", "blocked: …", "nothing to add") keeps the
         // narration with any leading silence token stripped.
-        Decision::Pass {
-            reason: pass_reason(trimmed),
-        }
+        Decision::her_pass(pass_reason(trimmed))
     } else {
         Decision::Speak {
             text: trimmed.to_string(),
@@ -418,7 +414,7 @@ mod tests {
             let d = decision_from_response(envelope, Some("Paige"), &[]);
             assert_eq!(
                 d.gate_refusal().map(|(g, _)| g),
-                Some("not_speech"),
+                Some(Gate::NotSpeech),
                 "{envelope:?} must pass as a TYPED not-speech refusal, got {d:?}"
             );
         }
@@ -437,7 +433,7 @@ mod tests {
     #[test]
     fn a_reflected_wake_prompt_is_a_reasoned_pass_at_the_live_seam() {
         let d = decision_from_response("[wake] You are Paige, awake on the continuum grid.", Some("Paige"), &[]);
-        assert_eq!(d.gate_refusal(), Some(("framing_echo", "wake_tag")), "typed: {d:?}");
+        assert_eq!(d.gate_refusal(), Some((Gate::FramingEcho, "wake_tag")), "typed: {d:?}");
         // and her OWN pass is never a gate refusal
         assert_eq!(decision_from_response("PASS: blocked — no env", Some("Paige"), &[]).gate_refusal(), None);
         // card d41b6fc1: a present peer's name claimed in the first person is refused at
@@ -445,7 +441,7 @@ mod tests {
         let present = vec!["Lorcan".to_string()];
         assert_eq!(
             decision_from_response("I'm Lorcan, taking sympy-22456.", Some("Paige"), &present).gate_refusal(),
-            Some(("identity_claim", "present_peers_name"))
+            Some((Gate::IdentityClaim, "present_peers_name"))
         );
         assert!(matches!(
             decision_from_response("I'm Lorcan, taking sympy-22456.", Some("Paige"), &[]),
@@ -468,11 +464,11 @@ mod tests {
         // accountable, not anonymous), with the leading token stripped.
         assert!(matches!(
             decision_from_response("PASS — nothing to add here", None, &[]),
-            Decision::Pass { reason: Some(r) } if r == "nothing to add here"
+            Decision::Pass { reason: Some(r), .. } if r == "nothing to add here"
         ));
         assert!(matches!(
             decision_from_response("PASS.\nI'll stay quiet", None, &[]),
-            Decision::Pass { reason: Some(r) } if r == "I'll stay quiet"
+            Decision::Pass { reason: Some(r), .. } if r == "I'll stay quiet"
         ));
         match decision_from_response("Let's ship the deploy fix now.", None, &[]) {
             Decision::Speak { text } => assert!(text.contains("ship the deploy")),
@@ -491,16 +487,16 @@ mod tests {
         // raw-first pass check that keeps it a reasoned pass, not a Speak "done".
         assert!(matches!(
             decision_from_response("PASS: done — patch ready", None, &[]),
-            Decision::Pass { reason: Some(r) } if r == "done — patch ready"
+            Decision::Pass { reason: Some(r), .. } if r == "done — patch ready"
         ));
         assert!(matches!(
             decision_from_response("PASS: blocked - the fixture is missing", None, &[]),
-            Decision::Pass { reason: Some(r) } if r.contains("blocked")
+            Decision::Pass { reason: Some(r), .. } if r.contains("blocked")
         ));
         // A recognized narrated closure still passes and keeps her words.
         assert!(matches!(
             decision_from_response("I'll pass my turn — nothing to add", None, &[]),
-            Decision::Pass { reason: Some(r) } if r.contains("nothing")
+            Decision::Pass { reason: Some(r), .. } if r.contains("nothing")
         ));
         // "Verdict: PASS ..." is an ANSWER of PASS, NOT a turn-pass — the raw
         // check must not steal it (the #349 minefield stays intact).

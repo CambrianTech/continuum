@@ -104,14 +104,6 @@ impl UseCase for Prefetch {
         admissible.push(Action::AtNeed);
         Gate::Choose
     }
-
-    fn retain(slot: &mut Situation, from: &Situation) {
-        *slot = *from;
-    }
-
-    fn empty() -> Situation {
-        Situation { bytes: 0, copy: Measured::Unmeasured, until: Measured::Unmeasured, spread: Measured::Unmeasured, room: 0, capacity: NonZeroU64::MIN, bound: Duration::ZERO }
-    }
 }
 
 /// The features: bias; the lead against the bound; the predicted lateness (copy past the lead) and the predicted

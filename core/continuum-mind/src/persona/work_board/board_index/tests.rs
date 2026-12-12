@@ -232,3 +232,34 @@ async fn her_write_to_a_card_rereads_only_its_room() {
     assert_eq!(f.fetch.total(), 69);
     assert_eq!(f.fetch.reads_of(f.rooms[5].channel), 2);
 }
+
+// what this catches (the M5, 2026-12-01 07:30-07:44Z: two acts in 15 minutes while reviews sat
+// open): a review card opened before she joined never perceived, because perception reacts only
+// to what happens. Her standing board yields her cards, Review included, and each open unclaimed
+// review card as the `Opened` fact it was; a claimed review card, an ordinary card and a settled
+// review card yield none.
+#[test]
+fn her_standing_board_holds_her_cards_and_the_open_reviews_she_was_away_for() {
+    use crate::cognition::conversation::salience::BoardChange;
+    let me = PeerId::new();
+    let room = uuid::Uuid::from_u128(7);
+    let mut mine = card(Some(me), None);
+    mine.state = airc_work::CardState::Review;
+    let teammates = card(Some(PeerId::new()), None);
+    let mut open_review = card(None, None);
+    open_review.state = airc_work::CardState::Open;
+    open_review.reviews = Some(teammates.card_id);
+    let mut claimed_review = open_review.clone();
+    claimed_review.card_id = WorkCardId::new();
+    claimed_review.owner = Some(PeerId::new());
+    let mut settled_review = open_review.clone();
+    settled_review.card_id = WorkCardId::new();
+    settled_review.state = airc_work::CardState::Closed;
+    let cards = vec![mine.clone(), teammates.clone(), open_review.clone(), claimed_review, settled_review];
+    let standing = standing_of(me, std::iter::once((room, cards.as_slice())));
+    assert_eq!(standing.her_cards, vec![mine.card_id.as_uuid()]);
+    assert_eq!(
+        standing.open_reviews,
+        vec![(room, BoardChange::Opened { card_id: open_review.card_id.as_uuid(), by: open_review.created_by.as_uuid(), reviews: Some(teammates.card_id.as_uuid()) })]
+    );
+}

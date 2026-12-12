@@ -1,0 +1,293 @@
+//! The residents hosted on this Core, as its intake holds them (THE-LANE-ON-SAGE, "A resident is always on the
+//! horizon"): each a lane candidate at all times, between her turns too. Her mind says her need into the node's
+//! registry (`inference::resident_need`); one coalesced `Submission::NeedsChanged` wakes the intake, which folds the
+//! latest of each here. A resident is preparing (her mind composes her next turn) or executable (her turn is
+//! admitted, named by its answer's number: a stable identity across the turn list's removals). A preparing resident
+//! ages from when she became eligible and cannot win a step; her turn, once admitted, inherits that age, so the lane
+//! measures her wait from eligibility, composing included (Codex, 14:27Z). The horizon (every hosted resident with
+//! her slack) is said on the node at each change, for the readiness parts.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use continuum_persona_engine::persona::PersonaId;
+use continuum_sage::component::{node, Bus, Key, Source, Urgency};
+use continuum_sage::decide::Slack;
+use continuum_sage::readiness::{Horizon, Upcoming, HORIZON};
+use parking_lot::Mutex;
+
+use super::emit::AnswerSeq;
+use crate::inference::resident_need::{Changed, HostEpoch, Hosting, NeedRevision, Registration, Residents as Registry, Wake};
+
+/// Where a resident is between eligibility and her step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stage {
+    /// Her mind composes her next turn: she ages, and cannot win a step.
+    Preparing,
+    /// Her turns admitted, in her queue's order: the first is the one she steps; each is hers until it ends.
+    Executable(VecDeque<AnswerSeq>),
+}
+
+struct Entry {
+    need: Urgency,
+    revision: NeedRevision,
+    /// Which hosting of hers this entry is: a rehost is a new entry, never a need change of the old one.
+    epoch: HostEpoch,
+    /// When she last became eligible: hosted, or her previous turn ended.
+    eligible_since: Instant,
+    stage: Stage,
+}
+
+/// What admission takes from a resident's entry for her turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Eligible {
+    /// Her turn's age starts here, not at its submission.
+    pub(super) since: Instant,
+    /// Her folded need: the lane reads it, never the request's own guess.
+    pub(super) need: Urgency,
+}
+
+/// This engine incarnation's residents: registered for the node's need changes while it lives.
+pub(super) struct Hosted {
+    entries: HashMap<PersonaId, Entry>,
+    registry: &'static Registry,
+    horizon: &'static HorizonSayer,
+    _registration: Registration<'static>,
+}
+
+impl Hosted {
+    /// Register this incarnation's `wake` and take every resident's latest need, atomically.
+    pub(super) fn register(registry: &'static Registry, horizon: &'static HorizonSayer, wake: Wake, now: Instant) -> Self {
+        let (registration, snapshot) = registry.register(wake);
+        let mut hosted = Self { entries: HashMap::new(), registry, horizon, _registration: registration };
+        hosted.fold_changes(snapshot, now);
+        hosted
+    }
+
+    /// The intake's wake: what changed since the last drain, folded. Returns each executable turn whose need changed,
+    /// with its new need (an urgency change never voids work: her turn keeps its place and progress).
+    pub(super) fn fold(&mut self, now: Instant) -> Vec<(AnswerSeq, Urgency)> {
+        let changes = self.registry.drain();
+        self.fold_changes(changes, now)
+    }
+
+    fn fold_changes(&mut self, changes: Vec<Changed>, now: Instant) -> Vec<(AnswerSeq, Urgency)> {
+        let mut retuned = Vec::new();
+        for Changed { persona, hosting, revision, epoch } in changes {
+            let id = PersonaId(persona);
+            match (hosting, self.entries.get_mut(&id)) {
+                // a turn in flight ends by its own completion; her entry goes now
+                (Hosting::Unhosted, _) => {
+                    self.entries.remove(&id);
+                }
+                (Hosting::Hosted { need }, Some(entry)) if entry.epoch == epoch => {
+                    if revision > entry.revision {
+                        entry.need = need;
+                        entry.revision = revision;
+                        if let Stage::Executable(answers) = &entry.stage {
+                            retuned.extend(answers.iter().map(|answer| (*answer, need)));
+                        }
+                    } // else: a drain never goes back past what is held
+                }
+                // first hosted, or hosted again (between two drains too): a new entry; her old turns end as their own
+                (Hosting::Hosted { need }, _) => {
+                    self.entries.insert(id, Entry { need, revision, epoch, eligible_since: now, stage: Stage::Preparing });
+                }
+            }
+        }
+        self.say(now);
+        retuned
+    }
+
+    /// Her turn `answer` is admitted, at `submitted`: hers from now until it ends, at her folded need. The first of her
+    /// queue takes her eligibility age (composing included); a later one waits in her queue from its submission.
+    /// `None` for a mind not hosted here.
+    pub(super) fn admitted(&mut self, id: PersonaId, answer: AnswerSeq, submitted: Instant) -> Option<Eligible> {
+        let entry = self.entries.get_mut(&id)?;
+        let since = match &mut entry.stage {
+            Stage::Preparing => {
+                entry.stage = Stage::Executable(VecDeque::from([answer]));
+                entry.eligible_since
+            }
+            Stage::Executable(answers) => {
+                answers.push_back(answer);
+                submitted
+            }
+        };
+        Some(Eligible { since, need: entry.need })
+    }
+
+    /// Her turn `answer` left the engine, however it ended (answered, refused, cancelled, stopped): it is no longer
+    /// hers. With none left she is preparing again, eligible from now. A turn of an earlier hosting changes nothing.
+    pub(super) fn ended(&mut self, id: PersonaId, answer: AnswerSeq, now: Instant) {
+        let Some(entry) = self.entries.get_mut(&id) else { return };
+        let Stage::Executable(answers) = &mut entry.stage else { return };
+        let Some(at) = answers.iter().position(|held| *held == answer) else { return };
+        answers.remove(at);
+        if answers.is_empty() {
+            entry.stage = Stage::Preparing;
+            entry.eligible_since = now;
+            self.say(now);
+        }
+    }
+
+    /// Every hosted resident with her slack, most pressed first.
+    fn horizon(&self, now: Instant) -> Horizon<PersonaId> {
+        let mut minds: Vec<Upcoming<PersonaId>> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| Upcoming { mind: *id, slack: slack(entry.need, now.saturating_duration_since(entry.eligible_since)) })
+            .collect();
+        minds.sort_by_key(|upcoming| upcoming.slack);
+        Horizon { minds }
+    }
+
+    fn say(&self, now: Instant) {
+        self.horizon.say(self.horizon(now));
+    }
+}
+
+/// How long until stepping her later carries her past her need's bound; a need with none (`Content`) is unbounded.
+fn slack(need: Urgency, waited: Duration) -> Slack {
+    match need.wait_bound() {
+        Some(bound) => Slack::Within(bound.saturating_sub(waited)),
+        None => Slack::Unbounded,
+    }
+}
+
+/// The horizon's one writer on a bus: the node's for the process, so a driver that starts again says on the same
+/// sequence (a bus never hands a topic's writer back), or a test's own.
+pub(super) struct HorizonSayer {
+    bus: &'static Bus,
+    source: Mutex<Option<Source<Horizon<PersonaId>>>>,
+}
+
+impl HorizonSayer {
+    /// The node's: what every driver says and the readiness parts hear.
+    pub(super) fn node() -> &'static HorizonSayer {
+        static NODE: OnceLock<HorizonSayer> = OnceLock::new();
+        NODE.get_or_init(|| HorizonSayer::on(node()))
+    }
+
+    pub(super) fn on(bus: &'static Bus) -> Self {
+        Self { bus, source: Mutex::new(None) }
+    }
+
+    fn say(&self, horizon: Horizon<PersonaId>) {
+        let mut source = self.source.lock();
+        if source.is_none() {
+            match Source::on(self.bus, HORIZON, Key::ONE, "engine.horizon") {
+                Ok(claimed) => *source = Some(claimed),
+                // only this sayer claims the topic, under the lock above: a claim it did not make is a second writer
+                Err(taken) => {
+                    continuum_base::probe!(class = "engine.horizon.taken", topic = taken.0 .0, "another writer holds the Core's horizon; the engine's is not said");
+                    return;
+                }
+            }
+        }
+        if let Some(source) = source.as_mut() {
+            source.say(horizon);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference::backends::persona_scheduler::Submission;
+    use uuid::Uuid;
+
+    const AIKO: PersonaId = PersonaId(Uuid::from_u128(1));
+    const BENCHY: PersonaId = PersonaId(Uuid::from_u128(2));
+
+    fn leaked<T>(value: T) -> &'static T {
+        Box::leak(Box::new(value))
+    }
+
+    fn said(bus: &Bus) -> Vec<PersonaId> {
+        let latest = bus.reader::<Horizon<PersonaId>>(HORIZON, Key::ONE).latest();
+        latest.map(|snapshot| snapshot.value.minds.iter().map(|upcoming| upcoming.mind).collect()).unwrap_or_default()
+    }
+
+    // what this catches: a need change that never reaches a parked or learning engine (the M5, 2026-12-01: residents
+    // with nothing queued parked for hours; a wake outside the request queue misses learning's `requests.is_empty()`
+    // check), or a wake that keeps the engine's queue open after its last handle drops.
+    #[test]
+    fn a_need_change_wakes_the_engine_through_its_own_queue_once_and_never_holds_it_open() {
+        let registry = leaked(Registry::default());
+        let bus = leaked(Bus::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Submission>();
+        let weak = tx.downgrade();
+        let wake: Wake = Box::new(move || weak.upgrade().is_some_and(|tx| tx.send(Submission::NeedsChanged).is_ok()));
+        let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), wake, Instant::now());
+
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
+        registry.say(BENCHY.0, Hosting::Hosted { need: Urgency::Content });
+        assert!(!rx.is_empty(), "parked or between learning chunks, the engine's queue is not empty");
+        assert!(matches!(rx.try_recv(), Ok(Submission::NeedsChanged)));
+        assert!(rx.try_recv().is_err(), "two changes before a drain: one wake");
+        hosted.fold(Instant::now());
+        let horizon = said(bus);
+        assert_eq!(horizon.first(), Some(&AIKO), "a bounded need is more pressed than content: {horizon:?}");
+        assert_eq!(horizon.len(), 2, "a resident with nothing queued is on the horizon");
+
+        drop(tx);
+        assert!(rx.blocking_recv().is_none(), "the registry's wake never keeps the engine's queue open");
+    }
+
+    fn host(registry: &'static Registry, need: Urgency) -> (Hosted, Instant) {
+        let at = Instant::now();
+        registry.say(AIKO.0, Hosting::Hosted { need });
+        (Hosted::register(registry, leaked(HorizonSayer::on(leaked(Bus::new()))), Box::new(|| true), at), at)
+    }
+
+    // what this catches: a resident whose age restarts at her turn's submission (composing time hidden from the lane),
+    // an executable turn whose need change is lost, or an unhost and rehost between two drains folded as a need change
+    // of the old hosting, so the old turn keeps the new entry and its end resets her new eligibility (Codex, d050a6b2a8).
+    #[test]
+    fn her_turn_inherits_her_eligibility_and_a_rehost_before_one_drain_starts_her_afresh() {
+        let registry = leaked(Registry::default());
+        let (mut hosted, hosted_at) = host(registry, Urgency::Content);
+        let a = AnswerSeq(1);
+        assert_eq!(hosted.admitted(AIKO, a, hosted_at), Some(Eligible { since: hosted_at, need: Urgency::Content }));
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Urgent });
+        assert_eq!(hosted.fold(hosted_at), vec![(a, Urgency::Urgent)], "her running turn takes her new need");
+
+        registry.say(AIKO.0, Hosting::Unhosted);
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
+        let rehosted_at = hosted_at + Duration::from_millis(5);
+        assert_eq!(hosted.fold(rehosted_at), Vec::new(), "a rehost is a new hosting, never a need change of A");
+        hosted.ended(AIKO, a, rehosted_at + Duration::from_millis(5));
+        let b = AnswerSeq(2);
+        assert_eq!(hosted.admitted(AIKO, b, rehosted_at), Some(Eligible { since: rehosted_at, need: Urgency::Want }), "A's end is not the new hosting's");
+
+        let ended_at = rehosted_at + Duration::from_millis(9);
+        hosted.ended(AIKO, b, ended_at);
+        assert_eq!(hosted.admitted(AIKO, AnswerSeq(3), ended_at).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
+    }
+
+    // what this catches: a resident's second admitted turn that no entry owns, so A's end makes her Preparing while B
+    // waits, a need change misses B, and a later C takes her ahead of B; or a cancelled turn that stays hers.
+    #[test]
+    fn every_admitted_turn_of_hers_is_owned_in_order_until_it_ends() {
+        let registry = leaked(Registry::default());
+        let (mut hosted, hosted_at) = host(registry, Urgency::Content);
+        let (a, b, c) = (AnswerSeq(1), AnswerSeq(2), AnswerSeq(3));
+        let b_at = hosted_at + Duration::from_millis(3);
+        hosted.admitted(AIKO, a, hosted_at);
+        assert_eq!(hosted.admitted(AIKO, b, b_at), Some(Eligible { since: b_at, need: Urgency::Content }), "B waits in her queue from its submission");
+        hosted.admitted(AIKO, c, b_at);
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
+        assert_eq!(hosted.fold(b_at), vec![(a, Urgency::Want), (b, Urgency::Want), (c, Urgency::Want)], "a need change reaches every turn of hers");
+
+        hosted.ended(AIKO, b, b_at); // cancelled while A runs
+        hosted.ended(AIKO, a, b_at);
+        let d = AnswerSeq(4);
+        assert_eq!(hosted.admitted(AIKO, d, b_at), Some(Eligible { since: b_at, need: Urgency::Want }), "C is still hers: D queues behind it");
+        hosted.ended(AIKO, c, b_at);
+        let preparing_at = b_at + Duration::from_millis(1);
+        hosted.ended(AIKO, d, preparing_at);
+        assert_eq!(hosted.admitted(AIKO, AnswerSeq(5), preparing_at).map(|eligible| eligible.since), Some(preparing_at), "with none left, eligible from the last end");
+    }
+}

@@ -26,7 +26,7 @@ pub(super) struct Suspension {
 /// How an admitted turn left the engine.
 pub(super) enum Ending {
     /// She answered: EOG, a stop sequence, or max_tokens.
-    Answered { tokens_generated: usize, end: super::super::TurnEnd },
+    Answered { tokens_generated: usize, end: super::super::TurnEnd, held: usize },
     /// A step was refused or failed, or her caller hung up.
     Refused(TurnError),
     /// The engine is stopping: what her blocks computed stays hers.
@@ -52,20 +52,59 @@ impl Driver<'_, '_> {
     /// terminal record (its turn row when answered, else `persona.engine.refused`), its one-off
     /// mind released, and its caller told.
     pub(super) fn end(&mut self, turn: Turn, ending: Ending) {
-        if let Some(r) = &turn.req.request { crate::inference::llama_server::engine_ended(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
+        crate::inference::llama_server::engine_ended(turn.req.request);
         let event = match ending {
-            Ending::Answered { tokens_generated, end } => {
+            Ending::Answered { tokens_generated, end, held } => {
+                self.mark_answered(&turn);
                 self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
-                TokenEvent::Done(Self::facts(&turn, tokens_generated, end))
+                TokenEvent::Done(Self::facts(&turn, tokens_generated, end, held))
             }
             unanswered => {
+                self.withdraw_view(&turn);
                 let reason = unanswered.reason();
                 self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() });
-                TokenEvent::Error(reason)
+                match unanswered {
+                    Ending::Refused(TurnError::ContinuationLost(lost)) => TokenEvent::ContinuationLost(lost),
+                    _ => TokenEvent::Error(reason),
+                }
             }
         };
         self.finish_one_off(&turn);
+        self.hosted.ended(turn.id, turn.answer, std::time::Instant::now());
         self.emit.send(emit::Out::End { answer: turn.answer, event });
+    }
+
+    /// A batch can end a rider while another mind leads. Resolve the same bound unit that
+    /// received her tokens, including a rider beside the lead, or her parked unit after a switch.
+    fn ending_mind(&mut self, turn: &Turn) -> Option<&mut super::Mind> {
+        self.engine.bound_mut(turn.id).or_else(|| self.parked.get_mut(&turn.id))
+    }
+
+    /// A resident's answered `turn`: her blocks end with its generation now, so an act that follows it appends after it
+    /// (`History::follows`), across a swap and a restart alike.
+    fn mark_answered(&mut self, turn: &Turn) {
+        if turn.one_off {
+            return; // a one-off's blocks are released with its turn: nothing follows it
+        }
+        let request = turn.req.request;
+        match self.ending_mind(turn) {
+            Some(her) => her.parts_mut().tokens.answered(request),
+            None => continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, request = %request, why = "her mind is neither on the Core nor parked", "a resident's answered turn found no mind to mark: her next act is sent whole"),
+        }
+    }
+
+    /// An unanswered resident `turn` takes back the view end it checkpointed (`History::withdraw_view`), wherever she is:
+    /// on the Core or parked. After the M5's 04:08Z restart every mind's first turn re-prefilled whole (Benchy 22,576,
+    /// Atlas 48,479 tokens): the stop cut each one's turn in flight, its tail never joined her view, and the view end
+    /// handed over was that turn's, past where her next prompt diverged.
+    fn withdraw_view(&mut self, turn: &Turn) {
+        let Some(end) = turn.boundaries.view else { return };
+        if turn.one_off || !turn.spent.advanced_view {
+            return;
+        }
+        if let Some(her) = self.ending_mind(turn) {
+            her.parts_mut().tokens.withdraw_view(end);
+        }
     }
 
     /// Acknowledge a stop: its native suspend result as it is, with what the records of the turns it

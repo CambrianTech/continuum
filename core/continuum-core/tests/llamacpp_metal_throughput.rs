@@ -22,7 +22,7 @@
 //! Marked #[ignore] because it requires the qwen3.5-4b GGUF file at the DMR
 //! path, takes 10-30s, and isn't part of the regular CI test loop.
 
-use continuum_core::inference::backends::llamacpp::{GenerationAllocation, TurnPrompt};
+use continuum_core::inference::backends::llamacpp::{GenerationAllocation, PromptText, TurnPrompt};
 use continuum_core::inference::backends::llamacpp::{LlamaCppBackend, LlamaCppConfig};
 use continuum_core::inference::backends::SamplingConfig;
 use llama::FlashAttn;
@@ -128,9 +128,10 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     let warm_start = Instant::now();
     let warm_result = backend
         .submit_for_persona(
-            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
-            TurnPrompt { text: "Reply OK.", stable_prefix: None, urgency: Default::default(), request: None }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
+            None,
+            TurnPrompt { text: PromptText::Whole { text: "Reply OK.", stable_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
         .expect("submit test turn")
         .collect()
         .await
@@ -146,11 +147,12 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     // Real measurement: 100 tokens, longer output, isolated decode rate.
     eprintln!("[smoke] measurement generation (100 tokens)...");
     let gen_start = Instant::now();
-    let continuum_core::inference::backends::llamacpp::Answer { text, facts } = backend
+    let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
-            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
-            TurnPrompt { text: "Count from 1 to 50, separated by commas.", stable_prefix: None, urgency: Default::default(), request: None },
+            None,
+            TurnPrompt { text: PromptText::Whole { text: "Count from 1 to 50, separated by commas.", stable_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() },
             100,
             backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"),
             &[],
@@ -248,7 +250,8 @@ fn qwen35_4b_spec_dec_throughput() {
         &target_path,
         ModelParams {
             n_gpu_layers: -1,
-            use_mmap: true,
+            load: llama::WeightLoad::ByDevice,
+            purpose: llama::Purpose::Serves,
         },
     )
     .expect("target load failed");
@@ -256,7 +259,8 @@ fn qwen35_4b_spec_dec_throughput() {
         &draft_path,
         ModelParams {
             n_gpu_layers: -1,
-            use_mmap: true,
+            load: llama::WeightLoad::ByDevice,
+            purpose: llama::Purpose::Serves,
         },
     )
     .expect("draft load failed");

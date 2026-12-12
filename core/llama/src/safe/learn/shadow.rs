@@ -41,7 +41,8 @@ struct Fresh {
 extern "C" {
     fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, sink: *const Sink) -> c_int;
     fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink) -> c_int;
-    fn continuum_opt_measure_shadow_graph(ctx: *mut sys::llama_context, params: sys::llama_opt_params, reply_rows: u32, lesson_rows: u32, sink: *const Sink) -> c_int;
+    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink) -> c_int;
+    fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink) -> c_int;
     fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, path: *const c_char, binding: *const c_char) -> c_int;
 }
 
@@ -179,11 +180,35 @@ impl Model {
         Ok(())
     }
 
+    /// Load the shadow at `path` where her optimizer's block can be mapped (MIND-PARTS §8c point 3): beside the weights
+    /// on a device that wraps host memory (Metal, the CPU), in host memory on one that cannot (CUDA, Vulkan), so her
+    /// optimizer state is her gene's block on every device and learning holds no device byte there.
+    pub fn load_shadow(&self, path: &Path) -> Result<LoraAdapter, LearnRefusal> {
+        let step = "load_shadow";
+        let native = c_path(path, step)?;
+        let raw = unsafe { sys::llama_adapter_lora_init_placed(self.as_ptr(), native.as_ptr(), sys::llama_adapter_placement_LLAMA_ADAPTER_PLACEMENT_SHADOW) };
+        std::ptr::NonNull::new(raw)
+            .map(|ptr| LoraAdapter { ptr })
+            .ok_or_else(|| LearnRefusal { step, message: format!("native code could not load the shadow at {}", path.display()) })
+    }
+
     /// What loading the adapter at `path` would hold, allocating nothing.
     pub fn measure_adapter(&self, path: &Path) -> Result<Vec<MemoryRow>, LearnRefusal> {
         let step = "measure_adapter";
         let path = c_path(path, step)?;
         Measured::through(step, |sink| unsafe { continuum_adapter_measure(self.as_ptr(), path.as_ptr(), sink) }, || LearnRefusal { step, message: "native code could not measure the adapter (it does not fit this model, or could not be read)".into() })
+    }
+}
+
+impl LoraAdapter {
+    /// Write this adapter's weights to `path` (GGUF), read from wherever its tensors live.
+    pub fn save(&self, path: &Path) -> Result<(), LearnRefusal> {
+        let step = "save_adapter";
+        let native = c_path(path, step)?;
+        if unsafe { sys::llama_adapter_lora_save(self.ptr.as_ptr(), native.as_ptr()) } != 0 {
+            return Err(LearnRefusal { step, message: format!("native code could not save the adapter's weights to {}", path.display()) });
+        }
+        Ok(())
     }
 }
 
@@ -211,17 +236,33 @@ impl FreshText {
 }
 
 impl Learner<'_, '_> {
-    /// What `shadow` learning a reply of up to `reply_rows` tokens, in a lesson of up to `lesson_rows` (her context
-    /// and the reply, what its attention reads), would hold on this context, allocating
-    /// nothing: its optimizer's own state, and the shared workspace that reply needs. One measure, sized by
-    /// the reply, never by the context's window (a window-sized measure reported 5,513,766,976 bytes of
-    /// compute on the 0.5B at 2,048 tokens where its lesson needed 451,808,352, 2026-11-24; attention priced at the
-    /// served window quoted 78,339,770,944 and 105,623,459,040 bytes for lessons on the M5's 35B, 2026-11-26).
-    pub fn measure(&mut self, shadow: &Shadow, reply_rows: NonZeroU32, lesson_rows: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
+    /// What `shadow` learning a reply of `reply` rows ending a lesson of `lesson` rows (her context and the reply, what
+    /// its attention reads) in tiles of `tile` rows would hold on this context, allocating nothing on the device: its
+    /// optimizer's own state, the walk's host memory, and per shared compute buffer what its largest tile needs in all,
+    /// what the buffer holds, and the growth between them, the part leased. Priced as the walk runs it, one tile
+    /// inside one scheduler with nothing kept between units: the whole-reply graph beside a second serving arena it
+    /// replaced asked 5,772,129,664 bytes for Kimi's 169-row lesson on the 5090 (2026-12-07) and credited none of the
+    /// 3,275,841,792 the context held.
+    pub fn cost(&mut self, shadow: &Shadow, tile: NonZeroU32, reply: NonZeroU32, lesson: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
         let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
         let ctx = self.ctx.as_ptr();
-        let rows = Measured::through("measure_shadow_graph", |sink| unsafe { continuum_opt_measure_shadow_graph(ctx, params, reply_rows.get(), lesson_rows.get(), sink) }, || self.refusal("measure_shadow_graph"))?;
-        let (optimizer, workspace) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
+        let rows = Measured::through("learn_cost", |sink| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink) }, || self.refusal("learn_cost"))?;
+        let growths = MemoryRow::growths(&rows);
+        let (optimizer, mut workspace): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
+        workspace.extend(growths);
+        Ok(ShadowMeasure { optimizer, workspace })
+    }
+
+    /// What one in-place step of `shadow` would hold on this context, allocating nothing: her newest `rows` rows labelled
+    /// in an ordinary decode at the end of a context of `context` rows, committed in the step, nothing retained. The
+    /// walk's tile (`cost`) is not this graph: it casts every cached position to F32 and concatenates it per layer.
+    pub fn in_place_cost(&mut self, shadow: &Shadow, rows: NonZeroU32, context: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
+        let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
+        let ctx = self.ctx.as_ptr();
+        let measured = Measured::through("in_place_cost", |sink| unsafe { continuum_opt_in_place_cost(ctx, params, rows.get(), context.get(), sink) }, || self.refusal("in_place_cost"))?;
+        let growths = MemoryRow::growths(&measured);
+        let (optimizer, mut workspace): (Vec<_>, Vec<_>) = measured.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
+        workspace.extend(growths);
         Ok(ShadowMeasure { optimizer, workspace })
     }
 

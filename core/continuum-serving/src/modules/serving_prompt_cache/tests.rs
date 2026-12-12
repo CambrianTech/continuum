@@ -76,6 +76,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
     }
 }
 

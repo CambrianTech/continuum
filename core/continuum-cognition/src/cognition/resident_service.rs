@@ -120,8 +120,8 @@ mod tests {
 
     fn served(model: &str) -> GenerationReceipt {
         GenerationReceipt {
-            submitted_request_id: "r".into(),
-            outcome: GenerationOutcome::Served { model: model.into(), provider: "llamacpp".into(), provider_request_id: None },
+            submitted_request_id: crate::ai::RequestId::mint(),
+            outcome: GenerationOutcome::Served { model: model.into(), provider: "llamacpp".into() },
             capture: None,
             genes: Vec::new(),
             gene_scales: Vec::new(),

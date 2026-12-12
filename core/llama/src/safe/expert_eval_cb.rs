@@ -67,6 +67,8 @@ pub struct ContextParams {
     /// prompts >1k tokens fail `llama_decode` with rc=1 ("no KV slot").
     /// Single-persona chat only uses sequence 0, so default to 1.
     pub n_seq_max: u32,
+    /// How the sequences hold their K/V: a stream each, or one pool they all draw cells from.
+    pub kv: KvLayout,
     /// Flash attention setting. Default `Auto` — runtime picks per-backend.
     pub flash_attn: FlashAttn,
     /// KV cache element type for K. Default `F16` (lossless).
@@ -119,6 +121,18 @@ impl ContextParams {
     }
 }
 
+/// How a context's sequences hold their K/V (`llama_context_params.kv_unified`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvLayout {
+    /// A stream per sequence, each `n_ctx / n_seq_max` cells: a sequence's window is reserved whether she uses it or
+    /// not.
+    Streams,
+    /// One pool of `n_ctx` cells every sequence draws from, each attending to her own cells through her row list (the
+    /// fork's `llama-kv-cache-pool.cpp`): a sequence holds the cells her context touches, and sequences in it share
+    /// cells by reference (`PersonaCheckpoint::share`).
+    Pool,
+}
+
 impl Default for ContextParams {
     fn default() -> Self {
         Self {
@@ -126,6 +140,7 @@ impl Default for ContextParams {
             n_batch: 512,
             n_ubatch: 512,
             n_seq_max: 1,
+            kv: KvLayout::Streams,
             flash_attn: FlashAttn::Auto,
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
@@ -392,6 +407,7 @@ impl<'m> Context<'m> {
         };
         super::Pos::from_native(native)
     }
+
 }
 
 impl<'m> Drop for Context<'m> {
@@ -429,6 +445,17 @@ pub(super) enum BatchStorage {
 }
 
 unsafe impl Send for Batch {}
+
+/// One labelled row of a lesson: `token` at `pos` in sequence `seq`, whose next token should have been `label`,
+/// counting `weight` in the loss.
+#[derive(Clone, Copy)]
+pub struct LabelledRow {
+    pub token: i32,
+    pub pos: super::Pos,
+    pub seq: i32,
+    pub label: super::Label,
+    pub weight: f32,
+}
 
 impl Batch {
     /// Single-sequence batch of the given tokens. Positions auto-assigned by
@@ -500,8 +527,24 @@ impl Batch {
                 *seq_slot.add(i) = sid;
             }
             *self.inner.logits.add(idx) = i8::from(want_logits);
+            // an ordinary row trains nothing, whatever a labelled row left in this slot at an earlier step
+            *self.inner.label.add(idx) = -1;
         }
         self.inner.n_tokens += 1;
+    }
+
+    /// Append a labelled row (MIND-PARTS §8c, see [`LabelledRow`]): `token` at `pos` in `seq`, whose next token should have been
+    /// `label`, counting `weight` in the open lesson's loss (`Learner::open_lesson`).
+    pub fn push_labelled(&mut self, row: LabelledRow) {
+        let LabelledRow { token, pos, seq, label, weight } = row;
+        self.push(token, pos, &[seq], false);
+        let idx = (self.inner.n_tokens - 1) as usize; // the row just pushed
+        // SAFETY: llama_batch_init allocated label and label_weight for every slot (the fork's
+        // llama_batch_init_impl); push checked idx is within capacity.
+        unsafe {
+            *self.inner.label.add(idx) = label.native();
+            *self.inner.label_weight.add(idx) = weight;
+        }
     }
 
     /// Reset an `allocated` batch to empty.

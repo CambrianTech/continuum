@@ -140,6 +140,7 @@ impl ServingDaemonModule {
                 live.vision_ready = false;
                 live.vision_base_url = None;
                 live.vision_model = None;
+                live.vision_sidecar_window = None;
                 live.degraded_reason =
                     Some("KV paging completion unverified; replacing owned engine".into());
                 Self::emit_serving(self.bus.get(), &live);

@@ -112,6 +112,11 @@ pub enum InferenceError {
     /// unconstrained for a parser that expects the shape. PERMANENT for this adapter.
     FormatUnenforceable { model: String },
 
+    /// The request followed a generation of hers (`after_generation`) her stream no longer ends with: a restart, a
+    /// fold or another act moved it. Nothing was prefilled. PERMANENT for the unchanged request: the caller sends
+    /// her whole prompt once.
+    ContinuationLost(crate::inference::backends::persona_scheduler::ContinuationLost),
+
     /// Her turn's sampler refused: the render's grammar or thinking tags could not become a sampler,
     /// or a step its grammar could not accept. PERMANENT for the same render: resending meets it again.
     Sampler(llama::ChatRefusal),
@@ -133,6 +138,7 @@ impl InferenceError {
             Self::ThinkUnenforceable { .. } => false,
             Self::FormatUnenforceable { .. } => false,
             Self::Sampler(_) => false,
+            Self::ContinuationLost(_) => false,
             Self::Unavailable(_) | Self::Transient(_) => true,
         }
     }
@@ -227,6 +233,7 @@ impl fmt::Display for InferenceError {
                 "the adapter serving {model} cannot enforce this request's JSON schema: refused rather than answered unconstrained"
             ),
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
+            Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
         }
     }
 }

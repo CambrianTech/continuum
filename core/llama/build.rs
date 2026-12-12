@@ -43,6 +43,17 @@ fn main() {
         .include(submodule.join("ggml/include"))
         .file(manifest_dir.join("decode_boundary.cpp"))
         .compile("continuum_decode_boundary");
+    // A projector's facts from its file alone (mtmd's no-alloc load).
+    println!("cargo:rerun-if-changed=projector_boundary.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag_if_supported("/EHsc")
+        .include(submodule.join("include"))
+        .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
+        .file(manifest_dir.join("projector_boundary.cpp"))
+        .compile("continuum_projector_boundary");
     // The model's own chat handling (common/chat): templates, tool calls, reasoning. Compiled
     // here, before llama-common is linked below, so GNU ld resolves its references.
     println!("cargo:rerun-if-changed=chat_boundary.cpp");

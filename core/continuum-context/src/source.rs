@@ -47,6 +47,10 @@ pub struct Item<T> {
     /// beside the rest at their floor, charged to that grant like any item, and never folds past it
     /// (`view::allot`). Mid-epoch it arrives as any item does.
     pub(crate) in_hand: bool,
+    /// Who may read its content: everyone who reads her view, or her alone (made in her mind room).
+    /// A private item is in her own view; a capture or any other reader of what she was sent gets
+    /// it projected away (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4).
+    pub(crate) visibility: crate::perceived::Visibility,
 }
 
 /// Where a non-resident whole lives and what it costs, measured when it was stored.
@@ -69,7 +73,7 @@ impl<T: Block> Item<T> {
     /// cannot build an element without saying what it follows from.
     pub fn whole(id: ElementId, cause: Cause, key: impl Into<String>, full: T) -> Self {
         let content = Content::Hashed(ContentHash::of(full.text()));
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false }
+        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared }
     }
 
     /// An occurrence about nothing but itself (a thought, a settled answer): keyed by its id, so no
@@ -83,7 +87,7 @@ impl<T: Block> Item<T> {
     /// is held, so two equal outcomes compare equal whatever their labels say. `Absent` when the
     /// whole is not held.
     pub fn rendered(id: ElementId, cause: Cause, key: impl Into<String>, full: T, content: Content) -> Self {
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false }
+        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared }
     }
 
     /// Its pointer level: what it costs once collapsed, and how to reopen it. `None` when it
@@ -109,6 +113,17 @@ impl<T: Block> Item<T> {
     pub fn with_act(mut self, act: Act) -> Self {
         self.act = Some(act);
         self
+    }
+
+    /// Who may read it: private when it was made in her mind room.
+    pub fn with_visibility(mut self, visibility: crate::perceived::Visibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// Who may read it.
+    pub fn visibility(&self) -> crate::perceived::Visibility {
+        self.visibility
     }
 
     /// Her work in hand holds it open (`Item::in_hand`).

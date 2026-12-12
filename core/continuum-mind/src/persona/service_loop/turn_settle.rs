@@ -1,7 +1,7 @@
 use super::*;
 
 /// Publish a spoken verdict into the room it was reasoned in and record the turn: the
-/// raw-envelope invariant, the airc publish, the act-question, latency/phase aggregates,
+/// raw-envelope invariant, the airc publish, latency/phase aggregates,
 /// and the L2 training producer.
 pub(super) async fn finish_spoken_turn(
     ctx: &HostedPersona,
@@ -11,7 +11,6 @@ pub(super) async fn finish_spoken_turn(
     spoken: SpokenTurn,
     mut phase_timings: PhaseTimings,
     turn_started: std::time::Instant,
-    pending: &mut crate::persona::wake_backlog::PendingInput,
     effects: &crate::cognition::workspace::EffectGate,
 ) -> SpeechMark {
     let TurnTrigger { msg, room, .. } = trigger;
@@ -27,7 +26,7 @@ pub(super) async fn finish_spoken_turn(
     // un-acted call the model emitted as its "answer"); broadcasting it spams
     // peers with JSON (observed live). Treat it as silence — the deliberation
     // already executes real calls internally; only prose is a contribution.
-    if crate::ai::json_in_prompt_tools::parse_tool_call(&response_text).is_some() {
+    if crate::ai::json_in_prompt_tools::spells_a_call(&response_text) {
         continuum_base::probe!(
             class = "persona.turn.raw_envelope_withheld",
             persona = %ctx.identity.agent_name,
@@ -94,29 +93,6 @@ pub(super) async fn finish_spoken_turn(
         outcome.turns_errored += 1;
         return SpeechMark::Done;
     }
-    // SHE SPOKE — and she may ALSO hold work. Ask the act-question here too.
-    //
-    // The question used to live only on the PASS arm, which made answering someone
-    // mutually exclusive with working your own card: a citizen who replied in the room
-    // was never asked whether to act on the claim she was holding. That is backwards
-    // for a colleague — talking about the work and doing the work are not alternatives.
-    // Asked AFTER the reply is sent, so the room hears her answer at the same latency
-    // as before and the act-question can never delay a conversation.
-    // `directed` is recomputed here rather than threaded: it is a pure function of
-    // (identity, msg.text) and the binding above lives inside the cycle branch.
-    let spoke_directed = ctx.identity.persona_identity().mentions(&msg.text);
-    let work = crate::persona::act_question::ask_the_act_question(
-        ctx,
-        conversation,
-        msg.lamport,
-        room,
-        spoke_directed,
-        // A message turn never offers her initiative: the message snapped her beat to
-        // engaged, and that beat (the self-tick) offers it.
-        crate::persona::initiative_turn::Initiative::NotOffered,
-    )
-    .await;
-    pending.settle_work(&work);
 
     let turn_duration_ms = turn_started.elapsed().as_millis() as u64;
     outcome.turn_latency.record(turn_duration_ms);

@@ -85,7 +85,7 @@ fn a_refused_newer_epoch_keeps_her_parked_blocks(model: &Model, ctx: &mut llama:
     let mut kept = tier.blocks_for(first_gen).map_err(|e| e.to_string())?;
     tier.begin(first_gen, &mut kept, Direction::In).map_err(|e| e.to_string())?;
     let seq = tier.stream_of(first_gen).ok_or("replay: she is not bound")?.seq();
-    tier.submit(first_gen, Step { tokens: Tokens::copied(&tokens), from: Pos::ZERO, logits_at_end: false, genes: base_genes() }).map_err(|e| e.to_string())?;
+    tier.submit(first_gen, Step { tokens: Tokens::copied(&tokens), from: Pos::ZERO, logits_at_end: false, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
     tier.settle().map_err(|e| e.to_string())?;
     let held_to = tier.position_of(first_gen).ok_or("replay: she is not bound after her decode")?;
     tier.begin(first_gen, &mut kept, Direction::Out).map_err(|e| e.to_string())?;
@@ -121,7 +121,7 @@ fn run() -> Result<(), String> {
         (arg(&args, 2, "minds")?, arg(&args, 3, "prompt_tokens")?, arg(&args, 4, "decode_tokens")?, arg(&args, 5, "rounds")?);
 
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     // the Core's one stream: the mind swapped in holds the whole window
     let window = (prompt_tokens + decode_tokens * rounds + 64) as u32;
     let params = ContextParams { n_ctx: window, n_batch: 2048, n_ubatch: 2048, n_seq_max: 1, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
@@ -181,7 +181,7 @@ fn run() -> Result<(), String> {
         if !prompt.is_empty() {
             let t = Instant::now();
             for chunk in prompt.chunks(2048) {
-                engine.submit(Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: Arc::clone(&genes) }).map_err(|e| e.to_string())?;
+                engine.submit(Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: Arc::clone(&genes), learns: None }).map_err(|e| e.to_string())?;
                 pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
                 last = argmax(engine.tier().logits_ith(chunk.len() as i32 - 1));
             }
@@ -189,7 +189,7 @@ fn run() -> Result<(), String> {
         }
         let t = Instant::now();
         for _ in 0..decode_tokens {
-            engine.submit(Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: Arc::clone(&genes) }).map_err(|e| e.to_string())?;
+            engine.submit(Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: Arc::clone(&genes), learns: None }).map_err(|e| e.to_string())?;
             pos = pos.advanced(1).map_err(|e| e.to_string())?;
             last = argmax(engine.tier().logits_ith(0));
         }

@@ -17,13 +17,14 @@
 //! demand as it was, so her lane never shrinks under examples that still wait (Codex on #5557).
 //!
 //! Durable, per persona, keyed by each example's content (it survives a return and a
-//! re-dispatch unchanged): `<genome root>/training-demand/<persona>.json`.
+//! re-dispatch unchanged): `<genome root>/training-demand/<persona>.state`.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
-use continuum_saved_state::{Loaded, OwnedFile, Rebuildable, Retention, SaveError, SavedState, Store};
+use continuum_saved_state::{positional, Encoded, Loaded, OwnedFile, Rebuildable, Retention, SaveError, SavedState, Store, Undecodable, Unencodable};
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -51,8 +52,18 @@ struct Recorded {
     reservation: Option<Reservation>,
 }
 
+/// Written by position: the parked windows and the reservation, no field names.
+impl Encoded for Recorded {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes)
+    }
+}
+
 /// One persona's outstanding demand, saved through the one saved-state contract
-/// (`<genome root>/training-demand/<persona>.json`).
+/// (`<genome root>/training-demand/<persona>.state`).
 struct Demand;
 impl SavedState for Demand {
     const KIND: &'static str = "training-demand";
@@ -62,10 +73,6 @@ impl SavedState for Demand {
     type Contract = ();
     type Value = Recorded;
     type Medium = OwnedFile;
-    /// The file before the envelope was this value: adopted once, rewritten by the next save.
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Self::Value> {
-        continuum_saved_state::adopt_bare(found, old)
-    }
 }
 /// Rebuildable for the lenient readers: the next partition re-records a demand it finds missing.
 /// The strict readers ([`TrainingDemand::clear`], [`TrainingDemand::records_all`]) match the verdict.
@@ -114,6 +121,13 @@ impl TrainingDemand {
         Self { store: Store::new(dir.map(Path::to_path_buf)), persona }
     }
 
+    /// The file this persona's demand is saved in (`None` unrooted): a test damages it to prove a
+    /// store that cannot answer is refused, never read as empty.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn file(&self) -> Option<PathBuf> {
+        self.store.path(&self.persona)
+    }
+
     /// The stable key of one example: its content, so the same lived turn keys the same after a
     /// return or a re-dispatch.
     pub fn key_of(example: &TrainingExample) -> String {
@@ -122,7 +136,7 @@ impl TrainingDemand {
     }
 
     fn read(&self) -> Recorded {
-        self.store.load_rebuildable(&self.persona, &())
+        Arc::unwrap_or_clone(self.store.load_rebuildable(&self.persona, &()))
     }
 
     /// Record what changed: `parked` examples need these windows; `settled` ones owe nothing more
@@ -134,7 +148,7 @@ impl TrainingDemand {
             return Ok(()); // no store: nothing persists, and nothing is outstanding to change
         }
         let (before, generation) = self.store.rebuildable_at_generation(&self.persona, &());
-        let mut now = before.clone();
+        let mut now = (*before).clone();
         for key in settled {
             now.examples.remove(key);
         }
@@ -146,7 +160,7 @@ impl TrainingDemand {
         } else if reservation.is_some() {
             now.reservation = reservation;
         }
-        if now == before {
+        if now == *before {
             return Ok(());
         }
         Ok(self.store.save_over(&self.persona, &(), &now, generation).map(|_saved| ())?)
@@ -189,7 +203,7 @@ impl TrainingDemand {
     fn read_strict(&self) -> Result<(Recorded, u64), Loaded<Infallible>> {
         let (loaded, generation) = self.store.load_at_generation(&self.persona, &());
         match loaded.matched() {
-            Ok(recorded) => Ok((recorded, generation)),
+            Ok(recorded) => Ok((Arc::unwrap_or_clone(recorded), generation)),
             Err(Loaded::Absent) => Ok((Recorded::default(), generation)),
             Err(found) => Err(found),
         }
@@ -283,7 +297,7 @@ mod tests {
         let recorded = Recorded { examples: BTreeMap::from([("k".to_string(), 64_256)]), reservation: None };
         continuum_saved_state::round_trip::every_outcome::<Demand>(dir.path(), Uuid::from_u128(0x41), (), None, recorded);
         let torn = TrainingDemand::in_dir(Some(dir.path()), Uuid::from_u128(0x42));
-        std::fs::write(dir.path().join(format!("{}.json", Uuid::from_u128(0x42))), b"{ torn").expect("test: torn");
+        std::fs::write(dir.path().join(format!("{}.state", Uuid::from_u128(0x42))), b"{ torn").expect("test: torn");
         assert!(matches!(torn.records_all(&["k".to_string()]), Err(Loaded::Corrupt { .. })), "a strict reader refuses a torn store");
         assert_eq!(torn.waiting(), 0, "a lenient reader starts empty; the next partition re-records");
     }

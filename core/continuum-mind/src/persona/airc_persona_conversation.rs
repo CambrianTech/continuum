@@ -42,9 +42,8 @@
 //! persona at boot, before any of them have necessarily attached to
 //! their rooms yet.
 
-use continuum_base::time::EpochMs;
 use crate::persona::airc_citizen::AircCitizen;
-use crate::cognition::conversation::{IncomingMessage, PersonaConversation, CATCH_UP_PAGE, INBOX_CAPACITY};
+use crate::cognition::conversation::{IncomingMessage, PersonaConversation, CATCH_UP_PAGE};
 use airc_core::TranscriptEvent;
 use async_trait::async_trait;
 use std::sync::Arc;

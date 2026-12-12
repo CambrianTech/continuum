@@ -197,7 +197,11 @@ impl AircCitizen for AircHandleAdapter {
     }
 
     async fn say_in(&self, room_id: Uuid, text: &str) -> Result<EventId, AircError> {
-        crate::persona::airc_citizen::publish_text_in_room(&self.inner, room_id, text).await
+        crate::persona::airc_citizen::publish_line_in_room(&self.inner, room_id, continuum_airc_protocol::LineKind::Spoken, text).await
+    }
+
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
+        crate::persona::work_board::board_index::standing(&self.inner).await
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {

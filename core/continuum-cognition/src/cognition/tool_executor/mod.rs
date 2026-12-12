@@ -31,6 +31,7 @@
 pub mod answer;
 mod arguments;
 pub mod command_executor;
+pub mod dispatch;
 pub mod result_tap;
 pub mod tool_output;
 pub mod types;
@@ -129,7 +130,7 @@ pub trait ToolExecutor: Send + Sync {
     /// bound here and never by a tool input, so a command can tie what she submits to the turn
     /// that made it (card fe8554d2). `None` when these hands cannot stamp; the calls then carry
     /// no provenance, exactly as before.
-    fn issued_by(&self, _generation: String) -> Option<std::sync::Arc<dyn ToolExecutor>> {
+    fn issued_by(&self, _generation: crate::ai::RequestId) -> Option<std::sync::Arc<dyn ToolExecutor>> {
         None
     }
 

@@ -7,6 +7,6 @@ import type { RatingContext } from "./RatingContext";
  * PR-3 TS shim binds against generated types instead of hand-writing a
  * duplicate.
  *
- * `temperature` defaults to 0.7 if omitted (same default as TS).
+ * `temperature` is required: the caller's choice, no default stands in.
  */
-export type RateProposalsRequest = { reviewerName: string, modelProvider: string, modelId: string, temperature?: number, context: RatingContext, };
+export type RateProposalsRequest = { reviewerName: string, modelProvider: string, modelId: string, temperature: number, context: RatingContext, };

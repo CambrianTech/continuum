@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{volatile_path, PersistedVolatile};
+use super::volatile_path;
 
 // context-budget-exempt: bounds offline untrusted file decoding, not inference.
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
@@ -157,8 +157,10 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, AdoptionError> {
 fn summary(bytes: &[u8]) -> Result<CheckpointSummary, AdoptionError> {
     // Decode the existing storage schema without restoring, trimming, adding
     // resumed facts, or reserializing the selected memory.
-    let persisted: PersistedVolatile = serde_json::from_slice(bytes)
-        .map_err(|error| invalid(format!("volatile snapshot schema: {error}")))?;
+    let persisted = match super::decode_checkpoint(bytes).map_err(|error| invalid(format!("volatile snapshot schema: {error}")))? {
+        super::Decoded::Current(persisted) => persisted,
+        super::Decoded::Other(found) => return Err(invalid(format!("the checkpoint is of format {found:?}, not this build's"))),
+    };
     let wm = &persisted.wm;
     if wm.next_action_seq == 0 {
         return Err(invalid("next_action_seq must be positive"));

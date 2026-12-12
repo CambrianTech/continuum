@@ -15,6 +15,12 @@ use serde_json::value::RawValue;
 /// `serde_json::Value`: a view's element ids are u128, which a `Value` cannot hold ("number out of
 /// range"), so a `Value` intermediate would refuse every valid view (Codex on #5659, executed test).
 pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    // A binary format (her sealed private part, MessagePack) has no source text to read: it was written
+    // by this build's types, so the field decodes as itself. `RawValue` there refused every private part
+    // holding a derived field (the M5, 2026-12-01 09:51Z: Aiko, Aris and Benchy unseatable for 3 h).
+    if !deserializer.is_human_readable() {
+        return Option::<T>::deserialize(deserializer);
+    }
     let Some(raw) = Option::<Box<RawValue>>::deserialize(deserializer)? else {
         return Ok(None);
     };
@@ -42,4 +48,31 @@ pub(crate) fn or_empty<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>
         Some(value) => value,
         None => T::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Element {
+        id: u128,
+    }
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Holder {
+        #[serde(default, deserialize_with = "super::or_none")]
+        view: Option<Element>,
+    }
+
+    // what this catches: a derived field that decodes only from JSON. Her sealed private part is
+    // MessagePack; `RawValue` there refused every part holding her view ("invalid type: newtype
+    // struct"), so three residents could not be seated for 3 h (the M5, 2026-12-01 09:51Z).
+    #[test]
+    fn a_derived_field_round_trips_through_messagepack_and_json() {
+        let held = Holder { view: Some(Element { id: u128::MAX }) };
+        let packed = rmp_serde::to_vec_named(&held).expect("encodes");
+        assert_eq!(rmp_serde::from_slice::<Holder>(&packed).expect("decodes from MessagePack"), held);
+        let text = serde_json::to_string(&held).expect("encodes");
+        assert_eq!(serde_json::from_str::<Holder>(&text).expect("decodes from JSON"), held);
+        assert_eq!(serde_json::from_str::<Holder>(r#"{"view":{"shape":"changed"}}"#).expect("a stale shape"), Holder { view: None });
+    }
 }

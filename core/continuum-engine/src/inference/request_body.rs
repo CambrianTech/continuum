@@ -653,7 +653,7 @@ mod tests {
     fn a_response_format_never_turns_her_thinking_off_only_her_think_term_does() {
         use crate::ai::types::{ResponseFormat, Think, ThinkBudget};
         for format in [ResponseFormat::JsonObject, ResponseFormat::Text] {
-            let request = TextGenerationRequest { purpose: Some(ACT_PURPOSE.into()), response_format: Some(format.clone()), ..Default::default() };
+            let request = TextGenerationRequest { purpose: Some(ACT_PURPOSE.into()), response_format: Some(format.clone()), ..TextGenerationRequest::mint(Vec::new()) };
             let mut body = json!({ "model": "m", "max_tokens": 434 });
             assert!(finish_body(&gateway(true), &request, "m", false, Think::Budget(ThinkBudget(40)), &mut body).is_ok());
             assert!(body.get("chat_template_kwargs").is_none(), "{format:?}: the format constrains the answer, not the think");
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(3)).1, Some(4), "every message is view");
         assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(4)).1, None);
 
-        let request = TextGenerationRequest { messages: this_act.to_vec(), view_messages: Some(2), ..Default::default() };
+        let request = TextGenerationRequest { messages: this_act.to_vec(), view_messages: Some(2), ..TextGenerationRequest::mint(Vec::new()) };
         let served = build_base_body(&gateway(true), &request, "m", true, true);
         assert_eq!(served["view_messages"], json!(2), "no system prompt: note and the reply");
         assert!(build_base_body(&gateway(false), &request, "m", true, true).get("view_messages").is_none());
@@ -740,7 +740,7 @@ mod tests {
         let request = TextGenerationRequest {
             tools: Some(vec![spec("commands_help")].into()),
             tail_tools: Some(vec![spec("code_git_apply")]),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let cfg = gateway;
         let mut served = json!({ "model": "m" });

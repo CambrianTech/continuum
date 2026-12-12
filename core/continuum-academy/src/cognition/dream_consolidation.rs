@@ -42,6 +42,7 @@ use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, Memor
 mod consolidate;
 mod distiller;
 mod lesson;
+mod lesson_room;
 mod passes;
 mod region;
 mod review_boundary_ledger;
@@ -219,9 +220,7 @@ pub mod test_support {
     pub fn measured(persona: Uuid) -> Uuid {
         crate::cognition::working_set::global().record_emission_in_memory(
             persona,
-            400,
-            120,
-            crate::cognition::working_set::EmissionStop::Landed,
+            crate::cognition::working_set::MeasuredEmission::new(400, 120, crate::cognition::working_set::EmissionStop::Landed),
             1,
         );
         persona

@@ -41,14 +41,6 @@ pub struct Ledger {
     /// lane momentarily absent rests nobody. Folded at the geometry settle and at every
     /// lane grant, read and reset by the tick.
     pub lanes_max: AtomicU64,
-    /// THE HOUR'S PREFIX REUSE (card c119ace7): prompt tokens the lanes served from the
-    /// KV cache vs. prompt tokens they had to prefill, summed over every generation
-    /// that reported timings. The ratio is the fraction of every prompt the engine did
-    /// NOT re-read — on the M5 at ~90 tok/s prefill, a 30k prompt at 0% reuse is six
-    /// minutes of silence per act, at 75% it is ninety seconds. Separate totals, ratio
-    /// derived on read (averaging rates lies — `TurnMetrics::accumulate`'s rule).
-    pub prompt_cached: AtomicU64,
-    pub prompt_prefilled: AtomicU64,
     /// GENERATIONS THIS HOUR AND THE ONES THROWN AWAY (card ebce2ba0). A generation is
     /// counted once it has a terminal answer — a response OR a typed adapter refusal,
     /// both of which reached the model — and `generations_dropped` counts the ones the
@@ -90,8 +82,6 @@ pub static LEDGER: Ledger = Ledger {
     generations: AtomicU64::new(0),
     generations_dropped: AtomicU64::new(0),
     lanes_max: AtomicU64::new(0),
-    prompt_cached: AtomicU64::new(0),
-    prompt_prefilled: AtomicU64::new(0),
     moves_opportunity: AtomicU64::new(0),
     moves_failure: AtomicU64::new(0),
     lane_bucket_max: [const { AtomicU64::new(0) }; LANE_BUCKETS],
@@ -290,20 +280,6 @@ pub fn note_generation_outcome(dropped: bool) {
     if dropped {
         LEDGER.generations_dropped.fetch_add(1, Ordering::Relaxed);
     }
-}
-
-/// A generation reported its prefill split (the `serving.kv.reuse` seam, fed by
-/// `Workspace::note_generation` — the one KV writer). `cached` = prompt tokens the lane
-/// served from its KV cache, `prefilled` = prompt tokens it had to re-read. Both 0 = the
-/// lane reported no timings (cloud / older endpoints): an absence, never a 0% datum.
-pub fn note_generation(cached: u32, prefilled: u32) {
-    if cached == 0 && prefilled == 0 {
-        return;
-    }
-    LEDGER.prompt_cached.fetch_add(u64::from(cached), Ordering::Relaxed);
-    LEDGER.prompt_prefilled.fetch_add(u64::from(prefilled), Ordering::Relaxed);
-    // The same split, per turn, for the prefill knee's median (card e370a673).
-    continuum_engine::inference::prefill_knee::note_turn(cached, prefilled);
 }
 
 /// An act was observed (the `persona.act.observed` seam). `wrote` = it changed a file.
@@ -819,8 +795,6 @@ pub struct HourCounters {
     pub lane_starved: u64,
     pub generations: u64,
     pub generations_dropped: u64,
-    pub prompt_cached: u64,
-    pub prompt_prefilled: u64,
     pub moves_opportunity: u64,
     pub moves_failure: u64,
     pub lane_buckets: [u64; LANE_BUCKETS],
@@ -845,8 +819,6 @@ pub fn hour(read: Read) -> HourCounters {
         lane_starved: read.of(&LEDGER.lane_starved),
         generations: read.of(&LEDGER.generations),
         generations_dropped: read.of(&LEDGER.generations_dropped),
-        prompt_cached: read.of(&LEDGER.prompt_cached),
-        prompt_prefilled: read.of(&LEDGER.prompt_prefilled),
         moves_opportunity: read.of(&LEDGER.moves_opportunity),
         moves_failure: read.of(&LEDGER.moves_failure),
         lane_buckets,

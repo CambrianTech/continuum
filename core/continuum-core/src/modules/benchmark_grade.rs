@@ -135,21 +135,16 @@ impl ServiceModule for BenchmarkGradeModule {
 /// because grading is minutes long (clone + venv + pytest) and the caller is a bus
 /// consumer loop that must keep draining.
 fn on_card_state_changed(registry: &PersonaAircRuntimeRegistry, payload: &Value) {
-    let state = payload
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let Some(state) = payload.get("state").and_then(Value::as_str) else {
+        return;
+    };
     if !is_terminal(state) {
         return;
     }
-    let card_id = payload
-        .get("card_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if card_id.is_empty() {
+    let Some(card_id) = payload.get("card_id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
         return;
-    }
+    };
+    let card_id = card_id.to_string();
     // The card's room, from the wire event (bridge payload contract). Boards are
     // per-room: without this the grade read whatever room the grading citizen
     // happened to be in — the #345 wrong-room trap, hit live 2026-08-15.
@@ -163,7 +158,7 @@ fn on_card_state_changed(registry: &PersonaAircRuntimeRegistry, payload: &Value)
         continuum_base::probe!(
             class = "benchmark_grade.start",
             card_id = %card_id,
-            room_id = %room_id.map(|r| r.to_string()).unwrap_or_default(),
+            room_id = ?room_id,
             "grade-on-done fired — reading the card's own room board"
         );
         if let Err(e) = grade_card(&registry, &card_id, room_id).await {
@@ -289,7 +284,7 @@ async fn grade_card(
     // thing this path did; an errored verdict is an ABSENCE and posts nothing.
     if let Some(err) = &verdict.error {
         let msg = format!("🧪 [bench {bench}] {instance} — grade could not run (infra, not a score): {err}");
-        crate::persona::airc_citizen::publish_text_in_room(&airc, room_id, &msg)
+        crate::persona::airc_citizen::publish_line_in_room(&airc, room_id, continuum_airc_protocol::LineKind::Spoken, &msg)
             .await
             .map_err(|e| format!("post verdict: {e}"))?;
     }
@@ -346,7 +341,7 @@ pub(crate) async fn grade_submission(
                 // card selection and import skip what this box cannot grade.
                 crate::cognition::swe_verdict_sweep::record_refusal(&instance, err, None);
                 let msg = format!("🧪 [bench {bench}] {instance} — grade could not run (infra, not a score): {err}");
-                if let Err(e) = crate::persona::airc_citizen::publish_text_in_room(&airc, room_id, &msg).await {
+                if let Err(e) = crate::persona::airc_citizen::publish_line_in_room(&airc, room_id, continuum_airc_protocol::LineKind::Spoken, &msg).await {
                     continuum_base::probe!(
                         class = "benchmark.grade.submission_unposted",
                         instance = %instance,
@@ -422,12 +417,19 @@ fn gym_verdict(
         failure_excerpt: if passed {
             None
         } else {
-            Some(detail.chars().take(2000).collect())
+            Some(excerpt(detail))
         },
         benchmark: bench.to_string(),
         solver: owner.to_string(),
         ..Default::default()
     }
+}
+
+/// Grader output as the room and the verdict store read it: its ends with the middle counted, never
+/// a head cut that drops the compiler's last word. The one codec owns the level; text with no
+/// smaller level is its own excerpt.
+fn excerpt(full: &str) -> String {
+    continuum_context::levels::summarize(full, continuum_context::levels::Shape::Output).unwrap_or_else(|| full.to_string()) // unwrap_or_else: text with no smaller level is its own summary
 }
 
 /// Grade a GYM bench card (`[bench frontier-rs] calc_pow: …`) from the file the owner's
@@ -473,7 +475,7 @@ async fn grade_gym_card(
         use crate::cognition::eval::DodVerdict;
         let verdict = crate::cognition::eval::run_workspace_grade(Some(&workspace), &task, &dod).await;
         // the DoD's output can run pages; the room gets the head, enough to act on
-        let head: String = verdict.message().chars().take(600).collect();
+        let head = excerpt(verdict.message());
         match verdict {
             DodVerdict::Pass(m) => (
                 Some((true, m)),
@@ -508,7 +510,7 @@ async fn grade_gym_card(
             ),
             Some((false, detail)) => {
                 // rustc output can run pages; the room gets the head, enough to act on.
-                let head: String = detail.chars().take(600).collect();
+                let head = excerpt(detail);
                 format!("\u{274c} [bench {bench}] {task_id} not resolved — `{solution_file}`: {head}")
             }
             None if path.exists() => format!(
@@ -548,7 +550,7 @@ async fn grade_gym_card(
         recorded = outcome.is_some(),
         "gym grade complete — verdict recorded, posting into the card's room"
     );
-    crate::persona::airc_citizen::publish_text_in_room(airc, room_id, &msg)
+    crate::persona::airc_citizen::publish_line_in_room(airc, room_id, continuum_airc_protocol::LineKind::Spoken, &msg)
         .await
         .map_err(|e| format!("post verdict: {e}"))?;
     Ok(())
@@ -649,8 +651,8 @@ mod tests {
             assert_eq!((v.f2p_passed, v.f2p_total), (0, 1), "a failure is 0 of 1, not 0 of 0");
             assert_eq!(v.failed_tests, vec!["sum_evens".to_string()], "the verdict names what failed");
             let excerpt = v.failure_excerpt.expect("a failure carries its output");
-            assert_eq!(excerpt.chars().count(), 2_000, "capped — a page of rustc never bloats the store");
-            assert!(excerpt.starts_with("eee"), "the cap takes the HEAD, where the first error is");
+            assert!(excerpt.chars().count() < detail.chars().count(), "a level of the output — a page of rustc never bloats the store");
+            assert!(excerpt.starts_with("eee") && excerpt.ends_with("eee"), "both ends are kept: the first error and the last word");
         }
     }
 }

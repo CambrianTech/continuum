@@ -152,13 +152,13 @@ fn a_lease_is_what_the_core_holds_for_it_through_carve_shrink_release_and_a_move
     assert_eq!(agrees(&l, "reserve"), Some(3_000), "a shrink is the core's, never a subtraction kept beside it");
 
     // a move in flight: the law asks the elastic reserve to give back, and nothing has landed yet
-    l.make_elastic("reserve", Elastic { floor: 0, priority: 1 }).expect("test: elastic");
+    l.make_elastic("reserve", Elastic { floor: 0, want: 0, priority: 1 }).expect("test: elastic");
     let Ok(Asked::Waiting { ask, .. }) = l.ask(&req("serving", ResourceKind::Vram, 7_500, ReclaimPolicy::Pinned), "turn", 2) else {
         panic!("test: the turn waits")
     };
     l.prioritize(ask, 200);
     let mut due = Vec::new();
-    l.shrinks_due(&mut due);
+    l.resizes_due(&mut due, &mut Vec::new());
     assert!(due.iter().any(|shrink| shrink.lease_id == "reserve" && shrink.held == 3_000), "the reserve is asked from what the core holds: {due:?}");
     assert_eq!(agrees(&l, "reserve"), Some(3_000), "asked, not yet given: the lease still reads what the core holds");
 

@@ -57,6 +57,23 @@ A pure function: `genesis(seed) -> PersonaIdentity`.
   Because avatar/voice/name are each drawn from a `gender`-filtered pool, a
   feminine avatar with a masculine voice is **unrepresentable**. That's the shine.
 
+- **The draw is a chain of continuous traits, not a set of lists** (Joel, 2026-12-09: "things chained. So
+  gender, voice and appearance tied together for example, even mass too"). Each trait is a node in a small
+  dependency graph. It draws from a distribution conditioned on its parents, seeded by
+  `hash(seed, trait, generator_version)`, the way Minecraft derives terrain from one world seed:
+  - gender → stature and mass → build and proportions;
+  - gender + stature + mass → vocal tract length and fold mass → pitch and formants → a voice embedding;
+  - gender + build + mass → face and body shape parameters (VRM blendshapes, proportions);
+  - age → voice texture, skin, gait.
+
+  Coherence is physical correlation, not a filtered pool: a heavier, taller mind has a lower voice the way a
+  person does. Because the values are continuous, the trait space is effectively unlimited, so uniqueness
+  comes from the space itself.
+- **Edits pin a node; the children she did not pin follow it.** Her own edits and her user's edits are
+  attributed overrides on the generated base. Change her mass, and her voice re-derives from it unless she
+  pinned the voice herself. Regeneration never wipes an override. A mind records the generator version that
+  made her, so a better generator never silently changes who she is.
+
 - **Fail loud, never fabricate.** If a filtered pool is empty (e.g. no feminine
   voices installed), fail loud naming the missing pool — never silently substitute
   a mismatched component ([[fallbacks-are-illegal-fail-loud]]).

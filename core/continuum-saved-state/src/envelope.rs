@@ -1,117 +1,215 @@
-//! The one envelope every saved value travels in, and its decode into a [`Loaded`] verdict.
+//! The one envelope every saved value travels in: a fixed little-endian header, then the value's
+//! bytes (SAVED-STATE.md section 7).
+//!
+//! ```text
+//! [magic "CSV\x01"][u32 header length][header][u32 body length][body]
+//! header = [u32 format][u64 generation][u64 saved_at_ms][u8 len, kind][u8 len, build][u16 len, key][u32 len, contract]
+//! ```
+//!
+//! A load reads the header only: kind and format as bytes and integers, the key as the bytes of the
+//! asked key's encoding, the contract decoded and asked which field diverged. The body is decoded
+//! only when everything above matched.
 
-use crate::kind::{Retention, SavedState};
+use crate::kind::{Contract, Encoded, Retention, SavedState, Unencodable};
 use crate::loaded::{CorruptCause, Loaded};
-use serde::Serialize;
-use serde_json::Value;
 use std::time::Duration;
 
-/// What is written: the payload and the facts that say whose it is and when it holds.
-#[derive(Serialize)]
-pub(crate) struct Envelope<'a, K: SavedState> {
-    kind: &'static str,
-    format: u32,
-    /// Numbered per key; a writer that read an older one is refused (`Store::save_over`).
-    generation: u64,
-    saved_at_ms: u64,
-    /// Provenance: the build that wrote it, recorded and never compared (`crate::record_build`).
-    build: Option<&'static str>,
-    key: &'a K::Key,
-    contract: &'a K::Contract,
-    value: &'a K::Value,
+const MAGIC: &[u8; 4] = b"CSV\x01";
+
+/// The facts written beside a value.
+pub(crate) struct Stamp<'a> {
+    pub(crate) generation: u64,
+    pub(crate) saved_at_ms: u64,
+    pub(crate) build: Option<&'a str>,
 }
 
-impl<'a, K: SavedState> Envelope<'a, K> {
-    pub(crate) fn new(key: &'a K::Key, contract: &'a K::Contract, value: &'a K::Value, generation: u64, saved_at_ms: u64) -> Self {
-        Self { kind: K::KIND, format: K::FORMAT, generation, saved_at_ms, build: crate::provenance::build(), key, contract, value }
+/// The envelope's bytes for `value` under `key` and `contract`.
+pub(crate) fn encode<K: SavedState>(key: &K::Key, contract: &K::Contract, value: &K::Value, stamp: &Stamp<'_>) -> Result<Vec<u8>, Unencodable> {
+    let mut key_bytes = Vec::new();
+    key.encode(&mut key_bytes)?;
+    let mut contract_bytes = Vec::new();
+    contract.encode(&mut contract_bytes)?;
+    let mut body = Vec::new();
+    value.encode(&mut body)?;
+    let kind = K::KIND.as_bytes();
+    let build = stamp.build.map_or(&[][..], str::as_bytes);
+    let mut header = Vec::with_capacity(32 + kind.len() + build.len() + key_bytes.len() + contract_bytes.len());
+    header.extend_from_slice(&K::FORMAT.to_le_bytes());
+    header.extend_from_slice(&stamp.generation.to_le_bytes());
+    header.extend_from_slice(&stamp.saved_at_ms.to_le_bytes());
+    put_run::<u8>(&mut header, "kind", kind)?;
+    put_run::<u8>(&mut header, "build", build)?;
+    put_run::<u16>(&mut header, "key", &key_bytes)?;
+    put_run::<u32>(&mut header, "contract", &contract_bytes)?;
+    let mut out = Vec::with_capacity(MAGIC.len() + 8 + header.len() + body.len());
+    out.extend_from_slice(MAGIC);
+    put_run::<u32>(&mut out, "header", &header)?;
+    put_run::<u32>(&mut out, "body", &body)?;
+    Ok(out)
+}
+
+/// A length field of the envelope: how many bytes it holds, written little-endian.
+trait Length: TryFrom<usize> {
+    fn put(self, out: &mut Vec<u8>);
+}
+impl Length for u8 {
+    fn put(self, out: &mut Vec<u8>) {
+        out.push(self);
+    }
+}
+impl Length for u16 {
+    fn put(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+impl Length for u32 {
+    fn put(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
     }
 }
 
-/// The generation of the envelope in `bytes`; 0 for anything that is not one (absent, torn, a file
-/// from before the envelope), which the next write supersedes.
+/// `run` behind its length; a run past what its field holds is refused, never cut.
+fn put_run<L: Length>(out: &mut Vec<u8>, part: &'static str, run: &[u8]) -> Result<(), Unencodable> {
+    let Ok(len) = L::try_from(run.len()) else { return Err(Unencodable::Oversize { part, len: run.len() }) };
+    len.put(out);
+    out.extend_from_slice(run);
+    Ok(())
+}
+
+/// The header of an envelope, borrowed from its bytes: nothing in it is copied or decoded.
+pub(crate) struct Header<'a> {
+    pub(crate) format: u32,
+    pub(crate) generation: u64,
+    pub(crate) saved_at_ms: u64,
+    pub(crate) kind: &'a [u8],
+    pub(crate) key: &'a [u8],
+    pub(crate) contract: &'a [u8],
+    pub(crate) body: &'a [u8],
+}
+
+/// Reads fixed fields off the front of a byte slice; `None` when it runs short.
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Some(head)
+    }
+    /// A fixed field: its width is its type's, so no length is spelled and no slice is converted.
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*head)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.array().map(u8::from_le_bytes)
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.array().map(u16::from_le_bytes)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_le_bytes)
+    }
+    fn run_u8(&mut self) -> Option<&'a [u8]> {
+        let len = self.u8()?;
+        self.take(usize::from(len))
+    }
+    fn run_u16(&mut self) -> Option<&'a [u8]> {
+        let len = self.u16()?;
+        self.take(usize::from(len))
+    }
+    fn run_u32(&mut self) -> Option<&'a [u8]> {
+        let len = self.u32()?;
+        self.take(len as usize)
+    }
+}
+
+/// What the bytes on disk are.
+pub(crate) enum Read<'a> {
+    Binary(Header<'a>),
+    /// Not this envelope: debris.
+    Foreign,
+    /// The magic and then bytes that do not hold a whole envelope: a torn write.
+    Torn,
+}
+
+pub(crate) fn read(bytes: &[u8]) -> Read<'_> {
+    let Some(rest) = bytes.strip_prefix(MAGIC.as_slice()) else { return Read::Foreign };
+    let mut outer = Cursor(rest);
+    let (Some(header), Some(body)) = (outer.run_u32(), outer.run_u32()) else { return Read::Torn };
+    if !outer.0.is_empty() {
+        return Read::Torn;
+    }
+    let mut at = Cursor(header);
+    let parsed = (|| {
+        Some(Header {
+            format: at.u32()?,
+            generation: at.u64()?,
+            saved_at_ms: at.u64()?,
+            kind: at.run_u8()?,
+            key: {
+                let _build = at.run_u8()?; // provenance: recorded, never compared
+                at.run_u16()?
+            },
+            contract: at.run_u32()?,
+            body,
+        })
+    })();
+    match parsed {
+        Some(header) if at.0.is_empty() => Read::Binary(header),
+        _ => Read::Torn,
+    }
+}
+
+/// The generation of the envelope in `bytes`; 0 for anything that is not one (absent, torn, debris),
+/// which the next write supersedes.
 pub(crate) fn generation_of(bytes: &[u8]) -> u64 {
-    serde_json::from_slice::<Value>(bytes).ok().and_then(|doc| doc.get("generation").and_then(Value::as_u64)).unwrap_or(0) // unwrap_or: not an envelope = generation 0
+    match read(bytes) {
+        Read::Binary(header) => header.generation,
+        Read::Foreign | Read::Torn => 0,
+    }
 }
 
-/// The verdict on `bytes` read for `key` under the `live` contract at `now_ms`, and the generation
-/// on disk (0 when there is no envelope of this kind).
-pub(crate) fn decode<K: SavedState>(bytes: &[u8], key: &K::Key, live: &K::Contract, now_ms: u64) -> (Loaded<K::Value>, u64) {
-    let generation = generation_of(bytes);
-    let loaded = verdict::<K>(bytes, key, live, now_ms);
-    let generation = match loaded {
-        Loaded::Corrupt { cause: CorruptCause::OtherKind } | Loaded::Older { .. } | Loaded::Upgraded { .. } => 0,
-        _ => generation,
-    };
-    (loaded, generation)
-}
-
-/// Checked in the order a reader can trust: shape, kind, format, key, contract, age, then the
-/// value itself.
-fn verdict<K: SavedState>(bytes: &[u8], key: &K::Key, live: &K::Contract, now_ms: u64) -> Loaded<K::Value> {
-    let mut doc = match serde_json::from_slice::<Value>(bytes) {
-        Ok(Value::Object(doc)) => doc,
-        // JSON, not an envelope: a file written before the contract.
-        Ok(bare) => return older::<K>(0, bare),
-        Err(_) => return Loaded::Corrupt { cause: CorruptCause::NotJson },
-    };
-    let (Some(Value::String(kind)), Some(format)) = (doc.get("kind"), doc.get("format").and_then(Value::as_u64)) else {
-        return older::<K>(0, Value::Object(doc));
-    };
-    if kind != K::KIND {
+/// The verdict on the envelope `header` read for `key` under the `live` contract at `now_ms`.
+/// Checked in the order a reader can trust: kind, format, key, contract, age, then the body, which
+/// is decoded only here, once everything above matched.
+pub(crate) fn verdict<K: SavedState>(header: &Header<'_>, key: &K::Key, live: &K::Contract, now_ms: u64) -> Loaded<K::Value> {
+    if header.kind != K::KIND.as_bytes() {
         return Loaded::Corrupt { cause: CorruptCause::OtherKind };
     }
-    let found = u32::try_from(format).unwrap_or(u32::MAX); // unwrap_or: a format past u32 is newer than any build
-    if found > K::FORMAT {
-        return Loaded::Newer { found, known: K::FORMAT };
+    if header.format > K::FORMAT {
+        return Loaded::Newer { found: header.format, known: K::FORMAT };
     }
-    if found < K::FORMAT {
-        return older::<K>(found, doc.remove("value").unwrap_or(Value::Null)); // unwrap_or: an envelope with no value upgrades from nothing, which the kind refuses
+    let mut asked = Vec::new();
+    if key.encode(&mut asked).is_err() || header.key != asked.as_slice() {
+        return Loaded::Corrupt { cause: CorruptCause::OtherKey };
     }
-    let stored_key = doc.remove("key").unwrap_or(Value::Null); // unwrap_or: a missing key decodes as no key and is refused below
-    match serde_json::from_value::<K::Key>(stored_key) { // disk boundary: the key field of a saved-state envelope
-        Ok(stored) if stored == *key => {}
-        Ok(_) => return Loaded::Corrupt { cause: CorruptCause::OtherKey },
+    let saved = match K::Contract::decode(header.contract) {
+        Ok(saved) => saved,
         Err(_) => return Loaded::Corrupt { cause: CorruptCause::Undecodable },
-    }
-    let Ok(live) = serde_json::to_value(live) else { // disk boundary: the live contract in the envelope's own shape, compared field by field
-        return Loaded::Corrupt { cause: CorruptCause::Undecodable };
     };
-    if let Some(what) = first_divergence(doc.get("contract").unwrap_or(&Value::Null), &live) { // unwrap_or: an envelope with no contract diverges from any live one
-        return Loaded::Diverged { what };
+    if let Some(what) = live.diverged(&saved) {
+        return Loaded::Diverged { what: what.into() };
     }
     if let Retention::Aged { max_age, .. } = K::RETENTION {
         let max_age = max_age();
-        let saved_at = doc.get("saved_at_ms").and_then(Value::as_u64).unwrap_or(0); // unwrap_or: an envelope with no time is as old as the epoch
-        let age = Duration::from_millis(now_ms.saturating_sub(saved_at));
+        let age = Duration::from_millis(now_ms.saturating_sub(header.saved_at_ms));
         if age >= max_age {
             return Loaded::Stale { age, max_age };
         }
     }
-    match doc.remove("value").map(serde_json::from_value::<K::Value>) { // disk boundary: the value field of a saved-state envelope
-        Some(Ok(value)) => Loaded::Matched(value),
-        Some(Err(_)) | None => Loaded::Corrupt { cause: CorruptCause::Undecodable },
+    if header.format < K::FORMAT {
+        return Loaded::Older { found: header.format, known: K::FORMAT };
     }
-}
-
-/// A file of format `found` (0: before the envelope, `old` the whole file; else its value): the
-/// kind's upgrade, or `Older` when it has none.
-fn older<K: SavedState>(found: u32, old: Value) -> Loaded<K::Value> {
-    match K::upgrade(found, old) {
-        Some(value) => Loaded::Upgraded { value, from: found },
-        None => Loaded::Older { found, known: K::FORMAT },
-    }
-}
-
-/// The first field of `live` the `saved` contract disagrees with, by name; `contract` for a
-/// contract that is not a struct.
-fn first_divergence(saved: &Value, live: &Value) -> Option<String> {
-    match (saved, live) {
-        (Value::Object(saved), Value::Object(live)) => live
-            .iter()
-            .find(|(field, value)| saved.get(*field) != Some(value))
-            .map(|(field, _)| field.clone())
-            .or_else(|| saved.keys().find(|field| !live.contains_key(*field)).cloned()),
-        (saved, live) if saved == live => None,
-        _ => Some("contract".into()),
+    match K::Value::decode(header.body) {
+        Ok(value) => Loaded::Matched(value),
+        Err(_) => Loaded::Corrupt { cause: CorruptCause::Undecodable },
     }
 }

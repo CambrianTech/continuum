@@ -47,7 +47,7 @@ struct Cursor {
 fn prefill(tier: &mut UnifiedTier<'_, '_>, mind: MindId, tokens: &[i32], at: Cursor) -> Result<Cursor, String> {
     let Cursor { mut pos, mut last } = at;
     for chunk in tokens.chunks(BATCH) {
-        tier.submit(mind, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: base_genes() }).map_err(|e| e.to_string())?;
+        tier.submit(mind, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
         tier.settle().map_err(|e| e.to_string())?;
         pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
         last = argmax(tier.logits_ith(chunk.len() as i32 - 1));
@@ -60,7 +60,7 @@ fn decode(tier: &mut UnifiedTier<'_, '_>, mind: MindId, n: usize, at: Cursor) ->
     let Cursor { mut pos, mut last } = at;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        tier.submit(mind, Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: base_genes() }).map_err(|e| e.to_string())?;
+        tier.submit(mind, Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
         tier.settle().map_err(|e| e.to_string())?;
         pos = pos.advanced(1).map_err(|e| e.to_string())?;
         last = argmax(tier.logits_ith(0));
@@ -78,7 +78,7 @@ fn run() -> Result<(), String> {
     let model_path = args.get(1).ok_or("usage: checkpoint_handoff <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>")?;
     let (view_tokens, tail_tokens, decode_tokens) = (arg(&args, 2, "view_tokens")?, arg(&args, 3, "tail_tokens")?, arg(&args, 4, "decode_tokens")?);
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let window = (view_tokens + 2 * tail_tokens + 2 * decode_tokens + 64) as u32;
     let params = || ContextParams { n_ctx: window, n_batch: BATCH as u32, n_ubatch: BATCH as u32, n_seq_max: 1, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let tokens_of = |text: &str, n: usize, bos: bool| -> Result<Vec<i32>, String> {

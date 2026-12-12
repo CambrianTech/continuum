@@ -32,8 +32,6 @@ pub(crate) struct PendingInput {
     uncertain: Vec<(Uuid, Uuid)>,
     /// Uncertain rows a completed turn has answered: the loop closes them.
     answered: Vec<Uuid>,
-    /// When she last passed her initiative turn; engagement forgets it (card d0cf9473).
-    initiative_passed_at_ms: Option<u64>,
 }
 mod recovered;
 struct RetainedInput {
@@ -146,7 +144,8 @@ impl PendingInput {
             use crate::cognition::conversation::room_event::RoomWork;
             match work {
                 RoomWork::Reviewed { card_id, .. } | RoomWork::StateChanged { card_id, .. }
-                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. } => Some(*card_id),
+                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. }
+                | RoomWork::Opened { card_id, .. } | RoomWork::Merged { card_id, .. } | RoomWork::Released { card_id, .. } => Some(*card_id),
                 RoomWork::Other { .. } => None,
             }
         };
@@ -158,10 +157,8 @@ impl PendingInput {
             if self.work_witnesses[index].1 == *work { return; }
             self.work_witnesses.remove(index);
         }
+        // one witness per room, card and kind (the newest replaced it above): the cards of her rooms bound it
         self.work_witnesses.push_back((message.room_id, work.clone()));
-        if self.work_witnesses.len() > super::perception_region::UNPERCEIVED_CAP {
-            self.work_witnesses.pop_front();
-        }
         self.payload_changed(message);
     }
     pub(crate) fn take_ready_self(&mut self, room: Option<Uuid>) -> bool {
@@ -192,33 +189,6 @@ impl PendingInput {
             Some(room) => room,
             None => std::future::pending().await,
         }
-    }
-    pub(crate) fn settle_work(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome) {
-        if let Some(room) = work.room {
-            match &work.capacity {
-                Some(refusal) => {
-                    self.park_self(room, refusal);
-                }
-                None => {
-                    self.self_refusals.remove(&room);
-                }
-            }
-        }
-    }
-    /// Her initiative turn's outcome on the self-cycle that began at `cycle_ms`: a pass is
-    /// remembered so the next beat waits for her perception to move
-    /// ([`Initiative::on_beat`](crate::persona::initiative_turn::Initiative::on_beat));
-    /// engagement forgets it. The cycle's start, not its end: a line that arrived while
-    /// she deliberated may not be in what she passed on, so it still moves her.
-    pub(crate) fn note_initiative(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome, cycle_ms: u64) {
-        if work.engaged {
-            self.initiative_passed_at_ms = None;
-        } else if work.drove {
-            self.initiative_passed_at_ms = Some(cycle_ms);
-        }
-    }
-    pub(crate) fn initiative_passed_at_ms(&self) -> Option<u64> {
-        self.initiative_passed_at_ms
     }
     pub(crate) fn settle_self(
         &mut self,
@@ -316,21 +286,10 @@ async fn wait_capacity(refusal: &crate::cognition::workspace::CapacityRefusal) {
 /// digest) and takes no lane. Measured 2026-09-05: 34 of Joaquin's last 60
 /// turns were message turns on BigMama's and IntelMac's walls in the project
 /// room; her held card had zero edits in eight hours (card ae4bb4fd).
-pub(crate) fn triggers_a_turn(priority: bool, sender_is_citizen: bool, is_receipt: bool) -> bool {
-    priority || (sender_is_citizen && !is_receipt)
-}
-
-/// A RECEIPT is a citizen's own trace — her 💭 thought line or her ⚙ act line — written
-/// for the human and the HUD, not addressed to anyone. It reaches the digest (perception)
-/// and never wakes a turn. Measured 2026-09-13 10:00–14:00Z: every holder in the seed-4
-/// room took a lane every ~4 min on a teammate's receipt (57–86 admitted inputs each,
-/// from_peer = a citizen), re-orienting ("let me take stock") instead of working; the room
-/// read "spinning" to the citizens themselves. A plain citizen line (a question, one line
-/// of help) still wakes; a human's or a mention always does (priority).
-pub(crate) fn is_receipt(text: &str) -> bool {
-    let t = text.trim_start();
-    t.starts_with(crate::cognition::presence_glyph::THOUGHT)
-        || t.starts_with(crate::cognition::presence_glyph::ACT)
+/// A citizen's act receipt never reaches here: it is declared a receipt by its publisher and kept out at
+/// intake (`inbox_capacity::perceptual_from_event`), read from its kind, never its text.
+pub(crate) fn triggers_a_turn(priority: bool, sender_is_citizen: bool) -> bool {
+    priority || sender_is_citizen
 }
 
 /// The trigger for ONE turn over the drained backlog: the newest priority line
@@ -402,7 +361,7 @@ mod tests {
             &newer,
             None,
             TurnAttention::HumanOpportunity,
-            &SettleStep::Passed { reason: None },
+            &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
         );
         assert_eq!(pending.message(), Some(&original));
         assert_eq!(pending.wake_engram_for(&original), engram);
@@ -428,16 +387,10 @@ mod tests {
         let mut elsewhere = newer.clone();
         elsewhere.room_id = Uuid::new_v4();
         pending.payload_changed(&elsewhere);
-        pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None });
-        pending.settle_work(&crate::persona::act_question::WorkQuestionOutcome {
-            drove: true,
-            room: Some(elsewhere.room_id),
-            capacity: None,
-            engaged: true,
-        });
+        pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her });
         assert!(
             pending.self_refusals.contains_key(&original.room_id),
-            "unrelated room input and completed work cannot unpark the original continuation"
+            "unrelated room input and a turn elsewhere cannot unpark the original continuation"
         );
         assert!(
             futures_util::FutureExt::now_or_never(pending.when_capacity_frees()).is_none(),
@@ -512,6 +465,7 @@ mod tests {
             TurnAttention::HumanOpportunity,
             &SettleStep::Passed {
                 reason: Some("chosen silence".into()),
+                by: crate::cognition::workspace::PassBy::Her,
             },
         );
         assert!(
@@ -550,23 +504,9 @@ mod tests {
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &deferred);
         assert!(pending.keep_obligation(&original, None), "another refusal is not completion");
         assert_eq!(pending.obligation_for(&original), row, "a refusal never forgets the row");
-        let pass = SettleStep::Passed { reason: Some("chosen silence".into()) };
+        let pass = SettleStep::Passed { reason: Some("chosen silence".into()), by: crate::cognition::workspace::PassBy::Her };
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &pass);
         assert!(!pending.keep_obligation(&original, row), "a terminal settle releases it to close");
-    }
-
-    // what this catches (2026-09-13): a teammate's 💭/⚙ receipt admitting a turn — every
-    // holder in a five-coder room took a lane per teammate trace and re-oriented instead
-    // of working. A citizen's plain line still wakes; a human's line always does.
-    #[test]
-    fn a_teammates_receipt_is_perceived_never_served() {
-        assert!(is_receipt("💭 Let me take stock honestly. I'm Kira…"));
-        assert!(is_receipt("  ⚙ code/read  ✓"));
-        assert!(!is_receipt("Kira, the fix is in sinks.py line 40 — try the mtime path"));
-        assert!(!triggers_a_turn(false, true, true), "a citizen's receipt never wakes a turn");
-        assert!(triggers_a_turn(false, true, false), "a citizen's plain line still wakes");
-        assert!(triggers_a_turn(true, false, true), "a priority line (human, mention) always wakes");
-        assert!(!triggers_a_turn(false, false, false), "an undirected agent line never wakes");
     }
 
     fn line(peer: u8, lamport: u64, text: &str) -> IncomingMessage {
@@ -586,15 +526,15 @@ mod tests {
     #[test]
     fn an_undirected_agent_line_never_triggers_a_turn() {
         assert!(
-            !triggers_a_turn(false, false, false),
+            !triggers_a_turn(false, false),
             "agent wall, no mention: perceived only"
         );
-        assert!(triggers_a_turn(true, false, false), "agent naming her: a turn");
+        assert!(triggers_a_turn(true, false), "agent naming her: a turn");
         assert!(
-            triggers_a_turn(false, true, false),
+            triggers_a_turn(false, true),
             "citizen chatter: conversation, a turn"
         );
-        assert!(triggers_a_turn(true, true, false));
+        assert!(triggers_a_turn(true, true));
     }
 
     // what this catches: a human line without an @mention losing the turn to a

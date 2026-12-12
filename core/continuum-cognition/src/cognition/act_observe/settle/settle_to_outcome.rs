@@ -46,12 +46,10 @@ pub(super) async fn settle_to_outcome<'c>(
     // deliberations and no single one is canonical (card 0d51573a).
     let mut generation_receipts: Vec<crate::ai::provenance::GenerationReceipt> = Vec::new();
 
-    // Admission uses the caller's budget and lifecycle deadlines, and nothing else ends her
-    // turn. An identical call with identical result TEXT does not prove no progress (a
-    // mutating command can return the same success text each time it changes state; Codex
-    // on #5700), so the substrate never ends a turn on it: she perceives the repetition as a
-    // fact and decides, and the turn's one step budget bounds the work (2026-11-02; the
-    // termination at three repeats, STUCK_LIMIT, is deleted).
+    // Admission uses the caller's budget and lifecycle deadlines. One more thing ends her turn:
+    // a fixed point, an act that cannot change state making the same calls with the same results
+    // as the act before (see the Acted arm). A mutating command can return the same success text
+    // each time it changes state (Codex on #5700), so a write, a shell or a code run never counts as one.
     let mut prior_evidence = None;
     // A workspace-deliverable turn re-perceives on a zero-deliverable Speak (see the Spoke
     // arm). This used to be ONE-SHOT, and the glass box showed what that costs: on
@@ -187,9 +185,7 @@ pub(super) async fn settle_to_outcome<'c>(
                         if message.peer_id == body.persona_id
                             || crate::cognition::conversation::seen_ids::is_stale(
                                 message,
-                                seen_inputs.get_or_insert_with(|| crate::cognition::conversation::seen_ids::SeenIds::new(
-                                    crate::cognition::conversation::INBOX_CAPACITY,
-                                )),
+                                seen_inputs.get_or_insert_with(crate::cognition::conversation::seen_ids::SeenIds::all),
                                 input_watermark,
                             )
                         {
@@ -667,21 +663,45 @@ pub(super) async fn settle_to_outcome<'c>(
                     batch_evidence(&calls, &body.working_memory.recent_acts())
                 });
                 let repeated = evidence.is_some() && evidence == prior_evidence;
+                // Only a batch that cannot change state is a fixed point: a disk write, a shell or
+                // run of code repeated with the same text may have changed the world (Codex on #5700).
+                let stateless = calls.iter().all(|call| {
+                    let verb = crate::cognition::act_observe::observation::ToolVerb::classify(&call.name);
+                    !verb.mutates()
+                        && !matches!(verb, crate::cognition::act_observe::observation::ToolVerb::Shell | crate::cognition::act_observe::observation::ToolVerb::Run)
+                });
                 prior_evidence = evidence;
-                if repeated {
-                    // Sense, not steer: the fact is hers to weigh; the turn goes on.
+                if repeated && stateless {
+                    // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
+                    // progress). The same calls with the same results as the act before: the next
+                    // generation sees the same input and, decoding greedily, makes the same act
+                    // again. The M5, 2026-12-01 07:10-07:18Z: Aiko reasoned "I'll just pass" and
+                    // emitted her previous work/note again, 8 times in one turn, 2-3 min each.
+                    // Recording a fact did not move her (it was a fixed point). A different call, the
+                    // same call with a different result, or any batch that can change state (a write,
+                    // a shell, code run: Codex on #5700) is not a fixed point and goes on. Not
+                    // her pass, so no reason; her next wake is free to continue, like a stop.
                     continuum_base::probe!(
-                        class = "persona.settle.repetition_observed",
+                        class = "persona.settle.ended_on_cycle",
                         room_id = %room_id,
                         acts = acts,
-                        "the same calls returned the same results as the previous act; recorded as a fact, the turn continues"
+                        "the same calls returned the same results as the previous act: the turn ends here"
                     );
-                    if let Some(body) = cycle.acting() {
-                        body.working_memory.record_fact(
-                            "[repetition] My last act made the same calls and got the same results \
-                             as the one before it."
-                        );
-                    }
+                    return SettleOutcome {
+                        room: room_id,
+                        decision: Decision::pass(),
+                        spoken: None,
+                        acts,
+                        world_state: burst.rendered.clone(),
+                        room_updates: Arc::clone(&burst.room_updates),
+                        metrics,
+                        generation_receipts: generation_receipts.clone(),
+                        inference_error: None,
+                        deferred_before_dispatch: false,
+                        capacity_refusal: None,
+                        touched_paths: touched,
+                        turn_acts: turn_acts.clone(),
+                    };
                 }
                 // The observation re-enters perception through MEMORY + the volatile
                 // working-memory recency channel — `apply_act` admitted it and
@@ -715,10 +735,10 @@ pub(super) async fn settle_to_outcome<'c>(
                     turn_acts: turn_acts.clone(),
                 };
             }
-            SettleStep::Passed { reason } => {
+            SettleStep::Passed { reason, by } => {
                 return SettleOutcome {
                     room: room_id,
-                    decision: Decision::Pass { reason },
+                    decision: Decision::Pass { reason, by },
                     spoken: None,
                     acts,
                     world_state: burst.rendered.clone(),

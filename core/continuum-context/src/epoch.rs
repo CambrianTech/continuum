@@ -6,9 +6,70 @@
 //! whole previous prefix. Superseded versions cost tokens until the view starts a new epoch
 //! (`view::View::turn_over`), which re-renders from the sources rather than editing this one.
 
-/// Names the producer of a block (the results ring, the kanban, recall, a perception feed).
+/// Names a block's producer and the item it renders: the source (the results ring, the kanban, recall, a
+/// perception feed) and the item's key within it, as two fields. Spelled into one string and parsed back by
+/// prefix, a source's ownership of her act loop was lost wherever another key carried it (the M5, 2026-12-05).
+/// Saved as `source/key`, the form a checkpointed view already holds; parsed once, at restore.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct SourceId(pub String);
+#[serde(into = "String", try_from = "String")]
+pub struct SourceId {
+    source: String,
+    key: String,
+}
+
+impl SourceId {
+    pub fn new(source: &str, key: &str) -> Self {
+        Self { source: source.to_owned(), key: key.to_owned() }
+    }
+
+    /// The source that produced it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The item's key within its source.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether `source` produced it.
+    pub fn is_of(&self, source: &str) -> bool {
+        self.source == source
+    }
+}
+
+impl std::fmt::Display for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.source, self.key)
+    }
+}
+
+impl From<SourceId> for String {
+    fn from(id: SourceId) -> Self {
+        id.to_string()
+    }
+}
+
+/// A saved id with no `source/` before its key: a record no build wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MalformedSourceId(pub String);
+
+impl std::fmt::Display for MalformedSourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a saved source id without a source: {:?}", self.0)
+    }
+}
+
+impl TryFrom<String> for SourceId {
+    type Error = MalformedSourceId;
+
+    fn try_from(saved: String) -> Result<Self, Self::Error> {
+        match saved.split_once('/') {
+            Some((source, key)) => Ok(Self::new(source, key)),
+            None => Err(MalformedSourceId(saved)),
+        }
+    }
+}
 
 /// What a block holds: plain text, or a caller's richer rendering (a role-tagged message).
 /// The epoch compares blocks for equality and counts their characters; nothing else.
@@ -43,6 +104,10 @@ pub struct Event<T = String> {
     pub text: T,
     /// The source ended with this notice; turnover drops it entirely.
     pub retired: bool,
+    /// Who may read it (`crate::perceived::Visibility`): a capture of what she was sent projects a
+    /// private block away.
+    #[serde(default)]
+    pub visibility: crate::perceived::Visibility,
 }
 
 /// What [`Epoch::observe`] did with a source's current rendering.
@@ -52,6 +117,16 @@ pub enum Observed {
     Unchanged,
     /// Appended as a new version at the end of the view.
     Appended { version: u32 },
+}
+
+/// A source's rendering as an epoch records it ([`Epoch::observe`]).
+#[derive(Clone, Debug)]
+pub struct Sighting<T> {
+    pub source: SourceId,
+    pub element: Option<crate::cause::ElementId>,
+    pub level: crate::level::Level,
+    pub text: T,
+    pub visibility: crate::perceived::Visibility,
 }
 
 /// A point in an epoch's events: what [`Epoch::rewind`] returns it to.
@@ -80,9 +155,15 @@ impl<T: Block> Epoch<T> {
         self.id
     }
 
+    /// How many messages its stable head renders, ahead of every event.
+    pub(crate) fn head_len(&self) -> usize {
+        self.head.len()
+    }
+
     /// Record a source's current rendering. Appends only when it differs from that source's
     /// latest version; never edits an earlier block.
-    pub fn observe(&mut self, source: SourceId, element: Option<crate::cause::ElementId>, level: crate::level::Level, text: T) -> Observed {
+    pub fn observe(&mut self, sighting: Sighting<T>) -> Observed {
+        let Sighting { source, element, level, text, visibility } = sighting;
         let latest = self.events.iter().rposition(|e| e.source == source);
         if let Some(i) = latest {
             if self.events[i].text == text {
@@ -93,12 +174,14 @@ impl<T: Block> Epoch<T> {
                 let event = &mut self.events[i];
                 event.element = element;
                 event.level = level;
+                // The same bytes standing for a private occurrence are private.
+                event.visibility = event.visibility.with(visibility);
                 return Observed::Unchanged;
             }
             self.superseded_chars += self.events[i].text.chars();
         }
         let version = latest.map_or(0, |i| self.events[i].version + 1);
-        self.events.push(Event { source, element, level, version, text, retired: false });
+        self.events.push(Event { source, element, level, version, text, retired: false, visibility });
         Observed::Appended { version }
     }
 
@@ -114,8 +197,8 @@ impl<T: Block> Epoch<T> {
             return Observed::Unchanged;
         }
         self.superseded_chars += self.events[i].text.chars();
-        let (element, version) = (self.events[i].element, self.events[i].version + 1);
-        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true });
+        let (element, version, visibility) = (self.events[i].element, self.events[i].version + 1, self.events[i].visibility);
+        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true, visibility });
         Observed::Appended { version }
     }
 
@@ -159,6 +242,12 @@ impl<T: Block> Epoch<T> {
         self.head.iter().chain(self.events.iter().map(|e| &e.text))
     }
 
+    /// [`Self::render`] with who may read each block: her head (identity, doctrine) is shared.
+    pub fn render_visible(&self) -> impl Iterator<Item = (&T, crate::perceived::Visibility)> {
+        let head = self.head.iter().map(|text| (text, crate::perceived::Visibility::Shared));
+        head.chain(self.events.iter().map(|e| (&e.text, e.visibility)))
+    }
+
     /// The characters the whole view costs, superseded versions included.
     pub fn chars(&self) -> usize {
         self.render().map(Block::chars).sum()
@@ -181,22 +270,25 @@ mod tests {
         use crate::level::Level;
         let mut e = Epoch::<String>::new(1, Vec::new());
         let (first, second) = (ElementId::of(&[b"read 1"]), ElementId::of(&[b"read 2"]));
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Pointer, "a.rs: 3 lines".into()), Observed::Appended { version: 0 });
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Full, "a.rs: 3 lines".into()), Observed::Unchanged);
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Pointer, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Appended { version: 0 });
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].level), (1, Level::Full), "same bytes, now its whole");
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(second), Level::Full, "a.rs: 3 lines".into()), Observed::Unchanged);
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(second), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].element), (1, Some(second)), "same bytes, now the newer occurrence");
     }
 
     /// A test block: whole, standing for no particular occurrence.
     fn seen(e: &mut Epoch<String>, source: SourceId, text: String) -> Observed {
-        e.observe(source, None, crate::level::Level::Full, text)
+        e.observe(Sighting { source, element: None, level: crate::level::Level::Full, text, visibility: crate::perceived::Visibility::Shared })
     }
 
     use super::*;
 
     fn src(s: &str) -> SourceId {
-        SourceId(s.to_string())
+        match s.split_once('/') {
+            Some((source, key)) => SourceId::new(source, key),
+            None => SourceId::new(s, ""),
+        }
     }
 
     fn joined(e: &Epoch) -> String {

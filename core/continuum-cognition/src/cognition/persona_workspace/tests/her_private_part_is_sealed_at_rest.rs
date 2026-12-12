@@ -1,0 +1,94 @@
+#![cfg(test)]
+use super::*;
+
+/// A stand-in for her mind store's seal: a keyed xor bound to the binding, enough to prove nothing
+/// private reaches disk plain and that a wrong binding does not open.
+pub(super) struct XorSeal(pub(super) u8);
+impl continuum_saved_state::Seal for XorSeal {
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        let mut out = binding.to_vec();
+        out.extend(plain.iter().map(|b| b ^ self.0));
+        Ok(out)
+    }
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        let body = sealed.strip_prefix(binding).ok_or_else(|| continuum_saved_state::SealError::of(std::io::Error::new(std::io::ErrorKind::InvalidData, "bound to another state")))?;
+        Ok(body.iter().map(|b| b ^ self.0).collect())
+    }
+}
+
+// what this catches (CONTINUUM-ENGINE 5.1): what she did and thought in her mind room written plain
+// in her checkpoint; a restore that drops it or reorders her memory; a checkpoint naming a private
+// part that is gone (the content address); stale private parts left on disk; and a private part
+// written or read with no seal seated, instead of a refusal. And it is one file: no sidecar created and deleted
+// per write (Joel 2026-12-01: "You can't just willy nilly use json and especially files").
+
+#[test]
+fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
+    let persona = Uuid::new_v4();
+    let room = Uuid::from_u128(1);
+    let her_room = crate::cognition::mind_room::mind_room_id(persona);
+    let memory = WorkingMemory::new(8);
+    memory.record_action_statement("I will review the PR", room);
+    memory.record_action_statement("I doubt my own verdict", her_room);
+
+    let refused = save_volatile(persona, SaveReason::Seam, None, &memory, None);
+    assert!(refused.is_err(), "no seal seated: her private part is refused, never written plain");
+
+    crate::cognition::mind_seal::seat(persona, std::sync::Arc::new(XorSeal(0x5a)));
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: sealed checkpoint");
+    let path = volatile_path(persona).expect("test: path");
+    let dir_of = path.parent().expect("test: dir");
+    let on_disk: Vec<Vec<u8>> = std::fs::read_dir(dir_of)
+        .expect("test: list")
+        .map(|e| std::fs::read(e.expect("test: entry").path()).unwrap_or_default())
+        .collect();
+    assert!(on_disk.iter().all(|bytes| !bytes.windows(7).any(|w| w == b"I doubt")), "nothing private plain at rest");
+    assert!(std::fs::read_to_string(&path).expect("test: shared").contains("I will review the PR"));
+
+    memory.record_action_statement("a second private doubt", her_room);
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: second checkpoint");
+    let parts = std::fs::read_dir(dir_of)
+        .expect("test: list")
+        .filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".private.")))
+        .count();
+    assert_eq!(parts, 0, "her private part is in her checkpoint: no file of its own (no create/delete churn)");
+
+    let restored = load_volatile(persona).expect("test: load").expect("test: a checkpoint");
+    let expected = memory.snapshot();
+    assert_eq!(
+        serde_json::to_value(&restored.wm.action_statements).expect("restored"),
+        serde_json::to_value(&expected.action_statements).expect("expected"),
+        "her memory restored whole, in order"
+    );
+}
+
+// what this catches (M5 2026-12-10, 2234fddb76): a checkpoint written before a saved field changed type (a
+// receipt's request id, text then 16 bytes) refused every resident's seat for 4.5 h, because the checkpoint named no
+// format and its private part failed to decode. One of another format is removed, with what sits beside it, and she
+// starts without it; one of this format still loads.
+#[test]
+fn a_checkpoint_of_another_format_is_removed_and_she_starts_without_it() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
+    let persona = Uuid::new_v4();
+    crate::cognition::mind_seal::seat(persona, std::sync::Arc::new(XorSeal(0x33)));
+    let memory = WorkingMemory::new(8);
+    memory.record_action_statement("I will review the PR", Uuid::from_u128(1));
+    let path = volatile_path(persona).expect("test: path");
+    std::fs::create_dir_all(path.parent().expect("test: dir")).expect("test: dir");
+    let unstamped = serde_json::to_vec(&PersistedVolatile { wm: memory.snapshot(), mind: None }).expect("test: older checkpoint");
+    std::fs::write(&path, unstamped).expect("test: write");
+    let sidecar = path.with_file_name("volatile.json.private.00");
+    std::fs::write(&sidecar, b"sealed").expect("test: sidecar");
+    crate::cognition::result_store::checkpoint_handles::write(&path, &std::iter::once("h".to_owned()).collect()).expect("test: list");
+
+    assert!(load_volatile(persona).expect("test: an older checkpoint is not an error").is_none(), "she starts without it");
+    assert!(!path.exists() && !sidecar.exists(), "the older checkpoint and its sidecar are gone");
+    assert_eq!(crate::cognition::result_store::checkpoint_handles::listed(&path).expect("test: list"), None, "its handle list protects nothing now");
+
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: a checkpoint of this format");
+    let restored = load_volatile(persona).expect("test: load").expect("test: this format loads");
+    assert!(restored.wm.action_statements.iter().any(|(_, e)| e.text.contains("I will review the PR")));
+}

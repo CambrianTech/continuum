@@ -186,181 +186,59 @@ unsafe impl Send for Model {}
 
 unsafe impl Sync for Model {}
 
-/// Native code would not render tokens as text: it still asked for `needed` bytes after being
-/// given exactly what it asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("native code refused to render tokens as text (asked for {needed} bytes)")]
-pub struct RenderRefused {
-    pub needed: i32,
-}
-
-/// An answer's text, decoded once from its pieces' bytes ([`Model::pieces_text`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PiecesText {
-    pub text: String,
-    /// Bytes of a character the answer was cut inside (it ended at its token budget mid-character):
-    /// not text yet, so not in `text`.
-    pub cut_bytes: usize,
-}
-
-/// Why an answer's bytes are not text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum TextRefused {
-    #[error(transparent)]
-    Render(RenderRefused),
-    #[error("an answer's bytes are not UTF-8 at byte {at}")]
-    NotUtf8 { at: usize },
-}
-
-impl TryFrom<Vec<u8>> for PiecesText {
-    type Error = TextRefused;
-
-    /// `bytes` as text: valid UTF-8, or valid up to a character cut at its end; anything else is
-    /// refused, never replaced.
-    fn try_from(bytes: Vec<u8>) -> Result<Self, TextRefused> {
-        match String::from_utf8(bytes) {
-            Ok(text) => Ok(Self { text, cut_bytes: 0 }),
-            Err(error) if error.utf8_error().error_len().is_none() => {
-                let valid = error.utf8_error().valid_up_to();
-                let mut bytes = error.into_bytes();
-                let cut_bytes = bytes.len() - valid;
-                bytes.truncate(valid);
-                let text = String::from_utf8(bytes).map_err(|error| TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() })?;
-                Ok(Self { text, cut_bytes })
-            }
-            Err(error) => Err(TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() }),
-        }
-    }
-}
-
-/// The bytes native code wrote into `buf` for one render: `first` is its answer to `buf` as given;
-/// a negative answer names the length it needs, so `buf` grows to that once and `render` runs
-/// again.
-fn rendered(first: i32, buf: &mut Vec<u8>, render: impl Fn(&mut Vec<u8>) -> i32) -> Result<usize, RenderRefused> {
-    if let Ok(written) = usize::try_from(first) {
-        return Ok(written);
-    }
-    buf.resize(first.unsigned_abs() as usize, 0);
-    let second = render(buf);
-    usize::try_from(second).map_err(|_| RenderRefused { needed: second })
-}
-
-/// One message in a chat sequence: role + content. Input to `render_chat`.
-#[derive(Debug, Clone)]
-pub struct ChatMsg {
-    pub role: String,
-    pub content: String,
-}
-
-/// Render a chat sequence through a Jinja-style template string, using
-/// llama.cpp's built-in template engine. Pure function — takes the
-/// template directly so it's unit-testable without loading a GGUF.
-///
-/// `template`: the model's `tokenizer.chat_template` string, typically
-/// obtained from `Model::chat_template()`. If you pass a non-existent
-/// template string llama.cpp falls back to a chatml default — prefer
-/// making the caller decide what to do when the model doesn't carry one.
-///
-/// `add_assistant`: append the assistant-turn-start tokens, telling the
-/// model "now generate a reply." Set true for inference, false for
-/// evaluating an existing assistant message.
-///
-/// Returns the rendered prompt string ready for tokenization. Callers
-/// must NEVER hand-roll `<|im_start|>...` prefixes — different models
-/// use different boundary tokens, and getting it wrong causes the model
-/// to emit the boundary tokens as text (the `<|im_end<|>` leak we saw
-/// in Teacher AI output 2026-04-20).
-pub fn render_chat(
-    template: Option<&str>,
-    messages: &[ChatMsg],
-    add_assistant: bool,
-) -> Result<String, String> {
-    if messages.is_empty() {
-        return Err("render_chat: messages empty".to_string());
-    }
-    // None → pass NULL to llama.cpp; it falls back to its built-in chatml
-    // default. Useful for GGUFs that don't embed a template in metadata
-    // (continuum-ai/qwen3.5-4b-code-forged is one such model — see
-    // forge recipe TODO to add tokenizer.chat_template at next bake).
-    let tmpl_c = template
-        .map(|t| CString::new(t).map_err(|e| format!("template has nul byte: {e}")))
-        .transpose()?;
-    let owned: Vec<(CString, CString)> = messages
-        .iter()
-        .map(|m| {
-            let r = CString::new(m.role.as_str()).map_err(|e| format!("role {e}"))?;
-            let c = CString::new(m.content.as_str()).map_err(|e| format!("content {e}"))?;
-            Ok::<(CString, CString), String>((r, c))
-        })
-        .collect::<Result<_, _>>()?;
-    let chat: Vec<sys::llama_chat_message> = owned
-        .iter()
-        .map(|(r, c)| sys::llama_chat_message {
-            role: r.as_ptr(),
-            content: c.as_ptr(),
-        })
-        .collect();
-
-    let tmpl_ptr = tmpl_c
-        .as_ref()
-        .map(|c| c.as_ptr())
-        .unwrap_or(std::ptr::null());
-    let render = |buf: &mut Vec<i8>| -> i32 {
-        unsafe {
-            sys::llama_chat_apply_template(
-                tmpl_ptr,
-                chat.as_ptr(),
-                chat.len(),
-                add_assistant,
-                // Cast to *mut c_char so the call type-checks on both
-                // macOS (c_char = i8) and Linux (c_char = u8). Without
-                // this cast the bare *mut i8 from Vec<i8>::as_mut_ptr()
-                // mismatches Linux's *mut u8 expectation, breaking the
-                // docker Linux build (caught by pre-push docker phase
-                // on commit fa4b1034d's push attempt).
-                buf.as_mut_ptr() as *mut std::os::raw::c_char,
-                buf.len() as i32,
-            )
-        }
-    };
-
-    let initial: usize = messages
-        .iter()
-        .map(|m| m.role.len() + m.content.len())
-        .sum::<usize>()
-        * 2
-        + 256;
-    let mut buf = vec![0i8; initial];
-    let mut n = render(&mut buf);
-    if n < 0 {
-        return Err(format!("llama_chat_apply_template rc={n}"));
-    }
-    if (n as usize) > buf.len() {
-        buf.resize(n as usize, 0);
-        n = render(&mut buf);
-        if n < 0 || (n as usize) > buf.len() {
-            return Err(format!("llama_chat_apply_template retry rc={n}"));
-        }
-    }
-    let bytes: Vec<u8> = buf.into_iter().take(n as usize).map(|b| b as u8).collect();
-    String::from_utf8(bytes).map_err(|e| format!("template output not utf-8: {e}"))
-}
+mod text;
+pub use text::*;
+use text::rendered;
 
 /// Model load parameters.
 #[derive(Debug, Clone)]
 pub struct ModelParams {
     /// Number of layers to offload to GPU (-1 = all)
     pub n_gpu_layers: i32,
-    /// mmap the file (faster load, usually safe)
-    pub use_mmap: bool,
+    /// How the weights reach the device.
+    pub load: WeightLoad,
+    /// What the loaded weights are for: it decides their layout ([`Purpose::repacks`]).
+    pub purpose: Purpose,
 }
 
-impl Default for ModelParams {
-    fn default() -> Self {
-        Self {
-            n_gpu_layers: -1,
-            use_mmap: true,
-        }
+/// What a model's weights are loaded for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Forward only: CPU-held weights may be repacked into the layout only the forward matmul reads.
+    Serves,
+    /// Lessons too: the backward reads the weights (OUT_PROD, MUL_MAT_ID_BACK) and has no kernel
+    /// for the repacked layout (CPU_REPACK: get_tensor/cpy_tensor NULL), so they keep the standard
+    /// one. Measured on IntelMac. On 2026-10-15T23:35Z (fork cc2e05ff2, Qwen2.5-0.5B Q4_K_M,
+    /// -ngl 0), repacked, a learn was refused on OUT_PROD of blk.23.ffn_down. Unrepacked, it
+    /// learned (loss 1.608, 1418 ms); the price was prompt processing 3-8% slower, with generation
+    /// within noise. On 2026-12-11 (Qwen4-35B-A3B Q4_K_M, -ngl 0), repacked, the first lesson step
+    /// was refused on MUL_MAT_ID_BACK of blk.39.ffn_down_exps.
+    Learns,
+}
+
+impl Purpose {
+    /// Whether weights held on the CPU may be repacked. The one owner of the rule: the in-process
+    /// load reads it here, and a served lane's `--no-repack` is derived from it.
+    pub fn repacks(self) -> bool {
+        self == Purpose::Serves
+    }
+}
+
+/// How a model's weights reach the device. The fork decides `ByDevice` once from the device
+/// (llama-weights-view.h): a device that views host memory reads the file's mapping in place; a
+/// discrete device gets its own copy and the mapping is not kept beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightLoad {
+    ByDevice,
+    /// Read the file once, never mapped: for a load that allocates no weights.
+    Read,
+}
+
+impl ModelParams {
+    /// Every layer on the device the build targets, read by device, held for `purpose`. A caller names what the
+    /// model is loaded for: no purpose is assumed, because a serving layout refuses a lesson's backward on CPU.
+    pub fn all_layers(purpose: Purpose) -> Self {
+        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice, purpose }
     }
 }
 
@@ -369,6 +247,16 @@ impl Default for ModelParams {
 pub struct WeightAllocation {
     pub device: u64,
     pub host: u64,
+    /// The part of `host` the loader maps and reads from the file as it is used: its pages come and go, never resident
+    /// as a whole (Qwen4's per-layer n-gram table, 11.5 GB of its 12.1 GB host share on the M5, 2026-12-11).
+    pub on_demand: u64,
+}
+
+impl WeightAllocation {
+    /// The weight bytes that stay resident while the model serves: device and host, less what is read on demand.
+    pub fn resident(&self) -> u64 {
+        (self.device + self.host).saturating_sub(self.on_demand)
+    }
 }
 
 /// The native allocator refused the requested context.
@@ -420,25 +308,28 @@ enum Weights {
     Allocated,
     /// The graph without weight buffers: a planner that only quotes sizes.
     Unallocated,
-    /// The vocabulary alone (a test reads a vocab file; nothing runs).
-    #[cfg(test)]
-    None,
+    /// The vocabulary and metadata alone: tokenizing and the chat template, nothing runs.
+    Vocabulary,
 }
 
 impl Weights {
     fn vocab_only(self) -> bool {
         match self {
             Self::Allocated | Self::Unallocated => false,
-            #[cfg(test)]
-            Self::None => true,
+            Self::Vocabulary => true,
         }
     }
 }
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, use_mmap: false };
+        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read, purpose: Purpose::Serves };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
+    }
+
+    /// What the weights would allocate if this model were loaded to serve, read without allocating them.
+    pub fn weights(&self) -> WeightAllocation {
+        self.0.weight_allocation()
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
@@ -457,7 +348,9 @@ impl Model {
     pub fn weight_allocation(&self) -> WeightAllocation {
         // SAFETY: the model stays loaded throughout this immutable allocation query.
         let allocation = unsafe { sys::llama_model_weight_allocation(self.ptr.as_ptr()) };
-        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64 }
+        // SAFETY: as above; the count is a field of the loaded model.
+        let on_demand = unsafe { sys::llama_model_lazy_weight_bytes(self.ptr.as_ptr()) };
+        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64, on_demand }
     }
 
     /// Load a GGUF model from disk.
@@ -466,11 +359,10 @@ impl Model {
     }
 
     /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
-    /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
-    #[cfg(test)]
-    pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
-        Self::load_impl(path.as_ref(), params, Weights::None)
+    /// model with its weights left on disk): tokenizing, rendering pieces and its chat template, nothing to run.
+    pub fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
+        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves };
+        Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
     fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
@@ -480,14 +372,12 @@ impl Model {
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
+        ffi_params.use_extra_bufts = params.purpose.repacks();
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
-        // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum
-        // (NONE/MMAP/MLOCK/DIRECT_IO — DIRECT_IO is the future NVMe cold-expert read path).
-        ffi_params.load_mode = if params.use_mmap {
-            sys::llama_load_mode_LLAMA_LOAD_MODE_MMAP
-        } else {
-            sys::llama_load_mode_LLAMA_LOAD_MODE_NONE
+        ffi_params.load_mode = match params.load {
+            WeightLoad::ByDevice => sys::llama_load_mode_LLAMA_LOAD_MODE_AUTO,
+            WeightLoad::Read => sys::llama_load_mode_LLAMA_LOAD_MODE_NONE,
         };
 
         let raw = unsafe { sys::llama_model_load_from_file(c_path.as_ptr(), ffi_params) };
@@ -592,6 +482,7 @@ impl Model {
         ffi.n_batch = params.n_batch;
         ffi.n_ubatch = params.n_ubatch;
         ffi.n_seq_max = params.n_seq_max;
+        ffi.kv_unified = matches!(params.kv, KvLayout::Pool);
         ffi.flash_attn_type = match params.flash_attn {
             FlashAttn::Auto => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_AUTO,
             FlashAttn::Enabled => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED,
@@ -737,9 +628,19 @@ impl Model {
     /// only to the longest piece seen, so a caller rendering every token allocates only then. A
     /// control token's piece is empty (rendered without special text).
     pub fn piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        self.piece_rendered(token, buf, false)
+    }
+
+    /// [`Self::piece_into`] with a control token's own text (`<|im_end|>`): the bytes `tokenize` with special
+    /// tokens parsed reads back as the same id, so a block decodes to the bytes it was born from.
+    pub fn special_piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        self.piece_rendered(token, buf, true)
+    }
+
+    fn piece_rendered<'b>(&self, token: i32, buf: &'b mut Vec<u8>, special: bool) -> Result<&'b [u8], RenderRefused> {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
         let render = |buf: &mut Vec<u8>| unsafe {
-            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, false)
+            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, special)
         };
         let written = rendered(render(buf), buf, render)?;
         Ok(&buf[..written])

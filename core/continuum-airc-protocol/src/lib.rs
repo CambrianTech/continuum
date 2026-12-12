@@ -31,7 +31,7 @@ pub use command::{
 };
 pub use inbound::{
     classify as classify_inbound, Addressing, ConversationEvent, InboundEvent, ProtocolEnvelope,
-    ProtocolKind, NODE_TELEMETRY_BODY_HINT,
+    ProtocolKind, LineKind, ACT_RECEIPT_BODY_HINT, NODE_TELEMETRY_BODY_HINT,
 };
 pub use refusal::{Calls, CommandRefusal, NextMoves, NoMove, SuggestedCall};
 pub use ws::{WsClientMessage, WsServerMessage};

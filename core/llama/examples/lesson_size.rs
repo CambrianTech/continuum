@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect::<Result<_, Box<dyn std::error::Error>>>()?;
 
-    let model = Model::load(&path, ModelParams::default())?;
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Learns))?;
     let scratch = std::env::temp_dir().join(format!("lesson-size-{}.gguf", std::process::id()));
     let targets = vec!["attn_q".to_string(), "attn_v".to_string()];
     model.write_fresh_shadow(&scratch, &FreshGeometry { rank: 8, alpha: 16.0, targets: &targets, seed: 42, top_layers: 0 })?;
@@ -33,16 +33,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         optimizer: Optimizer::AdamW { learning_rate: 1e-4, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
         recompute: false,
         walk: Walk::default(),
+        storage: None,
     };
     let mut learner = Learner::new(&mut ctx);
     for (reply, lesson) in pairs {
-        let ShadowMeasure { optimizer, workspace } = learner.measure(&shadow, reply, lesson)?;
+        let tile = NonZeroU32::new(512.min(reply.get())).ok_or("a reply of no rows")?;
+        let ShadowMeasure { optimizer, workspace } = learner.cost(&shadow, tile, reply, lesson)?;
         let sum = |rows: &[llama::MemoryRow], role: MemoryRole| rows.iter().filter(|row| row.role == role).map(|row| row.bytes).sum::<u64>();
         println!(
-            "reply {reply:>6} lesson {lesson:>6}: optimizer {:>14} B, workspace required {:>16} B, held {:>14} B",
+            "reply {reply:>6} lesson {lesson:>6}: optimizer {:>14} B, workspace required {:>16} B, held {:>14} B, growth {:>14} B, walk host {:>14} B",
             sum(&optimizer, MemoryRole::OptimizerStatic),
             sum(&workspace, MemoryRole::SharedComputeRequired),
             sum(&workspace, MemoryRole::SharedComputeHeld),
+            sum(&workspace, MemoryRole::SharedComputeGrowth),
+            sum(&workspace, MemoryRole::WalkHost),
         );
     }
     Ok(())

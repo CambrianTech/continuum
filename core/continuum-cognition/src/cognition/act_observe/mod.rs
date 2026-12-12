@@ -33,11 +33,18 @@ mod recency;
 
 mod observation;
 mod receipt_output;
+mod receipt_lines;
 /// The one renderer of a call's arguments, for the tool result's status line (`tool_executor::answer`).
 pub(crate) use observation::call_args;
 pub use observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
 mod types;
+mod act_report;
+mod say;
+pub mod observed;
+
+pub use act_report::{ActReport, CutIn, RunEffect, MIND_ACTED};
+pub(crate) use act_report::fingerprint as act_fingerprint;
 pub use types::{SettleOutcome, SettleStep};
 
 mod apply;
@@ -261,6 +268,7 @@ pub mod test_support {
             text: String::new(),
             acts,
             scope: None,
+            room: None,
         }
     }
 
@@ -273,6 +281,7 @@ pub mod test_support {
             text: crate::cognition::working_memory::WM_SETTLEMENT_PREFIX.to_string(),
             acts: Vec::new(),
             scope: None,
+            room: None,
         }
     }
 

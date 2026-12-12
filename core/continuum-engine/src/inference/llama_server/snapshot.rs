@@ -129,6 +129,11 @@ pub struct ServingSnapshot {
     #[serde(default)]
     #[ts(optional)]
     pub vision_model: Option<String>,
+    /// The window a verified describe SIDECAR serves at, so the footprint ledger charges what was
+    /// spawned. `None` when there is no sight or the main lane's own model sees.
+    #[serde(default)]
+    #[ts(optional)]
+    pub vision_sidecar_window: Option<u32>,
     /// THE MODEL THIS NODE IS BRINGING UP RIGHT NOW, if a lane is loading.
     ///
     /// Before this field the snapshot was BINARY — ready with a model, or not-ready with
@@ -196,6 +201,7 @@ impl ServingSnapshot {
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
             loading_model: None,
             held_for: None,
         }

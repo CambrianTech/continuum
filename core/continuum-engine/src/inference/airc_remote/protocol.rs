@@ -193,6 +193,7 @@ mod tests {
                 role: "user".to_string(),
                 content: MessageContent::Text("hello".to_string()),
                 name: None,
+                generated: None,
             }],
             system_prompt: None,
             model: None,
@@ -208,15 +209,16 @@ mod tests {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: None,
             user_id: None,
             room_id: None,
             purpose: None,
             persona_id: None,
             turn_bound: None,
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 

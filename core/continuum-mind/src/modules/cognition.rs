@@ -131,24 +131,32 @@ enum CheckpointBoundary {
     Shutdown,
 }
 
+/// The node state this module reads and writes (residents' checkpoints, the call history) is file IO: it runs on a
+/// blocking worker, never an async one, through this one place.
+async fn on_blocking_worker<R: Send + 'static>(what: &str, work: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| format!("{what} task failed: {error}"))
+}
+
 async fn checkpoint_residents(boundary: CheckpointBoundary) -> Result<(), String> {
-    let outcomes = tokio::task::spawn_blocking(move || {
+    let (outcomes, history) = on_blocking_worker("volatile checkpoint", move || {
         let registry = crate::cognition::persona_workspace::global();
-        match boundary {
+        let outcomes = match boundary {
             CheckpointBoundary::Periodic => registry.checkpoint_volatile_all(),
             CheckpointBoundary::Save => registry.flush_volatile_all(),
             CheckpointBoundary::Shutdown => registry.stop_volatile_checkpoints(),
-        }
+        };
+        // the node's call history is learned state kept with every checkpoint the node takes (MIND-PARTS §8d slice 1)
+        (outcomes, crate::cognition::mind_parts::call_history::keep())
     })
-    .await
-    .map_err(|error| format!("volatile checkpoint task failed: {error}"))?;
+    .await?;
+    let history = history.map_err(|error| format!("call history save failed: {error:?}"));
     let total = outcomes.len();
     let failed: Vec<_> = outcomes
         .into_iter()
         .filter_map(|(id, result)| result.err().map(|error| format!("{id}: {error}")))
         .collect();
     if failed.is_empty() {
-        Ok(())
+        history.map(|_saved| ())
     } else {
         Err(format!(
             "volatile checkpoint failed for {} of {total} residents: {}",
@@ -269,8 +277,11 @@ impl ServiceModule for CognitionModule {
         Ok(left.min(u32::MAX as u64) as u32)
     }
 
+    /// The node's call history comes back before any of her calls run, so a verb she ran before the restart can stall
+    /// and release her act (MIND-PARTS §8d slice 1); read on a blocking worker like every checkpoint.
     async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
-        // No init needed.
+        let restored = on_blocking_worker("call history restore", crate::cognition::mind_parts::call_history::restore).await?;
+        continuum_base::probe!(class = "sage.call.history_restored", restored = ?restored, "the node's call history at start");
         Ok(())
     }
 

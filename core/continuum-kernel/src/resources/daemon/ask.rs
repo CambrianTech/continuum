@@ -37,7 +37,7 @@ impl AskTicket {
         governor.prioritize(self.ask, priority);
         self.daemon.publish_locked(&governor);
         drop(governor);
-        self.daemon.deliver_shrinks(); // what the new rank asks of elastic leases is asked now, not a tick later
+        self.daemon.deliver_resizes(); // what the new rank asks of elastic leases is asked now, not a tick later
     }
 
     /// The lease the ask became, once the authority granted it; taken once.

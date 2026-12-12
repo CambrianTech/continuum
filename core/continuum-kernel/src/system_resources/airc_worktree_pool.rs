@@ -22,9 +22,10 @@ use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 
 // event-exempt: airc's drain reads each card's PR from GitHub, which may never answer; the drain's
 // exit is the event waited on, and an elapsed drain is reported as timed_out and frees nothing.
-// derived-or-floor: one drain classified 4 checkouts in 0.8 s on the IntelMac (2026-11-24); a few
-// minutes covers hundreds.
-const DRAIN_BOUND: Duration = Duration::from_secs(300);
+// derived-or-floor: a drain classifies a checkout in 0.2 s (4 in 0.8 s, the IntelMac 2026-11-24) to
+// 0.6 s (508 in 302 s, the M5 2026-12-06, which a fixed 300 s bound cut off); 2 s each is over 3x the
+// slowest measured.
+const DRAIN_PER_CHECKOUT: Duration = Duration::from_secs(2);
 
 pub struct AircWorktreePool {
     tracked: Arc<TrackedDir>,
@@ -44,16 +45,36 @@ fn checkouts(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The airc home of every main checkout `worktrees` were cut from: `<checkout>/.airc`, the scope
-/// that subscribes to the rooms their cards live in.
-fn scopes(worktrees: &[PathBuf]) -> BTreeSet<PathBuf> {
+/// that subscribes to the rooms their cards live in. A checkout in the pool `root` is a card's own,
+/// never a project's: a standalone clone (its objects borrowed from airc's mirror) names its own
+/// `.airc`, which subscribes to no board, so its drain read every card as unknown and removed nothing
+/// (the M5 2026-12-06: 311 such scopes, 5.5 min of CPU each, drained before the one project scope that
+/// classifies the whole pool, clones included, in 5 min and found 114 finished).
+fn scopes(root: &Path, worktrees: &[PathBuf]) -> BTreeSet<PathBuf> {
     worktrees
         .iter()
         .filter_map(|worktree| {
             let common = PathBuf::from(git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
             Some(common.parent()?.join(".airc"))
         })
-        .filter(|home| home.is_dir())
+        .filter(|home| home.is_dir() && !within(root, home) && !in_a_git_dir(home))
         .collect()
+}
+
+/// Whether `home` lies inside a `.git` directory: a worktree cut from a submodule names its module's directory
+/// there, which is no project's checkout. An `.airc` beside it subscribes to no board (the M5 2026-12-11: two
+/// under `continuum/.git/modules/**/vendor`, each drained for 5 to 8 minutes every pass, every card unknown).
+fn in_a_git_dir(home: &Path) -> bool {
+    home.components().any(|part| part.as_os_str() == ".git")
+}
+
+/// Whether `path` lies in `root`, compared as the filesystem resolves both (git names a path its own
+/// way: `C:/...` on Windows, through any symlink in `root`).
+fn within(root: &Path, path: &Path) -> bool {
+    match (root.canonicalize(), path.canonicalize()) {
+        (Ok(root), Ok(path)) => path.starts_with(root),
+        (Err(_), _) | (_, Err(_)) => false, // an unresolvable path is not shown to be in the pool
+    }
 }
 
 /// This pool's receipt: the bytes of the checkouts measured before the drain that are gone after it.
@@ -76,6 +97,11 @@ impl ResourcePool for AircWorktreePool {
         0
     }
 
+    /// airc's drain reads each card's pull request from GitHub: minutes, and not this pool's own.
+    fn frees_by(&self) -> crate::paging::pool::FreesBy {
+        crate::paging::pool::FreesBy::Drain
+    }
+
     fn usage_bytes(&self) -> u64 {
         self.tracked.bytes()
     }
@@ -84,7 +110,7 @@ impl ResourcePool for AircWorktreePool {
     /// scope to drain; relief asks again only on news), and the receipt is the ones that went.
     fn evict_at_least(&self, _want_bytes: u64) -> u64 {
         let checkouts = checkouts(self.tracked.path());
-        let homes = scopes(&checkouts);
+        let homes = scopes(self.tracked.path(), &checkouts);
         if homes.is_empty() {
             return 0;
         }
@@ -92,21 +118,21 @@ impl ResourcePool for AircWorktreePool {
             let bytes = dir_size_bytes(&checkout);
             (checkout, bytes)
         }).collect();
-        let mut drained = false;
+        let bound = match u32::try_from(sized.len()) {
+            Ok(count) => DRAIN_PER_CHECKOUT.saturating_mul(count),
+            Err(_) => Duration::MAX, // more checkouts than a u32 counts: no bound shorter than their drain
+        };
         for home in homes {
             let Some(home_arg) = home.to_str() else { continue }; // a non-UTF-8 home is never handed to airc
-            let outcome = match capture("airc", &["work", "cleanup", "--force", "--home", home_arg], DRAIN_BOUND) {
+            let outcome = match capture("airc", &["work", "cleanup", "--force", "--home", home_arg], bound) {
                 Captured::Exited { code: Some(0), .. } => "ok",
                 Captured::Exited { .. } => "failed",
                 Captured::TimedOut => "timed_out",
                 Captured::Unstartable { .. } => "unstartable",
             };
-            drained |= outcome == "ok";
             continuum_base::probe!(class = "disk.airc_worktrees.drained", home = %home.display(), outcome, "airc drained the checkouts of its finished cards");
         }
-        if !drained {
-            return 0;
-        }
+        // what went, whatever each drain answered: one cut off mid-pass has still removed what it took
         let freed = removed(&sized);
         if freed > 0 {
             self.tracked.record_freed(freed);
@@ -131,7 +157,8 @@ mod tests {
     // what this catches: the drain run under the account home, which knows no project's cards, so
     // every checkout read as an unknown card and nothing was ever removable (the IntelMac,
     // 2026-11-24). Each worktree names the scope of the checkout it was cut from; a checkout with no
-    // `.airc` is no scope, and a plain directory is skipped.
+    // `.airc` is no scope, and a plain directory is skipped. And (the M5 2026-12-06): a standalone clone
+    // in the pool names its own `.airc`, a card's scope with no board, never drained.
     #[test]
     fn each_worktree_names_the_scope_of_the_checkout_it_was_cut_from() {
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -154,9 +181,23 @@ mod tests {
         let airc = cut("airc", true).canonicalize().expect("scope");
         cut("unscoped", false);
         std::fs::create_dir_all(root.join("not-a-worktree")).expect("dir");
+        // a standalone clone in the pool with its own `.airc`: a card's scope, which knows no board
+        let clone = root.join("standalone-clone");
+        std::fs::create_dir_all(&clone).expect("dir");
+        run(&clone, &["init", "-q"]);
+        run(&clone, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        std::fs::create_dir_all(clone.join(".airc")).expect("its own scope");
+        // a worktree cut from a repository inside a `.git` directory (a submodule's module): the `.airc` beside
+        // that module is no project's scope
+        let module = tmp.path().join("continuum").join(".git").join("modules").join("vendor");
+        std::fs::create_dir_all(&module).expect("dir");
+        run(&module, &["init", "-q"]);
+        run(&module, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        std::fs::create_dir_all(module.join(".airc")).expect("a stray scope");
+        run(&module, &["worktree", "add", "-q", "--detach", root.join("vendor-a").to_str().expect("utf-8"), "HEAD"]);
         // git names a path its own way (on Windows `C:/...`, never the `\\?\` form canonicalize
         // gives), so both sides are compared as the filesystem resolves them (Codex on #6253).
-        let found: BTreeSet<PathBuf> = scopes(&checkouts(&root)).iter().map(|home| home.canonicalize().expect("scope")).collect();
+        let found: BTreeSet<PathBuf> = scopes(&root, &checkouts(&root)).iter().map(|home| home.canonicalize().expect("scope")).collect();
         assert_eq!(found, BTreeSet::from([continuum, airc]), "one scope per project, each once");
     }
 

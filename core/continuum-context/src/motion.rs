@@ -231,6 +231,12 @@ impl Motion {
         &self.rereads
     }
 
+    /// The chance `source` renders identically at the next start (`1 - q`): what a checkpoint after it is worth.
+    /// None for a source no start or act has measured, whose next rendering nothing predicts.
+    pub(crate) fn survives(&self, source: &str) -> Option<f64> {
+        self.change(source).map(|(q, _)| (1.0 - q).clamp(0.0, 1.0))
+    }
+
     pub(crate) fn rereads_mut(&mut self) -> &mut crate::rereads::Rereads {
         &mut self.rereads
     }
