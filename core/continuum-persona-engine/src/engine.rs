@@ -38,6 +38,7 @@
 mod tests;
 mod batch;
 mod moves;
+mod tiles;
 pub use moves::Swapped;
 pub use batch::BatchError;
 

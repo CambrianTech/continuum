@@ -57,4 +57,21 @@ pub trait Execute: Tier {
     /// Empty her sequence: she holds nothing, attention or recurrent, and her next step starts at 0.
     /// Confirmed against the engine's own memory, never assumed.
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal>;
+
+    // Tiles (UNIFIED-PAGING, "the pager makes room"; card f3f7b030 slice b2): where minds share one pool of cells,
+    // residency shrinks a mind by her oldest rows instead of refusing another's bind or moving a whole mind.
+
+    /// Put `mind`'s rows at positions below `below` out to her storage (`blocks`), freeing their cells; her newer rows
+    /// stay. The cells it freed. While rows of hers are out her step is refused until they are back ([`Self::fault`]).
+    fn shrink(&mut self, mind: MindId, blocks: &mut Self::Blocks, below: u32) -> Result<u32, TierRefusal>;
+
+    /// Bring `mind`'s rows out at positions at or past `from` back into free cells.
+    fn restore_rows(&mut self, mind: MindId, blocks: &mut Self::Blocks, from: u32) -> Result<(), TierRefusal>;
+
+    /// The positions of `mind`'s out of the pool that her next step needs back; `None` when all of her is in.
+    fn fault(&mut self, mind: MindId) -> Option<std::ops::Range<u32>>;
+
+    /// The pool's cells no mind holds, and the positions `mind` holds in it (`None` when she holds none or is not bound).
+    fn free_cells(&mut self) -> u32;
+    fn held(&mut self, mind: MindId) -> Option<std::ops::Range<u32>>;
 }

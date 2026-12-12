@@ -1,6 +1,7 @@
 //! Who is on the Core: binding a mind, retiring the previous one, her record and her footprint.
 
 use super::*;
+use continuum_persona_engine::persona::Carries;
 
 impl Driver<'_, '_> {
     /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
@@ -32,25 +33,23 @@ impl Driver<'_, '_> {
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: super::in_work::InWork::default(), decode: tenure })
             }
         };
-        // a sequence free: she binds beside the active mind into the pool's free cells, and nobody moves out. A pool
-        // without the cells for her rows refuses the bind (the fork's no_free_cell, nothing changed); until the block
-        // layer owns that (slice b2, card "The block layer owns who is in the KV pool"), she then comes in by the
-        // handoff below, exactly as when every stream was taken: the active mind out, her in.
+        // a sequence free: she binds beside the active mind, and nobody moves out. Her rows come in whole, so residency
+        // first makes the pool hold them: others' oldest rows go out by the deficit (driver/residency.rs), never a
+        // whole mind handed off and back.
         if self.engine.active().is_some() && self.bound() >= self.minds {
             continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, minds = self.minds as u64,
                 "every sequence of the pool is bound: the active mind goes out and she comes in");
         }
         if self.engine.active().is_some() && self.bound() < self.minds {
+            let rows = u32::try_from(mind.blocks_mut().rows()).map_err(|_| TurnError::TooLong)?;
+            if let Err(unroomed) = self.make_room(id, rows, &[]) {
+                self.parked.insert(id, mind);
+                return Err(unroomed);
+            }
             match self.engine.bind_beside(mind) {
                 Ok(()) => {
                     self.engine.swap_active(id)?;
                     return Ok(());
-                }
-                Err(refused) if refused.reason.no_room() => {
-                    // loud: a mind who could not come in beside costs two copies on every switch from here on
-                    continuum_base::probe!(class = "persona.engine.beside_refused", persona = %id.0, reason = %refused.reason,
-                        bound = self.bound() as u64, minds = self.minds as u64, "the pool had no room to bind her beside: the active mind goes out and she comes in");
-                    mind = refused.returned;
                 }
                 Err(refused) => {
                     self.parked.insert(refused.returned.id(), refused.returned);
@@ -73,29 +72,23 @@ impl Driver<'_, '_> {
                 return Err(refused);
             }
         }
-        // The active mind's cells alone may not hold her rows: minds beside then go out through `give_room`, one at a
-        // time, until her blocks fit or nobody is left beside. Without it her bind was refused for want of cells on
-        // every retry, forever (the M5 #7863, 2026-12-11 17:34-18:49Z: 75ece751 retried 2,145 times with zero acts).
-        let mut mind = mind;
-        loop {
-            let refused = match self.engine.stage(mind) {
-                Ok(()) => break,
-                Err(refused) => refused,
-            };
-            let no_room = refused.reason.no_room();
-            mind = refused.returned;
-            let given = if no_room { self.give_room(id) } else { Ok(false) };
-            match given {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.parked.insert(id, mind);
-                    return Err(refused.reason.into());
-                }
-                Err(moving) => {
-                    self.parked.insert(id, mind);
-                    return Err(moving);
-                }
+        // the retired mind's cells alone may not hold her rows: residency makes the pool hold them first, from minds
+        // beside by their oldest rows (the M5 #7863, 2026-12-11 17:34-18:49Z: with nothing giving room 75ece751's bind
+        // was refused 2,145 times with zero acts)
+        let rows = match u32::try_from(mind.blocks_mut().rows()) {
+            Ok(rows) => rows,
+            Err(_) => {
+                self.parked.insert(id, mind);
+                return Err(TurnError::TooLong);
             }
+        };
+        if let Err(unroomed) = self.make_room(id, rows, &[]) {
+            self.parked.insert(id, mind);
+            return Err(unroomed);
+        }
+        if let Err(refused) = self.engine.stage(mind) {
+            self.parked.insert(id, refused.returned);
+            return Err(refused.reason.into());
         }
         self.engine.settle()?;
         match self.engine.handoff() {
@@ -103,25 +96,6 @@ impl Driver<'_, '_> {
             Err(refused) => return Err(refused.into()),
         }
         self.retire_previous()
-    }
-
-    /// The pool refused `stepping`'s step for want of cells: one mind bound beside her goes out to RAM through the one
-    /// copy-out path and is parked, as a switch parks a retired mind, and her step is asked again. `false` when no mind
-    /// can go now (none beside, a retirement or a decode in flight): her turn is refused as before. A mind's window is
-    /// her address space and the pool only decides who is resident; nothing gave room before, so once the bound
-    /// minds' contexts filled the pool every step was refused (the M5, 2026-12-11 09:51Z on: 1,048,569 of 1,048,576
-    /// cells held by seven minds, 405 decodes refused in 15 minutes and no resident turn). Until the block layer owns
-    /// residency (card f3f7b030, slice b2) the mind beside who goes is the first the engine lists.
-    pub(super) fn give_room(&mut self, stepping: PersonaId) -> Result<bool, TurnError> {
-        if self.engine.retiring().is_some() || !self.engine.decode_landed() {
-            return Ok(false);
-        }
-        let Some(out) = self.engine.beside().find(|&id| id != stepping) else { return Ok(false) };
-        self.engine.unbind_beside(out)?;
-        continuum_base::probe!(class = "persona.engine.room_given", persona = %stepping.0, out = %out.0, bound = self.bound() as u64,
-            minds = self.minds as u64, "the pool had no cells for her step: a mind beside went out to RAM and her step runs again");
-        self.retire_previous()?;
-        Ok(true)
     }
 
     /// How many minds are bound now: the active one and those beside her, each a sequence of the pool.
@@ -153,6 +127,7 @@ impl Driver<'_, '_> {
         if turn.one_off {
             self.parked.remove(&turn.id);
             self.live_one_offs.remove(&turn.id);
+            self.residency.forget(turn.id);
             self.lane.observe(Observation::Left { mind: turn.id });
         }
     }

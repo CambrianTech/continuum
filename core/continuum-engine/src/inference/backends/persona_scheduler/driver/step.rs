@@ -29,6 +29,9 @@ impl Driver<'_, '_> {
             turn.spent.switches += 1;
             self.hosted.say(switching + took, &self.lane); // the Core changed mind: who has gone unserved changed
         }
+        // her rows out (she gave room to another's step) come back before anything reads her: a rewind or a decode
+        // with rows of hers out is refused by the fork; a step needing more cells than that is made room for below
+        self.bring_in(turn.id, 1, &[turn.id])?;
         if matches!(turn.phase, Phase::Waiting) {
             let resuming = Instant::now();
             let resumed = self.resume(turn);
@@ -71,6 +74,7 @@ impl Driver<'_, '_> {
         };
         let stepped = Instant::now();
         turn.ready_since = stepped;
+        self.residency.stepped(turn.id, stepped);
         let took = stepped.saturating_duration_since(stepping);
         // what the step moved: one token decoded, or the prefill chunk up to where she now stands
         let tokens = match (prefill_from, &turn.phase) {
