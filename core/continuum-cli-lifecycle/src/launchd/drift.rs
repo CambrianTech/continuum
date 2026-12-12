@@ -19,7 +19,7 @@ pub enum MacDrift {
     KillsLanes,
     /// The plist's `ProcessType` is not [`PROCESS_TYPE`]: Background throttles the engine.
     Throttled,
-    /// The plist lacks [`KEEP_ALIVE`]: the core's own exit 1 (the memory guard) leaves the node down.
+    /// The plist lacks [`KEEP_ALIVE`]: the core's own exit 1 (a refused boot) leaves the node down.
     StaysDownAfterFailure,
     /// The job exists but the core on the socket is not its pid (or nothing answers).
     NotOwned {

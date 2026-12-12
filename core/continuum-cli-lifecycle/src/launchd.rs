@@ -410,7 +410,7 @@ pub fn render_plist(spec: &PlistSpec<'_>) -> String {
   <array><string>{slot}</string><string>{socket}</string></array>
   <key>RunAtLoad</key><true/>
   <!-- Relaunch every end that is not a clean exit 0: a crash, a kill, and the core's own
-       exit 1 (`self_exit::Cause::code`: the memory guard, a refused boot), at launchd's
+       exit 1 (`self_exit::Cause::code`: a refused boot), at launchd's
        own throttle between spawns. `Crashed` alone left the M5 down 3 m 20 s after the
        guard's exit 1 (2026-12-11 03:29Z) until a person started it. An explicit
        `continuum stop` and a SIGTERM both exit 0, so the node stays down for dev and
