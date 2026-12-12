@@ -82,6 +82,9 @@ pub struct InProcessEngine {
     lane_capture: LaneCapture,
     /// What every mind's shadow grows with, carried into every launch (MIND-PARTS §8c).
     in_work: Option<crate::inference::learning::InWorkPolicy>,
+    /// Raised when the engine serving now faults, so serving's next tick publishes it not-ready and recreates it:
+    /// the one lane-health seam serving already reads (`take_reported_wedge`), never a second watcher of its own.
+    wedge: crate::inference::wedge::WedgeFlag,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -259,6 +262,18 @@ impl LlamaServerControl for InProcessEngine {
         }
         *self.published.write() = Some(loaded.adapter.clone() as Arc<dyn AIProviderAdapter>);
         *self.learning.write() = Some(loaded.adapter.clone() as Arc<dyn crate::inference::learning::LearnPort>);
+        // The engine says when its device failed (its state, `Faulted`); serving hears it on its next tick instead of
+        // trusting a ready it published before. 2026-12-12 16:41Z, the M5: the engine faulted, serving still read
+        // ready, and every act for two minutes was refused "the persona scheduler has stopped" until an operator
+        // restart. A normal stop ends the watch without raising it (its sender drops, never faulted).
+        let mut faulted = loaded.state.clone();
+        let wedge = self.wedge.clone();
+        tokio::spawn(async move {
+            if let Ok(state) = faulted.wait_for(|state| matches!(state, EngineState::Faulted { .. })).await {
+                continuum_base::probe!(class = "serving.in_process.faulted", state = ?*state, "the engine's device failed: serving recreates it");
+                wedge.raise();
+            }
+        });
         *guard = Some(loaded);
         Ok(())
     }
@@ -308,6 +323,10 @@ impl LlamaServerControl for InProcessEngine {
     /// This process owns the engine outright: there is no orphan to probe before adopting.
     fn owns_child(&self) -> bool {
         true
+    }
+
+    fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
+        Some(self.wedge.clone())
     }
 }
 

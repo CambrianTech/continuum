@@ -546,7 +546,7 @@ impl ServingDaemonModule {
             &self.force_relaunch,
             &self.serving_tx,
             self.bus.get(),
-            "a slot reported impossible progress (>1.0)",
+            "the live engine reported it cannot serve (a slot's impossible progress, or its device failed)",
         );
     }
 }

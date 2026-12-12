@@ -488,6 +488,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
                         refusal = %reason, "the device failed a batch compute: every turn ends and serving recreates the engine");
                     state.send_replace(EngineState::Faulted { incarnation, reason: reason.into() });
+                    driver.preserve_after_fault(&mut turns);
                     return driver.close(&mut turns, &stages_on);
                 }
                 continue;
@@ -508,6 +509,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     refusal = %refused, "the device failed a compute: every turn ends and serving recreates the engine");
                 state.send_replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
                 driver.end(turns.remove(index), Ending::Refused(refused));
+                driver.preserve_after_fault(&mut turns);
                 return driver.close(&mut turns, &stages_on);
             }
             Err(refused) => {

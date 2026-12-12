@@ -113,6 +113,17 @@ impl Driver<'_, '_> {
         Suspension { preserved, retained }
     }
 
+    /// A faulted device ends this engine, never its minds: each is handed over exactly as a stop hands her over, so
+    /// the engine serving recreates resumes her where she was. A parked mind waits in her own storage and goes with
+    /// no device work; a mind the failed device still held is reported if she cannot be moved, never dropped
+    /// unsaid. 2026-12-12 16:41Z, the M5: a Metal out-of-memory faulted the engine and its close deleted every
+    /// mind's KV file, so the next start refused all eight resumes and re-prefilled 16k to 493k tokens each.
+    pub(super) fn preserve_after_fault(&mut self, turns: &mut Vec<Turn>) {
+        let Suspension { preserved, retained } = self.suspend(turns);
+        continuum_base::probe!(class = "persona.engine.fault_preserved", preserved = preserved as u64, retained = ?retained,
+            "the faulted engine handed its minds over for the engine that replaces it");
+    }
+
     /// One mind handed over in `generation`: bound, rewound to her view, retired through the
     /// pipeline, her files written and moved (preserve/mind_files.rs). Her entry names them; it is
     /// published with the stop's manifest.
