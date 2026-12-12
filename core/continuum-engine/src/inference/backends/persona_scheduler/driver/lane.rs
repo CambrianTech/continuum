@@ -193,6 +193,14 @@ impl Lanes {
             .filter_map(|other| other.deadline.map(|bound| bound.saturating_sub(other.waited))).min()
     }
 
+    /// `mind`'s slack before her wait bound as the lane last saw her: her bound less what she has waited (aging shrinks
+    /// it). `None` when she waits under no bound or has no turn.
+    pub(super) fn slack_of(&self, mind: PersonaId) -> Option<Duration> {
+        let seen = self.core.situation();
+        seen.running.iter().chain(seen.ready.iter()).find(|waiting| waiting.mind == mind)
+            .and_then(|waiting| waiting.deadline.map(|bound| bound.saturating_sub(waiting.waited)))
+    }
+
     /// Whether `mind` has a turn the lane will step (running or ready), as the lane last saw them.
     pub(super) fn waiting(&self, mind: PersonaId) -> bool {
         let seen = self.core.situation();
