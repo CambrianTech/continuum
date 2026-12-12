@@ -519,9 +519,21 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   together exceed the pool thrash when the lane switches every step and the bring-in is not in the switch's price (822
   rows out, 435 in, 0 turns in 15 minutes); and the fork refuses to save a mind with rows out (status 21), so a retire
   or a stop must save her in-pool rows beside those already in her storage (4 minds not preserved at the 03:13Z stop).
-- **Gate before any resident:** a replay validator runs full turns at the live roster's context sizes on the prod
-  model: save and restore with rows out, a stop and resume mid-thrash, and turns completed per window against the
-  baseline. It passes before the first deploy.
+- **Gate before any resident, on every node a clone runs on (Joel, 03:50Z: "This has to work for repo users"):** the
+  validator is a core command, never an example with hand flags. Like cognition eval it takes the fleet lease
+  (`quiesce_fleet`), runs synthetic minds through the node's own engine (`node_engine()`: the model, window, KV type and
+  placement its planner chose), and reports turns completed, act time, refused binds and saves, bytes moved per switch,
+  and a stop and resume; then it releases the fleet. Its minds' contexts are sized from the node's window so together
+  they exceed what the node keeps resident, the case that thrashed. An example run at the M5's geometry
+  (`scheduler_replay`, 03:24Z) showed why the sizes come from the node: seven cold minds over a 1,048,576-cell pool are
+  ~30 minutes of prefill at the node's ~770 tok/s before the first round ends, so the command builds its minds once
+  and resumes them warm in later runs. It passes on the M5 and the 5090 before the first deploy.
+- **Every memory, one contract (ae98f092):** a mind's rows are an extent of each attention layer's address space
+  ("reserve, then commit" above); a switch between resident minds moves zero bytes everywhere a device can map:
+  unified memory maps her sparse file at her extent; CUDA reserves the range and maps granules
+  (`cuMemAddressReserve`/`cuMemMap`), filled from her host block through the staging ring under the Dedicated
+  contract; Metal on a discrete GPU (no device virtual memory) is measured before it is built. Consumers never
+  branch on which.
 
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
