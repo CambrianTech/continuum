@@ -562,6 +562,13 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   blocks (adapter, optimizer moments, labelled rows) in the same ranking by the same score, so a running mind never
   locks them out and they never lock her out; the lane schedules who steps, and placement only decides which bytes are
   fastest.
+  **Priority is a duty cycle, and waiting raises it (Joel, 05:25Z: "Lower priority just means less duty cycle, time
+  division, not lockout ... Priority is increased over time for those who wait in a traffic light problem").** In the
+  lane and in placement alike, lower priority is a smaller share of time on the Core or in the fastest tier, never zero:
+  a part's worth rises with how long it has waited, so every waiter gets its turn, as a traffic light serves the quiet
+  road too. The lane's envelope already does this (`decide/cases/lane.rs`: priority classes with aging as the bound,
+  nobody starves); `decide/cases/residency.rs` is still a scaffold that ranks only parked minds, with no shared blocks,
+  no other parts and no aging, and is built to this rule.
 - **CUDA is unverified until measured (Codex, 03:44Z, the 5090 on WDDM 610.88, 32,607 MiB):** ggml-cuda's VMM
   allocator reserves one contiguous VA pool and appends mappings, which shows neither independent per-mind release nor
   graph correctness across remaps. Before the CUDA adapter is built the validator queries VMM support and the
