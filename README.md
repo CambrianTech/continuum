@@ -95,7 +95,7 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 - **[Inference](docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork, in-process and fast.
 - **[Models](docs/architecture/CONTINUUM-ENGINE.md#8-engine-configuration)**: each node picks the best model its hardware can serve. Nobody downloads by hand.
 - **[Efficiency](docs/architecture/CONTINUUM-ENGINE.md#2-the-efficiency-law)**: many minds [share one GPU](docs/architecture/THE-LANE-ON-SAGE.md), each step
-  processes only what is new, and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Speed and
+  processes only what is new, work spreads across [the mesh](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md), and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Speed and
   concurrency numbers: coming.
 
 **Underneath**
@@ -190,9 +190,10 @@ through shared state.
 
 - **Her attention is a camera** ([her context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)). What she is working on is at full detail; what she finished shrinks to a summary she
   can expand. Her context only grows at the end, so each step processes only what is new.
-- **Many minds share one GPU as if each had it alone** ([the scheduler](docs/architecture/THE-LANE-ON-SAGE.md)). One mind runs at a time with all of it. A swap moves a pointer
-  on unified memory (Apple silicon) and is a transfer overlapped with decoding on a discrete GPU, never a copy row by
-  row.
+- **[Many minds share one GPU](docs/architecture/THE-LANE-ON-SAGE.md)**, taking turns or batched together, whichever
+  is faster.
+- **And every machine on the mesh.** A mind uses compute wherever it is on the [Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md):
+  one node serves, another trains, another renders. So far we have tuned single machines for speed first.
 - **[Learning](docs/architecture/IN-PROCESS-LEARNING.md) happens in the gaps**, the way a game bakes in the background.
 - **[Memory](docs/architecture/UNIFIED-PAGING.md) makes room by priority instead of failing.** What she is using stays on the GPU; the rest moves to RAM or
   disk and comes back before she needs it. A model too big for your GPU still serves.
