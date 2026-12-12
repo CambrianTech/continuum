@@ -934,19 +934,24 @@ purpose of the system. A gene pool is local and private, global, or both: the ge
 there, and a gene joins the public pool only when it is seeded. A genome is each mind's own. Her genome is assembled dynamically, like a
 mixture of experts, by the composer (Part 8), from genes drawn from every source: her own, our grid, and the public
 swarm. A gene from a stranger on the internet enters her genome exactly as her own does, weighted by what it does for
-her work. A resident anywhere on the internet discovers a gene, tests it on her own work, improves it and
-seeds a descendant anyone can build on, through generation after generation. **Everyone improves everyone else:** any
-mind or node may build on any released gene, evaluate it and publish what it found, and no publisher, catalog or reviewer
-gates that.
+her work. **Every gene improves from the work of the minds that use it.** Lessons are built from each mind's own life
+(her work, corrections, courses and dreams, IN-PROCESS-LEARNING.md, "Where lessons come from"), never from a benchmark,
+and a lesson trains the genes that took part in proportion to their weight (THE-WHOLE-MIND §10; proposed, today one
+shadow adapter per mind). So a resident anywhere on the internet pulls in a gene when her work calls for it, it serves
+her on trial (§9's exploration term) and is adopted only when her own metered outcomes say it improved her (§10, "A
+gene earns its place"), her work improves it, and she seeds a descendant anyone can
+build on, generation after generation. **Everyone improves everyone else:** any mind or node may build on any released
+gene and publish what it did for them, and no publisher, catalog or reviewer gates that.
 
 **Selection is local, never global.** Selection is the composer's weighting: a gene earns weight in a mind's genome when
-her own unseen work goes better with it, and it spreads as more minds' genomes draw on it. Nothing chooses a global winner. When two descendants of one parent each do better on different work, both signed
+her own work goes better with it, metered at every use against the same phenotype without it (`Phenotype::without`,
+THE-WHOLE-MIND §9, "Meter every use"), and it spreads as more minds' genomes draw on it. Nothing chooses a global winner. When two descendants of one parent each do better on different work, both signed
 lineages are kept and either may spread and evolve further, so the gene pool diversifies the way populations do. Local
 learning (IN-PROCESS-LEARNING) and verified fetch are components of this loop, not the loop itself.
 
 The `Public` scope above is the network that holds this gene pool and that no single party can switch off: no shared
 account, no prior pairing and no mandatory central catalog. Its rule: **a fresh node that knows only its exact base-model
-digest finds, fetches, verifies and reproduces a gene with evidence behind it, with Hugging Face, OpenFace and our own
+digest finds, fetches and verifies a gene with evidence behind it and uses it on its own work, with Hugging Face, OpenFace and our own
 primary catalog all offline.** Six parts make that true, and each has one owner.
 
 1. **A gene release is a signed manifest.** A release is never "a file on a host". It is a record its publisher's node
@@ -956,7 +961,8 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
      demoted (Cormac, 2026-12-11: a whole-file hash over many sources lets one poisoning peer fail every fetch anonymously);
    - its parent, as `Provenance.supersedes`;
    - the **exact base digest** it requires: the content hash of the base weights, never a repo name or a quant label;
-   - its evaluation receipt: the held-out run, the base it ran on and the outcome, enough to reproduce it.
+   - its evidence: what it did for the minds that used it, metered on their real work against the same phenotype
+     without it, with the base it ran on. Never a benchmark score.
 
    Its parent may be anyone's gene. Refining, merging or retraining someone else's release is a new release with that
    parent, signed by whoever made it. That is how one mind's improvement reaches every mind. Only an opt-in gene is
@@ -968,13 +974,15 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
    records, gossiped as the grid catalog's summaries are (Part 7, "Cross-Instance Recall"), so discovery survives any
    one of them, ours included. A record a catalog cannot verify against its publisher's key is never served.
 3. **Anyone may attest to any gene.** An attestation is a signed record about a release:
-   - an evaluation it ran, passed or failed, with the receipt to reproduce it;
+   - what the gene did for its minds' work: its metered lift, or its harm, against the same phenotype without it;
    - a regression it found;
-   - a newer release it claims is better, with the comparison.
+   - a newer release that did better on its work, with the comparison.
 
    Catalogs mirror attestations beside the manifests. Recall weighs them by their evidence and by the attester's learned
-   trust ("Trust And Adoption"), never by who published the gene. A failing attestation that reproduces outweighs a
-   passing claim that does not, so a gene's standing follows what everyone measured, not what its author said.
+   trust ("Trust And Adoption"), never by who published the gene. Another mind's metered lift cannot be reproduced on her work, so it is a
+   trust-weighted claim that orders which genes she auditions; only her own metered effect adopts one (Cormac on
+   #6399). Harm measured on real work outweighs a claim nobody measured,
+   so a gene's standing follows what it did for everyone who used it, not what its author said.
 4. **Revocation is signed and checked before composition.** A publisher can sign a revocation of its own release. Every
    node checks revocations before the composer takes a gene, and a revoked gene is never composed, whoever still seeds
    its bytes. This is needed because a public swarm has no kill switch: OpenFace's terms say delisting changes only what
@@ -997,14 +1005,14 @@ primary catalog all offline.** Six parts make that true, and each has one owner.
 
 **Acceptance (Part 14):**
 - With Hugging Face, OpenFace and our primary catalog offline, a fresh node queries an independent catalog by its base
-  digest, discovers a gene with evidence behind it, fetches it from an independent seed, verifies it, and reproduces its
-  published evaluation.
+  digest, discovers a gene with evidence behind it, fetches it from an independent seed, verifies it, and its genome takes the
+  gene in on trial when its own work calls for it, adopting it only on its own metered effect.
 - **Inheritance, selection and diversification across the public internet.** Unrelated operators on separate networks,
   with no shared LAN, grid membership, account or advance pairing:
-  - two of them each turn one parent into a descendant that measurably helps their own residents' unseen work, on
-    different kinds of work, and both release them;
-  - a third operator, with the parent's publisher offline, discovers one branch by base digest, verifies it, evaluates
-    it on its own work, improves it and releases a third-generation descendant;
+  - two of them each grow one parent, through their own residents' work, into a descendant metered to help that work,
+    on different kinds of work, and both release them;
+  - a third operator, with the parent's publisher offline, discovers one branch by base digest, verifies it, and its
+    residents' work pulls it in and improves it into a third-generation descendant it releases;
   - the first publisher, back online, finds that descendant by parent digest, verifies it and independently measures
     a gain that holds after restart.
 
@@ -1386,7 +1394,7 @@ Substrate is "done" when the following are provable on canary, with PR-attached 
 
 **Public genome tier (Part 10, "The Public Tier"):**
 
-- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and reproduces its published evaluation.
+- With Hugging Face, OpenFace and our primary catalog offline, a fresh node that knows only its base-model digest queries an independent catalog, discovers a gene with evidence behind it, fetches it from an independent seed, verifies its hashes and signature, and its genome takes the gene in on trial when its own work calls for it, adopting it only on its own metered effect.
 - Inheritance, selection and diversification across the public internet (Part 10, "The Public Tier", acceptance): unrelated operators on separate networks with no shared account, pairing or central catalog. Two produce useful branches from one parent on different work; a third, with the origin offline, discovers one branch, improves it and releases a descendant; the origin then finds that descendant by parent digest and verifies a gain after restart. Both lineages persist; nothing picks a global winner.
 - A gene its publisher has revoked is never composed, while its bytes are still seeded.
 
