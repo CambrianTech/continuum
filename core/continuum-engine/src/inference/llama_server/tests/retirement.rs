@@ -8,7 +8,6 @@ use super::*;
 // All files are isolated; no serving endpoint or live model is contacted.
 #[tokio::test]
 async fn retiring_page_owner_requires_observed_child_exit() {
-    super::reset_page_dir_guard();
     use super::*;
     const CHILD_ENV: &str = "CONTINUUM_PAGE_OWNER_TEST_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {
@@ -17,6 +16,10 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         let _ = std::io::stdin().read(&mut byte);
         return;
     }
+    // Serialize against the pages migration test, which reads PAGE_DIR_GUARD while this
+    // test holds live retiring children in it. Taken AFTER the CHILD_ENV branch so the
+    // re-executed child never waits on a lock its parent holds.
+    let _page_guard_lock = super::PAGE_GUARD_TEST_LOCK.lock();
     let resources = crate::resources::ResourceDaemon::start(
         vec![Arc::new(crate::resources::MockCapacitySource::new(
             crate::resources::ResourceKind::Vram,
@@ -656,6 +659,11 @@ async fn the_reaper_announces_a_retired_childs_exit_after_releasing_its_custody(
         let _ = std::io::stdin().read(&mut byte);
         return;
     }
+    // This fixture keeps a live retiring child in PAGE_DIR_GUARD with reserved_dir=None
+    // (no PageDirReservation is set), which closes the guarded migration's gate for every
+    // reader. Serialize it against the pages migration test and its sibling on ONE lock.
+    // Taken AFTER the CHILD_ENV branch so the re-executed child never waits on it.
+    let _page_guard_lock = super::PAGE_GUARD_TEST_LOCK.lock();
     let resources = crate::resources::ResourceDaemon::start(
         vec![Arc::new(crate::resources::MockCapacitySource::new(
             crate::resources::ResourceKind::Vram,

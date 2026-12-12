@@ -155,17 +155,6 @@ pub(super) struct PageDirState {
     pub(super) retiring: Vec<RetiringPageOwner>,
 }
 
-#[cfg(test)]
-pub(super) fn reset_page_dir_guard() {
-    let mut guard = PAGE_DIR_GUARD.lock();
-    // Drain and kill any still-running children so they don't pollute the next test.
-    for mut owner in guard.retiring.drain(..) {
-        let _ = owner.child.start_kill();
-    }
-    guard.reservations.clear();
-}
-
-
 pub(super) struct RetiringPageOwner {
     pub(super) child: tokio::process::Child,
     pub(super) generation: crate::inference::slots::EngineGeneration,
