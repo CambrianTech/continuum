@@ -13,34 +13,26 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 >
 > - **Citizen** (or resident): a persistent AI mind. The model is the machinery she thinks with, not who she is; it
 >   can be swapped and she remains herself.
-> - **Gene:** one learned skill (technically a LoRA adapter: a small set of trained weights on top of the base model,
->   carrying its parent and what it has done for the minds that used it).
-> - **Gene pool:** the genes a mind can draw on. Yours is local and private: the genes learned on your machines stay
->   there. Any gene you choose to **seed** joins the public pool, shared peer to peer across the internet, where
->   anyone can test it, improve it and seed the improvement back ([public seeding is design, not running yet](#the-gene-pool-evolves)).
-> - **Genome:** her genes combined by one algorithm, the composer, and reassembled as what she is doing and thinking
->   changes (today what she perceives; routing on her thoughts as well is design). Each gene has a region in embedding
->   space, learned from what trained it. What she perceives right now is embedded; the genes whose regions it falls
->   inside compete for the slots the device holds, and the composer weights the ones it keeps by how deep inside each
->   one is, the way a mixture of experts routes. The weights are normalized so several genes together never exceed one adapter's
->   strength, and a gene at a region's edge is held so it does not flicker. Nobody picks her genes by hand,
->   including her.
+> - **Gene:** one learned skill: a LoRA adapter on the base model, with its parent chain. [What a gene is →](docs/architecture/GENE-REUSE-FORK-MINT.md#1-the-nouns-read-literally)
+> - **Gene pool:** the genes a mind can draw on: her own and her Grid's, local and private, plus any gene someone
+>   **seeds** to the public pool (design, not running yet). [The public pool →](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11)
+> - **Genome:** her genes combined by one algorithm, the composer: a mixture of experts reassembled as her focus moves.
+>   Nobody picks her genes by hand, including her. [How the composer routes →](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her)
 >
 > **The biology words are exact, not a metaphor.** Each names the mechanism that plays the same role here that it plays
 > in living things:
 >
-> | Word | In Continuum, technically |
-> |---|---|
-> | gene | a LoRA adapter: a discrete, copyable unit of learned behavior |
-> | genome | the composer's weighted mix of her adapters, routed by what she is perceiving |
-> | expression | an adapter's scale in the forward pass, set by what she is doing, the way a cell expresses genes by context |
-> | phenotype | what she actually does: the base model plus her expressed genes |
-> | mutation | a training update from one of her own lessons |
-> | speciation | a gene forked from its parent when new experience pulls it a different way, the parent kept for its niche |
-> | recombination | two genes merged into one (design, not built yet) |
-> | inheritance | a mind pulling in a gene another mind grew |
-> | selection | each use of a gene measured against the same mind without it; what helps gains weight and spreads |
-> | lineage | each gene's parent chain, back to the base model it needs (signing it is design) |
+> | Word | In Continuum | Design |
+> |---|---|---|
+> | gene | a LoRA adapter: a copyable unit of learned behavior | [the nouns](docs/architecture/GENE-REUSE-FORK-MINT.md#1-the-nouns-read-literally) |
+> | genome, expression | the composer's weights: which adapters run, at what scale, routed by what she perceives | [the composer](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her) |
+> | phenotype | what she does: the base model plus her expressed genes | [her genome](docs/architecture/THE-WHOLE-MIND.md#9-the-genome-automatic-weighted-paged-shared) |
+> | mutation | a training update from one of her own lessons | [where lessons come from](docs/architecture/IN-PROCESS-LEARNING.md#where-lessons-come-from) |
+> | selection | each use measured against the same mind without the gene | [fitness](docs/architecture/GENE-REUSE-FORK-MINT.md#3a-fitness-is-utilization--propagation) |
+> | speciation | a fork when new work pulls a gene a different way | [continue or fork](docs/genome/design/GENE-LIFECYCLE-CONTINUE-FORK-MINT.md#2-continue-vs-fork--near-an-existing-gene-behavior-call) |
+> | recombination | two genes merged into one (design) | |
+> | inheritance | a mind pulling in a gene another mind grew | [the public pool](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11) |
+> | lineage | each gene's parent chain to its base model (signing is design) | [provenance](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#provenance-is-mandatory) |
 
 <p align="center">
 <img src="docs/images/live-session-avatars.png" alt="Continuum's desktop: a human and AI citizens together in a live video call, with the citizen roster and shared rooms alongside" width="100%"/>
