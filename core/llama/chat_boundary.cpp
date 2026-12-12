@@ -7,8 +7,10 @@
 #include "common.h"
 #include "sampling.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -158,23 +160,47 @@ extern "C" continuum_chat_view continuum_chat_render_stop(const continuum_chat_r
     return view_of(render->session.additional_stops()[at]);
 }
 
-// What she said as the parser reads it: each id with its piece (the bytes the engine decoded her text from,
-// `llama_token_to_piece` without specials, as Model::piece_into renders them), cut where her text ends. Her text
-// that her ids do not spell is refused: the engine handed the parse two different answers.
+// What she said as the parser reads it: each id with its piece, cut where her text ends, fed as llama-server feeds
+// its parser (`accept_special_token`): a token the session preserves (its format's markers, `</think>`, `<tool_call>`)
+// keeps its text; every other token renders without specials, as Model::piece_into rendered her text. So a preserved
+// CONTROL token is absent from her text and present here. Qwen4 made its markers control tokens; rendered empty they
+// were dropped with their ids (`append` skips an empty piece), and every turn read as reasoning with no answer and no
+// call (the M5 on 4cbe6dfb52, 2026-12-11: think-ended 123 of 123 turns). Her text that her ids do not spell is
+// refused: the engine handed the parse two different answers.
 static common_chat_input said_input(const continuum_chat_render *render, const continuum_chat_utterance *said) {
     const std::string text(said->text, said->length);
     if (render->vocab == nullptr) {
         return common_chat_input(text);
     }
+    common_params_sampling sampling;
+    render->session.apply_sampling(sampling);
+    const std::set<llama_token> &preserved = sampling.preserved_tokens;
     common_chat_input input;
+    // Bytes of her text her ids have spelled. An id whose piece would run past her text's end (a trimmed stop) is not
+    // hers to parse; a marker with no text of its own after her last byte (`</tool_call>` closing her call) is.
+    size_t spelled = 0;
     for (size_t at = 0; at < said->n_ids; ++at) {
-        input.append(common_token_to_piece(render->vocab, said->ids[at], false), said->ids[at]);
+        const llama_token id = said->ids[at];
+        const std::string piece = common_token_to_piece(render->vocab, id, false);
+        if (spelled == text.size() && !piece.empty()) {
+            break;
+        }
+        // a character her cap cut ends inside its piece: the text keeps the bytes it holds
+        const size_t kept = std::min(piece.size(), text.size() - spelled);
+        if (text.compare(spelled, kept, piece, 0, kept) != 0) {
+            break;
+        }
+        spelled += kept;
+        if (piece.empty() && preserved.count(id) != 0) {
+            input.append(common_token_to_piece(render->vocab, id, true), id);
+        } else {
+            input.append(piece.substr(0, kept), id);
+        }
     }
-    if (input.text.size() < text.size() || input.text.compare(0, text.size(), text) != 0) {
+    if (spelled != text.size()) {
         throw std::invalid_argument("her text is not what her " + std::to_string(said->n_ids) + " ids spell (" +
-            std::to_string(text.size()) + " text bytes, " + std::to_string(input.text.size()) + " piece bytes)");
+            std::to_string(text.size()) + " text bytes, " + std::to_string(spelled) + " spelled)");
     }
-    input.truncate(text.size());
     return input;
 }
 
