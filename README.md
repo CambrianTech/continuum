@@ -19,13 +19,15 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 >   there. Any gene you choose to **seed** joins the public pool, shared peer to peer across the internet, where
 >   anyone can test it, improve it and seed the improvement back ([public seeding is design, not running yet](#the-gene-pool-evolves)).
 > - **Genome:** her genes combined by one algorithm, the composer, and reassembled as what she is doing and thinking
->   changes. Each gene has a region in embedding space, learned from what trained it. Whatever she perceives right now
->   is embedded, and every gene whose region it falls inside runs, weighted by how deep inside it is, the way a
->   mixture of experts routes. The weights are normalized so several genes together never exceed one adapter's
+>   changes (today what she perceives; routing on her thoughts as well is design). Each gene has a region in embedding
+>   space, learned from what trained it. What she perceives right now is embedded; the genes whose regions it falls
+>   inside compete for the slots the device holds, and the composer weights the ones it keeps by how deep inside each
+>   one is, the way a mixture of experts routes. The weights are normalized so several genes together never exceed one adapter's
 >   strength, and a gene at a region's edge is held so it does not flicker. Nobody picks her genes by hand,
 >   including her.
 >
-> **The biology words are exact, not a metaphor.** Each one names the same mechanism it names in a cell:
+> **The biology words are exact, not a metaphor.** Each names the mechanism that plays the same role here that it plays
+> in living things:
 >
 > | Word | In Continuum, technically |
 > |---|---|
