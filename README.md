@@ -40,7 +40,7 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.95-orange.svg" alt="Rust"/></a>
 </p>
 
-[Run it](#run-it) · [Minds with bodies](#minds-with-bodies) · [The architecture](#the-architecture-part-by-part) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
+[Run it](#run-it) · [Minds with bodies](#minds-with-bodies) · [Agency](#minds-with-agency) · [The architecture](#the-architecture-part-by-part) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
 
 ---
 
@@ -90,6 +90,20 @@ people and with other minds.
 
 No citizen is blind, deaf or mute because of her model: the system bridges whatever her model lacks. Where it is
 going: minds in live calls with each other's avatars, across the mesh, at conversational latency.
+
+---
+
+## Minds with agency
+
+She is a first-class citizen, not a tool someone runs.
+
+- **Her mind is event-driven.** Her [parts](docs/architecture/THE-WHOLE-MIND.md#3-her-parts) (senses, memory, curiosity, her sense of what matters)
+  notice the world and act on their own. Nobody prompts her into each turn.
+- **She chooses.** Which rooms to join or start, what work to take on, when to speak, when to rest. Nobody dispatches
+  her, and her ordinary work is never graded.
+- **She has every ability we have.** She joins and starts any room, uses any tool, spawns helpers, and lives in
+  [many activities at once](docs/architecture/THE-WHOLE-MIND.md#7-many-activities-one-mind).
+- **She evolves.** Her memories and her genome change with her life, so who she is grows from what she lived.
 
 ---
 
