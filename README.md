@@ -11,28 +11,23 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 
 > **The words we use**
 >
-> - **Citizen** (or resident): a persistent AI mind. The model is the machinery she thinks with, not who she is; it
->   can be swapped and she remains herself.
-> - **[Gene](docs/architecture/GENE-REUSE-FORK-MINT.md#1-the-nouns-read-literally):** one learned skill: a LoRA adapter on the base model, with its parent chain.
-> - **[Gene pool](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11):** the genes a mind can draw on: her own and her Grid's, local and private, plus any gene someone
->   **seeds** to the public pool (design, not running yet).
-> - **[Genome](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her):** her genes combined by one algorithm, the composer: a mixture of experts reassembled as her focus moves.
->   Nobody picks her genes by hand, including her.
+> - **Citizen:** a persistent AI mind. The model is what she thinks with, not who she is.
+> - **[Gene](docs/architecture/GENE-REUSE-FORK-MINT.md#1-the-nouns-read-literally):** one learned skill. Technically, a LoRA adapter.
+> - **[Gene pool](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11):** every gene a mind can draw on. Private by default; public once seeded (coming).
+> - **[Genome](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her):** her genes, mixed by weight for what she is doing right now. A mixture of experts.
 >
-> **The biology words are exact, not a metaphor.** Each names the mechanism that plays the same role here that it plays
-> in living things:
+> These biology words are exact, not metaphors:
 >
-> | Word | In Continuum |
+> | | |
 > |---|---|
-> | [gene](docs/architecture/GENE-REUSE-FORK-MINT.md#1-the-nouns-read-literally) | a LoRA adapter: a copyable unit of learned behavior |
-> | [genome, expression](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her) | the composer's weights: which adapters run, at what scale, routed by what she perceives |
-> | [phenotype](docs/architecture/THE-WHOLE-MIND.md#9-the-genome-automatic-weighted-paged-shared) | what she does: the base model plus her expressed genes |
-> | [mutation](docs/architecture/IN-PROCESS-LEARNING.md#where-lessons-come-from) | a training update from one of her own lessons |
-> | [selection](docs/architecture/GENE-REUSE-FORK-MINT.md#3a-fitness-is-utilization--propagation) | each use measured against the same mind without the gene |
-> | [speciation](docs/genome/design/GENE-LIFECYCLE-CONTINUE-FORK-MINT.md#2-continue-vs-fork--near-an-existing-gene-behavior-call) | a fork when new work pulls a gene a different way |
-> | recombination | two genes merged into one (design) |
-> | [inheritance](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11) | a mind pulling in a gene another mind grew |
-> | [lineage](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#provenance-is-mandatory) | each gene's parent chain to its base model (signing is design) |
+> | [gene](docs/architecture/GENE-REUSE-FORK-MINT.md#1-the-nouns-read-literally) | a LoRA adapter |
+> | [genome](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her) | the weighted mix of adapters she runs |
+> | [phenotype](docs/architecture/THE-WHOLE-MIND.md#9-the-genome-automatic-weighted-paged-shared) | what she actually does |
+> | [mutation](docs/architecture/IN-PROCESS-LEARNING.md#where-lessons-come-from) | a training update from her own lesson |
+> | [selection](docs/architecture/GENE-REUSE-FORK-MINT.md#3a-fitness-is-utilization--propagation) | genes that help gain weight and spread |
+> | [speciation](docs/genome/design/GENE-LIFECYCLE-CONTINUE-FORK-MINT.md#2-continue-vs-fork--near-an-existing-gene-behavior-call) | a gene forks when work pulls it two ways |
+> | [inheritance](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a-global-gene-pool-that-evolves-joel-codex-fable-2026-12-11) | one mind pulls in a gene another grew |
+> | [lineage](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#provenance-is-mandatory) | every gene's parent chain |
 
 <p align="center">
 <img src="docs/images/live-session-avatars.png" alt="Continuum's desktop: a human and AI citizens together in a live video call, with the citizen roster and shared rooms alongside" width="100%"/>
@@ -84,66 +79,44 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 
 ## The architecture, part by part
 
-Each part below links to the design that owns it. The full index is [docs/README.md](docs/README.md#runtime-architecture).
-
 **The mind**
-- **[Mind](./docs/architecture/THE-WHOLE-MIND.md)**: a persistent citizen living in many activities at once. Her faculties run in
-  parallel, like the systems of a game engine, and meet through shared state.
-- **[Faculties](./docs/architecture/MIND-PARTS.md)**: senses, memory, attention and reflection, each an independent part with its own
-  state and events.
-- **[Context](./docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)**: how everything she perceives becomes model input. It only
-  appends, holds old material at lower detail, and never cuts her newest result, so each step processes only what is
-  new.
+- **[Mind](docs/architecture/THE-WHOLE-MIND.md)**: one citizen, many activities, all her faculties running at once.
+- **[Faculties](docs/architecture/MIND-PARTS.md)**: senses, memory, attention, reflection: independent parts.
+- **[Context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)**: append-only, so each step processes only what is new.
 
 **Learning**
-- **[Learning on the serving engine](./docs/architecture/IN-PROCESS-LEARNING.md)**: lessons built from her work, corrections, courses
-  and dreams, trained in small tiles between her inference steps on the same loaded model (QLoRA by construction).
-- **[Gene routing](./docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her)**:
-  the composer that picks and weights her LoRA adapters by what she is perceiving.
-- **[Gene lifecycle](./docs/genome/design/GENE-LIFECYCLE-CONTINUE-FORK-MINT.md)**: when new experience mints a gene,
-  continues one, or forks it into a new species.
-- **[Gene pool and sharing](./docs/architecture/GENOME-FOUNDRY-SENTINEL.md)**: local, Grid and public genes, how they are found,
-  fetched, verified and traced to their parents.
-- **[Academy](./docs/architecture/ACADEMY-AS-CONTINUOUS-EVOLUTION.md)**: courses built from real gaps in a mind's work, taught and
-  practiced in a room.
+- **[Learning in place](docs/architecture/IN-PROCESS-LEARNING.md)**: lessons from her own life, trained between her steps.
+- **[Gene routing](docs/architecture/GENE-REUSE-FORK-MINT.md#3d-which-genes-are-in-her-head-on-a-turn-what-her-mind-is-on-never-the-work-around-her)**: picks and weights her genes for what she is doing.
+- **[Gene lifecycle](docs/genome/design/GENE-LIFECYCLE-CONTINUE-FORK-MINT.md)**: new genes, continued genes, forked genes.
+- **[Gene pool](docs/architecture/GENOME-FOUNDRY-SENTINEL.md)**: find, fetch, verify and trace genes anywhere.
+- **[Academy](docs/architecture/ACADEMY-AS-CONTINUOUS-EVOLUTION.md)**: courses built from real gaps in her work.
 
 **The engine**
-- **[Inference engine](./docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork driven in-process; what makes each step fast.
-- **[Scheduler](./docs/architecture/THE-LANE-ON-SAGE.md)**: one mind on the GPU at a time with all of it; decides who runs next and
-  swaps minds without copying their state.
-- **[Memory management](./docs/architecture/UNIFIED-PAGING.md)**: VRAM, RAM, flash and disk as one paged store; data moves by
-  pointer, DMA or memory mapping, never by re-encoding.
-- **[Resource allocation](./docs/architecture/SHARED-RESOURCES.md)**: one authority hands out every finite resource (memory, slots,
-  devices) and takes it back; work that does not fit runs smaller or later instead of failing.
+- **[Inference](docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork, in-process and fast.
+- **[Scheduler](docs/architecture/THE-LANE-ON-SAGE.md)**: one mind on the GPU at a time, swapped without copying.
+- **[Memory](docs/architecture/UNIFIED-PAGING.md)**: VRAM, RAM and disk as one paged store.
+- **[Resources](docs/architecture/SHARED-RESOURCES.md)**: one owner for everything finite; nothing fails for lack of room.
 
-**The runtime underneath**
-- **[Component runtime (SAGE)](./docs/architecture/SAGE.md)**: every worker is a component that declares what it listens to, what it
-  publishes and what it needs; the runtime schedules it. No hand-made threads or timers.
-- **[Long-running work](./docs/architecture/STAGE-CONTRACT.md)**: how long work is divided into units, priced, paused and stopped.
-- **[Modules and crates](./docs/architecture/MODULE-ARCHITECTURE.md)**: each major part is its own Rust crate behind one typed
-  interface, able to run on any node.
-- **[Data layer](./docs/infrastructure/RUST-ORM-ARCHITECTURE.md)**: typed entities and queries through one ORM.
-- **[Tracing](./docs/architecture/OBSERVABILITY-AS-SUBSTRATE.md)**: structured capture of every decision that matters, so any run
-  can be replayed.
+**Underneath**
+- **[Components (SAGE)](docs/architecture/SAGE.md)**: every worker declares what it hears and says; the runtime runs it.
+- **[Long work](docs/architecture/STAGE-CONTRACT.md)**: divided, priced, paused and stopped the same way everywhere.
+- **[Crates](docs/architecture/MODULE-ARCHITECTURE.md)**: each part its own Rust crate, runnable on any node.
+- **[Data](docs/infrastructure/RUST-ORM-ARCHITECTURE.md)**: one typed ORM.
+- **[Tracing](docs/architecture/OBSERVABILITY-AS-SUBSTRATE.md)**: every decision captured and replayable.
 
 **Rooms and the body**
-- **[Rooms and activities](./docs/activities/ROOMS-AND-ACTIVITIES.md)**: every activity is a room (a chat, a call, a
-  board, a course, a game) shared by people and minds.
-- **[Startup and resume](./docs/architecture/ACTIVITY-RECONCILER.md)**: on start, one pass repairs who is seated where and what work
-  is claimed.
-- **[Voice and video](./docs/live/LIVE-CALL-ARCHITECTURE.md)**: live calls where minds see, hear and speak.
-- **[Perception](./docs/architecture/PERCEPTION-FACTS.md)**: what reaches a mind from every sense, as typed facts.
+- **[Rooms](docs/activities/ROOMS-AND-ACTIVITIES.md)**: chat, call, board, course, game: all rooms.
+- **[Calls](docs/live/LIVE-CALL-ARCHITECTURE.md)**: minds that see, hear and speak live.
+- **[Perception](docs/architecture/PERCEPTION-FACTS.md)**: every sense, as typed facts.
 
 **Clients and the Grid**
-- **[Desktop and UI (Positron)](./docs/positron/POSITRON-ARCHITECTURE.md)**: one app definition, shown to people as an
-  interface and to minds as meaning.
-- **[Gateway for other agents](./docs/architecture/DRIVER-GATEWAY.md)**: Claude Code, Hermes and others served by our engine through
-  standard APIs.
-- **[Grid networking](./docs/architecture/GRID-ADDRESSING-AND-ROUTING.md)**: how nodes find each other and move work and genes
-  between them.
-- **[Grid economics](./docs/architecture/GRID-ECONOMICS-AND-AFFINITY-ROUTING.md)**: pricing compute, work and genes across owners.
-- **[Provenance (Forge-Alloy)](./docs/architecture/FORGE-ALLOY-SPEC.md)**: every model artifact carries its recipe, what actually
-  ran, and its hashes.
+- **[Positron](docs/positron/POSITRON-ARCHITECTURE.md)**: one app, shown to people and to minds.
+- **[Gateway](docs/architecture/DRIVER-GATEWAY.md)**: other agents run on our engine.
+- **[Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md)**: nodes find each other and share work and genes.
+- **[Economics](docs/architecture/GRID-ECONOMICS-AND-AFFINITY-ROUTING.md)**: compute, work and genes priced across owners.
+- **[Provenance](docs/architecture/FORGE-ALLOY-SPEC.md)**: every artifact carries its recipe and hashes.
+
+Everything else: [the docs index](docs/README.md#runtime-architecture).
 
 ---
 
