@@ -29,7 +29,9 @@ mod learn;
 mod lesson;
 mod gene_block;
 mod paging;
+mod residency;
 pub use paging::Held;
+pub use residency::Kept;
 pub use gene_block::GeneBlock;
 pub use kv_home::KvHome;
 pub use lesson::Learns;
@@ -115,6 +117,8 @@ pub struct Blocks {
     _resident: Resident,
     /// Her moves on this tier (unified_tier/paging.rs).
     paging: continuum_blocks::Paging,
+    /// Her reached pages' bytes as she last parked: what her residency pins while parked (unified_tier/residency.rs).
+    reached: u64,
 }
 
 /// Why a stop could not hand a mind's blocks over (UNIFIED-PAGING slice 2). The manifest's last
@@ -324,7 +328,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
         memory.adopt(&live).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
-        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default() })
+        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0 })
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
@@ -368,6 +372,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let stream = stream_at(slot);
         blocks.native.save(self.ctx, stream.seq()).map_err(|e| native(mind, "the fork refused her save", e))?;
         blocks.saved = Saved::From(stream);
+        blocks.reached = blocks.native.reached_bytes() as u64; // usize to u64: lossless
         self.streams[slot] = None;
         self.forget_stream_genes(stream); // the next mind here names her own genes
         Ok(())
@@ -386,7 +391,7 @@ impl Tier for UnifiedTier<'_, '_> {
     fn blocks_for(&mut self, mind: MindId) -> Result<Blocks, TierRefusal> {
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;
-        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default() })
+        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0 })
     }
 
     fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Moved, TierRefusal> {

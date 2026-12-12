@@ -132,6 +132,7 @@ mod facts;
 mod switch;
 mod turn;
 mod residents;
+mod residency;
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 

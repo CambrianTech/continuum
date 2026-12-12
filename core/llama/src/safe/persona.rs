@@ -138,6 +138,28 @@ fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
         .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()), io: None, record: None })
 }
 
+/// What a residency change did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Residency {
+    Changed,
+    Unchanged,
+}
+
+/// Why her residency could not end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResidencyRefused {
+    #[error("she is bound: a step reads her pages")]
+    Bound,
+}
+
+/// The device a mind's storage is paged on: its recommended working set, and every byte it has allocated (resident or
+/// not, past the working set too).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceMemory {
+    pub working_set: usize,
+    pub allocated: usize,
+}
+
 /// What her last save or load copied, as the fork counted it when it queued the copies (`llama_persona_last_move`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MoveReceipt {
@@ -213,6 +235,39 @@ impl PersonaBlocks {
     pub fn routing_bytes(&self) -> usize {
         // SAFETY: `self.ptr` is live for this handle; the fork only reads her routing's size.
         unsafe { sys::llama_persona_routing_bytes(self.ptr.as_ptr()) }
+    }
+
+    /// Her storage's device residency, the memory owner's to end while she is parked (UNIFIED-PAGING.md, "The pager"):
+    /// ended, the OS may page her reached pages out to her file; requested, they are resident before a step reads them.
+    /// A bind requests it if the owner had not.
+    pub fn set_resident(&mut self, resident: bool) -> Result<Residency, ResidencyRefused> {
+        // SAFETY: `self.ptr` is live for this handle; the fork changes only her pages' residency.
+        match unsafe { sys::llama_persona_set_resident(self.ptr.as_ptr(), resident) } {
+            1 => Ok(Residency::Changed),
+            0 => Ok(Residency::Unchanged),
+            _ => Err(ResidencyRefused::Bound),
+        }
+    }
+
+    /// Whether her storage's reached pages are resident for the device.
+    pub fn resident(&self) -> bool {
+        // SAFETY: `self.ptr` is live for this handle; the fork only reads her storage's flag.
+        unsafe { sys::llama_persona_resident(self.ptr.as_ptr()) }
+    }
+
+    /// The bytes of her storage the device has wrapped (her reached pages): what her residency pins.
+    pub fn reached_bytes(&self) -> usize {
+        // SAFETY: `self.ptr` is live for this handle; the fork only sums her pages' sizes.
+        unsafe { sys::llama_persona_reached_bytes(self.ptr.as_ptr()) }
+    }
+
+    /// The device her storage is paged on: its working set and what it has allocated now, resident or not. `None`
+    /// where her storage is not paged on a device that says (copied storage, CUDA, the CPU).
+    pub fn device_memory(&self) -> Option<DeviceMemory> {
+        let (mut working_set, mut allocated) = (0usize, 0usize);
+        // SAFETY: `self.ptr` is live; the fork writes both out-parameters only when it answers.
+        let said = unsafe { sys::llama_persona_device_memory(self.ptr.as_ptr(), &mut working_set, &mut allocated) };
+        said.then_some(DeviceMemory { working_set, allocated })
     }
 
     /// What her last save or load copied.
