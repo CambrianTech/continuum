@@ -543,6 +543,16 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   and candidate, the geometry, pinned and device peak bytes, transfer bytes and fence latency each way,
   switch-to-first-token p50/p95/max, turns completed per mind, refusals, output equivalence and post-restart
   checksums, with cold prefill reported apart from the warm over-subscribed replay.
+- **Slice 1 is a probe, not the adapter: does a device see a remap under a live buffer?** The pool's K/V is one
+  backend buffer per buffer type with every layer packed (`llama-kv-cache.cpp:288`), so the unified extent adapter is
+  how that buffer is made: a reserved anonymous range the device views without a copy (as mmap'd weights are), each
+  layer's tensor page-aligned, each mind's file mapped `MAP_FIXED` at her rows. Whether Metal reads pages replaced
+  under a buffer made over host memory, or pinned the originals at creation, is unknown, the same question Codex
+  named for CUDA's stable-VA remap. The probe maps file A, wraps the range as a device buffer, runs an op over it,
+  remaps file B at the same address and runs it again (and once more through a captured graph, with a fence before
+  the unmap): the output follows B's sentinel, or it does not. Passing makes the unified adapter pointer-only; failing
+  means unified needs the rebind-after-remap path CUDA needs, and the two adapters are one design. It runs in seconds
+  on the M5 and the 5090 before the adapter is built.
 
 ## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
 
