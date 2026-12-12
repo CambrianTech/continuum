@@ -18,8 +18,9 @@ async-trait.workspace = true
 inventory = { workspace = true }
 tracing.workspace = true
 ts-rs.workspace = true
-hf-hub.workspace = true  # HuggingFace model downloads (models/pull)
+reqwest = { workspace = true } # models/pull: the client continuum_fetch reads the repo and its files with
 
 [dev-dependencies]
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }
 continuum-engine = { workspace = true, features = ["test-fixtures"] }
+tempfile.workspace = true

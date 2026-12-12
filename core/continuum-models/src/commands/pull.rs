@@ -3,9 +3,9 @@
 //!
 //! This is the "acquire" half of the rich API (sibling of `models/try`'s
 //! "verify"). It reads the model's `gguf_hint` — the single source of truth for
-//! where the artifact lives — resolves the concrete file in the HuggingFace
-//! repo, downloads it into the shared HF cache via [`hf_hub`], and records the
-//! resolved path onto the live [`ModelCatalog`] entry (flipping it to
+//! where the artifact lives — reads the HuggingFace repo at one pinned commit,
+//! fetches the concrete files verified against the digests that commit lists
+//! (`pull/fetch.rs`, `continuum_fetch`), and records the resolved path onto the live [`ModelCatalog`] entry (flipping it to
 //! [`Availability::Ready`] and bumping the snapshot generation). A subscriber
 //! sees a `NotDownloaded` model become `Ready`, with its bytes-on-disk location,
 //! WITHOUT a reboot.
@@ -14,15 +14,16 @@
 //!
 //! - **what to pull**: the model row's `gguf_hint` (`huggingface.co/<owner>/<repo>`).
 //!   Absent ⇒ the model is cloud-served or has no acquirable artifact ⇒ fail loud.
-//! - **which file**: the repo's own file listing (`ApiRepo::info().siblings`),
+//! - **which file**: the repo's own file listing at its pinned commit (`RepoSnapshot`),
 //!   filtered to `.gguf` and chosen by quant preference. The repo is the
 //!   authority on what quant tiers exist — we do not hardcode filenames.
 //! - **the multimodal projector**: for a [`Capability::Vision`] model, the
 //!   `mmproj-*.gguf` sibling, pulled alongside (a vision GGUF is unservable
 //!   without it).
-//! - **where it lands**: the HF cache (`~/.cache/huggingface/hub/`), the SAME
-//!   place the artifact resolver already reads — so a pull is content-addressed
-//!   and a re-pull is instant (hf-hub dedups by sha).
+//! - **where it lands**: the model store, `<large data root>/genome/models/<model>/`,
+//!   which the artifact resolver reads. Every file is placed only when its bytes match
+//!   the digest its commit lists; a re-pull of a present file is a hash, not a download,
+//!   and a weight hf-hub pulled before is linked from its cache by its sha256.
 //!
 //! ## Gating
 //!
@@ -31,7 +32,6 @@
 
 use std::sync::Arc;
 
-use hf_hub::api::tokio::ApiBuilder;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -74,8 +74,8 @@ pub struct ModelsPullParams {
     /// call returns a handle NOW (`detached: true`, empty path/bytes) and the real report
     /// lands in `~/.continuum/progress/models-pull-<run_id>.json`. Progress is published
     /// on the bus as `models:pull:progress` per shard so the UI / a persona / Positron can
-    /// watch it. Re-running the SAME pull is idempotent: the HF cache is content-addressed,
-    /// so completed shards skip instantly and an interrupted pull resumes where it stopped.
+    /// watch it. Re-running the SAME pull is idempotent: a verified file is not fetched again,
+    /// and an interrupted file resumes from the chunks that already landed.
     #[serde(default)]
     #[ts(optional)]
     pub detach: Option<bool>,
@@ -96,7 +96,7 @@ pub struct ModelsPullParams {
 pub struct PullReport {
     /// The repo file that was pulled (e.g. `Qwen2-VL-7B-Instruct-Q4_K_M.gguf`).
     pub gguf_file: String,
-    /// Absolute path to the GGUF on disk (in the HF cache).
+    /// Absolute path to the GGUF on disk (in the model store).
     pub gguf_path: String,
     /// The multimodal projector file, if this is a vision model and one was found.
     #[ts(optional)]
@@ -131,7 +131,7 @@ pub struct PullReport {
 /// whose middle shard is 47.66 GB that is one event, then silence for hours — and nothing at all
 /// in the ledger, which only got written on terminal success. An operator (or a UI, or Positron)
 /// had no way to distinguish a live download from a wedged one. Measured the hard way tonight:
-/// filesystem metadata cannot substitute, because hf-hub PREALLOCATES the blob to full size, so
+/// filesystem metadata cannot substitute, because a ranged fetch PREALLOCATES the file to full size, so
 /// neither file length nor free-disk moves while it fills — only mtime does, and mtime cannot say
 /// how far along it is.
 ///
@@ -210,25 +210,15 @@ impl PullProgress {
     }
 }
 
-impl hf_hub::api::tokio::Progress for PullProgress {
-    async fn init(&mut self, size: usize, _filename: &str) {
+impl continuum_fetch::ProgressSink for PullProgress {
+    fn on_progress(&self, downloaded: u64, total: Option<u64>) {
         if let Ok(mut st) = self.state.lock() {
-            st.shard_total = size as u64;
-            st.shard_done = 0;
-            st.last_emit_bytes = 0;
-        }
-        self.emit(true);
-    }
-
-    async fn update(&mut self, size: usize) {
-        if let Ok(mut st) = self.state.lock() {
-            st.shard_done = st.shard_done.saturating_add(size as u64);
+            st.shard_done = downloaded;
+            if let Some(total) = total {
+                st.shard_total = total;
+            }
         }
         self.emit(false);
-    }
-
-    async fn finish(&mut self) {
-        self.emit(true);
     }
 }
 
@@ -260,7 +250,7 @@ crate::action_command! {
         //    hour of downloading; holding the command socket for that is the bug that pattern
         //    exists to prevent. Ack immediately with a run_id, do the work on a task, and let
         //    watchers follow `models:pull:progress` or poll the shared progress ledger.
-        //    Re-running the same pull is safe and resumes: the HF cache is content-addressed.
+        //    Re-running the same pull is safe and resumes: verified files are kept, partial ones resume.
         if p.detach.unwrap_or(false) {
             // PRE-FLIGHT before the ack. Validation used to live entirely inside `pull_body`, i.e.
             // AFTER the caller had already been handed `detached: true` and a run_id — so pulling a
@@ -376,7 +366,7 @@ impl ModelsPull {
                 p.model_id
             ))
         })?;
-        let repo_id = continuum_fetch::hf::HfRepo::from_hint(hint).map(|r| r.to_string()).ok_or_else(|| {
+        let repo = continuum_fetch::hf::HfRepo::from_hint(hint).ok_or_else(|| {
             CommandError::Invalid(format!(
                 "model '{}' gguf_hint '{hint}' is not a huggingface.co/<owner>/<repo> reference — only HF acquisition is supported",
                 p.model_id
@@ -385,57 +375,19 @@ impl ModelsPull {
         let wants_vision = live.model.has(Capability::Vision);
         drop(snap);
 
-        // 3. Ask the repo what files it actually has — the authority on quant tiers.
-        //    Route the download cache to the configured cold-storage drive (HF_HOME/hub)
-        //    so multi-GB GGUFs land on the big/data drive, NOT the system drive.
-        let api = {
-            let mut b = ApiBuilder::new().with_token(continuum_fetch::hf::token());
-            if let Some(hub) = crate::paths::huggingface::huggingface_cache_root() {
-                b = b.with_cache_dir(hub);
-            }
-            // PARALLEL CHUNKS. hf-hub's ApiBuilder defaults to `max_files: 1` — ONE concurrent
-            // 10 MB range request — so a 76 GB model came down a single chunk at a time.
-            //
-            // MEASURED on BigMama 2026-08-04 against this repo, and the measurement matters more
-            // than the number: connection count stops helping almost immediately.
-            //   1 conn    0.4 MB/s
-            //   8 conns   2.1 MB/s
-            //   24 conns  1.8 MB/s   <- WORSE; no gain past ~8
-            // and the honest ceiling came from the interface counter, not from foreground probes:
-            // TOTAL adapter RX was 4.04 MB/s while the pull ran, i.e. the pull already owned the
-            // whole link. That box is on WI-FI (865 Mbps link rate, ~32 Mbit/s actual), so the
-            // constraint is the medium, not the chunk count — an ethernet cable is worth more here
-            // than any value in this constant.
-            //
-            // Two earlier readings were wrong and are recorded so nobody re-derives them: a
-            // single-connection probe taken WHILE the 8-connection pull was running showed
-            // 0.2 MB/s, which made scaling look linear and argued for raising this to 16. Every
-            // foreground throughput probe competes with the download it is measuring; only the
-            // adapter counter is uncontaminated.
-            //
-            // Overridable because the right value is a property of the OPERATOR'S link, not of
-            // this code — and now that the progress ledger reports real throughput, it can be
-            // tuned from evidence instead of argued about.
-            const DEFAULT_PARALLEL_CHUNKS: usize = 8;
-            let parallel_chunks = continuum_base::config_env::read("CONTINUUM_HF_PARALLEL_CHUNKS")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .filter(|n| *n >= 1 && *n <= 64)
-                .unwrap_or(DEFAULT_PARALLEL_CHUNKS);
-            tracing::info!(
-                probe_class = "models.pull.parallelism",
-                chunks = parallel_chunks,
-                "hf download parallelism"
-            );
-            b = b.with_max_files(parallel_chunks);
-            b.build()
-                .map_err(|e| CommandError::Internal(format!("hf-hub init failed: {e}")))?
-        };
-        let repo = api.model(repo_id.clone());
-        let info = repo
-            .info()
-            .await
-            .map_err(|e| CommandError::Internal(format!("could not list repo '{repo_id}': {e}")))?;
-        let files: Vec<String> = info.siblings.into_iter().map(|s| s.rfilename).collect();
+        // 3. Ask the repo what files it actually has, at one pinned commit — the authority on
+        //    quant tiers, and the digest every file is verified against.
+        let repo_id = repo.to_string();
+        let client = reqwest::Client::builder()
+            .user_agent("continuum-provisioner")
+            .build()
+            .map_err(|e| CommandError::Internal(format!("http client: {e}")))?;
+        let snapshot = fetch::read_snapshot(&client, &repo).await?;
+        let files: Vec<String> = snapshot.files.iter().map(|f| f.path.clone()).collect();
+        let dest_dir = fetch::model_dir(&p.model_id)?;
+        let downloader = continuum_fetch::Downloader::new(client);
+        let hub = crate::paths::huggingface::huggingface_cache_root();
+        let fetcher = fetch::RepoFetch { downloader: &downloader, snapshot: &snapshot, dest_dir: &dest_dir, hub: hub.as_deref() };
 
         // 4. Choose the weight format, then the entrypoint file (and, for vision GGUF, the
         //    projector). `auto` prefers GGUF whenever the repo publishes one, so every repo that
@@ -463,9 +415,9 @@ impl ModelsPull {
             None
         };
 
-        // 5. Download the FULL shard set (giants ship as N shards) with retry/backoff, into the
-        //    HF cache (content-addressed → completed shards are skipped instantly on a retry, so
-        //    a mid-set failure resumes from the dropped shard, not from zero).
+        // 5. Fetch the FULL shard set (giants ship as N shards), each file verified, with retry:
+        //    a verified shard is not fetched again and an interrupted one resumes from its landed
+        //    chunks, so a mid-set failure costs the dropped chunks, not the set.
         let shard_set = expand_shard_set(&main_file, &files);
         let shard_count = shard_set.len();
         let mut gguf_path = None;
@@ -496,7 +448,8 @@ impl ModelsPull {
                     last_emit_bytes: 0,
                 })),
             };
-            let dl = download_with_retry(&repo, &repo_id, shard, Some(reporter)).await?;
+            reporter.emit(true);
+            let dl = fetcher.file(shard, &reporter).await?;
             bytes += std::fs::metadata(&dl).map(|m| m.len()).unwrap_or(0);
             if gguf_path.is_none() {
                 gguf_path = Some(dl); // shard 1 (sorted) is llama.cpp's load entrypoint
@@ -508,14 +461,14 @@ impl ModelsPull {
             ));
         };
         let mmproj_path = match &mmproj_file {
-            Some(f) => Some(download_with_retry(&repo, &repo_id, f, None).await?),
+            Some(f) => Some(fetcher.file(f, &continuum_fetch::NoopProgress).await?),
             None => None,
         };
         // Config / tokenizer / index sidecars for a source checkout. Kilobytes next to a
         // multi-hundred-GB weight set, but without them the checkout is not loadable by
         // anything, so they are part of the artifact rather than an optional extra.
         for companion in &companions {
-            let dl = download_with_retry(&repo, &repo_id, companion, None).await?;
+            let dl = fetcher.file(companion, &continuum_fetch::NoopProgress).await?;
             bytes += std::fs::metadata(&dl).map(|m| m.len()).unwrap_or(0);
         }
 
@@ -675,62 +628,6 @@ fn expand_shard_set(chosen: &str, all_files: &[String]) -> Vec<String> {
     } else {
         set
     }
-}
-
-/// Download one file with retry + exponential backoff. hf-hub is content-addressed, so a
-/// completed shard is skipped instantly on a retry — meaning a mid-set failure resumes from
-/// the shard that dropped, not from zero. Transient network / rate-limit hiccups on a
-/// multi-hundred-GB pull are the norm, not the exception; one `.get()` with no retry (the old
-/// path) turned any blip into a total-command failure a human had to restart.
-async fn download_with_retry(
-    repo: &hf_hub::api::tokio::ApiRepo,
-    repo_id: &str,
-    file: &str,
-    progress: Option<PullProgress>,
-) -> Result<std::path::PathBuf, CommandError> {
-    // Cache probe FIRST, exactly as `ApiRepo::get` does internally (cache hit → return, else
-    // download). Done here rather than calling `get` so the download half can carry a progress
-    // reporter — `get` hard-codes the no-op one. Losing this probe would cost the property the
-    // whole resume story rests on: a completed shard skips INSTANTLY on a re-run instead of being
-    // re-fetched, which is what makes re-running an interrupted 76 GB pull cheap.
-    if let Some(hub) = crate::paths::huggingface::huggingface_cache_root() {
-        if let Some(hit) = hf_hub::Cache::new(hub)
-            .repo(hf_hub::Repo::model(repo_id.to_string()))
-            .get(file)
-        {
-            return Ok(hit);
-        }
-    }
-    const MAX_ATTEMPTS: u32 = 5;
-    let mut backoff = std::time::Duration::from_secs(2);
-    let mut last_err = String::new();
-    for attempt in 1..=MAX_ATTEMPTS {
-        let attempt_result = match progress.clone() {
-            Some(p) => repo.download_with_progress(file, p).await,
-            None => repo.get(file).await,
-        };
-        match attempt_result {
-            Ok(p) => return Ok(p),
-            Err(e) => {
-                last_err = e.to_string();
-                if attempt < MAX_ATTEMPTS {
-                    tracing::warn!(
-                        probe_class = "models.pull.retry",
-                        file = file,
-                        attempt = attempt,
-                        max = MAX_ATTEMPTS,
-                        error = %last_err,
-                        "shard download failed — retrying with backoff",
-                    );
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
-                }
-            }
-        }
-    }
-    Err(CommandError::Internal(format!(
-        "download of '{file}' failed after {MAX_ATTEMPTS} attempts: {last_err}"
-    )))
 }
 
 /// Which weight format a pull acquires.
@@ -895,5 +792,6 @@ fn is_mmproj(filename: &str) -> bool {
     lower.ends_with(".gguf") && lower.contains("mmproj")
 }
 
+mod fetch;
 #[cfg(test)]
 mod tests;

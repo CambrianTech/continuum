@@ -36,6 +36,13 @@ pub fn configured_storage_root() -> Option<std::path::PathBuf> {
     configured("CONTINUUM_STORAGE_PATH")
 }
 
+/// Where large derived data lives (pulled models, device-fit overrides): the configured storage
+/// tier, else the continuum home. `None` with neither: there is no root to write to, never a
+/// guessed `/tmp`. Readers and writers of that data both ask here, so they agree.
+pub fn large_data_root() -> Option<std::path::PathBuf> {
+    configured_storage_root().or_else(|| continuum_home().ok())
+}
+
 /// Component-prefix comparison without filesystem IO. Windows normal and
 /// verbatim drive/UNC prefixes name the same spelling; other components remain
 /// exact. This does not resolve junctions, symlinks or relative paths: callers

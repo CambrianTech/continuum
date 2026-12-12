@@ -331,7 +331,6 @@ rmp-serde = "1"  # the capture frame header: typed fields as a MessagePack array
 
 # HuggingFace Hub for model downloads
 # rustls, never the system OpenSSL (native-tls): one TLS stack in Rust, no OpenSSL to find, ship or patch.
-hf-hub = { version = "0.5", default-features = false, features = ["tokio", "ureq", "rustls-tls"] }
 
 # Tokenization
 tokenizers = "0.22"
@@ -351,6 +350,7 @@ ts-rs = { version = "12.0", features = ["serde-json-impl"] }
 
 # Compression and hashing
 flate2 = "1.0"
+sha1 = "0.10" # git blob ids: a file kept in git is verified by its object id (continuum-fetch)
 sha2 = "0.10"
 blake3 = "1.8" # block-chain keys of shared prefixes (CONTINUUM-ENGINE §6, S5)
 
