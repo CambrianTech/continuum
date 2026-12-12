@@ -93,7 +93,8 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 
 **The engine**
 - **[Inference](docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork, in-process and fast.
-- **[Scheduler](docs/architecture/THE-LANE-ON-SAGE.md)**: one mind on the GPU at a time, swapped without copying.
+- **[Models](docs/architecture/CONTINUUM-ENGINE.md#8-engine-configuration)**: each node picks the best model its hardware can serve. Nobody downloads by hand.
+- **[Scheduler](docs/architecture/THE-LANE-ON-SAGE.md)**: minds take turns on the GPU, or share a batch when that is faster; swaps copy nothing.
 - **[Memory](docs/architecture/UNIFIED-PAGING.md)**: VRAM, RAM and disk as one paged store.
 - **[Resources](docs/architecture/SHARED-RESOURCES.md)**: one owner for everything finite; nothing fails for lack of room.
 
