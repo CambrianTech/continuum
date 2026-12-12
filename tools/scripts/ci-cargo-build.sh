@@ -21,6 +21,9 @@
 #
 # Usage: ci-cargo-build.sh <stream.jsonl> -- cargo test ... [--message-format=json]
 set -u
+# pipefail ratchet (scripts/ratchets/check-pipefail.sh): this script pipes in its no-jq
+# fallback branch; without pipefail a failed grep could report as success through head.
+set -o pipefail
 
 stream="${1:?usage: ci-cargo-build.sh <stream.jsonl> -- cargo ...}"
 shift
