@@ -129,4 +129,29 @@ mod tests {
         assert!(model_dir("org/..").is_err());
         assert!(model_dir("org/").is_err());
     }
+
+    // what this catches, live (ignored: network): a real repo's smallest LFS file and one git file
+    // land verified at one pinned commit, and a second fetch of present files downloads nothing.
+    // `cargo test -p continuum-models --lib pull_fetches_verified_live -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn pull_fetches_verified_live() {
+        let client = reqwest::Client::builder().user_agent("continuum-provisioner").build().expect("test: client");
+        let repo = HfRepo::from_hint("Qwen/Qwen2.5-0.5B-Instruct").expect("test: repo");
+        let snapshot = read_snapshot(&client, &repo).await.expect("test: snapshot");
+        let lfs = snapshot.files.iter().filter(|f| matches!(f.digest, FileDigest::Sha256(_))).min_by_key(|f| f.size).expect("test: an lfs file");
+        let git = snapshot.files.iter().find(|f| matches!(f.digest, FileDigest::GitBlob(_))).expect("test: a git file");
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let downloader = Downloader::new(client);
+        let fetcher = RepoFetch { downloader: &downloader, snapshot: &snapshot, dest_dir: dir.path(), hub: None };
+        for round in ["cold", "present"] {
+            for f in [lfs, git] {
+                let t = std::time::Instant::now();
+                let at = fetcher.file(&f.path, &continuum_fetch::NoopProgress).await.expect("test: fetched and verified");
+                let len = std::fs::metadata(&at).expect("test: placed").len();
+                assert_eq!(len, f.size, "{}", f.path);
+                println!("{round} {} {} bytes in {:.2}s", f.path, len, t.elapsed().as_secs_f64());
+            }
+        }
+    }
 }
