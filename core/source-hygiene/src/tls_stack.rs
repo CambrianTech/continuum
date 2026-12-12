@@ -56,7 +56,7 @@ mod tests {
         assert!(
             found.is_empty(),
             "the default build reaches the OpenSSL family again: {found:?}. Use rustls; TLS is \
-             declared once in the workspace manifest (reqwest, hf-hub, livekit)."
+             declared once in the workspace manifest (reqwest, livekit)."
         );
     }
 }

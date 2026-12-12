@@ -58,6 +58,13 @@ pub fn token() -> Option<String> {
     })
 }
 
+/// Where hf-hub's cache under `hub` keeps an LFS file of `repo`: `models--<owner>--<name>/blobs/`
+/// named by the content sha256. A model pulled through hf-hub before is found here by its digest
+/// and placed without downloading it again ([`crate::placed::place_local`]).
+pub fn cached_blob(hub: &std::path::Path, repo: &HfRepo, sha256: &Sha256) -> std::path::PathBuf {
+    hub.join(format!("models--{}", repo.0.replace('/', "--"))).join("blobs").join(String::from(*sha256))
+}
+
 /// What a file's bytes must hash to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileDigest {
@@ -234,6 +241,17 @@ mod tests {
         let bad = r#"[{"type":"file","oid":"not-a-sha","size":9,"path":"m.gguf"}]"#;
         let entries: Vec<TreeEntry> = serde_json::from_str(bad).expect("test: HF's tree shape parses");
         assert!(matches!(files_of_tree(&repo, entries), Err(HfError::Unverifiable { path, .. }) if path == "m.gguf"));
+    }
+
+    // what this catches: the cache path is hf-hub's own layout, so a blob hf-hub wrote is found.
+    #[test]
+    fn a_cached_blob_is_where_hf_hub_keeps_it() {
+        let repo = HfRepo::from_hint("ggml-org/Qwen4-35B-A3B-GGUF").expect("test: repo");
+        let sha = Sha256::from_bytes([0xab; 32]);
+        assert_eq!(
+            cached_blob(std::path::Path::new("/hub"), &repo, &sha),
+            std::path::Path::new("/hub/models--ggml-org--Qwen4-35B-A3B-GGUF/blobs").join("ab".repeat(32))
+        );
     }
 
     // what this catches: a download URL names the snapshot's commit, never `main`.

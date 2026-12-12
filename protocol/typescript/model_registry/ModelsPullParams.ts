@@ -34,8 +34,8 @@ format?: string,
  * call returns a handle NOW (`detached: true`, empty path/bytes) and the real report
  * lands in `~/.continuum/progress/models-pull-<run_id>.json`. Progress is published
  * on the bus as `models:pull:progress` per shard so the UI / a persona / Positron can
- * watch it. Re-running the SAME pull is idempotent: the HF cache is content-addressed,
- * so completed shards skip instantly and an interrupted pull resumes where it stopped.
+ * watch it. Re-running the SAME pull is idempotent: a verified file is not fetched again,
+ * and an interrupted file resumes from the chunks that already landed.
  */
 detach?: boolean, 
 /**
