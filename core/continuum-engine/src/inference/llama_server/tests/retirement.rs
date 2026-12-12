@@ -12,6 +12,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
     use super::*;
     const CHILD_ENV: &str = "CONTINUUM_PAGE_OWNER_TEST_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {
+        use std::io::Read;
         let mut byte = [0];
         let _ = std::io::stdin().read(&mut byte);
         return;
