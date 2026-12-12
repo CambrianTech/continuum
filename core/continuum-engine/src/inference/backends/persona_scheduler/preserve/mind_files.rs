@@ -33,14 +33,23 @@ pub(in crate::inference::backends::persona_scheduler) enum RestoreRefusal {
     Tokens { path: PathBuf, source: io::Error },
     #[error("her token history {} holds {found} bytes, the manifest's {count} tokens take {expected}", path.display())]
     TokenLength { path: PathBuf, found: u64, count: u64, expected: u64 },
+    /// The KV file her entry names is gone: her checkpoints hold only her recurrent rows, so nothing of her blocks
+    /// can come back.
+    #[error("her KV file {} is gone", path.display())]
+    KvGone { path: PathBuf },
     #[error(transparent)]
     Tier(#[from] TierRefusal),
 }
 
 impl RestoreRefusal {
-    /// Her token history is gone: the entry names nothing she can come back from, so holding it protects nothing.
+    /// Her token history or her KV file is gone: the entry names nothing she can come back from, so holding it
+    /// protects nothing.
     pub(in crate::inference::backends::persona_scheduler) fn names_nothing(&self) -> bool {
-        matches!(self, Self::Tokens { source, .. } if source.kind() == io::ErrorKind::NotFound)
+        match self {
+            Self::Tokens { source, .. } => source.kind() == io::ErrorKind::NotFound,
+            Self::KvGone { .. } => true,
+            Self::Custody(_) | Self::TokenLength { .. } | Self::Tier(_) => false,
+        }
     }
 }
 
@@ -138,6 +147,9 @@ impl Preserved {
         let held = self.read_tokens(&mind.tokens.name, mind.tokens.count)?;
         let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
+        if let Some(path) = kv.as_ref().filter(|path| matches!(path.try_exists(), Ok(false))) {
+            return Err(RestoreRefusal::KvGone { path: path.clone() });
+        }
         let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
         // each checkpoint alone: one that does not come back is a probe, and the rest still do
         let checkpoints = mind.checkpoints.iter().filter_map(|kept| {
@@ -253,5 +265,6 @@ mod tests {
         // regression for the M5 2026-12-12: entries naming histories deleted at 14:02Z were refused and held at every start
         let gone = preserved.read_tokens("gone.tok", 3).expect_err("test: a missing history is refused"); // expect: the test's own precondition
         assert!(gone.names_nothing(), "a history that is gone names nothing: its entry is retired, never held");
+        assert!(RestoreRefusal::KvGone { path: preserved.path("gone.kv") }.names_nothing(), "a KV file that is gone names nothing either");
     }
 }
