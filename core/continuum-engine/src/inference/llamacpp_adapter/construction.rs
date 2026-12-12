@@ -135,7 +135,7 @@ impl LlamaCppAdapter {
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),
-            generation: GenerationSupport::Enabled { context: launch.context_length, streams: std::num::NonZeroU32::MIN, minds: std::num::NonZeroU32::MIN },
+            generation: GenerationSupport::Enabled { context: launch.context_length, streams: std::num::NonZeroU32::MIN },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default(),
             n_seq_max_override: Some(launch.n_seq_max),
             n_ubatch_override: Some(launch.n_ubatch),
@@ -150,7 +150,7 @@ impl LlamaCppAdapter {
     /// avoid leaving 24GB processes lingering when llama.cpp's Metal
     /// cleanup SIGABRTs prevent clean exit (see PR #17869).
     pub fn with_context_length(mut self, n: u32) -> Self {
-        self.generation = GenerationSupport::Enabled { context: n, streams: std::num::NonZeroU32::MIN, minds: std::num::NonZeroU32::MIN };
+        self.generation = GenerationSupport::Enabled { context: n, streams: std::num::NonZeroU32::MIN };
         self
     }
 
@@ -209,7 +209,7 @@ impl LlamaCppAdapter {
         budget: &crate::inference::recipe_budget::RecipeBudget,
     ) -> Self {
         let seed_sum = budget.sum_of_seed_tokens();
-        self.generation = GenerationSupport::Enabled { context: seed_sum, streams: std::num::NonZeroU32::MIN, minds: std::num::NonZeroU32::MIN };
+        self.generation = GenerationSupport::Enabled { context: seed_sum, streams: std::num::NonZeroU32::MIN };
         self
     }
 
