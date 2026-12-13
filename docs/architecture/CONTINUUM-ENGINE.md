@@ -572,20 +572,32 @@ cost nothing but the window wall, so on a 1M window nothing was ever evicted. Re
 1,497,977 chars (~400k tokens) kept whole 25 acts after she read it; 2f50b223's #general view was 47% `room-wall`;
 decode at 600k+ context ran 7.5 tok/s against 40 shallow.
 
-The rule, one for every source (results, the wall, recall, notices), in the units her own act-time lines measure
-(`price::ActTime`), with the prefill second as the common unit:
-- **Holding** an item costs, every act, its saving times `seconds_per_token(context)` (what one more held token costs
-  one act), over `prefill.at(context)`.
-- **Collapsing** it costs its measured re-read (its hazard at its age times its whole, `rereads`) per act, and once, the
-  start's re-prefill. The engine reuses every token before the first changed one, so a start that keeps the prefix
-  re-prefills from the first collapsed item on: a cold item near the end is cheap to evict.
-- `depth::choose` keeps an item whole while its re-read plus its share of turnover misses costs more than holding it;
-  `turnover_due` takes a start when the per-act saving of the start `depth` chooses repays its re-prefill within her
-  measured epoch life (`Motion`), and never otherwise.
-- **Expansion is the same cache in reverse:** a collapsed item she asks for again arrives whole (automatic, counted as a
-  re-read, which raises its hazard so it is kept longer), and its pointer reopens it by its key (her tool). Her newest
-  and her work in hand are never collapsed (codec invariant 2).
-- With no measured price (`ContextPrice::Unmeasured`) holding has no cost term and the rules above stand as before.
+One object, one decision, one cost (Joel, 2026-12-13: "Importance of consistency in objects not random functions, like
+we did cache and not so scattered. Cache might be fighting too if they're not working together"). Five deciders
+priced a mind's context from five pictures: `priced::hold` (window tokens), `View::readmit` (half the view's room),
+`depth::choose` (turnover misses), `turnover_due` (overflow), and SAGE `cases::residency` (block bytes). They fight:
+admission takes a 400k result whole and the next start collapses it (one re-prefill for nothing); the price grows her
+window a step while a start shrinks it; residency keeps warm the KV of a context the view is about to rebuild.
+
+- **Her working memory is one object, `View`.** Each act it publishes one typed situation, `cases::start::Situation`:
+  every held item and this act's arrivals in order, each with its tokens, its collapsed size (summary, else pointer),
+  its age and measured re-read hazard (`rereads`), whether it is protected (her newest, her work in hand), and whether
+  it is already sent. A sent item's change re-prefills everything after it; an unsent arrival's costs nothing.
+- **One decision, `continuum_sage::decide::cases::start`**, beside lane and residency. Its action is `Keep` or
+  `Collapse { from }`: collapse every collapsible item at or after slot `from` that is worth it. Admission is the same
+  action on unsent arrivals (no suffix cost), eviction on sent ones. Envelope: protected items are never collapsed, and
+  a view over what she may hold admits only actions that bring it under. Constraint: her newest whole. Outcome: the act
+  seconds, the tokens re-prefilled and the re-reads that followed, recorded so the policy learns and replays.
+- **One cost per mind, `price::ActTime`.** The default policy (`priced`) prices in prefill tokens: holding an item costs
+  `seconds_per_token / prefill` of its size every act over her measured epoch life (`Motion`); collapsing it costs its
+  hazard times its whole over that life, plus once the tokens re-prefilled after `from`. It collapses where the saving is
+  largest. Unpriced or unmeasured, the policy is `Keep` except on overflow (the rules before this).
+- **Who keeps what:** `priced::hold` prices her act's window and never decides her view; `depth`, `readmit`'s
+  threshold, `turnover_due` and `eviction_pays` become the `priced` policy and leave; the faculty renders what the view
+  answers. Residency and prefetch read the same `ActTime` for her, so the KV cache and the context cache price one
+  mind's memory with one number.
+- **Expansion is the same cache in reverse:** a collapsed item she asks for again arrives whole (automatic, a counted
+  re-read that raises its hazard so it is kept longer), and its pointer reopens it by its key (her tool).
 
 #### The object map of a mind's context (2026-12-05)
 
