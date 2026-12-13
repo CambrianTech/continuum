@@ -56,7 +56,7 @@ impl GgufCandidate {
 /// that looks like a quant tag (`Q4_K_M`, `IQ3_XXS`, `F16`, `BF16`, `Q8_0`). Returns the
 /// tag verbatim (upper-cased), or None if the name carries no recognizable quant.
 pub fn parse_quant(filename: &str) -> Option<String> {
-    let stem = filename.strip_suffix(".gguf").unwrap_or(filename);
+    let stem = filename.trim_end_matches(".gguf");
     // Tokens are separated by '-' or '.'; scan right-to-left so `…-Instruct-Q4_K_M`
     // returns the quant, not an earlier token.
     for token in stem.rsplit(['-', '.']) {
@@ -332,10 +332,12 @@ pub async fn plan_family_fetch(
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or(CatalogError::NoneFit {
-            repo: family.name.to_string(),
-            budget: budget_for_mode(total_memory_bytes, mode),
-        }))
+        Err(match last_err {
+            // the smallest rung's refusal says why nothing fit
+            Some(refused) => refused,
+            // a family with no ladder has nothing to fit
+            None => CatalogError::NoneFit { repo: family.name.to_string(), budget: budget_for_mode(total_memory_bytes, mode) },
+        })
     } else {
         // Everyday: the default size, sized to the mode's budget.
         plan_model_fetch(

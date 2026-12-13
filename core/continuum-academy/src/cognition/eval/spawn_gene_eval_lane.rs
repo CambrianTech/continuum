@@ -606,21 +606,9 @@ pub(super) fn provision_ephemeral_eval_root(tag: &str) -> Result<std::path::Path
         return Ok(root); // resume of the same run reuses its world
     }
     std::fs::create_dir_all(&parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    let mut clone = std::process::Command::new("cp");
-    clone.args(continuum_host::cow_clone::cp_args());
-    let out = clone
-        .arg(&base)
-        .arg(&root)
-        .output()
-        .map_err(|e| format!("cp spawn: {e}"))?;
-    if !out.status.success() {
+    if let Err(refused) = continuum_host::cow_clone::clone_tree(&base, &root) {
         let _ = std::fs::remove_dir_all(&root); // never leave a half-clone
-        return Err(format!(
-            "CoW clone {} -> {} failed: {}",
-            base.display(),
-            root.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("CoW clone {} -> {} failed: {refused}", base.display(), root.display()));
     }
     continuum_base::probe!(
         class = "eval.workspace.provisioned",

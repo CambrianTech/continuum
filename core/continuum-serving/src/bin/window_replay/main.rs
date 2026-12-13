@@ -41,6 +41,8 @@ struct Args {
 enum Refused {
     #[error("{0}\nusage: window-replay --from <epoch ms> --to <epoch ms> --model-id <id> --gguf <path> --context <tokens> [--source <home>]")]
     Usage(String),
+    #[error("{0} was not given\nusage: window-replay --from <epoch ms> --to <epoch ms> --model-id <id> --gguf <path> --context <tokens> [--source <home>]")]
+    Unset(&'static str),
     #[error("the host has {available} bytes available and the model alone maps {model}: stop the live core first (two engines do not fit)")]
     NoRoom { available: u64, model: u64 },
     #[error("the host's memory could not be read, so whether the engine fits is unknown")]
@@ -73,7 +75,7 @@ fn args() -> Result<Args, Refused> {
             other => return Err(Refused::Usage(format!("unknown flag {other}"))),
         }
     }
-    let missing = |what: &str| Refused::Usage(format!("{what} is required"));
+    let missing = Refused::Unset;
     let (from, to) = (from.ok_or_else(|| missing("--from"))?, to.ok_or_else(|| missing("--to"))?);
     let source = match source {
         Some(source) => source,
@@ -138,6 +140,7 @@ async fn replay(args: Args, calls: calls::Calls) -> Result<(), Refused> {
         (store.read(args.window, to_ms), store.read(replayed, to_ms))
     };
     let compared = compare(live, replay);
-    println!("{}", serde_json::to_string_pretty(&compared).map_err(|why| Refused::Account(why.to_string()))?);
+    let report = serde_json::to_string_pretty(&compared).map_err(|why| Refused::Account(why.to_string()))?; // BOUNDARY: the tool's stdout, the comparison its operator reads
+    println!("{report}");
     Ok(())
 }

@@ -8,8 +8,28 @@ mod os;
 
 /// The arguments that make `cp <src> <dst>` clone a directory tree, recursively, with block
 /// sharing where the filesystem supports it.
-pub fn cp_args() -> &'static [&'static str] {
+fn cp_args() -> &'static [&'static str] {
     os::cp_args()
+}
+
+/// Why a tree was not cloned.
+#[derive(Debug, thiserror::Error)]
+pub enum CloneRefused {
+    #[error("cp did not start to clone {from}: {why}")]
+    Unstarted { from: std::path::PathBuf, why: std::io::Error },
+    #[error("cp did not clone {from}: {stderr}")]
+    Unfinished { from: std::path::PathBuf, stderr: String },
+}
+
+/// Clone the tree at `from` to `to` (which must not exist), recursively, sharing blocks where the filesystem can. The
+/// one place a tree is cloned: every caller that needs a world, a home or a workspace copied comes here.
+pub fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), CloneRefused> {
+    let out = std::process::Command::new("cp").args(cp_args()).arg(from).arg(to).output()
+        .map_err(|why| CloneRefused::Unstarted { from: from.to_path_buf(), why })?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(CloneRefused::Unfinished { from: from.to_path_buf(), stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned() })
 }
 
 #[cfg(test)]

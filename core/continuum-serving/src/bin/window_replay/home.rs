@@ -16,8 +16,8 @@ pub enum HomeRefused {
     Unread(PathBuf, std::io::Error),
     #[error("{0} could not be made: {1}")]
     Unmade(PathBuf, std::io::Error),
-    #[error("cloning {0} did not finish: {1}")]
-    Unfinished(PathBuf, String),
+    #[error("the home was not cloned: {0}")]
+    Unfinished(#[from] continuum_host::cow_clone::CloneRefused),
 }
 
 /// A new clone of `source`, under `source/cache/replay/<id>`.
@@ -32,15 +32,7 @@ pub fn clone_of(source: &Path) -> Result<PathBuf, HomeRefused> {
             continue;
         }
         let from = entry.path();
-        let cloned = std::process::Command::new("cp")
-            .args(continuum_host::cow_clone::cp_args())
-            .arg(&from)
-            .arg(clone.join(&name))
-            .output()
-            .map_err(|why| HomeRefused::Unfinished(from.clone(), why.to_string()))?;
-        if !cloned.status.success() {
-            return Err(HomeRefused::Unfinished(from, String::from_utf8_lossy(&cloned.stderr).into_owned()));
-        }
+        continuum_host::cow_clone::clone_tree(&from, &clone.join(&name)).map_err(HomeRefused::Unfinished)?;
     }
     Ok(clone)
 }

@@ -84,6 +84,15 @@ impl std::fmt::Display for Ungrowable {
     }
 }
 
+/// `rank` halved `shrink` times, never below 1: her shadow shrinks to fit, it is never switched off.
+fn halved(rank: u32, shrink: u32) -> u32 {
+    match rank.checked_shr(shrink) {
+        Some(halved) if halved > 0 => halved,
+        // halved past its last bit (or by 32 or more): the smallest shadow there is
+        Some(_) | None => 1,
+    }
+}
+
 impl Driver<'_, '_> {
     /// What her prefill step learns, growing her shadow first if she has none: her newest rows at her pace, `None` on a
     /// step her pace skips, when the engine has no policy, or when she is not the mind bound.
@@ -94,7 +103,7 @@ impl Driver<'_, '_> {
         let mind = MindId { persona, epoch: her.epoch() };
         let kept = her.parts().learning.kept.clone();
         if let Growth::Ungrown { shrink } = her.parts().learning.now {
-            let rank = (policy.rank >> shrink.min(31)).max(1);
+            let rank = halved(policy.rank, shrink);
             let grown = self.grow(&policy, rank, mind, kept).and_then(|shadow| Ok((shadow, self.ceiling()?)));
             let her = self.engine.active_mut()?;
             her.parts_mut().learning.now = match grown {
@@ -105,7 +114,7 @@ impl Driver<'_, '_> {
                 }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
-                    continuum_base::probe!(class = "learning.in_work.ungrown", persona = %persona.0, reason = %why, rank, next_rank = (policy.rank >> next.min(31)).max(1),
+                    continuum_base::probe!(class = "learning.in_work.ungrown", persona = %persona.0, reason = %why, rank, next_rank = halved(policy.rank, next),
                         "DEFECT: her shadow was not grown: tried again at her next prefill, smaller while it can be");
                     Growth::Ungrown { shrink: next }
                 }
