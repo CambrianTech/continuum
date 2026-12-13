@@ -96,6 +96,7 @@ pub(super) enum CheckpointSlot {
     PreviousView,
     Learned,
     EarliestLearned,
+    Settled,
     Rung,
 }
 

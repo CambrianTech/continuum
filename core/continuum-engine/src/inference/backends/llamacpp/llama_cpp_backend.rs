@@ -32,7 +32,7 @@ impl PromptText<'_> {
             Self::Whole { text, .. } | Self::After { tail: text, .. } => text.len(),
             Self::Spliced { parts } => parts.iter().map(|part| match part {
                 super::super::persona_scheduler::PromptPart::Text(text) => text.len(),
-                super::super::persona_scheduler::PromptPart::Span(_) => 0,
+                super::super::persona_scheduler::PromptPart::Span(_) | super::super::persona_scheduler::PromptPart::Settled => 0,
             }).sum(),
         }
     }
@@ -599,8 +599,8 @@ impl LlamaCppBackend {
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
         let prompt = match turn.text {
             PromptText::Whole { text, stable_prefix } => {
-                let (tokens, view_end) = self.held_views.prepare(&self.model, stream, text, stable_prefix)?;
-                Prompt::Whole { tokens, view_end }
+                let (tokens, view) = self.held_views.prepare(&self.model, stream, text, stable_prefix)?;
+                Prompt::Whole { tokens, seams: Seams { settled: None, view } }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
@@ -611,8 +611,8 @@ impl LlamaCppBackend {
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks().map_err(|refused| InferenceError::Transient(refused.to_string()))?;
-                let (tokens, view_end) = self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?;
-                Prompt::Whole { tokens, view_end }
+                let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?;
+                Prompt::Whole { tokens, seams }
             }
         };
         // her generated span is held once her act is answered, for the turn her view keeps

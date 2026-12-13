@@ -185,10 +185,10 @@ impl Driver<'_, '_> {
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
         // her prompt, and where her view ends in it: a follow's view ends where it appends, its seam, which she must still
         // hold when she is bound (resume.rs); her checkpoint there is what her next act resumes from
-        let (prompt, boundary, seam) = match prompt {
-            Prompt::Whole { tokens, view_end } => (tokens, view_end, None),
+        let (prompt, seams, seam) = match prompt {
+            Prompt::Whole { tokens, seams } => (tokens, seams, None),
             Prompt::After { generation, tail } => match self.strand(id, generation, tail) {
-                Ok((followed, seam)) => (followed, Some(seam), Some(seam)),
+                Ok((followed, seam)) => (followed, super::super::Seams { settled: None, view: Some(seam) }, Some(seam)),
                 Err(lost) => {
                     continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = %req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
                     tell(&req.response_tx, TokenEvent::ContinuationLost(lost));
@@ -226,7 +226,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, halt, emitted_before: 0 });
+        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

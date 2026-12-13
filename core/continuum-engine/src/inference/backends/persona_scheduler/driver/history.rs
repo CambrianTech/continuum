@@ -21,7 +21,8 @@ pub(super) struct History {
     /// view end bounds what a rewrite before her newest view end costs to one act: with only the newest, Atlas's
     /// 991-token rewrite rewound him to his 11,246-token head and he re-prefilled 168k tokens (the M5, 2026-11-30
     /// 03:15:35Z, `persona.engine.diverged`).
-    kept: [Option<KeptCheckpoint>; 4],
+    /// Then her settled front's end, which a collapse or turnover rewinds her to.
+    kept: [Option<KeptCheckpoint>; 5],
     /// Her checkpoints below those, thinned to a ladder (`rungs`): a view end that ages out of `kept` joins it, as
     /// does a rung taken during a long prefill.
     rungs: rungs::Rungs,
@@ -39,11 +40,12 @@ struct Answered {
 }
 
 /// The place each of her kept checkpoints is handed over as, in `kept`'s order.
-const KEPT_SLOTS: [preserve::CheckpointSlot; 4] = [
+const KEPT_SLOTS: [preserve::CheckpointSlot; 5] = [
     preserve::CheckpointSlot::View,
     preserve::CheckpointSlot::PreviousView,
     preserve::CheckpointSlot::Learned,
     preserve::CheckpointSlot::EarliestLearned,
+    preserve::CheckpointSlot::Settled,
 ];
 
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
@@ -178,6 +180,8 @@ impl History {
 #[derive(Clone, Copy)]
 pub(super) enum Boundary {
     View,
+    /// Her settled front's end (`Seams::settled`): what a collapse or turnover keeps.
+    Settled,
     Learned,
 }
 
@@ -190,12 +194,14 @@ pub(super) enum Keep {
 
 pub(super) struct Boundaries {
     pub(super) view: Option<usize>,
+    pub(super) settled: Option<usize>,
     pub(super) learned: Option<usize>,
 }
 impl Boundaries {
     fn entries(&self) -> impl Iterator<Item = (Boundary, usize)> {
         [
             (Boundary::View, self.view),
+            (Boundary::Settled, self.settled),
             (Boundary::Learned, self.learned),
         ]
         .into_iter()
@@ -304,9 +310,10 @@ impl History {
         self.rungs.took(took);
     }
     fn slot(&mut self, kind: Boundary) -> &mut Option<KeptCheckpoint> {
-        let [view, _, learned, _] = &mut self.kept;
+        let [view, _, learned, _, settled] = &mut self.kept;
         match kind {
             Boundary::View => view,
+            Boundary::Settled => settled,
             Boundary::Learned => learned,
         }
     }
@@ -328,8 +335,17 @@ impl History {
                     }
                 }
             }
+            // a settled front that moved leaves its checkpoint on her ladder, never dropped
+            Boundary::Settled => {
+                let [.., settled] = &mut self.kept;
+                if settled.as_ref().is_some_and(|current| current.end != end) {
+                    if let Some(moved) = settled.take() {
+                        self.rungs.put(moved, end);
+                    }
+                }
+            }
             Boundary::Learned => {
-                let [_, _, latest, earliest] = &mut self.kept;
+                let [_, _, latest, earliest, _] = &mut self.kept;
                 if latest.as_ref().is_some_and(|prior| {
                     prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)
                 }) {
@@ -467,6 +483,28 @@ mod tests {
         assert_eq!(history.view_end(), Some(80), "an unanswered turn's view end goes; her last answered one is her view end");
         history.cut(70);
         assert_eq!(history.kept.iter().flatten().count(), 0, "a cut below both drops both");
+    }
+
+    // what this catches (the M5, 2026-12-13 19:10Z): a collapse her view kept byte for byte re-prefilling her from 0,
+    // because her kept boundaries were her two newest view ends and her ladder thins deep (Benchy, `Restart(Diverged)`,
+    // 0 of 83,242 reused). Her settled front is kept as its own boundary: a collapse that diverges past it rewinds there,
+    // and a front that moves leaves its checkpoint on her ladder.
+    #[test]
+    fn a_collapse_past_her_settled_front_rewinds_to_it_not_to_her_start() {
+        let basis = Basis::default();
+        let mut history = History::from((0..100).collect::<Vec<i32>>());
+        let mut keep = |history: &mut History, kind: Boundary, end: usize| {
+            let Some(blocks) = history.capture_buffer(kind, end) else { panic!("a checkpoint buffer at {end}") };
+            history.save(kind, blocks, end, &basis);
+        };
+        keep(&mut history, Boundary::Settled, 20);
+        keep(&mut history, Boundary::View, 60);
+        keep(&mut history, Boundary::View, 90);
+        assert_eq!(history.deepest_at_or_below(45), Some(20), "a collapse diverging at 45 rewinds to her settled front");
+        keep(&mut history, Boundary::Settled, 30);
+        assert_eq!(history.deepest_at_or_below(29), Some(20), "her earlier front is kept on her ladder");
+        history.cut(25);
+        assert_eq!(history.deepest_at_or_below(usize::MAX), Some(20), "a cut keeps every checkpoint at or below it");
     }
 
     // what this catches (Codex on 9d3c458026): a first rung whose capture failed left its cost unmeasured, which read

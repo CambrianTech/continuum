@@ -33,17 +33,42 @@ pub(super) fn spliced(
         .collect();
     let Some(&(first, _)) = spans.first() else { return Ok(None) };
     let part_of = |range: std::ops::Range<usize>| TextGenerationRequest { messages: messages[range].to_vec(), ..request.clone() };
-    let mut parts = Vec::with_capacity(2 * spans.len() + 1);
-    parts.push(PromptPart::Text(render(&thinking_request(&part_of(0..first), thinking)?)?.prompt().to_owned()));
+    // her settled front, in messages: what her next epoch start renders again (`View::settled_front`)
+    let settled = request.settled_messages.and_then(|at| usize::try_from(at).ok()).filter(|&at| at > 0);
+    let mut parts = Vec::with_capacity(2 * spans.len() + 3);
+    let head = render(&thinking_request(&part_of(0..first), thinking)?)?.prompt().to_owned();
+    match settled.filter(|&at| at <= first) {
+        Some(at) => parts.extend(settled_within(head, render(&thinking_request(&part_of(0..at), thinking)?)?.held(), at)),
+        None => parts.push(PromptPart::Text(head)),
+    }
     let mut last = None;
     for (k, (at, span)) in spans.iter().enumerate() {
         parts.push(PromptPart::Span(span.clone()));
         let next = spans.get(k + 1).map_or(messages.len(), |(next, _)| *next);
+        // a front settled past her first turn ends after her last span before it: everything to there her next start keeps
+        if settled.is_some_and(|front| *at < front && front <= next && front > first) {
+            parts.push(PromptPart::Settled);
+        }
         let rendered = render(&continuation_request(&part_of(at + 1..next), thinking)?)?;
         parts.push(PromptPart::Text(tail_of(rendered.prompt())?.to_owned()));
         last = Some(rendered);
     }
     Ok(last.map(|render| Spliced { parts, render }))
+}
+
+/// Her first piece split where her settled front ends: the front's own render without its generation prompt, when the
+/// piece begins with it, is the text before the seam. A template that renders the front otherwise (a message rendered
+/// differently once it is not before her last query) places no seam, and says so: her prompt is unchanged, only the
+/// checkpoint a collapse would rewind to is missing.
+fn settled_within(head: String, front: Option<&str>, messages: usize) -> Vec<PromptPart> {
+    match front.and_then(|front| Some((front, head.strip_prefix(front)?))).filter(|(front, rest)| !front.is_empty() && !rest.is_empty()) {
+        Some((front, rest)) => vec![PromptPart::Text(front.to_owned()), PromptPart::Settled, PromptPart::Text(rest.to_owned())],
+        None => {
+            continuum_base::probe!(class = "inference.submit.settled_unplaced", messages = messages as u64, head_chars = head.len() as u64,
+                front_chars = ?front.map(str::len), "her settled front does not render as the start of her prompt: no seam where a collapse keeps her");
+            vec![PromptPart::Text(head)]
+        }
+    }
 }
 
 #[cfg(test)]
@@ -114,8 +139,24 @@ mod tests {
         let stream = uuid::Uuid::from_u128(7);
         let Ok((prompt, seam)) = HeldViews::default().spliced(&model, &blocks, Some(stream), &spliced.parts, 2) else { panic!("her spliced prompt tokenizes") };
         assert_eq!(prompt.get(..held.len()), Some(held.as_slice()), "restored, her next prompt holds her prompt and her turn as her stream does");
-        assert_eq!(seam, Some(held.len()), "her next act holds her through her turn");
+        assert_eq!(seam.view, Some(held.len()), "her next act holds her through her turn");
         assert!(prompt.len() > held.len() && model.is_eog_token(prompt[held.len()]), "what follows opens with her turn's end");
+
+        // what this catches: a collapse kept byte for byte re-prefilling her from 0, because the engine was told only
+        // where her view ends and her hybrid state rewinds only to a checkpoint (the M5, 2026-12-13 19:10Z: Benchy,
+        // `Restart(Diverged)`, 0 of 83,242 reused). Her settled front is a seam: the same tokens, split where her next
+        // start keeps her, so the engine checkpoints her there.
+        let front: usize = 1;
+        let mut settling = next.clone();
+        settling.settled_messages = Some(1);
+        let Ok(Some(settled)) = super::spliced(&settling, true, blocks.revision(), render) else { panic!("her settled prompt splices") };
+        let Ok((same, seams)) = HeldViews::default().spliced(&model, &blocks, Some(stream), &settled.parts, 4) else { panic!("it tokenizes") };
+        assert_eq!(same, prompt, "a seam is a position, never a change to her tokens");
+        let front_request = TextGenerationRequest { messages: next.messages[..front].to_vec(), ..next.clone() };
+        let Ok(front_render) = thinking_request(&front_request, true).and_then(|body| render(&body)) else { panic!("her front renders") };
+        let Some(Ok(front_tokens)) = front_render.held().map(|text| model.tokenize(text, true, true)) else { panic!("her front tokenizes") };
+        assert_eq!(seams.settled, Some(front_tokens.len()), "her settled seam ends where her front's own tokens do");
+        assert_eq!(seams.view, seam.view, "her view's seam is unchanged");
 
         // what this catches: a span whose block the board refused, lost, so her turn rendered from text and her stream
         // diverged there at every whole send after (the M5, 2026-12-09 22:01Z: Aris re-prefilled 99,120 tokens).

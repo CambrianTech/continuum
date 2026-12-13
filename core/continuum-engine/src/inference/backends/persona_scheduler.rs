@@ -207,6 +207,27 @@ pub fn prepare(model: &Model, prompt: &str, view: Option<&str>) -> Result<(Vec<i
     Ok((tokens, view_end))
 }
 
+/// Where her prompt is expected to stay unchanged, in tokens: the positions the engine checkpoints her at, because a
+/// hybrid's recurrent state rewinds only to a checkpoint. Cognition decides them, the codec's own facts; the engine never
+/// guesses them from depth alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seams {
+    /// Her settled front's end (`View::settled_front`): what her next epoch start renders again, so where a collapse or
+    /// turnover rewinds her to. Without it a collapse kept byte for byte still re-prefilled her from 0 on the hybrid
+    /// (the M5, 2026-12-13 19:10Z: Benchy, `Restart(Diverged)`, 0 of 83,242 reused).
+    pub settled: Option<usize>,
+    /// Her view's end: what her next act, within this epoch, holds unchanged.
+    pub view: Option<usize>,
+}
+
+impl Seams {
+    /// Seams inside a prompt of `len` tokens: a seam at its start or end marks nothing to keep.
+    pub fn within(self, len: usize) -> Self {
+        let inside = |at: Option<usize>| at.filter(|&at| at > 0 && at < len);
+        Self { settled: inside(self.settled), view: inside(self.view) }
+    }
+}
+
 /// What a caller submits to the scheduler: her prompt, and the turn it starts.
 pub struct GenerationRequest {
     pub prompt: Prompt,
@@ -216,9 +237,9 @@ pub struct GenerationRequest {
 /// Her prompt as token ids, tokenized by the submitter on its own thread ([`prepare`]): the engine thread never
 /// tokenizes.
 pub enum Prompt {
-    /// Her whole prompt, and where her view ends in it (what her next act will hold unchanged; `None` for a turn with
-    /// no view). The engine checkpoints her there, so her next act prefills only what follows.
-    Whole { tokens: Vec<i32>, view_end: Option<usize> },
+    /// Her whole prompt, and its seams: where her prompt is expected to stay unchanged. The engine checkpoints her at
+    /// each, so a next act that keeps a seam prefills only what follows it.
+    Whole { tokens: Vec<i32>, seams: Seams },
     /// Only the tail after a generation of hers: the engine appends it to her blocks while they end with that
     /// generation (`History::follows`), or refuses her turn (`TokenEvent::ContinuationLost`), never prefilling it whole.
     After { generation: crate::ai::RequestId, tail: Vec<i32> },

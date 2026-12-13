@@ -115,10 +115,10 @@ impl HeldViews {
     /// span, where her next act holds her through: the text is tokenized, her spans are her ids as the engine decoded
     /// them, never re-rendered or re-tokenized. Her stream's entry becomes this prompt, so an act that follows it
     /// tokenizes only its tail.
-    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, Option<usize>), String> {
+    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, super::Seams), String> {
         let started = Instant::now();
         // the model's start of sequence, if it opens one, ahead of her first piece (a piece is never a prompt's start)
-        let (mut tokens, mut seam, mut spanned) = (model.tokenize("", true, true)?, None, 0usize);
+        let (mut tokens, mut seam, mut settled, mut spanned) = (model.tokenize("", true, true)?, None, None, 0usize);
         let mut pieces = Vec::with_capacity(parts.len());
         for part in parts {
             match part {
@@ -145,6 +145,7 @@ impl HeldViews {
                     };
                     seam = Some(tokens.len());
                 }
+                PromptPart::Settled => settled = Some(tokens.len()),
             }
         }
         if let Some(stream) = stream {
@@ -152,8 +153,8 @@ impl HeldViews {
             self.put(stream, Held::Spliced { _alive: pieces });
         }
         say_tokenized(tokens.len(), spanned, started);
-        let view_end = seam.filter(|&at| at < tokens.len());
-        Ok((tokens, view_end))
+        let seams = super::Seams { settled, view: seam }.within(tokens.len());
+        Ok((tokens, seams))
     }
 }
 
@@ -162,6 +163,8 @@ impl HeldViews {
 pub enum PromptPart {
     Text(String),
     Span(crate::ai::generated_span::GeneratedSpan),
+    /// Her settled front ends here (`Seams::settled`): a position between pieces, never text.
+    Settled,
 }
 
 fn say_tokenized(prompt: usize, reused: usize, started: Instant) {
