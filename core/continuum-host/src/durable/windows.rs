@@ -42,8 +42,3 @@ fn move_write_through(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
 pub(super) fn sync_placed(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<()> {
     dir.open_with(name, cap_std::fs::OpenOptions::new().read(true).write(true))?.sync_all()
 }
-
-/// ReFS block cloning is not wired: NTFS has none. Named, never a copy in its place.
-pub(super) fn clone_new(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "file clones are not wired on Windows"))
-}

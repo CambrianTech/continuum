@@ -56,7 +56,6 @@ impl Driver<'_, '_> {
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
                 self.mark_answered(&turn);
-                self.commits.prefilled(turn.spent.prefill, turn.prompt.len().saturating_sub(turn.spent.reused));
                 self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
                 TokenEvent::Done(Self::facts(&turn, tokens_generated, end, held))
             }

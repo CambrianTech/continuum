@@ -144,18 +144,6 @@ impl Blocks {
         Ok(memory.hand_over(kv)?)
     }
 
-    /// Commit her blocks as they stand to a generation and keep them (UNIFIED-PAGING, "A mind's state is a history":
-    /// a commit taken for a period, beside the one a stop takes): her record to `record`, stamped with `generation`
-    /// and made durable, then where her storage is her mapped file, its clone at `kv` ([`KvMemory::commit`]). The
-    /// same files [`Self::hand_over`] leaves, read back by the same restore; a crash after it resumes her from them
-    /// instead of from nothing. Her unit is parked, so nothing writes her file during it. Returns whether `kv` holds
-    /// her rows (otherwise her record does).
-    pub fn commit(&mut self, record: &std::path::Path, kv: &std::path::Path, generation: u64) -> Result<bool, HandOverRefusal> {
-        self.native.write_file(record, generation)?;
-        continuum_host::durable::fence_path(record)?;
-        Ok(self.memory.commit(kv)?)
-    }
-
     /// Hand her checkpoint over beside her blocks, before [`Self::hand_over`] consumes them: written to
     /// `path` for the stop's `generation` only while it is still valid against these blocks, and made
     /// durable, so a manifest names it only once it is whole.

@@ -80,20 +80,6 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub answered: Option<(crate::ai::RequestId, usize)>,
 }
 
-/// One parked mind as a period commits her (driver/commit.rs): what a stop hands over, but her blocks are lent, not
-/// given, and her checkpoints stay in memory (a crash between commits resumes her at her end, never her ladder).
-pub(in crate::inference::backends::persona_scheduler) struct Committing<'a> {
-    pub persona: uuid::Uuid,
-    pub epoch: u64,
-    pub basis: String,
-    pub genes: &'a [crate::inference::backends::persona_scheduler::Gene],
-    pub blocks: &'a mut Blocks,
-    pub held: &'a [i32],
-    /// Her shadow's pair her last entry named: already durable, named again so the publish keeps it.
-    pub shadow: Option<super::PreservedShadow>,
-    pub answered: Option<(crate::ai::RequestId, usize)>,
-}
-
 /// Her checkpoint as a stop hands it over: its rows, the tokens it holds through (exclusive end), and its place.
 pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint<'a> {
     pub blocks: &'a PersonaCheckpoint,
@@ -206,7 +192,10 @@ impl Preserved {
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
         let Leaving { persona, epoch, basis, genes, blocks, held, checkpoints, shadow, answered } = her;
-        let tokens = self.write_history(persona, held, generation)?;
+        self.take_custody(persona).map_err(HandOverError::Custody)?;
+        let tokens = generation.tokens(persona);
+        // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
+        continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held)).map_err(HandOverError::Tokens)?;
         // her checkpoints before her blocks go: the fork checks each against them as they are; one that is not written
         // is a probe, and the rest still go
         let began = std::time::Instant::now();
@@ -235,38 +224,6 @@ impl Preserved {
             shadow,
             answered: answered.map(|(request, end)| super::PreservedAnswer { request, end: end as u64 }),
         })
-    }
-
-    /// Commit one parked mind in `generation` and keep her: her history, her record and her KV file's clone, under her
-    /// custody, the files a stop would leave and the same restore reads them. Returns her manifest entry, published by
-    /// the caller with every other mind's last entry.
-    pub(in crate::inference::backends::persona_scheduler) fn commit(&mut self, her: Committing<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Committing { persona, epoch, basis, genes, blocks, held, shadow, answered } = her;
-        let tokens = self.write_history(persona, held, generation)?;
-        let (record, kv) = (generation.record(persona), generation.kv(persona));
-        let in_kv = blocks.commit(&self.path(&record), &self.path(&kv), generation.number())?;
-        Ok(PreservedMind {
-            persona,
-            epoch,
-            basis,
-            genes: genes.to_vec(),
-            generation: generation.number(),
-            record,
-            kv: in_kv.then_some(kv),
-            tokens: Tokens { name: tokens, count: held.len() as u64 },
-            checkpoints: Vec::new(),
-            shadow,
-            answered: answered.map(|(request, end)| super::PreservedAnswer { request, end: end as u64 }),
-        })
-    }
-
-    /// Her history in `generation`, under her custody: its own bytes as they lie in memory (no per-token encode, no
-    /// staging copy), made durable. Returns its name.
-    fn write_history(&mut self, persona: uuid::Uuid, held: &[i32], generation: Generation) -> Result<String, HandOverError> {
-        self.take_custody(persona).map_err(HandOverError::Custody)?;
-        let tokens = generation.tokens(persona);
-        continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held)).map_err(HandOverError::Tokens)?;
-        Ok(tokens)
     }
 }
 

@@ -73,15 +73,6 @@ pub fn fence(file: &File, path: &Path) -> io::Result<()> {
     os::sync_entries(parent(path)?)
 }
 
-/// Place a copy-on-write clone of the file `from` at the new name `to`, never replacing one already there
-/// (`AlreadyExists`), and make it durable. The clone shares every block with `from` until either is written, so it
-/// costs metadata, not a copy of the bytes. `Unsupported` where the filesystem has no clones: the caller names that,
-/// never copies in its place. `from` holds what is on disk: a mapping's dirty pages are flushed into it first.
-pub fn clone_new(from: &Path, to: &Path) -> io::Result<()> {
-    os::clone_new(from, to)?;
-    fence_path(to)
-}
-
 /// Write `bytes` as the whole file at `path`, replacing what is there: staged beside it, synced,
 /// renamed into place, so a reader sees the old file or the new one and never a torn write.
 pub fn write_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
