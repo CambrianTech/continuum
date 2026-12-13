@@ -27,15 +27,16 @@ use crate::ai::{
 use crate::logging::TimingGuard;
 use crate::ai::adapter::select_failure_message;
 
-/// The params of `ai/generate`: the inference request itself, plus the stream a caller
+/// The params of `ai/generate`: the inference request under its own key, plus the stream a caller
 /// registered a sink under (`stream_sinks::register`), which the airc responder stamps so
 /// every chunk reaches the remote mind as it is produced. The stream is the call's, never
-/// the request's; a plain call has none and gets the assembled response.
+/// the request's; a plain call has none and gets the assembled response. The request is never
+/// flattened into the params: the command envelope owns `requestId` (`ENVELOPE_FIELDS`) and
+/// would take the request's own id, as `ai/inference/generate` already nests it.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../protocol/typescript/ai/GenerateParams.ts")]
 pub struct GenerateParams {
-    #[serde(flatten)]
     pub request: TextGenerationRequest,
     #[serde(default)]
     #[ts(optional, type = "string")]

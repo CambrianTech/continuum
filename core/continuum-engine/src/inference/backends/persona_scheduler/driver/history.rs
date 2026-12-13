@@ -493,7 +493,7 @@ mod tests {
     fn a_collapse_past_her_settled_front_rewinds_to_it_not_to_her_start() {
         let basis = Basis::default();
         let mut history = History::from((0..100).collect::<Vec<i32>>());
-        let mut keep = |history: &mut History, kind: Boundary, end: usize| {
+        let keep = |history: &mut History, kind: Boundary, end: usize| {
             let Some(blocks) = history.capture_buffer(kind, end) else { panic!("a checkpoint buffer at {end}") };
             history.save(kind, blocks, end, &basis);
         };

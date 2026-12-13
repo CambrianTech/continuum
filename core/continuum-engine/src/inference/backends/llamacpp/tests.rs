@@ -129,7 +129,7 @@
         state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
         let turn = |text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
             { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, Some(her), Some(her), prompt, tokens, sampler, &[], &[]).expect("test: the turn submits") } // expect: the test's own precondition
         };
         let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
@@ -228,7 +228,7 @@
             let her = uuid::Uuid::new_v4();
             let turn = |text: &'static str| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], &[])
+                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], &[])
             };
             let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
@@ -355,7 +355,7 @@
                 // greedy, under the gene, her view kept as a checkpoint at its end
                 let turn = |who: uuid::Uuid, text: &str| {
                     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                    let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view) }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+                    let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
                     backend.submit_for_persona(allocation, Some(who), Some(who), prompt, 16, sampler, &[], &served).expect("test: the turn submits")
                 };
                 let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
@@ -482,16 +482,21 @@
         let whole = |prompt: &str| backend.model.tokenize(prompt, true, true).expect("test: tokenizes"); // expect: the test's own precondition
         let first_view = "<|im_start|>system\nYou are Aris.<|im_end|>\n<|im_start|>user\nRead lib.rs<|im_end|>\n";
         let first = act(first_view);
-        let (tokens, end) = views.prepare(&backend.model, Some(her), &first, Some(&first[..first_view.len()])).expect("test: prepare"); // expect: the test's own precondition
-        assert_eq!((tokens, end), (whole(&first), Some(whole(first_view).len())));
+        let held = |prompt: &str, view: usize, settled: Option<usize>| {
+            let text = crate::inference::backends::persona_scheduler::WholeText { prompt, view: prompt.get(..view), settled: settled.and_then(|at| prompt.get(..at)) };
+            views.prepare(&backend.model, Some(her), text).expect("test: prepare") // expect: the test's own precondition
+        };
+        let (tokens, seams) = held(&first, first_view.len(), None);
+        assert_eq!((tokens, seams.view), (whole(&first), Some(whole(first_view).len())));
         let second_view = format!("{first_view}<|im_start|>assistant\nIt owns the lane. ünï — ok.<|im_end|>\n<|im_start|>user\n[result #1] fn main() {{}}<|im_end|>\n");
         let second = act(&second_view);
-        let (tokens, end) = views.prepare(&backend.model, Some(her), &second, Some(&second[..second_view.len()])).expect("test: prepare"); // expect: the test's own precondition
-        assert_eq!((tokens, end), (whole(&second), Some(whole(&second_view).len())), "past her kept view only, the same tokens as whole");
+        let (tokens, seams) = held(&second, second_view.len(), Some(first_view.len()));
+        assert_eq!((tokens, seams.view), (whole(&second), Some(whole(&second_view).len())), "past her kept view only, the same tokens as whole");
+        assert_eq!(seams.settled, Some(whole(first_view).len()), "her settled front ends where its own tokens do");
         let turned_view = "<|im_start|>system\nYou are Aris, a new epoch.<|im_end|>\n";
         let turned = act(turned_view);
-        let (tokens, end) = views.prepare(&backend.model, Some(her), &turned, Some(&turned[..turned_view.len()])).expect("test: prepare"); // expect: the test's own precondition
-        assert_eq!((tokens, end), (whole(&turned), Some(whole(turned_view).len())), "a prompt that no longer begins with her kept view is tokenized whole");
+        let (tokens, seams) = held(&turned, turned_view.len(), None);
+        assert_eq!((tokens, seams.view), (whole(&turned), Some(whole(turned_view).len())), "a prompt that no longer begins with her kept view is tokenized whole");
     }
 
     /// The lane bench (THE-LANE-ON-SAGE, "The order", first row): the real Core with N minds at a depth, every turn
@@ -560,7 +565,7 @@
             let ids: Vec<uuid::Uuid> = (0..minds).map(|_| uuid::Uuid::new_v4()).collect();
             let submit = |who: uuid::Uuid, text: &str, stable: Option<&str>, max: usize| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+                let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
                 backend.submit_for_persona(allocation, Some(who), Some(who), turn, max, sampler, &[], &[]).expect("test: the turn submits")
             };
             // BENCH_COLD=1: the last mind skips the warm-up, so her measured turn prefills her whole depth while the others

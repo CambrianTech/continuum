@@ -397,9 +397,12 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let rendered_at = Instant::now();
         // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
         // a spliced prompt is checkpointed at the seam after her last span (`HeldViews::spliced`), never rendered again
-        let stable_prefix = match (&chat_render, dispatched.terms().after, &spliced_parts) {
-            (Some(render), None, None) => super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
-            _ => None,
+        let (stable_prefix, settled_prefix) = match (&chat_render, dispatched.terms().after, &spliced_parts) {
+            (Some(render), None, None) => (
+                super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
+                super::chat_turn::settled_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
+            ),
+            _ => (None, None),
         };
         // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
         // queue 0.6 to 9.5 s at 70k to 226k tokens): her prompt's render, and her view's second render.
@@ -430,7 +433,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let gen_start = Instant::now();
         let backend_for_blocking = backend.clone();
         let prompt_for_blocking = prompt.clone();
-        let stable_for_blocking = stable_prefix;
+        let (stable_for_blocking, settled_for_blocking) = (stable_prefix, settled_prefix);
         let after_for_blocking = dispatched.terms().after;
         let spliced_for_blocking = spliced_parts;
         let stop_for_closure = stop_owned.clone();
@@ -516,7 +519,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                             Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? },
                             None => match spliced_for_blocking.as_deref() {
                                 Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
-                                None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)) },
+                                None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), settled_prefix: settled_for_blocking.as_ref().and_then(|front| front.of(&prompt_for_blocking)) },
                             },
                         }, urgency, request: request_for_blocking },
                         max_tokens,

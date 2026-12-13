@@ -102,8 +102,7 @@ async fn execute_generate_mode(
         active_adapters,
         ..continuum_engine::ai::TextGenerationRequest::mint(Vec::new())
     };
-    let ai_params = serde_json::to_value(&request) // command-module boundary: ai/generate's handle_command takes the wire Value
-        .map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
+    let ai_params = serde_json::json!({ "request": request }); // command-module boundary: ai/generate's handle_command takes the wire Value, its request under its own key
 
     let (module, cmd) = pipeline_ctx
         .registry

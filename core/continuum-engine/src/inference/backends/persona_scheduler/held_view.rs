@@ -85,9 +85,17 @@ impl HeldViews {
     /// Her prompt as tokens and where her view ends in them, tokenizing only past the view her last act
     /// held when her prompt begins with it. A turn with no stream, or a view rendered apart from the
     /// prompt, is tokenized whole (`super::prepare`).
-    pub fn prepare(&self, model: &Model, stream: Option<uuid::Uuid>, prompt: &str, view: Option<&str>) -> Result<(Vec<i32>, Option<usize>), String> {
+    pub fn prepare(&self, model: &Model, stream: Option<uuid::Uuid>, whole: WholeText<'_>) -> Result<(Vec<i32>, super::Seams), String> {
+        let WholeText { prompt, view, settled } = whole;
+        let seams = |tokens: &[i32], view: Option<usize>| {
+            super::Seams { settled: settled.and_then(|front| settled_seam(model, tokens, prompt, front)), view }.within(tokens.len())
+        };
         let held_view = view.filter(|view| view.as_ptr() == prompt.as_ptr() && view.len() <= prompt.len());
-        let (Some(stream), Some(view)) = (stream, held_view) else { return super::prepare(model, prompt, view) };
+        let (Some(stream), Some(view)) = (stream, held_view) else {
+            let (tokens, view) = super::prepare(model, prompt, view)?;
+            let seams = seams(&tokens, view);
+            return Ok((tokens, seams));
+        };
         let started = Instant::now();
         let (mut tokens, from) = match self.take(stream) {
             Some(Held::Rendered { text, mut tokens, view_len }) if view.as_bytes().starts_with(text.as_bytes()) => {
@@ -107,8 +115,8 @@ impl HeldViews {
         tokens.extend(model.tokenize(past_view, false, true)?);
         self.put(stream, Held::Rendered { text: view.to_owned(), tokens: tokens.clone(), view_len });
         say_tokenized(tokens.len(), reused, started);
-        let view_end = (view_len > 0 && view_len < tokens.len()).then_some(view_len);
-        Ok((tokens, view_end))
+        let seams = seams(&tokens, (view_len > 0 && view_len < tokens.len()).then_some(view_len));
+        Ok((tokens, seams))
     }
 
     /// Her prompt as rendered text with her own generated spans between it (`PromptPart`), and the seam after her last
@@ -156,6 +164,27 @@ impl HeldViews {
         let seams = super::Seams { settled, view: seam }.within(tokens.len());
         Ok((tokens, seams))
     }
+}
+
+/// Her whole prompt as rendered text, and the heads of it the engine checkpoints her at: her view (her next act holds it
+/// unchanged) and her settled front (a collapse keeps it).
+#[derive(Debug, Clone, Copy)]
+pub struct WholeText<'a> {
+    pub prompt: &'a str,
+    pub view: Option<&'a str>,
+    pub settled: Option<&'a str>,
+}
+
+/// Where her settled front ends in her prompt's tokens: its own tokens, when her prompt begins with exactly them (on any
+/// model's vocabulary, the comparison is the proof the split tokenizes as the whole). Anywhere else no seam, said.
+fn settled_seam(model: &Model, tokens: &[i32], prompt: &str, front: &str) -> Option<usize> {
+    let placed = prompt.starts_with(front).then(|| model.tokenize(front, true, true).ok()).flatten()
+        .filter(|own| !own.is_empty() && tokens.starts_with(own)).map(|own| own.len());
+    if placed.is_none() {
+        continuum_base::probe!(class = "inference.submit.settled_unplaced", front_chars = front.len() as u64, prompt_tokens = tokens.len() as u64,
+            "her settled front's own tokens do not begin her whole prompt: no seam where a collapse keeps her");
+    }
+    placed
 }
 
 /// A piece of a spliced prompt: rendered text, or a span she generated, sent as her own ids.

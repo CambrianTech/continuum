@@ -397,28 +397,22 @@ fn build_generate_params(
     // the describe contract the sidecar's window is sized to: a request beyond it is refused, never overflowed
     crate::inference::vision_sidecar::describe::within(&prompt, max_tokens)?;
 
-    Ok(serde_json::json!({
-        "messages": [{
-            "role": "user",
-            "content": [
-                { "type": "text", "text": prompt },
-                {
-                    "type": "image",
-                    "image": {
-                        "base64": req.base64_data,
-                        "mimeType": req.mime_type,
-                    },
-                },
-            ],
-        }],
-        "model": model_id,
-        "provider": provider_id,
-        "purpose": crate::inference::request_body::VISION_DESCRIPTION_PURPOSE,
-        // A description is all answer: its caller says no think (`request_body::apply_think`).
-        "think": crate::ai::types::ThinkBudget(0),
-        "maxTokens": max_tokens,
-        "temperature": 0.3,
-    }))
+    // `ai/generate`'s params: the request under its own key (the envelope owns `requestId`), its think beside it.
+    use crate::ai::types::{ChatMessage, ContentPart, ImageInput, MessageContent, TextGenerationRequest};
+    let content = MessageContent::Parts(vec![
+        ContentPart::Text { text: prompt },
+        ContentPart::Image { image: ImageInput { url: None, base64: Some(req.base64_data.clone()), mime_type: Some(req.mime_type.clone()) } },
+    ]);
+    let request = TextGenerationRequest {
+        model: Some(model_id.to_string()),
+        provider: Some(provider_id.to_string()),
+        purpose: Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE.to_string()),
+        max_tokens: Some(max_tokens),
+        temperature: Some(0.3),
+        ..TextGenerationRequest::mint(vec![ChatMessage { role: "user".to_string(), content, name: None, generated: None }])
+    };
+    // A description is all answer: its caller says no think (`request_body::apply_think`).
+    Ok(serde_json::json!({ "request": request, "think": crate::ai::types::ThinkBudget(0) }))
 }
 
 /// Keep operational failure metadata without echoing model reasoning or raw responses.
@@ -560,12 +554,12 @@ mod tests {
             request.options.max_length = max_length;
             let params = build_generate_params(&request, "vision-model", "provider").expect("test: within the describe contract"); // JUSTIFIED: test fixture
             assert_eq!(
-                params["messages"][0]["content"][1]["image"]["base64"],
+                params["request"]["messages"][0]["content"][1]["image"]["base64"],
                 "aGVsbG8="
             );
-            assert_eq!(params["maxTokens"], allowance);
+            assert_eq!(params["request"]["maxTokens"], allowance);
             assert_eq!(
-                params["purpose"].as_str(),
+                params["request"]["purpose"].as_str(),
                 Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE),
                 "dispatched as a description"
             );

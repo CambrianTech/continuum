@@ -70,13 +70,34 @@ pub(super) fn view_text(
     thinking: bool,
     render: impl FnOnce(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<View>, ChatTurnError> {
-    let Some(held) = request.view_messages.and_then(|held| usize::try_from(held).ok()) else { return Ok(None) };
+    prefix_text(request, full, |view| render(&thinking_request(view, thinking)?), request.view_messages)
+}
+
+/// Her settled front's text (`request.settled_messages`, what her next epoch start renders again), rendered as her view
+/// is: where a collapse keeps her, so the engine checkpoints her there (`Seams::settled`).
+pub(super) fn settled_text(
+    request: &TextGenerationRequest,
+    full: &llama::ChatRender,
+    thinking: bool,
+    render: impl FnOnce(&Value) -> Result<llama::ChatRender, ChatTurnError>,
+) -> Result<Option<View>, ChatTurnError> {
+    prefix_text(request, full, |view| render(&thinking_request(view, thinking)?), request.settled_messages)
+}
+
+/// The text of her first `held` messages as her prompt renders them (`render`, under her turn's thinking), the
+/// generation prompt taken off.
+fn prefix_text(
+    request: &TextGenerationRequest,
+    full: &llama::ChatRender,
+    render: impl FnOnce(&TextGenerationRequest) -> Result<llama::ChatRender, ChatTurnError>,
+    held: Option<u32>,
+) -> Result<Option<View>, ChatTurnError> {
+    let Some(held) = held.and_then(|held| usize::try_from(held).ok()) else { return Ok(None) };
     if held >= request.messages.len() {
         return Ok(full.held().map(|held| View::Held(held.len())));
     }
     let view = TextGenerationRequest { messages: request.messages[..held].to_vec(), ..request.clone() };
-    let body = thinking_request(&view, thinking)?;
-    Ok(render(&body)?.held().map(|held| View::Rendered(held.to_owned())))
+    Ok(render(&view)?.held().map(|held| View::Rendered(held.to_owned())))
 }
 
 /// The OpenAI-shaped request her template renders: her wire messages, her tools when she has

@@ -15,8 +15,9 @@ pub struct TurnPrompt<'a> {
 #[derive(Debug, Clone, Copy)]
 pub enum PromptText<'a> {
     /// Her whole prompt, rendered, and the head of it her next act will hold unchanged (her view, without the
-    /// generation prompt), which the engine checkpoints her at; `None` for a turn with no view.
-    Whole { text: &'a str, stable_prefix: Option<&'a str> },
+    /// generation prompt), which the engine checkpoints her at; `None` for a turn with no view. `settled_prefix` is her
+    /// settled front's text, what a collapse keeps (`Seams::settled`).
+    Whole { text: &'a str, stable_prefix: Option<&'a str>, settled_prefix: Option<&'a str> },
     /// Only what follows `generation` (one of hers her stream ends with): `tail`, rendered by the model's own
     /// template from her turn's end. Her stream's tokens through that generation are never re-encoded.
     After { generation: crate::ai::RequestId, tail: &'a str },
@@ -598,9 +599,10 @@ impl LlamaCppBackend {
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
         let prompt = match turn.text {
-            PromptText::Whole { text, stable_prefix } => {
-                let (tokens, view) = self.held_views.prepare(&self.model, stream, text, stable_prefix)?;
-                Prompt::Whole { tokens, seams: Seams { settled: None, view } }
+            PromptText::Whole { text, stable_prefix, settled_prefix } => {
+                let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
+                let (tokens, seams) = self.held_views.prepare(&self.model, stream, whole)?;
+                Prompt::Whole { tokens, seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
