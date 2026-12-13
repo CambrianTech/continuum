@@ -26,6 +26,58 @@ impl LlmDeliberationFaculty {
         if pricing.hold.is_none() || pricing.life.is_none() {
             return Ok(None);
         }
+        self.relay_view(cost, streams, pricing, shed)
+    }
+
+    /// Her view gives way, in this act, to required input the served window cannot hold beside it (`window_budget`,
+    /// in estimate tokens), her newest result counted at its least page: collapsed from one cut, oldest first, until
+    /// both fit (goal 7: her newest end goes last, and her newest result pages before her view gives way for it). Never a parked turn: the
+    /// shortfall is fitted here, in milliseconds, where it was a capacity refusal that waited on a window that could
+    /// not change (Soren, the MacBookPro, 2026-12-13: 34,049 > 34,048 at context 34,048, parked).
+    pub(in super::super::super) fn fit_beside_required(
+        &self,
+        prompt: &mut PromptMessages,
+        window_budget: usize,
+        calibration: super::super::types::PromptCalibration,
+        shed: &[&str],
+    ) -> Result<(), continuum_context::view::GrantMismatch> {
+        let view_len = prompt.grounding_at;
+        // Her newest result at its least page: what pages is never a reason for her view to give way.
+        let pages = match self.newest_result_claim(prompt) {
+            continuum_context::allocation::Newest::Pageable { whole, least } => whole.saturating_sub(least) as usize, // a page larger than its whole saves nothing
+            continuum_context::allocation::Newest::Whole(_) | continuum_context::allocation::Newest::Absent => 0,
+        };
+        let required = prompt.required_tokens().saturating_sub(pages);
+        let room = window_budget.saturating_sub(required);
+        let view_tokens = calibration.estimate_all(&prompt.history[..view_len]);
+        if view_len == 0 || view_tokens <= room {
+            return Ok(());
+        }
+        let pricing = Pricing { allowed: calibration.charge(room), hold: None, life: None };
+        if let Some(fitted) = self.relay_view(AllocationEstimate(calibration), &prompt.streams, pricing, shed)? {
+            continuum_base::probe!(
+                class = "delib.view.gave_way",
+                persona = %self.persona_name,
+                view_tokens,
+                fitted_tokens = calibration.estimate_all(&fitted),
+                required_tokens = required,
+                window_budget,
+                "required input the window could not hold beside her view: her view collapsed oldest first in this act"
+            );
+            prompt.grounding_at = fitted.len();
+            prompt.history.splice(0..view_len, fitted);
+        }
+        Ok(())
+    }
+
+    /// Decide her view against `pricing` and carry the decision out, priced or not (`cache_view`).
+    fn relay_view(
+        &self,
+        cost: AllocationEstimate,
+        streams: &Streams,
+        pricing: Pricing,
+        shed: &[&str],
+    ) -> Result<Option<Vec<ChatMessage>>, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let (withheld, sources): (Vec<_>, Vec<_>) =
@@ -60,8 +112,7 @@ impl LlmDeliberationFaculty {
                 start_chars = relaid.start.chars,
                 hold = ?pricing.hold,
                 life = ?pricing.life,
-                "her view collapsed what she stopped using from one cut, every block before it laid down again as the \
-                 engine holds it"
+                "her view collapsed from one cut, every block before it laid down again as the engine holds it"
             );
             if let Some(memory) = memory {
                 memory.keep_view(activity, held.as_ref());

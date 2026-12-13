@@ -499,6 +499,10 @@ impl LlmDeliberationFaculty {
         // Her tail judged against her view as fitted: a turnover re-renders from her sources, so
         // what her tail showed before it arrives whole again, and a repeat needs its whole held now.
         self.judge_tail(&mut all_messages, false);
+        // Required input the window cannot hold beside her view: her view gives way now, oldest first (`epoch/cache.rs`).
+        if let Err(mismatch) = self.fit_beside_required(&mut all_messages, window_msg_budget, calibration, &act.shed_view_sources()) {
+            continuum_base::probe!(class = "delib.view.refused", persona = %self.persona_name, mismatch = %mismatch, "her view could not give way to her required input");
+        }
         // The surface this act sends: her head's held set and levels, or, when this act started an
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
         let (selected, menu, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
