@@ -96,6 +96,10 @@ fn main() {
         // LLAMA_BUILD_SERVER=OFF, so the install target dies at link. We consume the
         // LIBRARIES only; never build the app. (No-op on older trees: unknown -D is ignored.)
         .define("LLAMA_BUILD_APP", "OFF")
+        // The server's chat UI is a server asset we never build; its prebuilt fetch still ran at every
+        // configure and failed against the fork's releases ("-- UI: download dist.tar.gz.sha256 from
+        // b13838 failed" on each M5 deploy, 2026-12-12): a network call per build for nothing.
+        .define("LLAMA_USE_PREBUILT_UI", "OFF")
         // We want libmtmd (multimodal projector + image/audio encoder) so
         // the in-process LlamaCppAdapter can route ContentPart::Image to
         // the model natively instead of dropping it. mtmd lives under
