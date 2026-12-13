@@ -74,6 +74,42 @@ pub struct Room {
     pub growable: usize,
     /// What one act appended in her last epoch; `None` before one was measured.
     pub per_act: Option<usize>,
+    /// What holding costs her every act.
+    pub hold: Hold,
+}
+
+/// What one held token costs one of her acts, in prefill tokens (the unit a collapse's re-reads and
+/// misses are priced in): her working memory is a cache, and holding has a price (CONTINUUM-ENGINE
+/// section 6, "Her working memory is a cache"). Without it a 1M window held a 400k-token result she
+/// had stopped reading for 25 acts (Aiko, the M5, 2026-12-13).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hold {
+    /// Her act time is not measured: holding has no cost term.
+    Unpriced,
+    /// Prefill tokens one held token costs per act: `seconds_per_token / prefill seconds per token`.
+    PerAct(f64),
+}
+
+impl Hold {
+    /// The hold price of her act at `context` held tokens, from her measured act-time lines.
+    pub fn of(price: &crate::price::ContextPrice, context: usize) -> Self {
+        let crate::price::ContextPrice::Measured(time) = price else {
+            return Self::Unpriced;
+        };
+        let context = context as f64;
+        let prefill = time.prefill.at(context);
+        let per_token = time.seconds_per_token(context);
+        // A line that prices a prefill token at no time, or holding at none or less, measured no trade to make.
+        if prefill > 0.0 && per_token > 0.0 { Self::PerAct(per_token / prefill) } else { Self::Unpriced }
+    }
+
+    /// What holding `tokens` costs one act, in prefill tokens.
+    pub fn of_tokens(self, tokens: f64) -> f64 {
+        match self {
+            Self::Unpriced => 0.0,
+            Self::PerAct(rate) => rate * tokens,
+        }
+    }
 }
 
 /// The depth a start should collapse to.
@@ -117,7 +153,7 @@ pub fn choose(room: Room, growing: &[Growing<'_>]) -> Depth {
         if !measured.iter().any(|m| *m) {
             return Depth::Unmeasured;
         }
-        match walk(room.growable as f64, g, growing, &measured) {
+        match walk(room, g, growing, &measured) {
             Ok(chosen) => return Depth::Chosen(chosen),
             Err(undecided) => measured[undecided] = false,
         }
@@ -126,7 +162,8 @@ pub fn choose(room: Room, growing: &[Growing<'_>]) -> Depth {
 
 /// One walk over the `measured` sources' items, youngest first; `Err` names a source that reached
 /// an Unmeasured age while still keeping items.
-fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Chosen, usize> {
+fn walk(room: Room, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Chosen, usize> {
+    let w = room.growable as f64;
     let kept_log: f64 = growing.iter().map(|source| source.logged as f64).sum();
     // A measured source starts at its floor with its newest item whole; the rest keep their share.
     let base: Vec<f64> = growing
@@ -151,7 +188,8 @@ fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Ch
         let hazard = item.hazard.per_act();
         let keep = !closed[index] && s + saves + g <= w && {
             let Some(hazard) = hazard else { return Err(index) };
-            let saving = miss(s + saves) - miss(s);
+            // Collapsing saves the turnover misses a smaller start buys AND what holding it costs every act.
+            let saving = miss(s + saves) - miss(s) + room.hold.of_tokens(saves);
             let cost = hazard * whole * (1.0 + (s - kept_log).max(0.0) / (w - s));
             cost > saving
         };
@@ -187,7 +225,7 @@ mod tests {
     }
 
     fn room() -> Room {
-        Room { growable: 60_000, per_act: Some(2_000) }
+        Room { growable: 60_000, per_act: Some(2_000), hold: Hold::Unpriced }
     }
 
     // what this catches: the miss-only depth that collapses everything older than her newest. An
@@ -209,6 +247,19 @@ mod tests {
             panic!("measured");
         };
         assert_eq!((chosen.kept, chosen.collapsed), (0, 2));
+    }
+
+    // what this catches: holding priced at nothing, so a big item she never re-reads is kept whole
+    // because the window has room (Aiko, the M5, 2026-12-13). With a hold price the same item, at a
+    // re-read rate that keeps it unpriced, collapses.
+    #[test]
+    fn a_held_item_she_rarely_re_reads_collapses_once_holding_has_a_price() {
+        let wide = Room { growable: 1_000_000, per_act: Some(2_000), hold: Hold::Unpriced };
+        let items = [item(3, 400_000, 1.0, 100.0)];
+        let Depth::Chosen(chosen) = choose(wide, &[source(&items, 500_000)]) else { panic!("measured") };
+        assert_eq!((chosen.kept, chosen.collapsed), (1, 0), "unpriced, a wide window keeps it");
+        let Depth::Chosen(chosen) = choose(Room { hold: Hold::PerAct(0.066), ..wide }, &[source(&items, 500_000)]) else { panic!("measured") };
+        assert_eq!((chosen.kept, chosen.collapsed), (0, 1), "priced, holding 400k costs more than re-reading it");
     }
 
     // what this catches: a guessed rate standing in for none. An unmeasured age the walk reaches

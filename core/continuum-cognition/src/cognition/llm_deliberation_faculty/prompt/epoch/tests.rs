@@ -40,7 +40,7 @@ fn a_view_start_keeps_its_token_grant_with_uneven_message_sizes() {
         };
         let sources: Vec<&dyn Source<ContextMessage>> = vec![&conversation];
         let (view, _) = View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, |claims| {
-            continuum_context::view::start_grants(claims, &plan, granted as usize, None).map(|start| start.grants).expect("funded optional source")
+            continuum_context::view::start_grants(claims, &plan, granted as usize, None, continuum_context::depth::Hold::Unpriced).map(|start| start.grants).expect("funded optional source")
         }).expect("matching source grants");
         let rendered: Vec<_> = view.render().map(ContextMessage::to_chat).collect();
         let actual = PromptCalibration::default().estimate_all(&rendered);
@@ -192,7 +192,7 @@ fn started_conversation(old: usize, long: &str, newest: usize, short: &str, gran
         escalation_needed: false,
     };
     let sources: Vec<&dyn Source<ContextMessage>> = vec![&conversation];
-    let sized = |claims: &[Claim]| continuum_context::view::start_grants(claims, &plan, grant as usize, None).map(|start| start.grants).expect("an optional source is never refused");
+    let sized = |claims: &[Claim]| continuum_context::view::start_grants(claims, &plan, grant as usize, None, continuum_context::depth::Hold::Unpriced).map(|start| start.grants).expect("an optional source is never refused");
     let (view, _) = View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, sized).expect("test: one grant per source");
     let rendered: Vec<ChatMessage> = view.render().map(ContextMessage::to_chat).collect();
     (PromptCalibration::default().estimate_all(&rendered), rendered.len())
@@ -263,7 +263,7 @@ fn a_view_start_keeps_its_token_grant_with_the_measured_template_overhead() {
             unallocated: 0,
             escalation_needed: false,
         };
-        let (view, _) = View::start(&cost, Vec::new(), &sources, |claims| continuum_context::view::start_grants(claims, &plan, granted as usize, None).map(|start| start.grants).expect("funded optional source"))
+        let (view, _) = View::start(&cost, Vec::new(), &sources, |claims| continuum_context::view::start_grants(claims, &plan, granted as usize, None, continuum_context::depth::Hold::Unpriced).map(|start| start.grants).expect("funded optional source"))
             .expect("matching source grants");
         let rendered: Vec<ChatMessage> = view.render().map(ContextMessage::to_chat).collect();
         (counted(&rendered), rendered.len())

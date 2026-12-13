@@ -247,7 +247,7 @@ fn measured(claims: &[continuum_context::view::Claim], available: usize, per_act
     let at: Vec<usize> = (0..claims.len()).filter(|&index| claims[index].priority == lowest).collect();
     let weighed: Vec<Growing<'_>> = at.iter().map(|&index| claims[index].growing(grants[index])).collect();
     let half: usize = weighed.iter().map(|source| source.share).sum();
-    match choose(Room { growable, per_act }, &weighed) {
+    match choose(Room { growable, per_act, hold: continuum_context::depth::Hold::Unpriced }, &weighed) {
         Depth::Unmeasured => (grants, None),
         Depth::Chosen(chosen) => {
             for (&index, &chosen_share) in at.iter().zip(&chosen.shares) {

@@ -33,6 +33,9 @@ fn clamp_u32(size: usize) -> u32 {
 pub enum Turnover {
     /// It fits and keeps appending.
     Keep,
+    /// It fits, and holding what she stopped using costs her more over her measured epoch life than
+    /// the start that collapses it re-prefills once ([`eviction_pays`]).
+    Evict,
     /// It fits, and a start would show her more than it holds, on an act whose next append
     /// would turn the epoch over anyway.
     Restore,
@@ -49,11 +52,16 @@ pub enum Turnover {
 /// the epoch over anyway. Otherwise her collapsed items come back at the turnover the epoch's
 /// growth forces, each reachable by its handle until then (goal 7). `would_restore` is asked
 /// only then, since it prices a whole start.
+///
+/// A view that keeps is asked once more whether a start pays (`evicts`, [`eviction_pays`]): her
+/// working memory is a cache and holding has a price, so what she stopped using is collapsed when
+/// holding it costs more than the start's one re-prefill (CONTINUUM-ENGINE section 6).
 pub fn turnover_due<E>(
     view_tokens: usize,
     allowed: usize,
     next_act_tokens: Option<usize>,
     would_restore: impl FnOnce() -> Result<bool, E>,
+    evicts: impl FnOnce() -> Result<bool, E>,
 ) -> Result<Turnover, E> {
     // NO GRANT, NO TURNOVER: a turn sized before her served window is known (the spawn's
     // placeholder MIN_SERVE_CTX, 2048) allows her view nothing, and turning over against that
@@ -67,10 +75,33 @@ pub fn turnover_due<E>(
         return Ok(Turnover::Overflow);
     }
     let room_left = allowed - view_tokens;
-    if next_act_tokens.is_none_or(|tokens| tokens <= room_left) {
-        return Ok(Turnover::Keep);
+    if next_act_tokens.is_some_and(|tokens| tokens > room_left) && would_restore()? {
+        return Ok(Turnover::Restore);
     }
-    Ok(if would_restore()? { Turnover::Restore } else { Turnover::Keep })
+    Ok(if evicts()? { Turnover::Evict } else { Turnover::Keep })
+}
+
+/// PURE: whether a start of `start_tokens` pays for itself against a view holding `view_tokens`:
+/// what holding the difference costs per act (`hold`, in prefill tokens) over her measured epoch
+/// life (`life` acts) exceeds the start's one re-prefill, bounded by its size. Unpriced holding or
+/// no measured life never evicts: the turnover rules above stand.
+pub fn eviction_pays(view_tokens: usize, start_tokens: usize, hold: crate::depth::Hold, life: Option<u64>) -> bool {
+    let Some(life) = life else { return false };
+    let freed = view_tokens.saturating_sub(start_tokens) as f64;
+    hold.of_tokens(freed) * life as f64 > start_tokens as f64
+}
+
+impl<T: crate::epoch::Block> super::View<T> {
+    /// What a start under `allocate`'s grants would hold at most: the sum of its grants, each in the
+    /// caller's `cost` (a start renders within them, so its re-prefill is never more).
+    pub fn start_size(&self, cost: &dyn crate::cost::Estimate<T>, sources: &[&dyn crate::source::Source<T>], allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<usize, super::GrantMismatch> {
+        let arranged = super::log::arrange(cost, &self.motion, sources, &self.log);
+        let grants = allocate(&arranged.claims);
+        if grants.len() != arranged.claims.len() {
+            return Err(super::GrantMismatch { claims: arranged.claims.len(), grants: grants.len() });
+        }
+        Ok(grants.iter().sum())
+    }
 }
 
 /// Each view source's grant at a turnover, in the allocation's tokens (the unit her view's claims
@@ -113,6 +144,7 @@ pub fn start_grants(
     plan: &crate::flex::FlexAllocation,
     available: usize,
     per_act: Option<usize>,
+    hold: crate::depth::Hold,
 ) -> Result<StartGrants, crate::allocation::StartRefused> {
     let grants: Vec<Option<&crate::flex::SourceAllocation>> = claims
         .iter()
@@ -187,7 +219,7 @@ pub fn start_grants(
     // the half above where it does not. Every size is already in the allocation's tokens.
     let growing_at: Vec<usize> = (0..claims.len()).filter(|&index| claims[index].priority == lowest && grants[index].is_some()).collect();
     let weighed: Vec<crate::depth::Growing<'_>> = growing_at.iter().map(|&index| claims[index].growing(shares[index] as usize)).collect();
-    let room = crate::depth::Room { growable, per_act };
+    let room = crate::depth::Room { growable, per_act, hold };
     if let crate::depth::Depth::Chosen(chosen) = crate::depth::choose(room, &weighed) {
         // The growing start is what the lowered grants hold, never the depth's own sum: that sum
         // prices her newest item rounded, so it can fall a token under it.
@@ -234,12 +266,12 @@ mod tests {
     #[test]
     fn a_fitting_view_restores_only_when_the_next_act_would_turn_it_over() {
         let never = || -> Result<bool, std::convert::Infallible> { panic!("a start is priced only when the next act would overflow") };
-        assert_eq!(turnover_due(21_000, 32_000, Some(5_000), never), Ok(Turnover::Keep), "room for the next act: keep appending");
-        assert_eq!(turnover_due(21_000, 32_000, None, never), Ok(Turnover::Keep), "nothing measured yet: keep appending");
-        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, std::convert::Infallible>(true)), Ok(Turnover::Restore), "the next act overflows: restore now");
-        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Keep), "nothing to restore: keep");
-        assert_eq!(turnover_due(33_000, 32_000, Some(5_000), never), Ok(Turnover::Overflow), "over its grant: turn over");
-        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Err("mismatch")), Err("mismatch"), "a broken allocation refuses");
+        assert_eq!(turnover_due(21_000, 32_000, Some(5_000), never, || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Keep), "room for the next act: keep appending");
+        assert_eq!(turnover_due(21_000, 32_000, None, never, || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Keep), "nothing measured yet: keep appending");
+        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, std::convert::Infallible>(true), || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Restore), "the next act overflows: restore now");
+        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, std::convert::Infallible>(false), || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Keep), "nothing to restore: keep");
+        assert_eq!(turnover_due(33_000, 32_000, Some(5_000), never, || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Overflow), "over its grant: turn over");
+        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Err("mismatch"), || Ok(false)), Err("mismatch"), "a broken allocation refuses");
     }
 
     // what this catches: a turn sized before her window is known (granted nothing) turning her view
@@ -247,10 +279,29 @@ mod tests {
     // turns over again (2026-11-02, every M5 resident at boot). With nothing allowed the view is kept.
     #[test]
     fn a_view_granted_nothing_is_kept_never_started_empty() {
-        let due = turnover_due::<()>(33_165, 0, Some(10_000), || Ok(true)).expect("pure"); // JUSTIFIED: test fixture
+        let due = turnover_due::<()>(33_165, 0, Some(10_000), || Ok(true), || Ok(true)).expect("pure"); // JUSTIFIED: test fixture
         assert_eq!(due, Turnover::Keep, "no grant is not an overflow");
-        let due = turnover_due::<()>(33_165, 29_000, Some(10_000), || Ok(true)).expect("pure"); // JUSTIFIED: test fixture
+        let due = turnover_due::<()>(33_165, 29_000, Some(10_000), || Ok(true), || Ok(false)).expect("pure"); // JUSTIFIED: test fixture
         assert_eq!(due, Turnover::Overflow, "a real grant it outgrew still turns over");
+    }
+
+    // what this catches: a cluttered working memory kept because the window has room (Aiko, the M5,
+    // 2026-12-13: a 400k-token pr-checks result held whole 25 acts after she read it, decode at 7.5
+    // tok/s against 40 shallow). A view that fits starts over when holding what a start frees costs
+    // more over her epoch life than the start re-prefills; unpriced or unmeasured, it never does.
+    #[test]
+    fn a_fitting_view_evicts_only_when_holding_costs_more_than_the_start() {
+        use crate::depth::Hold;
+        // 456k held, a 56k start: 400k freed at 0.066 prefill tokens per held token per act repays
+        // the 56k re-prefill in about two acts.
+        assert!(eviction_pays(456_000, 56_000, Hold::PerAct(0.066), Some(25)), "the dead weight pays for the start");
+        assert!(!eviction_pays(456_000, 56_000, Hold::PerAct(0.066), Some(1)), "one act cannot repay 56k");
+        assert!(!eviction_pays(60_000, 56_000, Hold::PerAct(0.066), Some(25)), "little to free: keep appending");
+        assert!(!eviction_pays(456_000, 56_000, Hold::Unpriced, Some(25)), "unpriced holding never evicts");
+        assert!(!eviction_pays(456_000, 56_000, Hold::PerAct(0.066), None), "no measured life never evicts");
+        let never = || -> Result<bool, std::convert::Infallible> { panic!("a restore is priced only when the next act would overflow") };
+        assert_eq!(turnover_due(456_000, 1_000_000, Some(5_000), never, || Ok(true)), Ok(Turnover::Evict));
+        assert_eq!(turnover_due(33_000, 32_000, Some(5_000), never, || -> Result<bool, std::convert::Infallible> { panic!("an overflow turns over without pricing") }), Ok(Turnover::Overflow));
     }
 
     /// One growing source, priced in the allocation's tokens (her view's allocation estimate), whose one older item
@@ -292,7 +343,7 @@ mod tests {
     #[test]
     fn a_measured_depth_never_starts_her_under_her_newest_item() {
         let (claims, plan) = depth_one_token_under_her_newest();
-        let grants = start_grants(&claims, &plan, 100, Some(1)).expect("an optional source is never refused").grants; // JUSTIFIED: test fixture
+        let grants = start_grants(&claims, &plan, 100, Some(1), crate::depth::Hold::Unpriced).expect("an optional source is never refused").grants; // JUSTIFIED: test fixture
         assert!(grants[0] >= claims[0].newest, "her newest item whole: granted {} of {} tokens", grants[0], claims[0].newest);
         // The lowered grant itself, at the fixture's tokens: the depth chose 5, her newest needs 6.
         let source = crate::allocation::StartSource { priority: 0, fixed: false, required: false, floor: 1, grant: 10, newest: 6 };

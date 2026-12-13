@@ -208,6 +208,9 @@ pub struct ActPlan {
     pub priced: Priced,
     /// Her need as this act measured it: the window the price chose ([`need`]).
     pub need: ActNeed,
+    /// The price of context her act was planned under: what holding costs her view's advance
+    /// (`view::advance`, `depth::Hold`).
+    pub price: ContextPrice,
 }
 
 /// The fixed, required claim of one part.
@@ -339,7 +342,7 @@ fn hold_arrived(window: u32, claims: &mut ActClaims) {
 fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     hold_arrived(window, &mut claims);
     let hard = hard_limits(&claims);
-    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, view_held: _, price: _, trained: _ } = claims;
+    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, view_held: _, price, trained: _ } = claims;
     // Her newest result is irreducible at its WHOLE: chosen before the search, against every other
     // part at its HARD LIMIT (the reply's measured need included), so the detail above any part's
     // hard limit and every optional part collapse before it (goal 7; Cormac on #5779). Only past
@@ -517,7 +520,7 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
         (id::LAST_MOVE, last_move.hard_limit()),
         (id::GROUNDING, 0),
     ];
-    ActPlan { window, plan, claims: all, newest_shown, limits, hard_limits, chosen, lost, rise, searched, priced: Priced::Unmeasured, need: ActNeed::Unpriced }
+    ActPlan { window, plan, claims: all, newest_shown, limits, hard_limits, chosen, lost, rise, searched, priced: Priced::Unmeasured, need: ActNeed::Unpriced, price }
 }
 
 impl ActPlan {

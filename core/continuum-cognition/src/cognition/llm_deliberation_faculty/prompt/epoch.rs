@@ -183,9 +183,9 @@ impl LlmDeliberationFaculty {
         // versions it superseded, which no claim counts, so measured against its grants alone
         // it read as over with 74k of the window unallocated (Atlas, the M5, 2026-10-22).
         // What the epoch being replaced appended per act: the growth the next one reserves.
-        let (appended_per_act, view_chars) = self
+        let (appended_per_act, view_chars, life) = self
             .views
-            .with(prompt.streams.activity, |view| view.map_or((None, 0), |view| (view.appended_per_act(), view.chars()))); // map_or: no view yet, nothing appended
+            .with(prompt.streams.activity, |view| view.map_or((None, 0, None), |view| (view.appended_per_act(), view.chars(), view.motion().epoch_life()))); // map_or: no view yet, nothing appended or lived
         // One act's measured appends, priced at this view's own tokens per character.
         let next_act_tokens = appended_per_act.map(|chars| (chars as u64 * view_tokens as u64).div_ceil(view_chars.max(1) as u64) as usize);
         // An allocator that answered for the wrong number of sources refuses the turn: the held
@@ -199,7 +199,10 @@ impl LlmDeliberationFaculty {
         let room_all = act.start_room() as usize;
         let funds_head = room_all >= head_growth.saturating_add(required_floors);
         let start_room = if funds_head { room_all - head_growth } else { room_all };
-        let sized = |claims: &[Claim]| match continuum_context::view::start_grants(claims, &act.plan, start_room, next_act_tokens) {
+        // What holding costs her every act, at the context her view holds (her act-time lines): her
+        // working memory is a cache, so what she stopped using is evicted when holding it costs more.
+        let hold = continuum_context::depth::Hold::of(&act.price, view_tokens);
+        let sized = |claims: &[Claim]| match continuum_context::view::start_grants(claims, &act.plan, start_room, next_act_tokens, hold) {
             // Test seam (Codex on #5564): an allocator answering for one fewer source than asked, so a
             // test drives the real prompt and contribute boundary with a mismatch.
             Ok(continuum_context::view::StartGrants { grants, depth }) => {
@@ -239,16 +242,17 @@ impl LlmDeliberationFaculty {
                 Vec::new()
             }
         };
-        let due = continuum_context::view::turnover_due(view_tokens, granted + room, next_act_tokens, || self.view_would_restore(cost, &prompt.streams, &sized))
+        let evicts = || self.view_start_size(cost, &prompt.streams, &sized).map(|start| continuum_context::view::eviction_pays(view_tokens, start, hold, life));
+        let due = continuum_context::view::turnover_due(view_tokens, granted + room, next_act_tokens, || self.view_would_restore(cost, &prompt.streams, &sized), evicts)
             .map_err(&typed)?;
         if due == continuum_context::view::Turnover::Keep {
             return kept();
         }
-        let fits = due == continuum_context::view::Turnover::Restore;
-        // Admission before a turnover: redo this act's append within what the act granted her
+        // Admission before an overflow: redo this act's append within what the act granted her
         // view, an arrival too large for it reduced to its outline or pointer
-        // (`View::readmit`). An act that started the view has nothing to redo.
-        if !fits && !view.started {
+        // (`View::readmit`). An act that started the view has nothing to redo; a restore or an
+        // eviction fits already and starts over by choice.
+        if due == continuum_context::view::Turnover::Overflow && !view.started {
             if let Some(admitted) = self.admit_view(cost, &prompt.streams, granted + room) {
                 let admitted_tokens = calibration.charge(calibration.estimate_all(&admitted));
                 if admitted_tokens <= granted + room {
@@ -300,6 +304,9 @@ impl LlmDeliberationFaculty {
             allocations = %allocations,
             appended_per_act = appended_per_act.unwrap_or(0), // unwrap_or: no act yet in the epoch it replaced
             restart = view.started,
+            evicted = due == continuum_context::view::Turnover::Evict,
+            hold = ?hold,
+            life_acts = life.unwrap_or(0), // unwrap_or: no epoch lived yet reads as none
             shed_sources = shed.len(),
             "her view outgrew what the window granted its sources and started a new epoch, \
              its growing sources leaving a reserve as large as their start"
@@ -512,6 +519,14 @@ impl LlmDeliberationFaculty {
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         self.views.with(streams.activity, |view| view.map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate))) // map_or: no view yet holds nothing to restore
+    }
+
+    /// What a start of her view under `allocate`'s grants would hold at most (`View::start_size`).
+    fn view_start_size(&self, cost: AllocationEstimate, streams: &Streams, allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<usize, continuum_context::view::GrantMismatch> {
+        let memory = self.working_memory.as_deref();
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
+        let sources = Self::view_sources(streams, memory_streams.as_ref());
+        self.views.with(streams.activity, |view| view.map_or(Ok(usize::MAX), |view| view.start_size(&cost, &sources, allocate))) // map_or: no view yet, a start holds everything, so nothing is evicted
     }
 
     /// Start a new epoch of her view under `allocate`'s grants, each kept as `cost` prices what it

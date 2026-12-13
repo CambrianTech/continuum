@@ -562,6 +562,31 @@ Order: the probe of each claim's grant, min and max (7d3641969e) names where the
 object and `cases::start` land in `continuum-context` with the faculty moved onto them and the four sites deleted;
 validated on the replay (card 88f4b2c1) and then a live window against 01:42-02:07Z.
 
+**Her working memory is a cache: holding has a price, so what she stopped using is evicted** (Joel, 2026-12-13:
+"Every personas mind must optimize its own rag or it's going to fall apart... a cluttered mind is gonna fall apart";
+"it is her working memory, causal chained, so many cache concepts and collapses of less relevant parts, expandable by
+her own mind automatically or by tool ideally, same approach for all"). The advance priced a start only against
+turnover misses (`depth`: `miss(S) = g (S - C) / (W - S)`), and took one only on overflow or when it was free. Holding
+cost nothing but the window wall, so on a 1M window nothing was ever evicted. Receipts, the M5 2026-12-13 (saved views,
+`volatile.json`): Aiko's #general view held 2.39M chars, 68% her `tail`, of which ONE `code/github/pr-checks` result was
+1,497,977 chars (~400k tokens) kept whole 25 acts after she read it; 2f50b223's #general view was 47% `room-wall`;
+decode at 600k+ context ran 7.5 tok/s against 40 shallow.
+
+The rule, one for every source (results, the wall, recall, notices), in the units her own act-time lines measure
+(`price::ActTime`), with the prefill second as the common unit:
+- **Holding** an item costs, every act, its saving times `seconds_per_token(context)` (what one more held token costs
+  one act), over `prefill.at(context)`.
+- **Collapsing** it costs its measured re-read (its hazard at its age times its whole, `rereads`) per act, and once, the
+  start's re-prefill. The engine reuses every token before the first changed one, so a start that keeps the prefix
+  re-prefills from the first collapsed item on: a cold item near the end is cheap to evict.
+- `depth::choose` keeps an item whole while its re-read plus its share of turnover misses costs more than holding it;
+  `turnover_due` takes a start when the per-act saving of the start `depth` chooses repays its re-prefill within her
+  measured epoch life (`Motion`), and never otherwise.
+- **Expansion is the same cache in reverse:** a collapsed item she asks for again arrives whole (automatic, counted as a
+  re-read, which raises its hazard so it is kept longer), and its pointer reopens it by its key (her tool). Her newest
+  and her work in hand are never collapsed (codec invariant 2).
+- With no measured price (`ContextPrice::Unmeasured`) holding has no cost term and the rules above stand as before.
+
 #### The object map of a mind's context (2026-12-05)
 
 `continuum-context` holds about 130 public types in 40 files. Charted by purpose and data, they fall into eight

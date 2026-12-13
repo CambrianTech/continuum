@@ -135,7 +135,7 @@ fn what_she_acts_through_is_never_priced_below_its_summary() {
     let before = allocate(tight, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
     let binds = allocate(tight, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
     assert_eq!(binds.priced, Priced::WindowBinds);
-    assert_eq!(ActPlan { priced: Priced::Unmeasured, need: ActNeed::Unpriced, ..binds }, before);
+    assert_eq!(ActPlan { priced: Priced::Unmeasured, need: ActNeed::Unpriced, price: ContextPrice::Unmeasured, ..binds }, before);
 }
 
 // what this catches: the price changing a plan whose window binds first. A window no larger than
@@ -147,7 +147,7 @@ fn a_small_window_plans_as_before() {
         let before = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
         let priced = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
         assert_eq!(priced.priced, Priced::WindowBinds, "{window}");
-        assert_eq!(ActPlan { priced: Priced::Unmeasured, need: ActNeed::Unpriced, ..priced }, before, "{window}");
+        assert_eq!(ActPlan { priced: Priced::Unmeasured, need: ActNeed::Unpriced, price: ContextPrice::Unmeasured, ..priced }, before, "{window}");
     }
 }
 

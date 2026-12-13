@@ -32,7 +32,7 @@ pub use tail::Judged;
 
 use allot::{allot, rank};
 pub use crate::level::Level;
-pub use advance::{start_grants, turnover_due, StartDepth, StartGrants, Turnover};
+pub use advance::{eviction_pays, start_grants, turnover_due, StartDepth, StartGrants, Turnover};
 pub use allot::floor;
 
 /// The item key a source's fold block is observed under: no source keys an item with it.
