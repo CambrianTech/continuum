@@ -232,6 +232,15 @@ pub trait Source<T: Block> {
         None
     }
 
+    /// How `item` shrinks in this source's domain, most detail first ([`crate::ladder::Ladder`]). The default is the
+    /// item's own levels: whole, its summary, its pointer (an item with no pointer leaves her view when collapsed,
+    /// `Item::pointer`). A source whose items shrink otherwise answers its own.
+    fn ladder(&self, item: &Item<T>, cost: &dyn crate::cost::Estimate<T>) -> crate::ladder::Ladder {
+        use crate::level::Level;
+        let summary = item.summary.as_ref().map(|summary| (cost.block(summary), Level::Summary));
+        crate::ladder::Ladder::new(item.whole_cost(cost), summary.into_iter().chain([(item.pointer_cost(cost), Level::Pointer)]))
+    }
+
     /// One block standing for `folded`, the contiguous oldest run of this source's items at a
     /// start: the range it covers and how to reopen one, its length independent of the run's
     /// (never a list of ids). It reads only the run's ends, O(1) in the run: a start asks once
@@ -250,6 +259,26 @@ pub trait Source<T: Block> {
     /// always render as themselves.
     fn repeat(&self, _item: &Item<T>, _ancestor: &Item<T>) -> Option<T> {
         None
+    }
+}
+
+impl<T: Block> Item<T> {
+    /// What its whole level costs: its stored size when the whole is not resident, else its resident text. The one
+    /// owner of a whole's price; the allocation never reads a stored body.
+    pub fn whole_cost(&self, cost: &dyn crate::cost::Estimate<T>) -> usize {
+        match self.stored.as_ref() {
+            Some(stored) => cost.stored(&self.full, stored.chars),
+            None => cost.block(&self.full),
+        }
+    }
+
+    /// What its pointer level costs: the one owner of a collapsed item's price. An item with no pointer leaves her view
+    /// when collapsed, so it renders, and costs, nothing.
+    pub fn pointer_cost(&self, cost: &dyn crate::cost::Estimate<T>) -> usize {
+        match self.pointer.as_ref() {
+            Some(pointer) => cost.block(pointer),
+            None => 0,
+        }
     }
 }
 

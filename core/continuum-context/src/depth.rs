@@ -45,8 +45,8 @@ pub(crate) fn collapsible<T: crate::epoch::Block>(items: &[crate::source::Item<T
         // Her work in hand is never collapsible: a start keeps it whole beside her newest.
         .filter(|item| !item.in_hand)
         .filter_map(|item| {
-            let whole = crate::cost::whole(item, cost);
-            let pointer = crate::cost::pointer(item, cost);
+            let whole = item.whole_cost(cost);
+            let pointer = item.pointer_cost(cost);
             let age = rereads.age(item.id());
             (whole > pointer).then(|| Collapsible { whole, saves: whole - pointer, age, hazard: rereads.hazard(age) })
         })

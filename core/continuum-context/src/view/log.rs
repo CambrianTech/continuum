@@ -113,7 +113,7 @@ pub(super) fn arrange<'a, T: Block>(cost: &dyn Estimate<T>, motion: &Motion, sou
         .zip(&fixed)
         .map(|((source, items), &(_, logged_chars))| Unit {
             name: source.name(),
-            chars: items.iter().map(|item| crate::cost::whole(item, &crate::cost::Chars)).sum(),
+            chars: items.iter().map(|item| item.whole_cost(&crate::cost::Chars)).sum(),
             log: false,
             after_log: logged_chars > 0,
         })

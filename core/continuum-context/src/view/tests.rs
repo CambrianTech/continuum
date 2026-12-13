@@ -569,7 +569,7 @@ fn no_folded_item_is_newer_than_a_pointer_summary_or_whole_item() -> Result<(), 
     let claim = &claims(&crate::cost::Chars, &[&actions])[0];
     for grant in (claim.floor..=claim.full).step_by(97) {
         let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
-        let ranks: Vec<u8> = actions.items().iter().map(|item| rank(&view.held_level(&key("actions", &item.key))).min(rank(&Level::Summary))).collect();
+        let ranks: Vec<u8> = actions.items().iter().map(|item| view.held_level(&key("actions", &item.key)).detail().min(Level::Summary.detail())).collect();
         assert!(ranks.windows(2).all(|pair| pair[0] <= pair[1]), "grant {grant}: levels oldest -> newest {ranks:?}");
         assert!(fold_blocks(&view) <= 1);
     }

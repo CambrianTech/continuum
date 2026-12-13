@@ -31,7 +31,7 @@ mod tail;
 pub use generated::HerTurn;
 pub use tail::Judged;
 
-use allot::{allot, rank};
+use allot::allot;
 pub use crate::level::Level;
 pub use advance::{start_grants, StartDepth, StartGrants};
 pub use cache::{Cached, Pricing, Relaid};
@@ -248,7 +248,7 @@ fn claim<T: Block>(cost: &dyn Estimate<T>, source: &dyn Source<T>, items: &[Item
         source: source.name().to_owned(),
         priority: source.priority(),
         floor: floor(cost, source, items),
-        full: items.iter().map(|item| crate::cost::whole(item, cost)).sum(),
+        full: items.iter().map(|item| item.whole_cost(cost)).sum(),
         newest: newest_end(cost, items),
         logged: 0,
         held: 0,
@@ -263,7 +263,7 @@ fn newest_end<T: Block>(cost: &dyn Estimate<T>, items: &[Item<T>]) -> usize {
     let Some((newest, older)) = items.split_last() else {
         return 0; // a source with no items has no newest end
     };
-    crate::cost::whole(newest, cost) + older.iter().filter(|item| item.in_hand).map(|item| crate::cost::whole(item, cost)).sum::<usize>()
+    newest.whole_cost(cost) + older.iter().filter(|item| item.in_hand).map(|item| item.whole_cost(cost)).sum::<usize>()
 }
 
 impl Claim {
@@ -372,11 +372,11 @@ impl<T: Block> View<T> {
     fn restores(&self, id: &SourceId, level: &Level) -> bool {
         // A withheld item holds nothing: any rise past a pointer gives her back what the shed took.
         if self.withheld.contains(id) {
-            return rank(level) > rank(&Level::Pointer);
+            return level.detail() > Level::Pointer.detail();
         }
         (self.epoch.holds(id) || self.folded.contains(id))
-            && rank(level) > rank(&self.held_level(id))
-            && rank(level) > rank(&Level::Pointer)
+            && level.detail() > self.held_level(id).detail()
+            && level.detail() > Level::Pointer.detail()
     }
 
     fn held_level(&self, id: &SourceId) -> Level {
@@ -493,7 +493,7 @@ impl<T: Block> View<T> {
                 if let Some(held) = logged_level.get(&id) {
                     // Logged: it stands in her log; only a rise past what it holds there renders it
                     // again, at that level, its log entry kept.
-                    if !(rank(&level) > rank(held) && rank(&level) > rank(&Level::Pointer)) {
+                    if !(level.detail() > held.detail() && level.detail() > Level::Pointer.detail()) {
                         continue;
                     }
                     view.collapsed.remove(&id);
@@ -737,7 +737,7 @@ impl<T: Block> View<T> {
                     None => (false, true, false),
                     Some(admit) => {
                         let held = self.cost(admit.cost);
-                        let whole = crate::cost::whole(&item, admit.cost);
+                        let whole = item.whole_cost(admit.cost);
                         let fits = |price: usize| held + price <= admit.limit;
                         (whole > admit.oversized, fits(whole), item.summary.as_ref().is_some_and(|summary| fits(admit.cost.block(summary))))
                     }

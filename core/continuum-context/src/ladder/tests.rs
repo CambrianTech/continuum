@@ -1,5 +1,4 @@
 use super::*;
-use crate::level::Level;
 
 /// An item whole, at a summary, at its pointer.
 fn three(full: u32, summary: u32, pointer: u32) -> Rungs {
@@ -22,8 +21,7 @@ fn reduce_collapses_the_least_important_first_and_never_an_older_item_above_a_ne
         let choice = leveled.reduce(target);
         assert!(choice.cost <= target.max(leveled.hard_limit()), "target {target}: {choice:?}");
         let classes: Vec<_> = choice.rungs.iter().zip(leveled.items()).map(|(&rung, item)| item.class(rung)).collect();
-        let rank = |l: &Level| match l { Level::Full => 2, Level::Summary => 1, _ => 0 };
-        assert!(classes.windows(2).all(|w| rank(&w[0]) <= rank(&w[1])), "target {target}: an older item above a newer: {classes:?}");
+        assert!(classes.windows(2).all(|w| w[0].detail() <= w[1].detail()), "target {target}: an older item above a newer: {classes:?}");
     }
     assert_eq!(leveled.reduce(0), leveled.at_limit(), "below the hard limit it answers the hard limit");
 }

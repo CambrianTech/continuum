@@ -15,6 +15,7 @@ use continuum_sage::decide::cases::start::{Action, Held, Situation, Slot};
 use super::{key, GrantMismatch, Level, SourceId, Start, View};
 use crate::cost::Estimate;
 use crate::epoch::Block;
+use crate::ladder::rung;
 use crate::source::{Item, Source};
 
 /// What her view may hold this act and what holding costs her: the measures a cache decision prices with.
@@ -57,21 +58,6 @@ pub struct Relaid {
     pub kept_blocks: usize,
 }
 
-/// The level a collapse lowers `item` to from `level`, and what it costs there: its summary when it has one and holds
-/// more, else its pointer. `None` when it holds nothing a collapse could take.
-fn lowered<T: Block>(item: &Item<T>, level: Level, cost: &dyn Estimate<T>) -> Option<(Level, usize)> {
-    let pointer = (Level::Pointer, crate::cost::pointer(item, cost));
-    match level {
-        Level::Full | Level::Repeat { .. } | Level::Page => Some(item.summary.as_ref().map_or(pointer, |summary| (Level::Summary, cost.block(summary)))), // map_or: no summary, its pointer
-        Level::Summary => Some(pointer),
-        Level::Pointer | Level::Folded => None,
-    }
-}
-
-fn clamp(tokens: usize) -> u32 {
-    u32::try_from(tokens).unwrap_or(u32::MAX) // unwrap_or: a block past 4G tokens is priced at the most a slot says
-}
-
 fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut hasher);
@@ -86,14 +72,15 @@ impl<T: Block> View<T> {
     pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Cached {
         let Pricing { allowed, hold, life } = pricing;
         let owned: Vec<(&str, Vec<Item<T>>)> = sources.iter().map(|source| (source.name(), source.items())).collect();
-        let by_id: HashMap<SourceId, (&Item<T>, bool)> = owned
+        let by_id: HashMap<SourceId, (&dyn Source<T>, &Item<T>, bool)> = sources
             .iter()
-            .flat_map(|(name, items)| {
+            .zip(&owned)
+            .flat_map(|(source, (name, items))| {
                 let newest = items.len().checked_sub(1);
-                items.iter().enumerate().map(move |(index, item)| (key(name, &item.key), (item, item.in_hand || Some(index) == newest)))
+                items.iter().enumerate().map(move |(index, item)| (key(name, &item.key), (*source, item, item.in_hand || Some(index) == newest)))
             })
             .collect();
-        let offered: std::collections::HashSet<crate::cause::ElementId> = by_id.values().map(|(item, _)| item.id()).collect();
+        let offered: std::collections::HashSet<crate::cause::ElementId> = by_id.values().map(|(_, item, _)| item.id()).collect();
         let events = self.epoch.events();
         let mut occurrences: HashMap<&SourceId, usize> = HashMap::new();
         for event in events {
@@ -113,28 +100,31 @@ impl<T: Block> View<T> {
             if event.retired || again || matches!(event.level, Level::Repeat { .. } | Level::Page) || (event.element.is_some() && item.is_none()) {
                 relaid_from = relaid_from.min(at);
             }
-            let priced = item.filter(|_| !event.retired && !again).and_then(|(item, protected)| lowered(item, event.level, cost).map(|lowered| (item, *protected, lowered)));
+            // The next level down is the item's provider's to say (`Source::ladder`).
+            let priced = item
+                .filter(|_| !event.retired && !again)
+                .and_then(|(source, item, protected)| source.ladder(item, cost).below(event.level).map(|lowered| (*item, *protected, lowered)));
             // An occurrence no source offers (it ended, or its source was shed) is gone at any re-lay: it frees its
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
             // again by her actions) only moves: no saving, and the prefix ends there (`relaid_from`).
             if event.element.is_some_and(|element| !offered.contains(&element)) {
-                items.push(Held { tokens: clamp(tokens), collapsed: 0, hazard: Some(0.0), protected: false, sent });
+                items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), protected: false, sent });
                 slots.push(None);
                 continue;
             }
             match priced {
                 Some((item, protected, (level, collapsed))) => {
-                    items.push(Held { tokens: clamp(tokens), collapsed: clamp(collapsed.min(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), protected, sent });
+                    items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), protected, sent });
                     slots.push(Some((event.source.clone(), level)));
                 }
                 None => {
-                    items.push(Held { tokens: clamp(tokens), collapsed: clamp(tokens), hazard: None, protected: true, sent });
+                    items.push(Held { tokens: rung(tokens), collapsed: rung(tokens), hazard: None, protected: true, sent });
                     slots.push(None);
                 }
             }
         }
         let relaid_from = Slot::try_from(relaid_from).unwrap_or(Slot::MAX); // unwrap_or: past u32 blocks, every cut is before it
-        Cached { situation: Situation { items, hold, life, allowed: clamp(allowed), relaid_from }, slots }
+        Cached { situation: Situation { items, hold, life, allowed: rung(allowed), relaid_from }, slots }
     }
 
     /// Carry out a cache decision: a start that keeps every item of `sources` at the level her view holds it, each item

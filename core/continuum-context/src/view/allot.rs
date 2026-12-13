@@ -12,16 +12,6 @@ use crate::source::{Item, Source};
 
 pub(super) use crate::level::Level;
 
-/// How much of an item a level shows, for comparing two levels of one item.
-pub(super) fn rank(level: &Level) -> u8 {
-    match level {
-        Level::Folded => 0,
-        Level::Pointer => 1,
-        Level::Summary | Level::Page => 2,
-        Level::Full | Level::Repeat { .. } => 3,
-    }
-}
-
 /// What a start gives one source: each item's level, and the fold block that renders the
 /// items at [`Level::Folded`] (the contiguous oldest run), `Some` exactly when one is folded.
 pub(super) struct Allotment<T> {
@@ -85,7 +75,7 @@ pub(super) fn pinned<T: Block>(source: &(impl Source<T> + ?Sized), items: &[Item
 /// Whether the floor is the fold block or the pointers is [`fold_of`]'s decision, the view's.
 pub fn floor<T: Block>(cost: &dyn Estimate<T>, source: &(impl Source<T> + ?Sized), items: &[Item<T>]) -> usize {
     let head = standing_head(items);
-    let pointers = |run: &[Item<T>]| -> usize { run.iter().map(|item| crate::cost::pointer(item, cost)).sum() };
+    let pointers = |run: &[Item<T>]| -> usize { run.iter().map(|item| item.pointer_cost(cost)).sum() };
     let (standing, rest) = items.split_at(head);
     let rest_pointers = pointers(rest);
     pointers(standing)
@@ -178,9 +168,9 @@ impl<'a, T: Block, S: Source<T> + ?Sized> Floors<'a, T, S> {
         ends.push(0);
         for (index, item) in items.iter().enumerate() {
             let (pointer, whole, end) = if holds(index) {
-                (0, crate::cost::whole(item, cost), ends[index])
+                (0, item.whole_cost(cost), ends[index])
             } else {
-                (crate::cost::pointer(item, cost), 0, index + 1)
+                (item.pointer_cost(cost), 0, index + 1)
             };
             pointers.push(pointers[index] + pointer);
             kept.push(kept[index] + whole);
@@ -227,13 +217,13 @@ fn walk<T: Block, S: Source<T> + ?Sized>(floors: &Floors<'_, T, S>, items: &[Ite
         if floors.holds(run - 1) {
             // Whole already, in the floor: the older run keeps what is left beside it (its fold
             // block repriced without this item at its end).
-            spare = budget.saturating_sub(below + crate::cost::whole(item, cost));
+            spare = budget.saturating_sub(below + item.whole_cost(cost));
             paid = below;
             run -= 1;
             continue;
         }
         let afford = |size: usize| size + below <= budget;
-        let full = crate::cost::whole(item, cost);
+        let full = item.whole_cost(cost);
         let summary = item.summary.as_ref().map(|summary| cost.block(summary));
         let rise = if ceiling == Level::Full && afford(full) {
             Some((Level::Full, full))
@@ -250,7 +240,7 @@ fn walk<T: Block, S: Source<T> + ?Sized>(floors: &Floors<'_, T, S>, items: &[Ite
         } else {
             None
         };
-        let pointer = crate::cost::pointer(item, cost);
+        let pointer = item.pointer_cost(cost);
         let Some((level, size)) =
             rise.or_else(|| afford(pointer).then_some((Level::Pointer, pointer)))
         else {

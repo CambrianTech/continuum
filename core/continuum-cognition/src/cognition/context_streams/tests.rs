@@ -200,7 +200,7 @@ fn an_evicted_result_is_still_seen_whole_through_its_stored_level() {
         .into_iter()
         .find(|item| item.key() == seq.to_string())
         .expect("test: the act's item");
-    assert_eq!(continuum_context::cost::whole(&item, &continuum_context::cost::Chars), chars);
+    assert_eq!(item.whole_cost(&continuum_context::cost::Chars), chars);
     let whole = continuum_context::source::whole(&source, item);
     assert_eq!(whole.text, resident_whole, "loaded back whole, exactly as it read resident");
 }
