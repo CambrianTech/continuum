@@ -14,31 +14,51 @@
 //! [`Leveled::options`] lists every distinct answer, most detail first: the ladder the act's search
 //! chooses among ([`crate::allocation::search`]).
 
+use crate::level::Level;
+
 /// One item's levels in the allocation's unit, most detail first, each strictly smaller than the
-/// one above. The last is the item's hard limit: never shown smaller than it.
+/// one above, each tagged with what it is as the view names levels. The last is the item's hard
+/// limit: never shown smaller than it. How an item shrinks is its provider's to say: a
+/// [`crate::source::Source`] answers it per item ([`crate::source::Source::ladder`]), every other
+/// consumer builds its own; everything that lowers an item reads it here, never re-derives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rungs(Vec<u32>);
+pub struct Rungs {
+    costs: Vec<u32>,
+    levels: Vec<Level>,
+}
 
 impl Rungs {
-    /// An item's levels as its producer measured them, most detail first. A level no smaller than
-    /// the one kept above it saves nothing and is not a level (`levels::is_a_level`, the one rule):
-    /// it is skipped. `None` for an item with no level at all.
+    /// An item's levels as its producer measured them, most detail first, named by position: its
+    /// first whole, its last its pointer, any between a summary. A level no smaller than the one kept
+    /// above it saves nothing and is not a level (`levels::is_a_level`, the one rule): it is skipped.
+    /// `None` for an item with no level at all.
     pub fn new(costs: impl IntoIterator<Item = u32>) -> Option<Self> {
-        let mut kept: Vec<u32> = Vec::new();
-        for cost in costs {
-            if kept.last().is_none_or(|&above| cost < above) {
-                kept.push(cost);
-            }
-        }
-        (!kept.is_empty()).then_some(Self(kept))
+        let mut costs = costs.into_iter();
+        let whole = costs.next()?;
+        Some(Self::kept(whole, (), costs.map(|cost| (cost, ()))).0)
     }
 
-    /// An item's levels from its whole down, each with what it is (`tag`, the producer's own name
-    /// for that level), aligned: the tags returned are exactly one per rung, in rung order. A level
-    /// no smaller than the one kept above it is not a level and leaves with its tag. It cannot
-    /// fail: the whole is always a level, so a producer never needs a fallback for "no levels"
-    /// (a fallback could only price a real item at a level it does not have).
+    /// An item's levels from its whole down, each with what it is to its producer (`tag`), aligned:
+    /// the tags returned are exactly one per rung, in rung order, and the rungs are named by position
+    /// ([`Self::new`]). A level no smaller than the one kept above it is not a level and leaves with
+    /// its tag. It cannot fail: the whole is always a level, so a producer never needs a fallback for
+    /// "no levels" (a fallback could only price a real item at a level it does not have).
     pub fn kept<T>(whole: u32, whole_tag: T, smaller: impl IntoIterator<Item = (u32, T)>) -> (Self, Vec<T>) {
+        let (costs, tags) = Self::smaller_only(whole, whole_tag, smaller);
+        let last = costs.len() - 1;
+        let levels = (0..costs.len()).map(|rung| if rung == 0 { Level::Full } else if rung == last { Level::Pointer } else { Level::Summary }).collect();
+        (Self { costs, levels }, tags)
+    }
+
+    /// An item's levels from its whole down, each tagged with the level it is: what a source whose
+    /// item shrinks in its own way says (a summary that costs less than its pointer ends at its
+    /// summary). In any unit; each cost is clamped to a rung's ([`rung`]).
+    pub fn tagged(whole: usize, smaller: impl IntoIterator<Item = (usize, Level)>) -> Self {
+        let (costs, levels) = Self::smaller_only(rung(whole), Level::Full, smaller.into_iter().map(|(cost, level)| (rung(cost), level)));
+        Self { costs, levels }
+    }
+
+    fn smaller_only<T>(whole: u32, whole_tag: T, smaller: impl IntoIterator<Item = (u32, T)>) -> (Vec<u32>, Vec<T>) {
         let mut costs = vec![whole];
         let mut tags = vec![whole_tag];
         for (cost, tag) in smaller {
@@ -47,70 +67,46 @@ impl Rungs {
                 tags.push(tag);
             }
         }
-        (Self(costs), tags)
+        (costs, tags)
     }
 
     /// An item with one level: shown whole or not at all, and never smaller (input she must read).
     pub fn whole(cost: u32) -> Self {
-        Self(vec![cost])
+        Self { costs: vec![cost], levels: vec![Level::Full] }
     }
 
     pub fn costs(&self) -> &[u32] {
-        &self.0
+        &self.costs
     }
 
     pub fn full(&self) -> u32 {
-        self.0[0]
+        self.costs[0]
     }
 
     /// Its hard limit: its last level.
     pub fn limit(&self) -> u32 {
-        self.0[self.0.len() - 1]
+        self.costs[self.costs.len() - 1]
     }
 
-    /// What its level `rung` is, as the view names levels: its first whole, its last its pointer,
-    /// any between a summary.
-    pub fn class(&self, rung: usize) -> crate::level::Level {
-        use crate::level::Level;
-        if rung == 0 {
-            Level::Full
-        } else if rung + 1 == self.0.len() {
-            Level::Pointer
-        } else {
-            Level::Summary
-        }
+    /// What its level `rung` is.
+    pub fn class(&self, rung: usize) -> Level {
+        self.levels[rung]
+    }
+
+    /// Whether it has a level between its whole and its last: an item without one is its own summary.
+    fn summarizes(&self) -> bool {
+        self.levels.iter().any(|level| matches!(level, Level::Summary | Level::Page))
+    }
+
+    /// The next level with less detail than `held` and what it costs there; `None` when `held` is its last.
+    pub fn below(&self, held: Level) -> Option<(Level, u32)> {
+        self.levels.iter().zip(&self.costs).find(|(level, _)| level.detail() < held.detail()).map(|(level, cost)| (*level, *cost))
     }
 }
 
 /// A cost in a rung's unit: past 4G tokens, the most a rung says.
 pub fn rung(tokens: usize) -> u32 {
     u32::try_from(tokens).unwrap_or(u32::MAX) // unwrap_or: a block past 4G tokens is priced at the most a rung says
-}
-
-/// How one item shrinks, as its provider knows its domain: its levels most detail first, each tagged as the view names
-/// it. A [`crate::source::Source`] answers it for each of its items ([`crate::source::Source::ladder`]); everything that
-/// lowers an item reads it here, never re-derives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ladder {
-    rungs: Rungs,
-    levels: Vec<crate::level::Level>,
-}
-
-impl Ladder {
-    /// Its whole and each smaller level its provider renders; a level no smaller than the one above is not a level.
-    pub fn new(whole: usize, smaller: impl IntoIterator<Item = (usize, crate::level::Level)>) -> Self {
-        let (rungs, levels) = Rungs::kept(rung(whole), crate::level::Level::Full, smaller.into_iter().map(|(cost, level)| (rung(cost), level)));
-        Self { rungs, levels }
-    }
-
-    pub fn rungs(&self) -> &Rungs {
-        &self.rungs
-    }
-
-    /// The next level with less detail than `held` and what it costs there; `None` when `held` is its last.
-    pub fn below(&self, held: crate::level::Level) -> Option<(crate::level::Level, u32)> {
-        self.levels.iter().zip(self.rungs.costs()).find(|(level, _)| level.detail() < held.detail()).map(|(level, cost)| (*level, *cost))
-    }
 }
 
 /// What a consumer IS to her, which decides the least a CHOICE may show of it above its hard limit
@@ -144,8 +140,8 @@ impl Consumer {
 impl Rungs {
     /// Its levels without its pointer: down to its summary, or whole when it has none.
     fn above_pointer(&self) -> Rungs {
-        let keep = self.0.len().saturating_sub(1).max(1);
-        Rungs(self.0[..keep].to_vec())
+        let keep = self.costs.len().saturating_sub(1).max(1);
+        Rungs { costs: self.costs[..keep].to_vec(), levels: self.levels[..keep].to_vec() }
     }
 }
 
@@ -162,6 +158,13 @@ pub struct Leveled {
 pub struct Choice {
     pub rungs: Vec<usize>,
     pub cost: u32,
+}
+
+/// What [`Leveled::reduce_over`] raised: each item's level, and how many of the oldest it left at their floor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Raised {
+    pub rungs: Vec<usize>,
+    pub run: usize,
 }
 
 impl Leveled {
@@ -199,43 +202,65 @@ impl Leveled {
     }
 
     /// The most it can show within `target`: every item starts at its hard limit; what the target
-    /// leaves above them is spent most important item first, each taking the most detail that
-    /// still fits and never a level of more detail than the item after it holds (whole above
-    /// summary above pointer, `Rungs::class`). An item with one level is its own hard limit and
-    /// holds no ceiling. A target below the hard limit answers the hard limit: the caller compares.
+    /// leaves above them is spent most important item first ([`Self::reduce_over`], the floor of the
+    /// oldest items the sum of their limits). A target below the hard limit answers the hard limit:
+    /// the caller compares.
     pub fn reduce(&self, target: u32) -> Choice {
-        use crate::level::Level;
+        let mut limits = Vec::with_capacity(self.items.len() + 1);
+        limits.push(0u32);
+        for item in &self.items {
+            limits.push(limits[limits.len() - 1].saturating_add(item.limit()));
+        }
+        let raised = self.reduce_over(target, |count| limits[count]);
+        let rungs = raised.rungs;
+        Choice { cost: self.cost_of(&rungs), rungs }
+    }
+
+    /// The most it can show within `target` above `floor(count)`, what its oldest `count` items cost
+    /// together at their floor (the sum of their limits, or less where a view's source folds its
+    /// oldest run into one block, `view::allot`): spent most important item first, each taking the
+    /// most detail that fits beside the floor of the items older than it, never a level of more detail
+    /// than the item after it holds (whole above summary above pointer, `Rungs::class`). An item with
+    /// one level is its own floor and holds no ceiling. Where even an item's limit does not fit
+    /// beside the floor below it, it and every older item stay at their floor ([`Raised::run`]). The
+    /// one walk every consumer's levels are chosen by: the act's allocation and a view's start.
+    pub fn reduce_over(&self, target: u32, floor: impl Fn(usize) -> u32) -> Raised {
         let mut rungs: Vec<usize> = self.items.iter().map(|item| item.costs().len() - 1).collect();
-        let mut spare = target.saturating_sub(self.hard_limit());
+        let mut paid = floor(self.items.len());
+        let mut spare = target.saturating_sub(paid);
         let mut ceiling = Level::Full.detail();
-        for (index, item) in self.items.iter().enumerate().rev() {
+        let mut run = self.items.len();
+        while run > 0 {
+            let item = &self.items[run - 1];
+            let below = floor(run - 1);
+            let budget = spare.saturating_add(paid);
             if item.costs().len() == 1 {
+                spare = budget.saturating_sub(below.saturating_add(item.limit()));
+                paid = below;
+                run -= 1;
                 continue;
             }
-            let floor = item.limit();
-            let budget = spare.saturating_add(floor);
             // An item with no level between its whole and its pointer is its own summary: under a
-            // summary ceiling it stays whole when it fits, and the ceiling holds (the view's rule,
-            // `view::allot`; Cormac on #5426: a short result older than one big read fell to its
-            // pointer and collapsed every older item with it).
-            let own_summary = item.costs().len() <= 2;
+            // summary ceiling it stays whole when it fits, and the ceiling holds (Cormac on #5426: a
+            // short result older than one big read fell to its pointer and collapsed every older
+            // item with it).
+            let own_summary = !item.summarizes();
             let allowed = |rung: usize| {
                 let rank_of = item.class(rung).detail();
                 rank_of <= ceiling || (rung == 0 && own_summary && ceiling == Level::Summary.detail())
             };
-            let rise = item.costs().iter().enumerate().find(|&(rung, &cost)| allowed(rung) && cost <= budget);
-            let (rung, cost) = match rise {
-                Some((rung, &cost)) => (rung, cost),
-                None => (item.costs().len() - 1, floor),
+            let Some((rung, &cost)) = item.costs().iter().enumerate().find(|&(rung, &cost)| allowed(rung) && cost.saturating_add(below) <= budget) else {
+                break;
             };
-            rungs[index] = rung;
-            spare = budget - cost;
+            rungs[run - 1] = rung;
+            spare = budget - below - cost;
+            paid = below;
             if !(rung == 0 && own_summary && ceiling == Level::Summary.detail()) {
                 ceiling = item.class(rung).detail();
             }
+            run -= 1;
         }
-        let cost = self.cost_of(&rungs);
-        Choice { rungs, cost }
+        Raised { rungs, run }
     }
 
     /// Every distinct answer [`Self::reduce`] gives, most detail first, from every item whole to

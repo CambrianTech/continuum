@@ -232,13 +232,13 @@ pub trait Source<T: Block> {
         None
     }
 
-    /// How `item` shrinks in this source's domain, most detail first ([`crate::ladder::Ladder`]). The default is the
+    /// How `item` shrinks in this source's domain, most detail first ([`crate::ladder::Rungs`]). The default is the
     /// item's own levels: whole, its summary, its pointer (an item with no pointer leaves her view when collapsed,
     /// `Item::pointer`). A source whose items shrink otherwise answers its own.
-    fn ladder(&self, item: &Item<T>, cost: &dyn crate::cost::Estimate<T>) -> crate::ladder::Ladder {
+    fn ladder(&self, item: &Item<T>, cost: &dyn crate::cost::Estimate<T>) -> crate::ladder::Rungs {
         use crate::level::Level;
         let summary = item.summary.as_ref().map(|summary| (cost.block(summary), Level::Summary));
-        crate::ladder::Ladder::new(item.whole_cost(cost), summary.into_iter().chain([(item.pointer_cost(cost), Level::Pointer)]))
+        crate::ladder::Rungs::tagged(item.whole_cost(cost), summary.into_iter().chain([(item.pointer_cost(cost), Level::Pointer)]))
     }
 
     /// One block standing for `folded`, the contiguous oldest run of this source's items at a

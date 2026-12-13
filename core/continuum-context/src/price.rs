@@ -363,7 +363,7 @@ impl ActTime {
     /// re-prefill counted it twice and held tokens cost about one prefill token each act (Aiko, the M5, 2026-12-13: a
     /// collapse every act, 5-12k of a 23-26k prompt re-prefilled). `None` on the whole-act curve, which cannot separate
     /// the two.
-    pub fn seconds_per_held_token(&self, context: f64, appended: f64) -> Option<f64> {
+    pub fn seconds_per_held_token(&self, appended: f64) -> Option<f64> {
         match self.curve {
             Curve::Composed => Some(self.output * self.decode.slope + appended * self.prefill.slope),
             Curve::Whole => None,

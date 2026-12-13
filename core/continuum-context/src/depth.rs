@@ -99,7 +99,7 @@ impl Hold {
         };
         let context = context as f64;
         let prefill = time.prefill.at(context);
-        match time.seconds_per_held_token(context, appended as f64) {
+        match time.seconds_per_held_token(appended as f64) {
             // A line that prices a prefill token at no time, or holding at none or less, measured no trade to make.
             Some(per_token) if prefill > 0.0 && per_token > 0.0 => Self::PerAct(per_token / prefill),
             _ => Self::Unpriced,

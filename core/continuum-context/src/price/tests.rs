@@ -51,7 +51,7 @@ fn a_held_token_is_priced_by_attention_never_by_the_re_prefill_its_fresh_line_le
     }
     let ContextPrice::Measured(time) = fit.price() else { panic!("five acts over a spread fit") };
     let (context, appended) = (30_000.0, 1_500.0);
-    let Some(held) = time.seconds_per_held_token(context, appended) else { panic!("a composed curve prices holding") };
+    let Some(held) = time.seconds_per_held_token(appended) else { panic!("a composed curve prices holding") };
     let step = 1.0;
     let numeric = (time.seconds_prefilling(context + step, appended) - time.seconds_prefilling(context - step, appended)) / (2.0 * step);
     assert!((held - numeric).abs() < 1e-9 * numeric.abs().max(1.0), "{held} vs {numeric}");

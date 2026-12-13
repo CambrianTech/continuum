@@ -301,9 +301,12 @@ fn her_newest_thought_is_whole_and_the_allocation_levels_the_older_ones() {
     };
     let (text, tight) = levels(&|claims: &[Claim]| claims.iter().map(|claim| claim.newest + claim.floor).collect());
     assert!(text.contains(newest), "her newest thought is whole: {text}");
-    assert!(tight.iter().any(|level| *level != Level::Full), "a tight grant shows older thoughts smaller: {tight:?}");
     let (_, roomy) = levels(&|claims: &[Claim]| claims.iter().map(|claim| claim.full).collect());
     assert!(roomy.iter().all(|level| *level == Level::Full), "a grant of every whole shows every one whole: {roomy:?}");
+    // Counted, never read off one label: her banner has one level (its pointer is itself), which a walk that
+    // named it a pointer once let pass while every older thought left her view.
+    let whole = |levels: &[Level]| levels.iter().filter(|level| **level == Level::Full).count();
+    assert!(whole(&tight) < whole(&roomy), "a tight grant shows fewer thoughts whole: {tight:?} against {roomy:?}");
 }
 
 // what this catches (Cormac on #5782): a restore reordering her interior chain. Her thoughts kept
