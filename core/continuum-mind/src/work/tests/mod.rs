@@ -468,33 +468,67 @@
         };
         // Her board on the M5's scale: 2 of hers, 600 claimable, 40 held by others, 174 merged,
         // 840 closed.
+        let listed = |card: WorkListCard, state: CardState, group: Option<BoardGroup>, i: usize| super::work_list::Listed {
+            card,
+            state,
+            group,
+            priority: crate::persona::board_nav::CardPriority::P2,
+            recency: i as u64,
+        };
         let board = || {
-            let mut cards: Vec<(WorkListCard, CardState, Option<BoardGroup>, u64)> = (0..2).map(|i| (card(i, false), CardState::Claimed, None, i as u64)).collect();
-            cards.extend((2..602).map(|i| (card(i, true), CardState::Open, Some(BoardGroup::Claimable), i as u64)));
-            cards.extend((602..642).map(|i| (card(i, false), CardState::Claimed, Some(BoardGroup::HeldByOthers), i as u64)));
-            cards.extend((642..816).map(|i| (card(i, false), CardState::Merged, Some(BoardGroup::Merged), i as u64)));
-            cards.extend((816..1_656).map(|i| (card(i, false), CardState::Closed, Some(BoardGroup::Closed), i as u64)));
+            let mut cards: Vec<super::work_list::Listed> = (0..2).map(|i| listed(card(i, false), CardState::Claimed, None, i)).collect();
+            cards.extend((2..602).map(|i| listed(card(i, true), CardState::Open, Some(BoardGroup::Claimable), i)));
+            cards.extend((602..642).map(|i| listed(card(i, false), CardState::Claimed, Some(BoardGroup::HeldByOthers), i)));
+            cards.extend((642..816).map(|i| listed(card(i, false), CardState::Merged, Some(BoardGroup::Merged), i)));
+            cards.extend((816..1_656).map(|i| listed(card(i, false), CardState::Closed, Some(BoardGroup::Closed), i)));
             cards
         };
         let unfiltered = super::work_list::Selector::default();
-        let (cards, folded) = super::work_list::listed(unfiltered.select(board()), unfiltered.filters());
+        let (cards, folded) = super::work_list::listed(unfiltered.select(board()), unfiltered);
         let standing = continuum_context::nav::standing;
         assert_eq!(cards.len(), 2 + standing(600) + standing(40), "her cards and each live group's most recent: {}", cards.len());
         assert!(cards.iter().any(|c| c.id == "00000601"), "the most recently changed claimable card stands");
         assert!(cards[cards.len() - 2..].iter().all(|c| c.id == "00000000" || c.id == "00000001"), "her cards last, as her view orders her focus");
-        let folds: Vec<(BoardGroup, usize)> = folded.iter().map(|f| (f.group, f.count)).collect();
-        assert_eq!(folds, [(BoardGroup::Claimable, 600 - standing(600)), (BoardGroup::HeldByOthers, 40 - standing(40)), (BoardGroup::Merged, 174), (BoardGroup::Closed, 840)]);
-        for fold in &folded {
-            assert_eq!(fold.open, format!("work/list group={}", fold.group.name()), "a fold names its own group");
-            let opened = super::work_list::Selector { group: Some(fold.group), ..Default::default() };
-            let (shown, refolded) = super::work_list::listed(opened.select(board()), opened.filters());
-            let mut want: Vec<String> = board().into_iter().filter(|(_, _, group, _)| *group == Some(fold.group)).map(|(c, ..)| c.id).collect();
-            let mut got: Vec<String> = shown.into_iter().map(|c| c.id).collect();
+        let folds: Vec<(&str, usize)> = folded.iter().map(|f| (f.label.as_str(), f.count)).collect();
+        assert_eq!(folds, [("claimable", 600 - standing(600)), ("held by others", 40 - standing(40)), ("merged", 174), ("closed", 840)]);
+        // Every fold opens exactly its group, and an opened group is itself folded (by priority,
+        // then by age), so walking every fold reaches every card once and no call returns more
+        // than a fold's standing cards (Aris, the M5, 2026-12-13: 686 cards per opened fold).
+        for group in BoardGroup::ALL {
+            let call = format!("work/list group={}", group.name());
+            assert!(folded.iter().any(|f| f.open == call || f.open.starts_with(&format!("{call} before="))), "{group:?} has a fold naming its own group");
+            let mut reached: Vec<String> = Vec::new();
+            let mut pending = vec![super::work_list::Selector { group: Some(group), ..Default::default() }];
+            while let Some(opened) = pending.pop() {
+                let (shown, refolded) = super::work_list::listed(opened.select(board()), opened);
+                assert!(shown.len() <= standing(1_656), "{group:?}: an opened fold returns at most its standing cards, got {}", shown.len());
+                reached.extend(shown.into_iter().map(|c| c.id));
+                for fold in refolded {
+                    pending.push(selector_of(&fold.open));
+                }
+            }
+            let mut want: Vec<String> = board().into_iter().filter(|l| l.group == Some(group)).map(|l| l.card.id).collect();
             want.sort();
-            got.sort();
-            assert_eq!(got, want, "{:?}: exactly its group, whole", fold.group);
-            assert!(refolded.is_empty(), "an opened fold is not folded again");
+            reached.sort();
+            assert_eq!(reached, want, "{group:?}: walking its folds reaches exactly its cards, each once");
         }
+    }
+
+    /// The selector a fold's call names (`work/list group=claimable priority=p2 before=9`): how she
+    /// opens it, parsed back so the test walks the folds as she would.
+    fn selector_of(call: &str) -> super::work_list::Selector {
+        use crate::persona::board_nav::{BoardGroup, CardPriority};
+        let mut selector = super::work_list::Selector::default();
+        for arg in call.split_whitespace().skip(1) {
+            let (name, value) = arg.split_once('=').unwrap_or((arg, ""));
+            match name {
+                "group" => selector.group = BoardGroup::ALL.into_iter().find(|g| g.name() == value),
+                "priority" => selector.priority = [CardPriority::P0, CardPriority::P1, CardPriority::P2, CardPriority::P3].into_iter().find(|p| p.name() == value),
+                "before" => selector.before = value.parse().ok(),
+                other => panic!("a fold names only group, priority and before here, got {other}"),
+            }
+        }
+        selector
     }
 
     /// what this catches: the self-explaining summary being serialized AFTER `cards`, where

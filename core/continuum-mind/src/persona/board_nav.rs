@@ -55,12 +55,41 @@ impl BoardGroup {
             BoardGroup::Merged | BoardGroup::Closed => Fold::All,
             BoardGroup::Claimable | BoardGroup::HeldByOthers => Fold::Recent,
         };
-        Group { label: self.label(), expand: Expand::verb("work/list").with("group", self.name()), fold }
+        Group { label: self.label(), expand: Expand::verb("work/list").with("group", self.name()), fold, cursor: Some("before") }
     }
 
-    /// The group whose node reads `label`.
-    pub fn of_label(label: &str) -> Option<BoardGroup> {
-        BoardGroup::ALL.into_iter().find(|group| group.label() == label)
+}
+
+/// A card's priority, as `work/list priority=` takes it: the board's own levels inside an opened
+/// group, so a group of hundreds opens as its priorities, never as every card (Aris, the M5,
+/// 2026-12-13: `work/list claimable=true` returned 686 cards, 166,248 chars, three times).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CardPriority {
+    P0,
+    P1,
+    P2,
+    P3,
+}
+
+impl CardPriority {
+    pub fn of(priority: airc_work::Priority) -> Self {
+        match priority {
+            airc_work::Priority::P0 => CardPriority::P0,
+            airc_work::Priority::P1 => CardPriority::P1,
+            airc_work::Priority::P2 => CardPriority::P2,
+            airc_work::Priority::P3 => CardPriority::P3,
+        }
+    }
+
+    /// Its wire name: what `work/list priority=` takes, and its node's label.
+    pub fn name(self) -> &'static str {
+        match self {
+            CardPriority::P0 => "p0",
+            CardPriority::P1 => "p1",
+            CardPriority::P2 => "p2",
+            CardPriority::P3 => "p3",
+        }
     }
 }
 

@@ -668,7 +668,10 @@ member of a `Group { label, expand, fold }` with its recency). `nav::collapse` d
 rest for every view alike: her focus whole and last; each group's most recently changed
 `nav::standing(n)` entries (the geometric mean of 1 and n) on their own and the rest as
 one `nav::Node` (label, count, the typed command that opens it); a `Fold::All` group
-(history) only its node. A source's folded oldest run is a `Node` too. In
+(history) only its node. A group whose verb selects by recency names its `cursor`, and the node
+carries it at the oldest standing entry, so opening a node returns exactly what it folded and is
+itself collapsed the same way (`work/list` folds an opened group by priority, then by age: Aris's
+`work/list claimable=true` was 686 cards, 166,233 chars, on the M5 2026-12-13). A source's folded oldest run is a `Node` too. In
 `continuum-mind`, a view returns its entries and calls `viewstate_rag::rag_items`; it
 never collapses on its own. **Built** (`continuum-context/src/nav.rs`;
 `continuum-mind/src/persona/viewstate_rag.rs`).
