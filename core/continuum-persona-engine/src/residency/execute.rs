@@ -69,4 +69,8 @@ pub trait Execute: Tier {
     /// Empty her sequence: she holds nothing, attention or recurrent, and her next step starts at 0.
     /// Confirmed against the engine's own memory, never assumed.
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal>;
+
+    /// How many positions her sequence holds, read from the engine's own memory: where her next step
+    /// starts. Her token record is checked against it, never trusted alone. Refused when she is not bound here.
+    fn holds(&self, mind: MindId) -> Result<u32, TierRefusal>;
 }

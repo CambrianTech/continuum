@@ -125,6 +125,9 @@ impl Execute for Recording {
     fn clear(&mut self, _mind: MindId) -> Result<(), TierRefusal> {
         Ok(())
     }
+    fn holds(&self, _mind: MindId) -> Result<u32, TierRefusal> {
+        Ok(self.decodes.borrow().len() as u32) // a test log never holds 4 billion steps
+    }
 }
 
 /// Land the most recent entry of `log`.

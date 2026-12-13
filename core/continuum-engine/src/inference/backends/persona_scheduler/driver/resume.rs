@@ -8,6 +8,7 @@ impl Driver<'_, '_> {
     /// Where her prefill starts once bound (`reuse::choose`): what she holds when the prompt extends it, her
     /// checkpoint when it keeps her view and changes what follows, else zero for her probe row's reason.
     pub(super) fn resume(&mut self, turn: &mut Turn) -> Result<usize, TurnError> {
+        self.agree_with_the_engine(turn)?;
         let basis = turn.basis.clone();
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
@@ -63,5 +64,40 @@ impl Driver<'_, '_> {
             }
         }
         Ok(from)
+    }
+}
+
+impl Driver<'_, '_> {
+    /// Her token record against what the engine's memory holds for her. They disagree only after a defect upstream (a
+    /// record that missed a landed step, a preserved pair written apart), and then every turn chosen from the record is
+    /// refused: a prefill at the record's end must cut what lies past it, which a recurrent layer cannot (the M5
+    /// 2026-12-12: eccc72f2 and 2f50b223 came back from a restart holding past their records and were refused ~130 times
+    /// each, "the engine could not drop her positions", every swap-in a wasted switch). The engine's memory is the
+    /// truth: she goes back to her deepest checkpoint both hold, or empty, and the turn is chosen from there.
+    fn agree_with_the_engine(&mut self, turn: &Turn) -> Result<(), TurnError> {
+        let engine = self.engine.active_holds()? as usize; // u32 to usize: lossless
+        let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
+        let record = her.parts().tokens.tokens().len();
+        // past her record an attention-only sequence is cut at the next step; a recurrent one never can be
+        let agrees = engine == record || (engine > record && !self.model.has_recurrent_state());
+        if agrees {
+            return Ok(());
+        }
+        let both = engine.min(record);
+        let to = match her.parts().tokens.deepest_at_or_below(both) {
+            Some(end) => {
+                self.rewind_to_checkpoint(end)?;
+                self.record(|her| her.tokens.cut(end))?;
+                end
+            }
+            None => {
+                self.engine.clear_active()?;
+                self.record(|her| her.tokens.cut(0))?;
+                0
+            }
+        };
+        continuum_base::probe!(class = "persona.engine.record_disagreed", persona = %turn.id.0, record = record as u64, engine = engine as u64, rewound_to = to as u64,
+            "her token record and the engine's memory disagreed: she went back to the deepest checkpoint both hold");
+        Ok(())
     }
 }

@@ -570,6 +570,11 @@ impl Execute for UnifiedTier<'_, '_> {
         }
         Ok(())
     }
+
+    fn holds(&self, mind: MindId) -> Result<u32, TierRefusal> {
+        self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        Ok(self.position_of(mind).map_or(0, |last| last.get().saturating_add(1)))
+    }
 }
 
 const TIER: &str = "unified";

@@ -227,6 +227,13 @@ where
         Ok(self.tier.rewind(mind, from)?)
     }
 
+    /// How many positions the active mind's sequence holds once her submitted step landed, from the engine's own memory.
+    pub fn active_holds(&mut self) -> Result<u32, DecodeError> {
+        let mind = self.active_mind()?;
+        self.tier.settle()?;
+        Ok(self.tier.holds(mind)?)
+    }
+
     /// Empty the active mind's sequence once her submitted step landed: she holds nothing, and her next
     /// step starts at 0.
     pub fn clear_active(&mut self) -> Result<(), DecodeError> {
