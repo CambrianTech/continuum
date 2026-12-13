@@ -557,8 +557,13 @@ impl Model {
 
     /// Tokenize a string.
     pub fn tokenize(&self, text: &str, add_bos: bool, special: bool) -> Result<Vec<i32>, String> {
+        self.tokens(text, add_bos, special).map_err(|refused| refused.to_string())
+    }
+
+    /// Tokenize a string, refused by type.
+    pub fn tokens(&self, text: &str, add_bos: bool, special: bool) -> Result<Vec<i32>, TokenizeRefused> {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
-        let text_len = i32::try_from(text.len()).map_err(|_| "tokenizer input exceeds native length")?;
+        let text_len = i32::try_from(text.len()).map_err(|_| TokenizeRefused::InputTooLong { bytes: text.len() })?;
         // llama_tokenize borrows exactly text_len bytes, including embedded NULs.
         let bytes = text.as_ptr().cast();
 
@@ -574,7 +579,7 @@ impl Model {
                 special,
             )
         };
-        let size = required.checked_abs().ok_or("tokenizer output exceeds native capacity")? as usize;
+        let size = required.checked_abs().ok_or(TokenizeRefused::OutputTooLong)? as usize;
         let mut tokens = vec![0i32; size];
         let n = unsafe {
             sys::llama_tokenize(
@@ -588,7 +593,7 @@ impl Model {
             )
         };
         if n < 0 {
-            return Err(format!("tokenize failed: {n}"));
+            return Err(TokenizeRefused::Native { code: n });
         }
         tokens.truncate(n as usize);
         Ok(tokens)
@@ -684,6 +689,25 @@ impl Model {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
         unsafe { sys::llama_vocab_is_control(vocab, token) }
     }
+
+    /// Whether `text` opens with one of this model's control tokens: where text may be split and each side tokenized
+    /// alone exactly as the whole, because a control token is matched before any merge. Read from its first 256 bytes
+    /// (a control token's text is tens of bytes: `<｜end▁of▁sentence｜>` is 27), so the test never tokenizes the rest.
+    pub fn opens_with_control(&self, text: &str) -> Result<bool, TokenizeRefused> {
+        let head = &text[..text.floor_char_boundary(text.len().min(256))];
+        Ok(self.tokens(head, false, true)?.first().is_some_and(|&token| self.is_control_token(token)))
+    }
+}
+
+/// Why the tokenizer refused a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TokenizeRefused {
+    #[error("tokenizer input exceeds native length: {bytes} bytes")]
+    InputTooLong { bytes: usize },
+    #[error("tokenizer output exceeds native capacity")]
+    OutputTooLong,
+    #[error("tokenize failed: {code}")]
+    Native { code: i32 },
 }
 
 impl Model {

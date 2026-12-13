@@ -661,15 +661,22 @@ impl LlamaCppBackend {
         })
     }
 
-    /// The runtime her generated spans are held in under this model, made once.
-    /// The vocabulary her spans are decoded in under the loaded model.
-    pub fn vocabulary(&self) -> Result<continuum_context::block::Revision, super::TurnBlockRefused> {
-        self.turn_blocks().map(|blocks| blocks.revision())
+    /// The loaded model's vocabulary: the revision her spans are decoded in, and the model that reads her text.
+    pub fn vocabulary(&self) -> Result<Vocabulary<'_>, super::TurnBlockRefused> {
+        self.turn_blocks().map(|blocks| Vocabulary { revision: blocks.revision(), model: &self.model })
     }
 
     fn turn_blocks(&self) -> Result<Arc<super::TurnBlocks>, super::TurnBlockRefused> {
         self.turn_blocks.get_or_init(|| super::TurnBlocks::of(Arc::clone(&self.model)).map(Arc::new)).clone()
     }
+}
+
+/// A loaded model's vocabulary, as her prompt is built in it: the revision her spans are decoded in (a span of another
+/// revision means nothing here), and the model that says where her text may be split.
+#[derive(Clone, Copy)]
+pub struct Vocabulary<'a> {
+    pub revision: continuum_context::block::Revision,
+    pub model: &'a llama::Model,
 }
 
 /// Where her answered act's generation is kept: her generated span, as a block.

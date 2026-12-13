@@ -23,7 +23,7 @@ use crate::runtime;
 mod validate_embedding_model;
 pub use validate_embedding_model::*;
 mod llama_cpp_backend;
-pub use llama_cpp_backend::{Answer, PromptText, TurnAnswer, TurnPrompt};
+pub use llama_cpp_backend::{Answer, PromptText, TurnAnswer, TurnPrompt, Vocabulary};
 mod embedding_lane;
 mod embedding_batch;
 mod learn_port;
