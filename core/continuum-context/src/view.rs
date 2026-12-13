@@ -21,6 +21,7 @@ use crate::source::{Item, Source};
 
 mod advance;
 mod allot;
+mod cache;
 mod generated;
 mod held;
 mod log;
@@ -32,7 +33,8 @@ pub use tail::Judged;
 
 use allot::{allot, rank};
 pub use crate::level::Level;
-pub use advance::{eviction_pays, start_grants, turnover_due, StartDepth, StartGrants, Turnover};
+pub use advance::{start_grants, StartDepth, StartGrants};
+pub use cache::{Cached, Pricing, Relaid};
 pub use allot::floor;
 
 /// The item key a source's fold block is observed under: no source keys an item with it.
@@ -296,7 +298,7 @@ impl<T: Block> View<T> {
         sources: &[&dyn Source<T>],
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
     ) -> Result<(Self, Start), GrantMismatch> {
-        Self::begin(cost, head, sources, allocate, Carried { id: 1, motion: Motion::default(), previous: None, log: Vec::new() }).map_err(|refused| refused.0)
+        Self::begin(cost, head, sources, allocate, Carried { id: 1, motion: Motion::default(), previous: None, log: Vec::new(), pinned: None }).map_err(|refused| refused.0)
     }
 
     /// Replace this epoch with a fresh one rendered from the sources' current state at the
@@ -308,9 +310,20 @@ impl<T: Block> View<T> {
         sources: &[&dyn Source<T>],
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
     ) -> Result<Start, GrantMismatch> {
+        self.start_over(cost, head, sources, allocate, None)
+    }
+
+    fn start_over(
+        &mut self,
+        cost: &dyn Estimate<T>,
+        head: Vec<T>,
+        sources: &[&dyn Source<T>],
+        allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
+        pinned: Option<&dyn Fn(&SourceId) -> Level>,
+    ) -> Result<Start, GrantMismatch> {
         let motion = std::mem::take(&mut self.motion);
         let log = std::mem::take(&mut self.log);
-        let (next, mut start) = match Self::begin(cost, head, sources, allocate, Carried { id: self.epoch.id() + 1, motion, previous: Some(&self.epoch), log }) {
+        let (next, mut start) = match Self::begin(cost, head, sources, allocate, Carried { id: self.epoch.id() + 1, motion, previous: Some(&self.epoch), log, pinned }) {
             Ok(begun) => begun,
             Err(refused) => {
                 let (mismatch, motion, log) = *refused;
@@ -390,7 +403,7 @@ impl<T: Block> View<T> {
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
         carried: Carried<'_, T>,
     ) -> Result<(Self, Start), Box<(GrantMismatch, Motion, Vec<log::Logged<T>>)>> {
-        let Carried { id, mut motion, previous, log } = carried;
+        let Carried { id, mut motion, previous, log, pinned } = carried;
         motion.close_epoch();
         let arranged = log::arrange(cost, &motion, sources, &log);
         {
@@ -457,7 +470,10 @@ impl<T: Block> View<T> {
         for (index, (source, items)) in arranged.sources.iter().zip(arranged.items).enumerate() {
             let name = source.name();
             let grant = granted.get(name).copied().unwrap_or(0).saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
-            let allot::Allotment { levels, mut fold } = allot(&**source, &items, grant, cost);
+            let allot::Allotment { levels, mut fold } = match pinned {
+                Some(level_of) => allot::pinned(&**source, &items, |item| level_of(&key(name, &item.key))),
+                None => allot(&**source, &items, grant, cost),
+            };
             let fold_run: Vec<String> = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).map(|(item, _)| item.key.clone()).collect();
             // A fold block stands for its run: private when any item it covers is.
             let fold_visibility = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).fold(crate::perceived::Visibility::Shared, |seen, (item, _)| seen.with(item.visibility));
@@ -916,6 +932,8 @@ struct Carried<'a, T> {
     motion: Motion,
     previous: Option<&'a Epoch<T>>,
     log: Vec<log::Logged<T>>,
+    /// A re-lay's level for every item (`view/cache.rs`), in place of the grants' allotment.
+    pinned: Option<&'a dyn Fn(&SourceId) -> Level>,
 }
 
 /// One block a start renders: which source (its index in the start's order), its id, its level

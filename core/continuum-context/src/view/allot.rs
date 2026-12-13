@@ -67,16 +67,25 @@ fn standing_head<T: Block>(items: &[Item<T>]) -> usize {
         .count()
 }
 
+/// Each of `items` at the level `level_of` pins (a re-lay, `view/cache.rs`): what her view holds, with the items her
+/// cache decision lowered. The pinned-folded run is re-rendered as its source's one fold block; a run its source no
+/// longer folds stands at its pointers.
+pub(super) fn pinned<T: Block>(source: &(impl Source<T> + ?Sized), items: &[Item<T>], level_of: impl Fn(&Item<T>) -> Level) -> Allotment<T> {
+    let mut levels: Vec<Level> = items.iter().map(level_of).collect();
+    let folded = levels.iter().position(|level| *level == Level::Folded).zip(levels.iter().rposition(|level| *level == Level::Folded));
+    let fold = folded.and_then(|(first, last)| source.fold(&items[first..=last]));
+    if fold.is_none() {
+        levels.iter_mut().filter(|level| **level == Level::Folded).for_each(|level| *level = Level::Pointer);
+    }
+    Allotment { levels, fold }
+}
+
 /// What `items` of `source` cost at their floor, priced by the caller's `cost`: the one owner of a
 /// source's floor, for the view's own claim and any caller pricing it for its allocation.
 /// Whether the floor is the fold block or the pointers is [`fold_of`]'s decision, the view's.
 pub fn floor<T: Block>(cost: &dyn Estimate<T>, source: &(impl Source<T> + ?Sized), items: &[Item<T>]) -> usize {
     let head = standing_head(items);
-    let pointers = |run: &[Item<T>]| -> usize {
-        run.iter()
-            .map(|item| item.pointer.as_ref().map_or(0, |pointer| cost.block(pointer)))
-            .sum() // map_or: an item that leaves when collapsed costs nothing
-    };
+    let pointers = |run: &[Item<T>]| -> usize { run.iter().map(|item| crate::cost::pointer(item, cost)).sum() };
     let (standing, rest) = items.split_at(head);
     let rest_pointers = pointers(rest);
     pointers(standing)
@@ -171,7 +180,7 @@ impl<'a, T: Block, S: Source<T> + ?Sized> Floors<'a, T, S> {
             let (pointer, whole, end) = if holds(index) {
                 (0, crate::cost::whole(item, cost), ends[index])
             } else {
-                (item.pointer.as_ref().map_or(0, |pointer| cost.block(pointer)), 0, index + 1) // map_or: an item that leaves when collapsed costs nothing
+                (crate::cost::pointer(item, cost), 0, index + 1)
             };
             pointers.push(pointers[index] + pointer);
             kept.push(kept[index] + whole);
@@ -241,7 +250,7 @@ fn walk<T: Block, S: Source<T> + ?Sized>(floors: &Floors<'_, T, S>, items: &[Ite
         } else {
             None
         };
-        let pointer = item.pointer.as_ref().map_or(0, |pointer| cost.block(pointer)); // map_or: an item that leaves when collapsed costs nothing
+        let pointer = crate::cost::pointer(item, cost);
         let Some((level, size)) =
             rise.or_else(|| afford(pointer).then_some((Level::Pointer, pointer)))
         else {

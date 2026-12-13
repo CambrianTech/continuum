@@ -21,7 +21,7 @@ use super::super::policy::{Choice, Policy, PolicyId};
 use super::super::use_case::{Gate, UseCase, Violation};
 
 /// An item's index in [`Situation::items`], in view order (oldest first).
-pub type Slot = u16;
+pub type Slot = u32;
 
 /// One item her view holds or is about to append, sized in the caller's tokens.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -54,6 +54,9 @@ pub struct Situation {
     pub life: Option<f64>,
     /// The most her view may hold this act (her grants and the room no claim took).
     pub allowed: u32,
+    /// The first item a start cannot lay down as it stands (a superseded version, a retired notice, a block no source
+    /// renders again): any collapse re-prefills from here at the latest. `items.len()` when every item lays down again.
+    pub relaid_from: Slot,
 }
 
 impl Situation {
@@ -62,38 +65,61 @@ impl Situation {
         self.items.iter().map(|item| u64::from(item.tokens)).sum()
     }
 
-    /// Whether collapsing `item` pays over her epoch life: holding what it frees costs more than re-reading its whole.
-    /// Unpriced or unmeasured, only an overflow decides (`Overflow`), so every collapsible item counts as worth it.
+    /// Whether her view holds more than she may hold.
+    pub fn over(&self) -> bool {
+        self.held() > u64::from(self.allowed)
+    }
+
+    /// Whether collapsing `item` is shown to pay over her epoch life: holding what it frees costs more than re-reading
+    /// its whole. A missing measurement (unpriced holding, no epoch life, no re-read chance at its age) shows nothing:
+    /// never a default that decides for her (Joel, 2026-12-13: "It's usually missing information or defaulting").
     fn worth(&self, item: &Held) -> bool {
         if item.protected || item.frees() == 0 {
             return false;
         }
         match (self.hold, self.life, item.hazard) {
             (Some(hold), Some(life), Some(hazard)) => hold * f64::from(item.frees()) * life > hazard * f64::from(item.tokens) * life,
-            _ => true,
+            _ => false,
         }
     }
 
-    /// The items `Collapse { from }` collapses: every one at or after `from` worth collapsing.
-    pub fn collapses(&self, from: Slot) -> impl Iterator<Item = Slot> + '_ {
-        self.items.iter().enumerate().skip(usize::from(from)).filter(|(_, item)| self.worth(item)).map(|(slot, _)| slot as Slot)
+    /// The items `Collapse { from }` collapses, in order: every one at or after `from` shown worth collapsing, then, while
+    /// her view is still over what she may hold, the oldest of the rest after `from` until it fits (goal 7: shrink
+    /// oldest first, her newest last). Everything after the cut re-prefills either way; which of it collapses is what she
+    /// keeps whole.
+    pub fn collapses(&self, from: Slot) -> Vec<Slot> {
+        let after = || self.items.iter().enumerate().skip(from as usize);
+        let mut chosen: Vec<Slot> = after().filter(|(_, item)| self.worth(item)).map(|(slot, _)| slot as Slot).collect();
+        let mut held = self.held() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
+        for (slot, item) in after() {
+            if held <= u64::from(self.allowed) {
+                break;
+            }
+            if !item.protected && item.frees() > 0 && !chosen.contains(&(slot as Slot)) {
+                chosen.push(slot as Slot);
+                held -= u64::from(item.frees());
+            }
+        }
+        chosen.sort_unstable();
+        chosen
     }
 
     /// What `Collapse { from }` frees and re-prefills, in tokens: the first collapsed item and every sent item after it,
     /// at the level each will then be.
     pub fn priced(&self, from: Slot) -> Collapsing {
-        let collapsing: Vec<Slot> = self.collapses(from).collect();
+        let collapsing = self.collapses(from);
         let Some(&first) = collapsing.first() else {
-            return Collapsing { frees: 0, reprefills: 0, rereads: 0.0 };
+            return Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) };
         };
         let mut frees = 0u64;
-        let mut rereads = 0.0;
+        let mut rereads = Some(0.0);
         let mut reprefills = 0u64;
-        for (slot, item) in self.items.iter().enumerate().skip(usize::from(first)) {
+        for (slot, item) in self.items.iter().enumerate().skip(first.min(self.relaid_from) as usize) {
             let collapsed = collapsing.contains(&(slot as Slot));
             if collapsed {
                 frees += u64::from(item.frees());
-                rereads += item.hazard.unwrap_or(0.0) * f64::from(item.tokens); // unwrap_or: an unmeasured age prices no re-read, as `worth` counts it
+                // An unmeasured re-read chance leaves the re-reads unknown, never zero.
+                rereads = rereads.zip(item.hazard).map(|(sum, hazard)| sum + hazard * f64::from(item.tokens));
             }
             if item.sent {
                 reprefills += u64::from(if collapsed { item.collapsed } else { item.tokens });
@@ -106,7 +132,7 @@ impl Situation {
     pub fn saving(&self, from: Slot) -> Option<f64> {
         let (hold, life) = (self.hold?, self.life?);
         let c = self.priced(from);
-        Some((hold * c.frees as f64 - c.rereads) * life - c.reprefills as f64)
+        Some((hold * c.frees as f64 - c.rereads?) * life - c.reprefills as f64)
     }
 }
 
@@ -116,8 +142,9 @@ pub struct Collapsing {
     pub frees: u64,
     /// Tokens re-prefilled once.
     pub reprefills: u64,
-    /// Tokens she is expected to re-send per act by asking again.
-    pub rereads: f64,
+    /// Tokens she is expected to re-send per act by asking again; `None` when an item it collapses has no measured
+    /// re-read chance.
+    pub rereads: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -147,6 +174,22 @@ pub struct Outcome {
 #[derive(Debug, Clone, Copy)]
 pub struct Start;
 
+impl Start {
+    /// The priced policy's action in `situation`, through the envelope: what her view does this act. It never defers:
+    /// with nothing admissible the envelope forces [`Action::Fit`].
+    pub fn priced(situation: &Situation) -> Action {
+        let mut admissible = Vec::new();
+        match Self::envelope(situation, &mut admissible) {
+            Gate::Choose => match admissible.get(Priced.choose(situation, &admissible).index) {
+                Some(action) => *action,
+                None => Action::Fit,
+            },
+            Gate::Forced(action) => action,
+            Gate::Defer(_) => Action::Fit,
+        }
+    }
+}
+
 impl UseCase for Start {
     type Situation = Situation;
     type Action = Action;
@@ -157,14 +200,14 @@ impl UseCase for Start {
     /// Over what she may hold, only cuts that bring her under; none such forces [`Action::Fit`], never a deferral.
     fn envelope(situation: &Situation, admissible: &mut Vec<Action>) -> Gate<Action> {
         let held = situation.held();
-        let over = held > u64::from(situation.allowed);
+        let over = situation.over();
         if !over {
             admissible.push(Action::Keep);
         }
-        let named = situation.items.len().min(usize::from(Slot::MAX));
+        let named = Slot::try_from(situation.items.len()).unwrap_or(Slot::MAX); // unwrap_or: past u32 items, the first u32 are cut points
         let mut last_first = None;
-        for from in 0..named as Slot {
-            let Some(first) = situation.collapses(from).next() else { break };
+        for from in 0..named {
+            let Some(&first) = situation.collapses(from).first() else { break };
             // Cuts that collapse the same items are one action: offered at its first item.
             if last_first == Some(first) {
                 continue;
@@ -187,7 +230,7 @@ impl UseCase for Start {
 }
 
 /// The priced policy: the admissible cut with the largest net saving over her epoch life; `Keep` when none saves.
-/// Unpriced or unmeasured, `Keep` where admissible, else the cut that collapses least (the overflow rule before it).
+/// Unpriced or unmeasured, `Keep` where admissible, else the first cut: oldest first (goal 7).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Priced;
 
@@ -212,10 +255,10 @@ impl Policy<Start> for Priced {
             .max_by(|a, b| a.1.total_cmp(&b.1));
         match best {
             Some((index, saving)) => Choice { index, expected: Some(saving) },
-            // Unpriced: keep when offered, else the latest cut (it collapses least).
+            // Unpriced: keep when offered, else the first cut (oldest first, goal 7).
             None => match admissible.iter().position(|action| *action == Action::Keep) {
                 Some(index) => Choice { index, expected: None },
-                None => Choice { index: admissible.len() - 1, expected: None },
+                None => Choice { index: 0, expected: None },
             },
         }
     }
@@ -230,12 +273,7 @@ mod tests {
     }
 
     fn choose(situation: &Situation) -> Action {
-        let mut admissible = Vec::new();
-        match Start::envelope(situation, &mut admissible) {
-            Gate::Choose => admissible[Priced.choose(situation, &admissible).index],
-            Gate::Forced(action) => action,
-            Gate::Defer(deferred) => panic!("deferred: {deferred:?}"),
-        }
+        Start::priced(situation)
     }
 
     /// Aiko's #general view on the M5, 2026-12-13: her head, older work, a 400k-token pr-checks result she stopped
@@ -252,6 +290,7 @@ mod tests {
             hold,
             life: Some(25.0),
             allowed: 1_000_000,
+            relaid_from: 5,
         }
     }
 
@@ -264,8 +303,11 @@ mod tests {
         assert_eq!(choose(&priced), Action::Collapse { from: 2 });
         let c = priced.priced(2);
         assert_eq!((c.frees, c.reprefills), (399_700 + 5_800, 300 + 200), "the cold 6k after it goes too; only the stubs re-prefill");
-        assert!(!priced.collapses(0).any(|slot| slot == 1), "a 30k item she re-reads at 0.1 an act is held whole (3,000 a act re-sent against 1,848 held)");
+        assert!(!priced.collapses(0).contains(&1), "a 30k item she re-reads at 0.1 an act is held whole (3,000 a act re-sent against 1,848 held)");
         assert_eq!(choose(&aiko(None)), Action::Keep);
+        // A block before the cut a start cannot lay down again re-prefills everything from it.
+        let relaid = Situation { relaid_from: 1, ..priced };
+        assert_eq!(relaid.priced(2).reprefills, 30_000 + 300 + 200, "the 30k she holds whole re-prefills too");
     }
 
     // what this catches: admission and eviction deciding apart (a result admitted whole, then collapsed at the next
@@ -290,7 +332,8 @@ mod tests {
         let mut admissible = Vec::new();
         assert_eq!(Start::envelope(&situation, &mut admissible), Gate::Choose);
         assert!(!admissible.contains(&Action::Keep));
-        assert_eq!(choose(&situation), Action::Collapse { from: 2 }, "unpriced, the latest cut that fits");
+        assert_eq!(choose(&situation), Action::Collapse { from: 1 }, "unpriced, the first cut: oldest first");
+        assert_eq!(situation.collapses(1), vec![1, 2], "only until she fits: the 6k before her newest stays whole");
         situation.items.iter_mut().for_each(|item| item.protected = true);
         let mut admissible = Vec::new();
         assert_eq!(Start::envelope(&situation, &mut admissible), Gate::Forced(Action::Fit));

@@ -46,7 +46,7 @@ pub(crate) fn collapsible<T: crate::epoch::Block>(items: &[crate::source::Item<T
         .filter(|item| !item.in_hand)
         .filter_map(|item| {
             let whole = crate::cost::whole(item, cost);
-            let pointer = item.pointer().map_or(0, |pointer| cost.block(pointer)); // map_or: an item that leaves when collapsed costs nothing as a pointer
+            let pointer = crate::cost::pointer(item, cost);
             let age = rereads.age(item.id());
             (whole > pointer).then(|| Collapsible { whole, saves: whole - pointer, age, hazard: rereads.hazard(age) })
         })

@@ -47,3 +47,12 @@ impl<T: Block> Estimate<T> for Chars {
 pub fn whole<T: Block>(item: &Item<T>, cost: &dyn Estimate<T>) -> usize {
     item.stored.as_ref().map_or_else(|| cost.block(&item.full), |stored| cost.stored(&item.full, stored.chars)) // map_or_else: a resident item is priced by its own text
 }
+
+/// What `item`'s pointer level costs: the one owner of a collapsed item's price. An item with no pointer leaves her view
+/// when collapsed, so it renders, and costs, nothing.
+pub fn pointer<T: Block>(item: &Item<T>, cost: &dyn Estimate<T>) -> usize {
+    match item.pointer.as_ref() {
+        Some(pointer) => cost.block(pointer),
+        None => 0,
+    }
+}

@@ -19,6 +19,7 @@ use continuum_context::source::Source;
 use continuum_context::view::{Claim, View};
 
 mod allocation_estimate;
+mod cache;
 pub(in super::super) use allocation_estimate::AllocationEstimate;
 
 use super::*;
@@ -242,34 +243,57 @@ impl LlmDeliberationFaculty {
                 Vec::new()
             }
         };
-        let evicts = || self.view_start_size(cost, &prompt.streams, &sized).map(|start| continuum_context::view::eviction_pays(view_tokens, start, hold, life));
-        let due = continuum_context::view::turnover_due(view_tokens, granted + room, next_act_tokens, || self.view_would_restore(cost, &prompt.streams, &sized), evicts)
-            .map_err(&typed)?;
-        if due == continuum_context::view::Turnover::Keep {
+        let allowed = granted + room;
+        // NO GRANT, NO DECISION: a turn sized before her served window is known allows her view nothing; a start
+        // against it emptied her view and the next act re-appended every item her sources hold (~2,000 items, 20-56M
+        // chars on the M5, 2026-11-02). Her held view is kept.
+        if allowed == 0 {
             return kept();
         }
-        // Admission before an overflow: redo this act's append within what the act granted her
-        // view, an arrival too large for it reduced to its outline or pointer
-        // (`View::readmit`). An act that started the view has nothing to redo; a restore or an
-        // eviction fits already and starts over by choice.
-        if due == continuum_context::view::Turnover::Overflow && !view.started {
-            if let Some(admitted) = self.admit_view(cost, &prompt.streams, granted + room) {
-                let admitted_tokens = calibration.charge(calibration.estimate_all(&admitted));
-                if admitted_tokens <= granted + room {
-                    continuum_base::probe!(
-                        class = "delib.view.admitted",
-                        persona = %self.persona_name,
-                        view_tokens,
-                        admitted_tokens,
-                        granted,
-                        room,
-                        "an arrival too large for what the act granted her view came in reduced; \
-                         the epoch keeps appending instead of turning over"
-                    );
-                    prompt.grounding_at = admitted.len();
-                    prompt.history.splice(0..view.len, admitted);
-                    return kept();
+        let shed = act.shed_view_sources();
+        if view_tokens > allowed {
+            // Admission before an overflow: redo this act's append within what the act granted her view, an arrival
+            // too large for it reduced to its outline or pointer (`View::readmit`). An act that started the view has
+            // nothing to redo.
+            if !view.started {
+                if let Some(admitted) = self.admit_view(cost, &prompt.streams, allowed) {
+                    let admitted_tokens = calibration.charge(calibration.estimate_all(&admitted));
+                    if admitted_tokens <= allowed {
+                        continuum_base::probe!(
+                            class = "delib.view.admitted",
+                            persona = %self.persona_name,
+                            view_tokens,
+                            admitted_tokens,
+                            granted,
+                            room,
+                            "an arrival too large for what the act granted her view came in reduced; \
+                             the epoch keeps appending instead of turning over"
+                        );
+                        prompt.grounding_at = admitted.len();
+                        prompt.history.splice(0..view.len, admitted);
+                        return kept();
+                    }
                 }
+            }
+        } else {
+            // A view that fits is her cache: keep appending, or collapse what she stopped using from one cut, priced
+            // by what holding it costs against re-reading it (`epoch/cache.rs`).
+            let hold = match hold {
+                continuum_context::depth::Hold::PerAct(rate) => Some(rate),
+                continuum_context::depth::Hold::Unpriced => None,
+            };
+            let pricing = continuum_context::view::Pricing { allowed, hold, life: life.map(|acts| acts as f64) };
+            if let Some(relaid) = self.cache_view(cost, &prompt.streams, pricing, &shed).map_err(&typed)? {
+                prompt.grounding_at = relaid.len();
+                prompt.history.splice(0..view.len, relaid);
+                return Ok(ViewFitted { head_funded: funds_head && view.started });
+            }
+            // Upward: a view that fits gives back what a squeezed start collapsed, only on an act whose next append
+            // would outgrow it anyway; any other restore re-prefills her whole view for a level (Aris, the M5,
+            // 2026-10-31 on 526bbe418: 32 of 91 turnovers in 3 h, 101-111 s each against 6-8 s warm).
+            let next_overflows = next_act_tokens.is_some_and(|tokens| tokens > allowed - view_tokens);
+            if !(next_overflows && self.view_would_restore(cost, &prompt.streams, &sized).map_err(&typed)?) {
+                return kept();
             }
         }
         // A source the allocation could not grant its floor is shed from this epoch: its
@@ -282,7 +306,6 @@ impl LlmDeliberationFaculty {
         // and kept anyway, so the view runs over its grant and the turn is refused
         // (`budget_fault` / `capacity_error`, view.rs), never sent without it.
         // (`escalation_needed` is only probed; it refuses nothing.)
-        let shed = act.shed_view_sources();
         let started = self.turn_over_view_with(cost, &prompt.streams, &shed, &sized).map_err(&typed)?;
         prompt.grounding_at = started.len();
         prompt.history.splice(0..view.len, started);
@@ -304,12 +327,11 @@ impl LlmDeliberationFaculty {
             allocations = %allocations,
             appended_per_act = appended_per_act.unwrap_or(0), // unwrap_or: no act yet in the epoch it replaced
             restart = view.started,
-            evicted = due == continuum_context::view::Turnover::Evict,
             hold = ?hold,
             life_acts = life.unwrap_or(0), // unwrap_or: no epoch lived yet reads as none
             shed_sources = shed.len(),
-            "her view outgrew what the window granted its sources and started a new epoch, \
-             its growing sources leaving a reserve as large as their start"
+            "her view outgrew what the window granted its sources, or gives back what a squeezed start \
+             collapsed, and started a new epoch"
         );
         // Her head changes only where nothing of hers is cached: the act that started her view (the
         // first after a start or restart). A growth turnover keeps the head the engine holds and
@@ -519,14 +541,6 @@ impl LlmDeliberationFaculty {
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         self.views.with(streams.activity, |view| view.map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate))) // map_or: no view yet holds nothing to restore
-    }
-
-    /// What a start of her view under `allocate`'s grants would hold at most (`View::start_size`).
-    fn view_start_size(&self, cost: AllocationEstimate, streams: &Streams, allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<usize, continuum_context::view::GrantMismatch> {
-        let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
-        let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.views.with(streams.activity, |view| view.map_or(Ok(usize::MAX), |view| view.start_size(&cost, &sources, allocate))) // map_or: no view yet, a start holds everything, so nothing is evicted
     }
 
     /// Start a new epoch of her view under `allocate`'s grants, each kept as `cost` prices what it
