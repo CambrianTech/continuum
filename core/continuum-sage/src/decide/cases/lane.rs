@@ -85,6 +85,10 @@ pub struct Mind<K> {
     /// own clock, the one number the lane and the block layer's pager age her by. A decision or a move in is not a
     /// step. Unmeasured: she has not stepped in this incarnation.
     pub unserved: Measured<u64>,
+    /// No plain step of hers (one that followed no switch) is measured in her phase, so what a switch costs her
+    /// beyond its bind (the rebuild her next step pays) cannot be read: a switched step has nothing to be compared
+    /// with. Always switched in, she would stay unpriced for good and her switches would read as free.
+    pub switch_unpriced: bool,
 }
 
 impl<K> Mind<K> {
@@ -144,6 +148,14 @@ pub enum Action {
 pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
     if running.deadline.is_none() {
         return Duration::ZERO;
+    }
+    // Her switch is priced only against a plain step of hers, so an unpriced mind keeps the Core for one more step:
+    // the upward test that lets every switch after it be weighed. Without it a Core whose minds were always switched
+    // never learned a switch's rebuild, priced every switch at its pointer bind (the M5, 2026-12-12: binds p50 51 us,
+    // 2,773 switches in 4.5 min, about one a token, 29,967 graphs encoded for another mind in one 2,364-token turn).
+    // A more urgent waiter (a live call) is never held behind the test.
+    if running.switch_unpriced && waiter.urgency <= running.urgency {
+        return running.step.value().max(Duration::from_nanos(1)); // one step of hers is owed; a step is never zero
     }
     match (running.on_core.measured(), waiter.switch_in.measured()) {
         (Some(held), Some(price)) => price.saturating_sub(held.max(waiter.waited)),

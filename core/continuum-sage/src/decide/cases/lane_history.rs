@@ -361,6 +361,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             depth,
             prefix_hit,
             unserved: self.unserved(&seen.mind),
+            switch_unpriced: track.is_none_or(|track| matches!(track.plain[usize::from(matches!(seen.phase, Phase::Decode))].mean(), Measured::Unmeasured)),
         }
     }
 

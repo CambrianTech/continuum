@@ -25,6 +25,7 @@ const KV: u8 = 1 << 1;
 const COLD: u8 = 1 << 2;
 const PREFIX_HIT: u8 = 1 << 3;
 const UNSERVED: u8 = 1 << 4;
+const UNPRICED: u8 = 1 << 5;
 
 fn flag<T>(measured: &Measured<T>, bit: u8) -> u8 {
     match measured {
@@ -90,7 +91,7 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         Phase::Prefill { remaining, at } => (0u8, remaining, at),
         Phase::Decode => (1, 0, 0),
     };
-    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT) | flag(&mind.unserved, UNSERVED);
+    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT) | flag(&mind.unserved, UNSERVED) | (u8::from(mind.switch_unpriced) * UNPRICED);
     let bases = [mind.remaining.basis(), mind.step.basis(), mind.switch_in.basis(), mind.overhead.basis(), mind.on_core.basis(), mind.depth.basis()]
         .into_iter()
         .enumerate()
@@ -154,6 +155,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         depth: Known::new(depth, basis_of(bases, 5)?),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
         unserved: read_measured(has(UNSERVED), unserved),
+        switch_unpriced: has(UNPRICED),
     })
 }
 
@@ -162,7 +164,7 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5; // 5: a mind's switch_unpriced (flag bit 5)
     /// A head (running present, ready count, background owed, padding, batch width) and at most SLOTS + 1 minds.
     const SITUATION: usize = 8 + (SLOTS + 1) * MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
@@ -280,6 +282,7 @@ mod tests {
             depth: Known::new(2.4e-8, basis),
             prefix_hit: if measured { Measured::Value(0.9) } else { Measured::Unmeasured },
             unserved: if measured { Measured::Value(41) } else { Measured::Unmeasured },
+            switch_unpriced: !measured,
         }
     }
 

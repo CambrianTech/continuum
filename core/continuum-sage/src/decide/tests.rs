@@ -155,6 +155,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         depth: initial(0.0),
         prefix_hit: Measured::Unmeasured,
         unserved: Measured::Unmeasured,
+        switch_unpriced: false,
     }
 }
 
@@ -473,6 +474,29 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue, lane::Action::Switch(0)]), "paid: the switch is the policy's to weigh");
 }
 
+// what this catches: a Core whose minds are always switched in never measures a plain step, so it never learns a
+// switch's rebuild and prices every switch at its pointer bind: the M5, 2026-12-12, binds p50 51 us, about one switch
+// a token, 29,967 graphs encoded for another mind in one 2,364-token turn. An unpriced running mind keeps the Core one
+// more step, even against a waiter at her bound; once priced the bound decides as before; a more urgent mind (a live
+// call) and a dream's yield are untouched.
+#[test]
+fn an_unpriced_mind_keeps_the_core_one_step_so_her_switch_can_be_priced() {
+    let overdue = lane::Mind { waited: Duration::from_millis(990), ..mind(2, 0) };
+    let at = |running| lane::Situation { running: Some(running), ready: vec![overdue], batch_width: 1, background_owed: false };
+    let unpriced = lane::Mind { switch_unpriced: true, ..mind(1, 0) };
+    assert_eq!(envelope::<Lane<u8>>(&at(unpriced)).0, Gate::Forced(lane::Action::Continue), "one plain step of hers prices every switch after it");
+    assert_eq!(envelope::<Lane<u8>>(&at(mind(1, 0))).0, Gate::Forced(lane::Action::Switch(0)), "priced: the bound decides as before");
+    let call = lane::Mind { urgency: Urgency::Urgent, ..overdue };
+    let urgent = lane::Situation { running: Some(unpriced), ready: vec![call], batch_width: 1, background_owed: false };
+    let (gate, offered) = envelope::<Lane<u8>>(&urgent);
+    assert!(matches!(gate, Gate::Forced(lane::Action::Switch(0)) | Gate::Choose), "a more urgent mind is not held behind the test: {gate:?} {offered:?}");
+    if let (Gate::Choose, offered) = envelope::<Lane<u8>>(&urgent) {
+        assert!(offered.contains(&lane::Action::Switch(0)), "the urgent mind is offered: {offered:?}");
+    }
+    let dream = lane::Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..unpriced };
+    assert!(matches!(envelope::<Lane<u8>>(&at(dream)).0, Gate::Forced(lane::Action::Switch(0) | lane::Action::Batch(_))), "a dream yields to an act, priced or not");
+}
+
 // what this catches: a margin fixed at its starting value (a constant dressed as an algorithm), a loop
 // that only ever moves one way, a step that never adapts, a reading taken when no one waited, and a
 // learned state lost across a restart.
@@ -583,6 +607,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             depth: initial(0.0),
             prefix_hit: Measured::Unmeasured,
             unserved: Measured::Unmeasured,
+            switch_unpriced: false, // the simulated switch cost is given, never learned
         }),
         State::Thinking(_) => None,
     };
