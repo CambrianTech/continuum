@@ -360,6 +360,10 @@ pub struct TextGenerationRequest {
     pub active_adapters: Option<Vec<ActiveAdapterRequest>>,
 
     // Request metadata
+    /// This generation's id, minted where its request is built and carried to the engine's mark. On the wire it is
+    /// `generationId`, never `requestId`: a command envelope owns `requestId` (its per-hop counter, `ENVELOPE_FIELDS`)
+    /// and strips it from every command's params, so under that name `ai/generate` refused every call.
+    #[serde(rename = "generationId")]
     pub request_id: RequestId,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

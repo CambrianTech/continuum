@@ -512,7 +512,7 @@ mod tests {
         let prepared = prepare(read(), &p, persona).expect("prepare replay");
         let actual = serde_json::to_value(&prepared.request).expect("request value");
         let mut expected = serde_json::to_value(&request).expect("original value");
-        for field in ["requestId", "personaId", "roomId"] {
+        for field in ["generationId", "personaId", "roomId"] {
             assert_ne!(
                 actual[field], expected[field],
                 "replay must isolate {field}"
