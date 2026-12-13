@@ -23,6 +23,7 @@ pub mod mapped_region;
 pub mod no_window;
 pub mod open_url;
 pub mod output_handoff;
+pub mod nvidia_memory;
 pub mod own_group;
 pub mod owned_launch;
 pub mod page;
