@@ -2,7 +2,9 @@
 //! model's serving geometry fits before serving tries it. Qwen4 at a 1,048,576-cell pool was refused at creation on the
 //! M5 asking 78,424,251,968 bytes of compute (2026-12-11 22:11Z), where plain llama.cpp at the same cells plans 7,974 MiB.
 //!
-//! Usage: `pool_quote <model.gguf> <cells> <sequences> <step> <ubatch> <f16|q8_0|q4_0>`
+//! Usage: `pool_quote <model.gguf> <cells> <sequences> <step> <ubatch> <f16|q8_0|q4_0> <pool|streams>`
+//! `streams` quotes the Core's live layout (persona_scheduler/driver.rs): `cells` is one mind's window, and the
+//! context holds `sequences` of them, each a stream of its own.
 
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -24,13 +26,18 @@ fn main() -> Result<(), String> {
         other => return Err(format!("the KV type is f16, q8_0 or q4_0, not {other:?}")),
     };
     let step = NonZeroU32::new(step).ok_or("a step carries at least one mind")?;
+    let (n_ctx, kv) = match args.get(7).map(String::as_str) {
+        Some("pool") => (cells, KvLayout::Pool { step }),
+        Some("streams") => (cells.checked_mul(sequences).ok_or("a window times its streams overflows")?, KvLayout::Streams),
+        other => return Err(format!("the layout is pool or streams, not {other:?}")),
+    };
     let planner = PooledContextPlanner::open(Path::new(path), -1).map_err(|e| e.to_string())?;
     let params = ContextParams {
-        n_ctx: cells,
+        n_ctx,
         n_batch: ubatch,
         n_ubatch: ubatch,
         n_seq_max: sequences,
-        kv: KvLayout::Pool { step },
+        kv,
         flash_attn: FlashAttn::Enabled,
         type_k: kv_type,
         type_v: kv_type,

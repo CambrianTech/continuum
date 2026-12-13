@@ -43,13 +43,17 @@ struct Arm {
     took: Duration,
 }
 
-fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], batched: bool, kv: KvLayout) -> Result<Arm, String> {
+/// One context of `kv`'s layout: every mind prefilled once to her depth and checkpointed, then the same forced tokens
+/// decoded once per entry of `modes` (true: one step for every mind; false: one mind a step), each from her checkpoint.
+/// Each phase says its time as it ends, so a run that stalls is seen stalling.
+fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], modes: &[bool], kv: KvLayout) -> Result<Vec<Arm>, String> {
     let minds = prompts.len();
     let window = prompts.iter().map(Vec::len).max().unwrap_or(0) + forced.len() + 64; // unwrap_or: no minds, no window
     let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
     let window = u32::try_from(window).map_err(|e| e.to_string())?;
     let n_ctx = window.checked_mul(streams).ok_or("the windows exceed a context")?;
     let pooled = matches!(kv, KvLayout::Pool { .. });
+    let layout = if pooled { "pool" } else { "streams" };
     let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
     if pooled {
@@ -60,48 +64,67 @@ fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], bat
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-batch").map_err(|e| e.to_string())?;
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: kv_home });
 
-    // each mind bound in her own stream, prefilled to her depth
-    let mut held: Vec<(MindId, Blocks, Pos, Genes)> = Vec::with_capacity(minds);
+    // each mind bound in her own stream, prefilled to her depth once, and checkpointed there for every arm
+    let mut held: Vec<(MindId, Blocks, Pos, Genes, llama::PersonaCheckpoint)> = Vec::with_capacity(minds);
     for (i, prompt) in prompts.iter().enumerate() {
+        let began = Instant::now();
         let genes = &wears[i];
         let id = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
         let mut blocks = tier.blocks_for(id).map_err(|e| e.to_string())?;
         let _landed = tier.begin(id, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
         let mut pos = Pos::ZERO;
-        for chunk in prompt.chunks(2048) {
-            tier.submit(id, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: Arc::clone(&genes), learns: None }).map_err(|e| e.to_string())?;
+        let chunks = prompt.chunks(2048).count();
+        for (at, chunk) in prompt.chunks(2048).enumerate() {
+            tier.submit(id, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: at + 1 == chunks, genes: Arc::clone(genes), learns: None }).map_err(|e| e.to_string())?;
             pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
         }
         tier.settle().map_err(|e| e.to_string())?;
-        held.push((id, blocks, pos, Arc::clone(genes)));
+        let mut kept = llama::PersonaCheckpoint::new().ok_or("no memory for her checkpoint")?;
+        tier.checkpoint(id, &mut kept).map_err(|e| e.to_string())?;
+        let took = began.elapsed();
+        eprintln!("persona_batch: {layout} mind {i} prefilled {} tokens in {:.1} s ({:.0} tok/s)", prompt.len(), took.as_secs_f64(), prompt.len() as f64 / took.as_secs_f64());
+        held.push((id, blocks, pos, Arc::clone(genes), kept));
     }
 
-    let mut picks = Vec::with_capacity(forced.len());
-    let started = Instant::now();
-    for &token in forced {
-        let steps: Vec<(MindId, Step)> =
-            held.iter().map(|(id, _, pos, genes)| (*id, Step { tokens: Tokens::One(token), from: *pos, logits_at_end: true, genes: Arc::clone(genes), learns: None })).collect();
-        let mut row = Vec::with_capacity(minds);
-        if batched {
-            let refs: Vec<(MindId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();
-            tier.submit_batch(&refs).map_err(|e| e.to_string())?;
-            for i in 0..minds {
-                row.push(argmax(tier.logits_ith(i32::try_from(i).map_err(|e| e.to_string())?)));
-            }
-        } else {
-            for (id, step) in steps {
-                tier.submit(id, step).map_err(|e| e.to_string())?;
-                row.push(argmax(tier.logits_ith(0)));
+    let mut out = Vec::with_capacity(modes.len());
+    for (arm, &batched) in modes.iter().enumerate() {
+        if arm > 0 {
+            // every mind back where her prefill ended: her next decode cuts what the last arm wrote past it
+            for (id, _, _, _, kept) in &held {
+                tier.rewind(*id, kept).map_err(|e| e.to_string())?;
             }
         }
-        picks.push(row);
-        for (_, _, pos, _) in &mut held {
-            *pos = pos.advanced(1).map_err(|e| e.to_string())?;
+        let mut picks = Vec::with_capacity(forced.len());
+        let started = Instant::now();
+        for (step, &token) in forced.iter().enumerate() {
+            let steps: Vec<(MindId, Step)> = held
+                .iter()
+                .map(|(id, _, pos, genes, _)| {
+                    let from = pos.advanced(step).map_err(|e| e.to_string())?;
+                    Ok((*id, Step { tokens: Tokens::One(token), from, logits_at_end: true, genes: Arc::clone(genes), learns: None }))
+                })
+                .collect::<Result<_, String>>()?;
+            let mut row = Vec::with_capacity(minds);
+            if batched {
+                let refs: Vec<(MindId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();
+                tier.submit_batch(&refs).map_err(|e| e.to_string())?;
+                for i in 0..minds {
+                    row.push(argmax(tier.logits_ith(i32::try_from(i).map_err(|e| e.to_string())?)));
+                }
+            } else {
+                for (id, step) in steps {
+                    tier.submit(id, step).map_err(|e| e.to_string())?;
+                    row.push(argmax(tier.logits_ith(0)));
+                }
+            }
+            picks.push(row);
         }
+        let took = started.elapsed();
+        eprintln!("persona_batch: {layout} {} decoded {} steps in {:.1} s", if batched { "batched" } else { "time-shared" }, forced.len(), took.as_secs_f64());
+        out.push(Arm { picks, took });
     }
-    let took = started.elapsed();
-    drop(held); // her blocks drop after the tier is done with them: this arm's last decode landed at the read above
-    Ok(Arm { picks, took })
+    drop(held); // her blocks drop after the tier is done with them: the last decode landed at the read above
+    Ok(out)
 }
 
 fn main() -> Result<(), String> {
@@ -130,12 +153,13 @@ fn run() -> Result<(), String> {
         .map(|i| if adapters.is_empty() { base_genes() } else { Arc::from(vec![(Arc::clone(&adapters[i % adapters.len()]), 1.0f32)]) })
         .collect();
 
-    let shared = arm(&model, &prompts, &forced, &wears, false, KvLayout::Streams)?;
-    let batched = arm(&model, &prompts, &forced, &wears, true, KvLayout::Streams)?;
+    // one prefill serves both stream arms: time-shared, then batched from the same checkpoints
+    let mut streams = arms(&model, &prompts, &forced, &wears, &[false, true], KvLayout::Streams)?.into_iter();
+    let (Some(shared), Some(batched)) = (streams.next(), streams.next()) else { return Err("the stream arms did not both run".into()) };
     // the same batch with every mind a sequence of one pool (CONTINUUM-ENGINE section 6, "The pool is the page table")
     // every mind steps in the one batch, so the pool is told all of them at creation
     let step = u32::try_from(minds).ok().and_then(std::num::NonZeroU32::new).ok_or("no minds to batch")?;
-    let pooled = arm(&model, &prompts, &forced, &wears, true, KvLayout::Pool { step })?;
+    let pooled = arms(&model, &prompts, &forced, &wears, &[true], KvLayout::Pool { step })?.into_iter().next().ok_or("the pool arm did not run")?;
     let tps = |arm: &Arm| (forced.len() * minds) as f64 / arm.took.as_secs_f64();
     let mut worst = 0usize;
     let mut worst_pooled = 0usize;
