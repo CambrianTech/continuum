@@ -735,6 +735,11 @@ fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
     assert_eq!(lane::step_tokens(&copied, &prefilling, BATCH, super::Margin::None), paid, "the step before a copy carries that copy's worth of her work");
     let unmeasured = Mind { step: initial(Duration::ZERO), ..prefilling };
     assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH, super::Margin::None), 1, "the Core's first step moves one token, which measures it");
+    // regression for the M5 2026-12-13: every waiter overdue, a deep prefill stepped one token at a time, each step paying
+    // its whole ~195 ms fixed part (1,305 steps at 5 tok/s). With her fixed part measured, a step carries its worth.
+    let deep = Mind { overhead: hers(Duration::from_millis(195)), step: hers(Duration::from_micros(1_270)), ..prefilling };
+    let crowded = lane::Situation { running: Some(deep), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
+    assert_eq!(lane::step_tokens(&crowded, &deep, BATCH, super::Margin::None), 153, "195 ms of fixed part at 1.27 ms a token: 153 tokens");
 }
 
 // what this catches (the M5, 2026-11-25 20:54 to 21:04Z: 929 violations at p50 1.02 of the bound,

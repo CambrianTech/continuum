@@ -312,14 +312,30 @@ pub fn alone<K>(stepped: &Mind<K>, most: std::num::NonZeroU64) -> u64 {
     }
 }
 
-/// The most tokens of `stepped`'s prefill whose cost at `margin` stays inside `room` (at least one, at most `most`).
+/// The most tokens of `stepped`'s prefill whose cost at `margin` stays inside `room`, and never fewer than her step is
+/// worth ([`worthwhile_tokens`]); at most `most`.
 pub fn within<K>(stepped: &Mind<K>, room: Duration, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
     use super::super::calibration::{Fits, Rising};
     let Some(per_unit) = stepped.step.measured() else { return 1 };
     let (fixed, depth) = (stepped.overhead.value(), stepped.depth.value());
-    match (Rising { fixed, per_unit, depth }).within(room, margin.factor(), most) {
+    let fits = match (Rising { fixed, per_unit, depth }).within(room, margin.factor(), most) {
         Fits::Whole(tokens) | Fits::Part(tokens) => tokens.get(),
-        Fits::None => 1,
+        Fits::None => 0,
+    };
+    fits.max(worthwhile_tokens(stepped, per_unit, most))
+}
+
+/// The fewest tokens a prefill step of hers is worth: as many as take her measured fixed part, so a step never pays
+/// that part for less work than it costs. A crowded Core where every waiter is past her bound otherwise round-robins
+/// one-token steps, each paying the whole fixed part (the M5, 2026-12-13, four minds re-prefilling 352k to 1.0M
+/// tokens beside one-offs: 1,305 one-token prefill steps at 199 ms each, 5 tok/s, beside 2,048-token chunks at
+/// 580 tok/s). A waiter waits one more fixed part at most, as an overdue copy's waiter waits for the copy's worth
+/// ([`step_room`]). One token before her fixed part is measured (it measures it); at most `most`.
+fn worthwhile_tokens<K>(stepped: &Mind<K>, per_unit: Duration, most: std::num::NonZeroU64) -> u64 {
+    let Some(fixed) = stepped.overhead.measured() else { return 1 };
+    match fixed.as_nanos().checked_div(per_unit.as_nanos()).map(u64::try_from) {
+        Some(Ok(tokens)) => tokens.clamp(1, most.get()),
+        Some(Err(_)) | None => most.get(), // her tokens cost nothing beside her fixed part: the whole batch is worth it
     }
 }
 
