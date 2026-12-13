@@ -4,10 +4,12 @@
 //! It runs on whatever this node serves: the model, window, KV type and placement its planner chose, so it needs no
 //! flags on any clone (Joel, 2026-12-12: "This has to work for repo users"). Like cognition eval it takes the fleet
 //! lease for its time, so residents' self-directed turns do not contend; a resident addressed directly still answers,
-//! and the result says how many were quiesced. Its minds are sized from the engine's own geometry: two more minds than
-//! the engine holds sequences, each holding the share of the pool one sequence would, so together they exceed what
-//! the node keeps resident, the case that thrashed (slice b2, 2026-12-12). Their ids are fixed, so a later run resumes
-//! them warm instead of prefilling them again.
+//! and the result says how many were quiesced. Its minds are the node's own residents' load: one per resident at the
+//! context she last held (her measured working set), and two more at the largest, so together they exceed what the
+//! node holds now, the case that thrashed (slice b2, 2026-12-12). Never the engine's share of its pool: with every
+//! mind offered the whole window that share is the window, and a mind that starts there has no room for an act (the
+//! M5, 2026-12-13: three 1.07M-token minds refused against a 1,048,576 window). Their ids are fixed, so a later run
+//! resumes them warm instead of prefilling them again.
 //!
 //! It measures nothing itself: it returns its window, and the window's account (`vitals/window`) is the one owner of
 //! what happened in it; a baseline and a candidate compare by `vitals/compare` over two replay windows.
@@ -93,6 +95,8 @@ pub enum ReplayRefused {
     NoFleet,
     #[error("its prose could not be measured in the engine's tokens: {0}")]
     Unmeasured(Unmeasured),
+    #[error("no resident has a measured context, so there is no load to replay")]
+    NoResidentLoad,
 }
 
 /// Why the engine's tokens per character of synthetic prose could not be measured.
@@ -122,7 +126,7 @@ async fn chars_per_token(adapter: &Arc<dyn crate::ai::AIProviderAdapter>, sample
     let persona = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"continuum serving/replay calibration");
     let mut read = Vec::with_capacity(2);
     for chars in [sample, 2 * sample] {
-        let spec = SyntheticSpec { minds: 1, acts: 1, shared_head_chars: 0, base_chars: chars, tail_chars: 0, reply_chars: 0, switch: 0.0, seed: 1, n_predict: 1 };
+        let spec = SyntheticSpec { bases: vec![chars], acts: 1, shared_head_chars: 0, tail_chars: 0, reply_chars: 0, switch: 0.0, seed: 1, n_predict: 1 };
         let Some(act) = synthetic::build(&spec).acts.into_iter().next() else { return Err(Unmeasured::NoSample) };
         let messages: Vec<ChatMessage> = act.request.messages.iter().map(|m| ChatMessage::text(m.role.clone(), m.content.clone())).collect();
         let generation = TextGenerationRequest {
@@ -146,14 +150,16 @@ pub async fn run(params: ServingReplayParams) -> Result<ServingReplayResult, Rep
     let geometry = engine.geometry().await.map_err(|refusal| ReplayRefused::NotServing(refusal.to_string()))?;
     let adapter = engine.adapter().ok_or_else(|| ReplayRefused::NotServing("its adapter is not published".into()))?;
     let lease = crate::cognition::extensions::quiesce_fleet().ok_or(ReplayRefused::NoFleet)?;
-    let minds = geometry.n_seq_max as usize + 2;
-    let share = u64::from(geometry.n_ctx) / u64::from(geometry.n_seq_max.max(1));
+    // each resident's context as she last held it; a resident with no turn measured is no load yet
+    let held: Vec<u32> = crate::cognition::working_set::global().all().into_iter().map(|(_, demand)| demand.last_tokens).filter(|tokens| *tokens > 0).collect();
+    let largest = held.iter().copied().max().ok_or(ReplayRefused::NoResidentLoad)?;
     let chars_per_token = chars_per_token(&adapter, params.tail_chars as usize).await.map_err(ReplayRefused::Unmeasured)?;
+    let bases: Vec<usize> = held.into_iter().chain([largest, largest]).map(|tokens| (f64::from(tokens) * chars_per_token) as usize).collect();
+    let minds = bases.len();
     let spec = SyntheticSpec {
-        minds,
+        bases,
         acts: minds * params.acts_per_mind as usize,
         shared_head_chars: 0,
-        base_chars: (share as f64 * chars_per_token) as usize,
         tail_chars: params.tail_chars as usize,
         reply_chars: params.reply_chars as usize,
         switch: 1.0,
@@ -206,7 +212,7 @@ pub async fn run(params: ServingReplayParams) -> Result<ServingReplayResult, Rep
 }
 
 crate::action_command! {
-    /// Synthetic minds through this node's own engine, sized from its geometry to exceed what it keeps resident, with
+    /// Synthetic minds through this node's own engine, its residents' load and two more at the largest, with
     /// the residents' self-directed turns quiesced for the run. Returns the run's window (read it with
     /// `vitals/window`; compare a baseline and a candidate with `vitals/compare`) and how each act ended.
     pub struct ServingReplay;
