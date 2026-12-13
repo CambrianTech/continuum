@@ -80,7 +80,10 @@ impl KvPager {
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
         let host = continuum_host::host_memory::read();
-        let room = room(device, parked).min(host_room(host, self.last_host, resident));
+        let room = match host_room(host, self.last_host, resident) {
+            Some(host) => room(device, parked).min(host),
+            None => room(device, parked),
+        };
         self.last_host = host;
         // the resident keep their places before any comes back: minds take the Core in turn, so trading a resident
         // mind for a sooner-needed one misses at every bind (the M5, 2026-12-12 21:50Z: 77 let go and 77 missed a
@@ -111,7 +114,7 @@ impl KvPager {
                 working_set = device.working_set as u64,
                 allocated = device.allocated as u64,
                 host_pressure = ?host.and_then(|reading| reading.pressure),
-                host_shortfall = host.map_or(0, |reading| reading.shortfall_bytes()),
+                host_shortfall = ?host.map(|reading| reading.shortfall_bytes()),
                 "the KV pager let the latest-needed parked minds' pages go, keeping the soonest within the working set"
             );
         }
@@ -178,11 +181,18 @@ impl Readies for KvPager {
     fn release(&mut self, _mind: PersonaId) {}
 }
 
-/// Frames since she last stepped, fewest first; a mind never measured last.
-fn unserved(unserved: Measured<u64>) -> u64 {
+/// Frames since she last stepped, ordered fewest first and a mind never measured after every measured one (the variants'
+/// order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unserved {
+    Frames(u64),
+    Unmeasured,
+}
+
+fn unserved(unserved: Measured<u64>) -> Unserved {
     match unserved {
-        Measured::Value(frames) => frames,
-        Measured::Unmeasured => u64::MAX,
+        Measured::Value(frames) => Unserved::Frames(frames),
+        Measured::Unmeasured => Unserved::Unmeasured,
     }
 }
 
@@ -216,17 +226,17 @@ fn room(device: DeviceMemory, parked: u64) -> u64 {
 ///   steady state with four minds, and giving back at every warn pass let a mind go each pass and paged one back in
 ///   at nearly every bind;
 /// - normal, or no verdict: short of the OS's free target, less the shortfall; otherwise unbounded, so they come back.
-/// No reading bounds nothing here: the device's own working set still does.
-fn host_room(host: Option<HostMemoryReading>, last: Option<HostMemoryReading>, resident: u64) -> u64 {
-    let Some(reading) = host else { return u64::MAX };
+/// `None`: the host bounds nothing (no reading, or a calm host short of nothing); the device's own working set still does.
+fn host_room(host: Option<HostMemoryReading>, last: Option<HostMemoryReading>, resident: u64) -> Option<u64> {
+    let reading = host?;
     let shortfall = reading.shortfall_bytes();
     let displaced = last.is_some_and(|last| reading.swapped_out_bytes > last.swapped_out_bytes || reading.compressed_bytes > last.compressed_bytes);
     match reading.pressure {
-        Some(OsMemoryPressure::Critical) => resident.saturating_sub(shortfall.max(1)),
-        Some(OsMemoryPressure::Warn) if displaced => resident.saturating_sub(shortfall.max(1)),
-        Some(OsMemoryPressure::Warn) => resident,
-        Some(OsMemoryPressure::Normal) | None if shortfall > 0 => resident.saturating_sub(shortfall),
-        Some(OsMemoryPressure::Normal) | None => u64::MAX,
+        Some(OsMemoryPressure::Critical) => Some(resident.saturating_sub(shortfall.max(1))),
+        Some(OsMemoryPressure::Warn) if displaced => Some(resident.saturating_sub(shortfall.max(1))),
+        Some(OsMemoryPressure::Warn) => Some(resident),
+        Some(OsMemoryPressure::Normal) | None if shortfall > 0 => Some(resident.saturating_sub(shortfall)),
+        Some(OsMemoryPressure::Normal) | None => None,
     }
 }
 
@@ -254,10 +264,10 @@ mod tests {
     #[test]
     fn the_host_bounds_the_room_only_when_short() {
         let resident = 20 * GB as u64;
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Normal)), None, resident), u64::MAX);
-        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Normal)), None, resident), 17 * GB as u64);
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), None, resident), resident - 1);
-        assert_eq!(host_room(None, None, resident), u64::MAX);
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Normal)), None, resident), None);
+        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Normal)), None, resident), Some(17 * GB as u64));
+        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), None, resident), Some(resident - 1));
+        assert_eq!(host_room(None, None, resident), None);
     }
 
     // what this catches (the M5 2026-12-12): a host steady at warn letting a parked mind go every pass and paging one
@@ -266,11 +276,11 @@ mod tests {
     fn warn_gives_back_only_while_the_os_displaces_pages() {
         let resident = 20 * GB as u64;
         let calm = reading(10, 5, OsMemoryPressure::Warn);
-        assert_eq!(host_room(Some(calm), Some(calm), resident), resident, "nothing displaced: what is resident holds");
+        assert_eq!(host_room(Some(calm), Some(calm), resident), Some(resident), "nothing displaced: what is resident holds");
         let swapping = HostMemoryReading { swapped_out_bytes: calm.swapped_out_bytes + 1, ..calm };
-        assert_eq!(host_room(Some(swapping), Some(calm), resident), resident - 1, "swapping: a mind goes");
+        assert_eq!(host_room(Some(swapping), Some(calm), resident), Some(resident - 1), "swapping: a mind goes");
         let compressing = HostMemoryReading { compressed_bytes: calm.compressed_bytes + 1, ..calm };
-        assert_eq!(host_room(Some(compressing), Some(calm), resident), resident - 1, "compressing: a mind goes");
+        assert_eq!(host_room(Some(compressing), Some(calm), resident), Some(resident - 1), "compressing: a mind goes");
     }
 
     // what this catches (the M5, 2026-12-12 21:50Z): a steady room refilled soonest-first traded a resident mind for a

@@ -325,10 +325,10 @@ impl LlmDeliberationFaculty {
             granted,
             room,
             allocations = %allocations,
-            appended_per_act = appended_per_act.unwrap_or(0), // unwrap_or: no act yet in the epoch it replaced
+            appended_per_act = ?appended_per_act, // None: no act yet in the epoch it replaced
             restart = view.started,
             hold = ?hold,
-            life_acts = life.unwrap_or(0), // unwrap_or: no epoch lived yet reads as none
+            life_acts = ?life, // None: no epoch lived yet
             shed_sources = shed.len(),
             "her view outgrew what the window granted its sources, or gives back what a squeezed start \
              collapsed, and started a new epoch"

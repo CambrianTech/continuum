@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use continuum_sage::decide::cases::start::{Action, Held, Situation, Slot};
+use continuum_sage::decide::cases::start::{Action, Guard, Held, Situation, Slot, Standing};
 
 use super::{key, GrantMismatch, Level, SourceId, Start, View};
 use crate::cost::Estimate;
@@ -92,7 +92,7 @@ impl<T: Block> View<T> {
         let mut slots = Vec::with_capacity(events.len());
         for (at, event) in events.iter().enumerate() {
             let tokens = cost.block(&event.text);
-            let sent = at < self.sent_events;
+            let standing = if at < self.sent_events { Standing::Sent } else { Standing::Arriving };
             let item = event.element.and_then(|_| by_id.get(&event.source));
             // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
             let again = occurrences.get(&event.source).is_some_and(|count: &usize| *count > 1);
@@ -104,17 +104,17 @@ impl<T: Block> View<T> {
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
             // again by her actions) only moves: no saving.
             if event.element.is_some_and(|element| !offered.contains(&element)) {
-                items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), protected: false, sent });
+                items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), guard: Guard::Open, standing });
                 slots.push(None);
                 continue;
             }
             match priced {
                 Some((item, protected, (level, collapsed))) => {
-                    items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), protected, sent });
+                    items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), guard: if protected { Guard::Protected } else { Guard::Open }, standing });
                     slots.push(Some((event.source.clone(), level)));
                 }
                 None => {
-                    items.push(Held { tokens: rung(tokens), collapsed: rung(tokens), hazard: None, protected: true, sent });
+                    items.push(Held { tokens: rung(tokens), collapsed: rung(tokens), hazard: None, guard: Guard::Protected, standing });
                     slots.push(None);
                 }
             }

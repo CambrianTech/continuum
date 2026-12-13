@@ -32,10 +32,28 @@ pub struct Held {
     pub collapsed: u32,
     /// Her measured chance per act of asking for it again at its age; `None` where nothing measured that age.
     pub hazard: Option<f64>,
+    /// Whether a collapse may take it.
+    pub guard: Guard,
+    /// Whether the engine already holds it.
+    pub standing: Standing,
+}
+
+/// Whether a collapse may take an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Guard {
     /// Her newest, or her work in hand: never collapsed (codec invariant 2).
-    pub protected: bool,
-    /// Already sent: changing it re-prefills everything after it. An arrival is unsent.
-    pub sent: bool,
+    Protected,
+    /// A collapse may take it, when it pays or her view must fit.
+    Open,
+}
+
+/// Whether the engine already holds an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Standing {
+    /// Already sent: changing it re-prefills everything after it.
+    Sent,
+    /// An arrival this act appends.
+    Arriving,
 }
 
 impl Held {
@@ -74,13 +92,14 @@ impl Situation {
     /// its whole. A missing measurement (unpriced holding, no epoch life, no re-read chance at its age) shows nothing:
     /// never a default that decides for her (Joel, 2026-12-13: "It's usually missing information or defaulting").
     fn worth(&self, item: &Held) -> bool {
-        if item.protected || item.frees() == 0 {
+        if item.guard == Guard::Protected || item.frees() == 0 {
             return false;
         }
-        match (self.hold, self.life, item.hazard) {
-            (Some(hold), Some(life), Some(hazard)) => hold * f64::from(item.frees()) * life > hazard * f64::from(item.tokens) * life,
-            _ => false,
-        }
+        // each measurement it needs, named: one missing shows nothing
+        let Some(hold) = self.hold else { return false };
+        let Some(life) = self.life else { return false };
+        let Some(hazard) = item.hazard else { return false };
+        hold * f64::from(item.frees()) * life > hazard * f64::from(item.tokens) * life
     }
 
     /// The items `Collapse { from }` collapses, in order: every one at or after `from` shown worth collapsing, then, while
@@ -95,7 +114,7 @@ impl Situation {
             if held <= u64::from(self.allowed) {
                 break;
             }
-            if !item.protected && item.frees() > 0 && !chosen.contains(&(slot as Slot)) {
+            if item.guard == Guard::Open && item.frees() > 0 && !chosen.contains(&(slot as Slot)) {
                 chosen.push(slot as Slot);
                 held -= u64::from(item.frees());
             }
@@ -121,7 +140,7 @@ impl Situation {
                 // An unmeasured re-read chance leaves the re-reads unknown, never zero.
                 rereads = rereads.zip(item.hazard).map(|(sum, hazard)| sum + hazard * f64::from(item.tokens));
             }
-            if item.sent {
+            if item.standing == Standing::Sent {
                 reprefills += u64::from(if collapsed { item.collapsed } else { item.tokens });
             }
         }
@@ -269,7 +288,7 @@ mod tests {
     use super::*;
 
     fn held(tokens: u32, collapsed: u32, hazard: f64) -> Held {
-        Held { tokens, collapsed, hazard: Some(hazard), protected: false, sent: true }
+        Held { tokens, collapsed, hazard: Some(hazard), guard: Guard::Open, standing: Standing::Sent }
     }
 
     fn choose(situation: &Situation) -> Action {
@@ -281,11 +300,11 @@ mod tests {
     fn aiko(hold: Option<f64>) -> Situation {
         Situation {
             items: vec![
-                Held { tokens: 20_000, collapsed: 20_000, hazard: None, protected: false, sent: true },
+                Held { tokens: 20_000, collapsed: 20_000, hazard: None, guard: Guard::Open, standing: Standing::Sent },
                 held(30_000, 2_000, 0.1),
                 held(400_000, 300, 0.001),
                 held(6_000, 200, 0.05),
-                Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), protected: true, sent: false },
+                Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), guard: Guard::Protected, standing: Standing::Arriving },
             ],
             hold,
             life: Some(25.0),
@@ -317,8 +336,8 @@ mod tests {
     fn an_unsent_arrival_collapses_without_a_re_prefill() {
         let mut situation = aiko(Some(0.066));
         situation.items.truncate(2);
-        situation.items.push(Held { sent: false, ..held(400_000, 300, 0.001) });
-        situation.items.push(Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), protected: true, sent: false });
+        situation.items.push(Held { standing: Standing::Arriving, ..held(400_000, 300, 0.001) });
+        situation.items.push(Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), guard: Guard::Protected, standing: Standing::Arriving });
         assert_eq!(situation.priced(2).reprefills, 0);
         assert_eq!(choose(&situation), Action::Collapse { from: 2 });
     }
@@ -334,7 +353,7 @@ mod tests {
         assert!(!admissible.contains(&Action::Keep));
         assert_eq!(choose(&situation), Action::Collapse { from: 1 }, "unpriced, the first cut: oldest first");
         assert_eq!(situation.collapses(1), vec![1, 2], "only until she fits: the 6k before her newest stays whole");
-        situation.items.iter_mut().for_each(|item| item.protected = true);
+        situation.items.iter_mut().for_each(|item| item.guard = Guard::Protected);
         let mut admissible = Vec::new();
         assert_eq!(Start::envelope(&situation, &mut admissible), Gate::Forced(Action::Fit));
     }

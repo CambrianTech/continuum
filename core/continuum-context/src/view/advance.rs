@@ -73,7 +73,11 @@ pub fn start_grants(
         .iter()
         .map(|claim| plan.allocations.iter().find(|a| a.source_id == format!("{}{}", crate::allocation::id::VIEW, claim.source)))
         .collect();
-    let lowest = claims.iter().map(|claim| claim.priority).min().unwrap_or(0); // unwrap_or: no claims means nothing to grant
+    // the lowest priority shares what is left; every source above it is grounding
+    let Some(lowest) = claims.iter().map(|claim| claim.priority).min() else {
+        // no claims: nothing to grant
+        return Ok(StartGrants { grants: Vec::new(), depth: None });
+    };
     let grounding: usize = claims
         .iter()
         .zip(&grants)
