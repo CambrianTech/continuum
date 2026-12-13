@@ -196,6 +196,9 @@ impl Driver<'_, '_> {
                 }
             },
         };
+        // the seams cognition handed her prompt, a receipt of where a collapse rewinds her to (`Seams::settled`)
+        continuum_base::probe!(class = "persona.engine.seams", persona = %id.0, request = %req.request, prompt_tokens = prompt.len() as u64,
+            settled = ?seams.settled, view = ?seams.view, "where her prompt is expected to stay unchanged");
         if let Err(infeasible) = self.capacity.admit(prompt.len()) {
             let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
             self.record.send(record::Fact::Transition(transition::Transition { request: req.request, persona: id.0, one_off, at }));

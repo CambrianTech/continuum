@@ -35,7 +35,6 @@ impl Driver<'_, '_> {
                 start: turn.spent.start,
                 boundary: turn.boundaries.view.map(|end| end as u64),
                 learned_boundary: turn.boundaries.learned.map(|end| end as u64),
-                settled_boundary: turn.boundaries.settled.map(|end| end as u64),
                 checkpoint_ms: turn.spent.checkpoint_ms,
                 wait_ms: turn.spent.first_step.map(ms),
                 longest_service_gap_ms: ms(turn.spent.longest_gap),

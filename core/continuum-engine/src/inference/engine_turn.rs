@@ -71,8 +71,6 @@ pub struct Served {
     pub start: Option<Start>,
     pub boundary: Option<u64>,
     pub learned_boundary: Option<u64>,
-    /// Her settled front's end in this prompt (`Seams::settled`), where a collapse rewinds her to.
-    pub settled_boundary: Option<u64>,
     pub checkpoint_ms: u64,
     /// From submission to her first step; `None` when she never stepped.
     pub wait_ms: Option<u64>,
@@ -148,7 +146,6 @@ pub fn say_turn(turn: EngineTurn) {
         start = ?served.start,
         boundary = ?served.boundary,
         learned_boundary = ?served.learned_boundary,
-        settled_boundary = ?served.settled_boundary,
         checkpoint_ms = served.checkpoint_ms,
         wait_ms = ?served.wait_ms,
         longest_service_gap_ms = served.longest_service_gap_ms,

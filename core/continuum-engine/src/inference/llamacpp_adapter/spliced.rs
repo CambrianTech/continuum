@@ -98,15 +98,22 @@ mod tests {
     // next prompt diverged at `<think>` and everything from her last answer on was prefilled again (the M5, 2026-12-07,
     // persona.engine.diverged at `assistant\n`: 23,817 and 26,883 tokens at single acts). Her turn kept as her span is
     // sent as her ids: her next prompt begins with exactly what her stream holds (her prompt, then what she wrote).
+    // on every model her residents are served (the M5 serves Qwen4-35B-A3B since 2026-12-11): the qwen35 vocabulary
+    // tokenizes each template's text, the template decides whether her front renders as her prompt's start
     #[test]
     fn her_next_whole_prompt_holds_her_last_turn_as_her_own_ids() {
+        her_next_prompt_on(include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"));
+        her_next_prompt_on(include_str!("../../../fixtures/chat_turn/qwen4-35b-a3b.chat_template.jinja"));
+    }
+
+    fn her_next_prompt_on(template: &str) {
         let recorded = recorded();
         let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-qwen35.gguf");
         let model = match llama::Model::load_vocab(&vocab) {
             Ok(model) => Arc::new(model),
             Err(refused) => panic!("{}: {refused}", vocab.display()),
         };
-        let templates = match llama::ChatTemplates::new(&model, Some(include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"))) {
+        let templates = match llama::ChatTemplates::new(&model, Some(template)) {
             Ok(templates) => templates,
             Err(refused) => panic!("templates: {refused}"),
         };
