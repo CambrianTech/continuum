@@ -130,13 +130,19 @@ impl LaneInvocation {
         }
     }
 
-    /// A lane that can train (`--train-dir`) serves the weights it holds on the CPU in the layout
-    /// [`llama::Purpose::repacks`] decides (its receipts are there). `cpu_weights` mirrors the
-    /// engine's own /train guard: CPU-only, or any tensor override (server-train.cpp: "-ngl all
-    /// or --no-repack"); a lane with every layer on the GPU holds no repackable weight.
+    /// A lane that can train (`--train-dir`) and keeps base weights on the CPU serves
+    /// them unrepacked. llama.cpp repacks quantized CPU weights into a layout only its
+    /// CPU kernels read (CPU_REPACK: get_tensor/cpy_tensor NULL), and the backward pass
+    /// needs the standard layout. Measured IntelMac 2026-10-15T23:35Z (fork cc2e05ff2,
+    /// Qwen2.5-0.5B Q4_K_M, -ngl 0): repacked, a learn fails ("OUT_PROD 'grad for
+    /// ffn_swiglu-23' on blk.23.ffn_down.weight: no backend can run"); on a Metal host
+    /// the same request crashes in ggml_backend_tensor_copy (card 5b497852). With
+    /// --no-repack it learns (loss 1.608, 1418 ms). Price there: prompt 3-8% slower,
+    /// generation within noise, so only train-capable CPU lanes pay it; a GPU lane keeps
+    /// repack. `cpu_weights` mirrors the engine's own /train guard: CPU-only, or any
+    /// tensor override (server-train.cpp: "-ngl all or --no-repack").
     fn no_repack_when_training_on_cpu(&mut self, cpu_weights: bool) {
-        let purpose = if self.has("--train-dir") { llama::Purpose::Learns } else { llama::Purpose::Serves };
-        if cpu_weights && !purpose.repacks() && !self.has("--no-repack") {
+        if cpu_weights && self.has("--train-dir") && !self.has("--no-repack") {
             self.args.push("--no-repack".to_string());
         }
     }
