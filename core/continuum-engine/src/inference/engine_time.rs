@@ -39,11 +39,20 @@ pub struct EngineTime {
     pub switch: Duration,
     pub resume: Duration,
     pub learn: Duration,
+    /// Tokens the span's decode steps decoded (a batch's minds one each) and its prefill chunks prefilled: what the
+    /// time bought, so a window reads tokens per second of the Core.
+    pub decoded: u64,
+    pub prefilled: u64,
 }
 
 impl EngineTime {
-    /// Add `took` of `work`.
-    pub fn add(&mut self, work: Work, took: Duration) {
+    /// Add `took` of `work`, which moved `tokens` (decoded or prefilled; none for the other kinds).
+    pub fn add(&mut self, work: Work, took: Duration, tokens: u64) {
+        match work {
+            Work::Decode => self.decoded += tokens,
+            Work::Prefill => self.prefilled += tokens,
+            Work::Switch | Work::Resume | Work::Learn => {}
+        }
         let part = match work {
             Work::Decode => &mut self.decode,
             Work::Prefill => &mut self.prefill,
@@ -77,6 +86,8 @@ pub fn say(time: EngineTime) {
         switch_ms = time.switch.as_millis() as u64,
         resume_ms = time.resume.as_millis() as u64,
         learn_ms = time.learn.as_millis() as u64,
+        decoded = time.decoded,
+        prefilled = time.prefilled,
         "where the engine thread's time went over one span"
     );
     match emitter() {

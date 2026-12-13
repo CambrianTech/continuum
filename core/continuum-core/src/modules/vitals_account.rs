@@ -16,6 +16,7 @@ use crate::runtime::{CommandRequest, CommandResult, CommandSchema, ModuleConfig,
 /// The window asked for: both ends required, in milliseconds since the epoch (a caller's default, such as "the last
 /// fifteen minutes", is resolved by the caller).
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WindowParams {
     from_ms: u64,
     to_ms: u64,
@@ -111,16 +112,16 @@ impl ServiceModule for VitalsAccountModule {
                 name: "vitals/window",
                 description: "The node's account of a window [from_ms, to_ms): completions, residents, occupancy, turns unfinished at each edge, turn/prefill/decode spreads, prompt, reused, fresh and generated tokens, swaps, divergences, rewritten tokens and inflations, with how much of the window the account covers",
                 params: vec![
-                    ParamSchema { name: "from_ms", param_type: "number", required: true, description: "window start, ms since the epoch (inclusive)" },
-                    ParamSchema { name: "to_ms", param_type: "number", required: true, description: "window end, ms since the epoch (exclusive)" },
+                    ParamSchema { name: "fromMs", param_type: "number", required: true, description: "window start, ms since the epoch (inclusive)" },
+                    ParamSchema { name: "toMs", param_type: "number", required: true, description: "window end, ms since the epoch (exclusive)" },
                 ],
             },
             CommandSchema {
                 name: "vitals/compare",
                 description: "Two windows' accounts side by side, before and after a change, with every way they differ in what ran: residents, length, coverage, turns running at the edges",
                 params: vec![
-                    ParamSchema { name: "before", param_type: "object", required: true, description: "{from_ms, to_ms} of the baseline window" },
-                    ParamSchema { name: "after", param_type: "object", required: true, description: "{from_ms, to_ms} of the window after the change" },
+                    ParamSchema { name: "before", param_type: "object", required: true, description: "{fromMs, toMs} of the baseline window" },
+                    ParamSchema { name: "after", param_type: "object", required: true, description: "{fromMs, toMs} of the window after the change" },
                 ],
             },
         ]

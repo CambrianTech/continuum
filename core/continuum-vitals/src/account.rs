@@ -180,6 +180,8 @@ pub struct WindowAccount {
     pub memory: Option<MemoryWindow>,
     /// Where the Core's time went over the window, by kind of work.
     pub core: CoreSplit,
+    /// What that time bought.
+    pub throughput: Throughput,
 }
 
 /// The Core's time over a window by kind of work, from the engine's `engine/time` spans: each span's part inside the
@@ -200,6 +202,41 @@ pub struct CoreSplit {
     pub learn_ms: u64,
     pub idle_ms: u64,
     pub pending_ms: u64,
+    /// Tokens the covered time decoded (a batch's minds one each) and prefilled, each span's taken in proportion.
+    pub decoded_tokens: u64,
+    pub prefilled_tokens: u64,
+}
+
+/// What the Core's time bought over a window, read from its split and its swaps: the numbers a change to serving is
+/// judged by, said by the account so no reader computes them by hand. Each is `None` when its denominator is zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub struct Throughput {
+    /// Tokens decoded per second the Core spent decoding: one mind's speed, or a batch's aggregate.
+    pub decode_tokens_per_s: Option<u64>,
+    /// Tokens prefilled per second the Core spent prefilling.
+    pub prefill_tokens_per_s: Option<u64>,
+    /// Tokens decoded per second of covered time: what every mind together got from the Core.
+    pub delivered_tokens_per_s: Option<u64>,
+    /// Thousandths of the covered time spent switching minds.
+    pub switch_permille: Option<u64>,
+    /// Thousandths of the covered time the Core did nothing.
+    pub idle_permille: Option<u64>,
+    /// Tokens decoded per swap: how long a mind keeps the Core.
+    pub decoded_per_swap: Option<u64>,
+}
+
+impl Throughput {
+    fn of(core: &CoreSplit, swaps: usize) -> Self {
+        let per = |n: u64, d: u64, scale: u64| (d > 0).then(|| ((u128::from(n) * u128::from(scale)) / u128::from(d)) as u64); // at most n * scale
+        Self {
+            decode_tokens_per_s: per(core.decoded_tokens, core.decode_ms, 1_000),
+            prefill_tokens_per_s: per(core.prefilled_tokens, core.prefill_ms, 1_000),
+            delivered_tokens_per_s: per(core.decoded_tokens, core.covered_ms, 1_000),
+            switch_permille: per(core.switch_ms, core.covered_ms, 1_000),
+            idle_permille: per(core.idle_ms, core.covered_ms, 1_000),
+            decoded_per_swap: per(core.decoded_tokens, swaps as u64, 1), // usize to u64: lossless
+        }
+    }
 }
 
 impl CoreSplit {
@@ -216,6 +253,9 @@ impl CoreSplit {
             if span == 0 { ms } else { ((u128::from(ms) * u128::from(inside)) / u128::from(span)) as u64 } // at most ms: inside <= span
         };
         let parts = [share(time.decode), share(time.prefill), share(time.switch), share(time.resume), share(time.learn)];
+        let tokens = |n: u64| if span == 0 { n } else { ((u128::from(n) * u128::from(inside)) / u128::from(span)) as u64 }; // at most n
+        self.decoded_tokens += tokens(time.decoded);
+        self.prefilled_tokens += tokens(time.prefilled);
         self.decode_ms += parts[0];
         self.prefill_ms += parts[1];
         self.switch_ms += parts[2];
@@ -351,6 +391,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         inflations: 0,
         memory: None,
         core,
+        throughput: Throughput::default(), // said from the split and the swaps once both are counted
     };
 
     let mut residents = std::collections::HashSet::new();
@@ -423,6 +464,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
     account.roster = residents.into_iter().collect();
     account.roster.sort_unstable();
     account.residents = account.roster.len();
+    account.throughput = Throughput::of(&account.core, account.swaps);
     account
 }
 
@@ -498,7 +540,7 @@ mod tests {
         let records = [span(0, 1_000, 400, 300), span(1_000, 1_200, 200, 0)];
         let window = Window::new(500, 1_500).expect("test: a window"); // expect: the test's own precondition
         let split = of(&records, window, 2_000).core;
-        assert_eq!(split, CoreSplit { covered_ms: 700, decode_ms: 400, prefill_ms: 0, switch_ms: 150, resume_ms: 0, learn_ms: 0, idle_ms: 150, pending_ms: 300 }, "half of the first span (200 decode, 150 switch, 150 idle) and all of the second (200 decode); 1,200-1,500 not yet said");
+        assert_eq!(split, CoreSplit { covered_ms: 700, decode_ms: 400, prefill_ms: 0, switch_ms: 150, resume_ms: 0, learn_ms: 0, idle_ms: 150, pending_ms: 300, decoded_tokens: 0, prefilled_tokens: 0 }, "half of the first span (200 decode, 150 switch, 150 idle) and all of the second (200 decode); 1,200-1,500 not yet said");
         let past = Window::new(2_000, 3_000).expect("test: a window"); // expect: the test's own precondition
         let later = of(&records, past, 3_000).core;
         assert_eq!((later.covered_ms, later.pending_ms), (0, 1_000), "a window after the last span said pends whole");
@@ -506,6 +548,16 @@ mod tests {
         let said = [span(0, 1_000, 400, 300), span(1_000, 1_600, 600, 0)];
         let finished = of(&said, window, 2_000).core;
         assert_eq!((finished.covered_ms, finished.pending_ms), (1_000, 0), "the late stretch said, the window is final");
+        // what catches: a window that says where the time went but not what it bought (the M5 2026-12-12: per-step
+        // swaps read as a fifth of the Core with no tokens beside them). 40 tokens in 400 ms of decode over a 1 s span
+        // with 300 ms switching and 2 swaps: 100 tok/s decoding, 40 delivered, 300 permille switching, 20 per swap.
+        let bought = Record::<u64>::CoreTime { at: 1_000, time: EngineTime { from_ms: 0, to_ms: 1_000, decode: Duration::from_millis(400), switch: Duration::from_millis(300), decoded: 40, ..EngineTime::default() } };
+        let whole = Window::new(0, 1_000).expect("test: a window"); // expect: the test's own precondition
+        let core = of(&[bought], whole, 1_000).core;
+        assert_eq!(
+            Throughput::of(&core, 2),
+            Throughput { decode_tokens_per_s: Some(100), prefill_tokens_per_s: None, delivered_tokens_per_s: Some(40), switch_permille: Some(300), idle_permille: Some(300), decoded_per_swap: Some(20) }
+        );
     }
     use continuum_engine::inference::engine_turn::{Miss, Start};
 
