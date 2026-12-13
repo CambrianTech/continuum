@@ -35,7 +35,7 @@ mod transition;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
-pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested};
+pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested, ENGINE_STATE};
 
 pub use crate::ai::RequestId;
 
@@ -355,7 +355,7 @@ pub struct Suspended {
 #[derive(Clone)]
 pub struct Scheduler {
     request_tx: tokio::sync::mpsc::UnboundedSender<Submission>,
-    state: tokio::sync::watch::Receiver<EngineState>,
+    state: continuum_sage::component::StateReader<EngineState>,
     snapshot: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
 }
 
@@ -431,7 +431,10 @@ impl Scheduler {
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
         // the residents' need wake holds the queue weakly: it never keeps the engine alive past its last handle
         let wake = request_tx.downgrade();
-        let (state_tx, state) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
+        let source = continuum_sage::component::Source::on(continuum_sage::component::node(), geometry::ENGINE_STATE, incarnation.key(), "persona-engine")
+            .map_err(SchedulerError::StateTaken)?;
+        let state_tx = continuum_sage::component::State::of(source, EngineState::Starting(incarnation));
+        let state = state_tx.reader();
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("persona-scheduler".to_string())
@@ -471,7 +474,7 @@ impl Scheduler {
 
     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The
     /// one place serving reads the window, the batch and the KV layout from.
-    pub fn state(&self) -> tokio::sync::watch::Receiver<EngineState> {
+    pub fn state(&self) -> continuum_sage::component::StateReader<EngineState> {
         self.state.clone()
     }
 
@@ -492,6 +495,8 @@ pub enum SchedulerError {
     NoRuntime,
     #[error("the persona scheduler was given no window, so its stages have no capacity")]
     NoWindow,
+    #[error("the engine state topic of this incarnation is already claimed: {0:?}")]
+    StateTaken(continuum_sage::component::Taken),
 }
 
 #[cfg(test)]

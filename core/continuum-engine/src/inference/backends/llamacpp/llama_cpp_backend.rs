@@ -544,7 +544,7 @@ impl LlamaCppBackend {
     pub fn start_scheduler(
         &self,
         allocation: GenerationAllocation,
-    ) -> Result<tokio::sync::watch::Receiver<super::super::persona_scheduler::EngineState>, String> {
+    ) -> Result<continuum_sage::component::StateReader<super::super::persona_scheduler::EngineState>, String> {
         Ok(self.scheduler(allocation)?.state())
     }
 

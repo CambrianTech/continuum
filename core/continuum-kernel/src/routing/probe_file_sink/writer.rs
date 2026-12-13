@@ -17,7 +17,14 @@ use continuum_base::probe_writes::count_failure;
 enum Job {
     Line(Vec<u8>),
     /// Answered once every line before it is written and flushed.
-    Barrier(Sender<()>),
+    Barrier(Answer),
+}
+
+/// Who a barrier answers: a sync caller blocked on it (a sink's drop), or a task awaiting it (a stop's settle). The
+/// same barrier either way; a task never blocks a runtime worker, and a sync caller never needs a runtime.
+enum Answer {
+    Blocked(Sender<()>),
+    Awaited(tokio::sync::oneshot::Sender<()>),
 }
 
 /// The handle a sink writes lines through.
@@ -57,7 +64,13 @@ impl LineWriter {
     /// the writer has ended.
     pub fn settled(&self) -> bool {
         let (done, answered) = mpsc::channel();
-        self.jobs.send(Job::Barrier(done)).is_ok() && answered.recv().is_ok()
+        self.jobs.send(Job::Barrier(Answer::Blocked(done))).is_ok() && answered.recv().is_ok()
+    }
+
+    /// [`Self::settled`], awaited: the caller's task waits, never a worker blocked on its behalf.
+    pub async fn settle(&self) -> bool {
+        let (done, answered) = tokio::sync::oneshot::channel();
+        self.jobs.send(Job::Barrier(Answer::Awaited(done))).is_ok() && answered.await.is_ok()
     }
 }
 
@@ -94,7 +107,10 @@ fn run(received: Receiver<Job>, mut out: Box<dyn Write + Send>, queued: &AtomicU
                     count_failure();
                 }
                 // the waiter may have gone: nothing is owed to it then
-                let _ = done.send(());
+                let _ = match done {
+                    Answer::Blocked(done) => done.send(()).is_ok(),
+                    Answer::Awaited(done) => done.send(()).is_ok(),
+                };
             }
         }
     }

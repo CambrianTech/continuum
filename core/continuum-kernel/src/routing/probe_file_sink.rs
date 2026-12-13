@@ -111,8 +111,11 @@ static LEDGER: OnceLock<Arc<LineWriter>> = OnceLock::new();
 
 /// Wait until every probe line handed to the process's ledger is written, or counted as failed. `true` when no
 /// ledger is open (nothing is owed). A stop's settle calls it before it reports how many writes failed.
-pub fn settled() -> bool {
-    LEDGER.get().is_none_or(|ledger| ledger.settled())
+pub async fn settled() -> bool {
+    match LEDGER.get() {
+        Some(ledger) => ledger.settle().await,
+        None => true,
+    }
 }
 
 /// JSONL-on-disk consumer for `probe!` events.

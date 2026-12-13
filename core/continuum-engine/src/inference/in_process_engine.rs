@@ -58,14 +58,14 @@ pub enum InProcessRefusal {
 struct Loaded {
     model_id: String,
     adapter: Arc<LlamaCppAdapter>,
-    state: tokio::sync::watch::Receiver<EngineState>,
+    state: continuum_sage::component::StateReader<EngineState>,
 }
 
 impl Loaded {
     /// Whether this engine is or will be serving. One whose context was refused, whose driver exited
     /// or whose device failed is held by nothing but this slot: serving replaces it.
     fn lives(&self) -> bool {
-        self.state.borrow().lives()
+        self.state.now().lives()
     }
 }
 
@@ -85,6 +85,9 @@ pub struct InProcessEngine {
     /// Raised when the engine serving now faults, so serving's next tick publishes it not-ready and recreates it:
     /// the one lane-health seam serving already reads (`take_reported_wedge`), never a second watcher of its own.
     wedge: crate::inference::wedge::WedgeFlag,
+    /// The state of the engine serving now (its `engine/state` topic), readable without awaiting the load lock:
+    /// serving's tick reads it through [`LlamaServerControl::wedge_flag`], so a fault needs no task watching it.
+    serving_state: parking_lot::RwLock<Option<continuum_sage::component::StateReader<EngineState>>>,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -134,11 +137,11 @@ impl InProcessEngine {
         let loaded = guard
             .as_ref()
             .ok_or_else(|| LlamaServerError::Unreachable("the in-process engine is not loaded".into()))?;
-        let state = loaded.state.borrow().clone();
-        match state {
-            EngineState::Ready(geometry) => Ok(geometry),
+        let state = loaded.state.now();
+        match &*state {
+            EngineState::Ready(geometry) => Ok(geometry.clone()),
             EngineState::Starting(_) => Err(LlamaServerError::Unreachable("the in-process engine is still starting".into())),
-            EngineState::Refused { reason, .. } => Err(InProcessRefusal::Refused(reason).into()),
+            EngineState::Refused { reason, .. } => Err(InProcessRefusal::Refused(Arc::clone(reason)).into()),
             EngineState::Stopped(_) => Err(LlamaServerError::Unreachable("the in-process engine stopped".into())),
             EngineState::Faulted { reason, .. } => Err(LlamaServerError::Unreachable(format!("the in-process engine's device failed: {reason}"))),
         }
@@ -211,7 +214,7 @@ impl InProcessEngine {
             class = "serving.engine.in_process.loaded",
             model = %model_id,
             gguf = %gguf.display(),
-            state = ?*state.borrow(),
+            state = ?*state.now(),
             "the node's one engine loaded in process"
         );
         Ok(Loaded { model_id, adapter, state })
@@ -246,7 +249,7 @@ impl LlamaServerControl for InProcessEngine {
                 // Its driver ended (a device failure, a refused context, an exit): its context is gone with
                 // it. Unpublish it before loading, so its weights are freed before the new engine claims memory,
                 // then serve a new incarnation; every mind resumes from what her checkpoints kept.
-                let ended = dead.state.borrow().clone();
+                let ended = dead.state.now();
                 continuum_base::probe!(class = "serving.in_process.relaunch", model = %dead.model_id, ended = ?ended,
                     "the in-process engine ended: serving recreates it");
                 *self.published.write() = None;
@@ -256,24 +259,17 @@ impl LlamaServerControl for InProcessEngine {
             None => {}
         }
         let loaded = Self::load(target, &self.lane_capture, self.in_work.as_ref()).await?;
-        let state = loaded.state.borrow().clone();
+        let state = loaded.state.now();
         if state.ready().is_none() {
-            return Err(InProcessRefusal::NotReady { model: loaded.model_id, state }.into());
+            return Err(InProcessRefusal::NotReady { model: loaded.model_id, state: EngineState::clone(&state) }.into());
         }
         *self.published.write() = Some(loaded.adapter.clone() as Arc<dyn AIProviderAdapter>);
         *self.learning.write() = Some(loaded.adapter.clone() as Arc<dyn crate::inference::learning::LearnPort>);
-        // The engine says when its device failed (its state, `Faulted`); serving hears it on its next tick instead of
-        // trusting a ready it published before. 2026-12-12 16:41Z, the M5: the engine faulted, serving still read
-        // ready, and every act for two minutes was refused "the persona scheduler has stopped" until an operator
-        // restart. A normal stop ends the watch without raising it (its sender drops, never faulted).
-        let mut faulted = loaded.state.clone();
-        let wedge = self.wedge.clone();
-        tokio::spawn(async move {
-            if let Ok(state) = faulted.wait_for(|state| matches!(state, EngineState::Faulted { .. })).await {
-                continuum_base::probe!(class = "serving.in_process.faulted", state = ?*state, "the engine's device failed: serving recreates it");
-                wedge.raise();
-            }
-        });
+        // The engine says when its device failed (its state, `Faulted`); serving hears it on its next tick
+        // (`wedge_flag`) instead of trusting a ready it published before. 2026-12-12 16:41Z, the M5: the engine
+        // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
+        // stopped" until an operator restart.
+        *self.serving_state.write() = Some(loaded.state.clone());
         *guard = Some(loaded);
         Ok(())
     }
@@ -325,7 +321,15 @@ impl LlamaServerControl for InProcessEngine {
         true
     }
 
+    /// Serving's tick reads the engine's state here: a device failure it says raises the wedge, so serving publishes
+    /// it not-ready and recreates it. Raised once per incarnation: the slot is cleared with it.
     fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
+        let faulted = self.serving_state.read().as_ref().map(|state| state.now()).filter(|state| matches!(**state, EngineState::Faulted { .. }));
+        if let Some(state) = faulted {
+            continuum_base::probe!(class = "serving.in_process.faulted", state = ?*state, "the engine's device failed: serving recreates it");
+            *self.serving_state.write() = None;
+            self.wedge.raise();
+        }
         Some(self.wedge.clone())
     }
 }

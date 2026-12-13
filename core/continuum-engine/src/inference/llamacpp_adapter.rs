@@ -132,7 +132,7 @@ pub struct LlamaCppAdapter {
     backend: Arc<RwLock<Option<Arc<LlamaCppBackend>>>>,
     /// The lifecycle of the engine this adapter started (`start_engine`): its `Ready` geometry is the one
     /// truth of the Core's window, the window every mind it serves is swapped in with.
-    engine: Arc<RwLock<Option<tokio::sync::watch::Receiver<crate::inference::backends::persona_scheduler::EngineState>>>>,
+    engine: Arc<RwLock<Option<continuum_sage::component::StateReader<crate::inference::backends::persona_scheduler::EngineState>>>>,
     model_path: PathBuf,
     last_throughput_tok_s: Arc<RwLock<f64>>,
     /// The model id this adapter serves. Resolved from the registry at

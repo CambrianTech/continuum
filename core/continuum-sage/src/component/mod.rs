@@ -32,6 +32,7 @@ mod profile;
 mod running;
 mod slack;
 mod source;
+mod state;
 mod wiring;
 mod worker;
 
@@ -46,6 +47,7 @@ pub use profile::{node_profile, Profiler};
 pub use running::{Running, Teller};
 pub use slack::{Overrun, Slack};
 pub use source::Source;
+pub use state::{State, StateReader};
 pub use wiring::Wiring;
 pub use worker::start;
 

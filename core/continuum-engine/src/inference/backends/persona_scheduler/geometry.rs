@@ -23,7 +23,16 @@ impl Incarnation {
     pub fn get(self) -> u64 {
         self.0
     }
+
+    /// Its key on the engine state topic: each engine in this process says its state under its own.
+    pub fn key(self) -> continuum_sage::component::Key {
+        continuum_sage::component::Key(u128::from(self.0))
+    }
 }
+
+/// The engine's state on the node bus, keyed by incarnation ([`Incarnation::key`]): what it is, from starting to
+/// stopped. Its one writer is the engine's driver thread; serving and the adapter read it.
+pub const ENGINE_STATE: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("engine/state");
 
 /// Settings the context was ASKED for that llama.cpp does not report back: the KV types are
 /// requests. Never read as applied capability. (Flash attention is not a request: the scheduler
@@ -121,14 +130,14 @@ impl EngineState {
 /// Owned by the driver thread: when it exits by any path, including a panic unwinding it, a
 /// `Starting` or `Ready` it left behind becomes `Stopped`. A `Refused` or `Faulted` keeps its reason.
 pub(super) struct StopsOnExit<'s> {
-    pub(super) state: &'s tokio::sync::watch::Sender<EngineState>,
+    pub(super) state: &'s continuum_sage::component::State<EngineState>,
     pub(super) incarnation: Incarnation,
 }
 
 impl Drop for StopsOnExit<'_> {
     fn drop(&mut self) {
         let incarnation = self.incarnation;
-        self.state.send_if_modified(|state| match state {
+        self.state.change(|state| match state {
             EngineState::Starting(_) | EngineState::Ready(_) => {
                 *state = EngineState::Stopped(incarnation);
                 true
@@ -158,23 +167,25 @@ mod tests {
     #[test]
     fn an_exiting_driver_leaves_stopped_never_a_stale_ready_and_keeps_a_refusal() {
         let incarnation = Incarnation::next();
-        let (state, seen) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
+        let source = continuum_sage::component::Source::on(&continuum_sage::component::Bus::new(), ENGINE_STATE, incarnation.key(), "test-engine").expect("test: the first claim");
+        let state = continuum_sage::component::State::of(source, EngineState::Starting(incarnation));
+        let seen = state.reader();
         drop(StopsOnExit { state: &state, incarnation });
-        assert!(matches!(*seen.borrow(), EngineState::Stopped(i) if i == incarnation));
-        assert!(seen.borrow().ready().is_none());
+        assert!(matches!(*seen.now(), EngineState::Stopped(i) if i == incarnation));
+        assert!(seen.now().ready().is_none());
 
         let reason: Arc<str> = "the context was refused".into();
-        state.send_replace(EngineState::Refused { incarnation, reason });
+        state.replace(EngineState::Refused { incarnation, reason });
         drop(StopsOnExit { state: &state, incarnation });
-        assert!(matches!(&*seen.borrow(), EngineState::Refused { reason, .. } if &**reason == "the context was refused"));
+        assert!(matches!(&*seen.now(), EngineState::Refused { reason, .. } if &**reason == "the context was refused"));
 
         // A panic unwinding the driver drops the guard the same way.
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            state.send_replace(EngineState::Starting(incarnation));
+            state.replace(EngineState::Starting(incarnation));
             let _stops = StopsOnExit { state: &state, incarnation };
             panic!("the driver failed");
         }));
         assert!(panicked.is_err());
-        assert!(matches!(*seen.borrow(), EngineState::Stopped(_)));
+        assert!(matches!(*seen.now(), EngineState::Stopped(_)));
     }
 }

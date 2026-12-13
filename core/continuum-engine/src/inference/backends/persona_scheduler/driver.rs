@@ -281,7 +281,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
 /// is, and its one queue.
 pub(super) struct Start {
     pub(super) incarnation: Incarnation,
-    pub(super) state: tokio::sync::watch::Sender<EngineState>,
+    pub(super) state: continuum_sage::component::State<EngineState>,
     pub(super) requests: Receiver<Submission>,
     /// The queue, held weakly, that the residents' need registry wakes.
     pub(super) wake: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
@@ -300,7 +300,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let _stops = StopsOnExit { state: &state, incarnation };
     let refuse = |refused: &StartError| {
         log.error(&refused.to_string());
-        state.send_replace(EngineState::Refused { incarnation, reason: refused.to_string().into() });
+        state.replace(EngineState::Refused { incarnation, reason: refused.to_string().into() });
     };
     // A start refused: every submission is answered with why (a suspend finds nothing to preserve).
     let mut refuse_all = |why: String| {
@@ -374,7 +374,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
     log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
-    state.send_replace(EngineState::Ready(geometry));
+    state.replace(EngineState::Ready(geometry));
     let mut driver = Driver {
         model,
         batch,
@@ -523,7 +523,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     log.error(&format!("the device failed a batch step: this engine ends: {reason}"));
                     continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
                         refusal = %reason, "the device failed a batch compute: every turn ends and serving recreates the engine");
-                    state.send_replace(EngineState::Faulted { incarnation, reason: reason.into() });
+                    state.replace(EngineState::Faulted { incarnation, reason: reason.into() });
                     driver.preserve_after_fault(&mut turns);
                     return driver.close(&mut turns, &stages_on);
                 }
@@ -545,7 +545,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 log.error(&format!("the device failed: this engine ends: {refused}"));
                 continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
                     refusal = %refused, "the device failed a compute: every turn ends and serving recreates the engine");
-                state.send_replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
+                state.replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
                 driver.end(turns.remove(index), Ending::Refused(refused));
                 driver.preserve_after_fault(&mut turns);
                 return driver.close(&mut turns, &stages_on);
