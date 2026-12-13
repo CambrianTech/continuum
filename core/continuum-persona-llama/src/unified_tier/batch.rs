@@ -51,9 +51,12 @@ impl UnifiedTier<'_, '_> {
                 return Err(refused(mind, "an empty step"));
             }
             total = total.saturating_add(step.tokens.as_slice().len());
-            if self.ctx.memory_seq_pos_max(stream.seq()).is_some_and(|held| held >= step.from) {
+            if let Some(held) = self.ctx.memory_seq_pos_max(stream.seq()).filter(|held| *held >= step.from) {
                 self.settle()?;
                 if !self.ctx.memory_seq_truncate(stream.seq(), step.from) {
+                    // which positions, so the caller that asked for an uncuttable cut is found from the probe alone
+                    continuum_base::probe!(class = "persona.tier.cut_refused", persona = %mind.persona.0, from = step.from.get(), held_through = held.get(),
+                        tokens = step.tokens.as_slice().len() as u64, "a step asked to replace positions the engine cannot drop (a recurrent layer cuts only at its end)");
                     return Err(refused(mind, "the engine could not drop her positions"));
                 }
             }
