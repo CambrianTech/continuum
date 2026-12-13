@@ -3,7 +3,7 @@
 //!
 //! - [`View::cached`] prices every block her view holds for `continuum_sage::decide::cases::start`, which decides
 //!   whether her view keeps appending, collapses what she stopped using from one cut, or fits.
-//! - [`View::relay`] carries a decision out: a start that keeps every item at the level her view holds it, lowers
+//! - [`View::relay`] carries a decision out, and measures the prefix a start keeps (a relay lowering nothing, on a copy): a start that keeps every item at the level her view holds it, lowers
 //!   exactly the items the decision chose, and leads with what the engine holds, so everything before the first
 //!   lowered item is reused byte for byte. No grant re-decides any other item.
 
@@ -69,7 +69,7 @@ impl<T: Block> View<T> {
     /// Her view priced for the cache decision, every block in `cost`: what it holds, what a collapse leaves of it, her
     /// measured chance of asking for it again at its age, whether it is her newest or her work in hand (never
     /// collapsed but by `Fit`), and whether the engine holds it, against `pricing`.
-    pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Cached {
+    pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Result<Cached, GrantMismatch> {
         let Pricing { allowed, hold, life } = pricing;
         let owned: Vec<(&str, Vec<Item<T>>)> = sources.iter().map(|source| (source.name(), source.items())).collect();
         let by_id: HashMap<SourceId, (&dyn Source<T>, &Item<T>, bool)> = sources
@@ -87,26 +87,22 @@ impl<T: Block> View<T> {
             *occurrences.entry(&event.source).or_insert(0) += 1;
         }
         let rereads = self.motion.rereads();
-        let mut relaid_from = events.len();
+        let relaid_from = self.relaid_from(cost, sources)?;
         let mut items = Vec::with_capacity(events.len());
         let mut slots = Vec::with_capacity(events.len());
         for (at, event) in events.iter().enumerate() {
             let tokens = cost.block(&event.text);
             let sent = at < self.sent_events;
             let item = event.element.and_then(|_| by_id.get(&event.source));
-            // A block a start cannot lay down again as it stands: a version superseded later, a retired notice, a
-            // repeat or page (a start renders every item as itself), an item no source offers any more.
+            // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
             let again = occurrences.get(&event.source).is_some_and(|count: &usize| *count > 1);
-            if event.retired || again || matches!(event.level, Level::Repeat { .. } | Level::Page) || (event.element.is_some() && item.is_none()) {
-                relaid_from = relaid_from.min(at);
-            }
             // The next level down is the item's provider's to say (`Source::ladder`).
             let priced = item
                 .filter(|_| !event.retired && !again)
                 .and_then(|(source, item, protected)| source.ladder(item, cost).below(event.level).map(|lowered| (*item, *protected, lowered)));
             // An occurrence no source offers (it ended, or its source was shed) is gone at any re-lay: it frees its
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
-            // again by her actions) only moves: no saving, and the prefix ends there (`relaid_from`).
+            // again by her actions) only moves: no saving.
             if event.element.is_some_and(|element| !offered.contains(&element)) {
                 items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), protected: false, sent });
                 slots.push(None);
@@ -124,7 +120,14 @@ impl<T: Block> View<T> {
             }
         }
         let relaid_from = Slot::try_from(relaid_from).unwrap_or(Slot::MAX); // unwrap_or: past u32 blocks, every cut is before it
-        Cached { situation: Situation { items, hold, life, allowed: rung(allowed), relaid_from }, slots }
+        Ok(Cached { situation: Situation { items, hold, life, allowed: rung(allowed), relaid_from }, slots })
+    }
+
+    /// How many of her blocks a start lowering nothing lays down again byte for byte: measured by the relay itself on a
+    /// copy, never predicted from the kinds of block a start re-renders (the prediction said block 8 where the relay kept
+    /// 78 to 90; Aiko, the M5, 2026-12-13 17:2xZ, so every collapse was priced as re-prefilling 70 blocks it did not).
+    fn relaid_from(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Result<usize, GrantMismatch> {
+        Ok(self.clone().relay(cost, sources, &HashMap::new())?.kept_blocks)
     }
 
     /// Carry out a cache decision: a start that keeps every item of `sources` at the level her view holds it, each item
@@ -174,7 +177,7 @@ mod tests {
         let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
         view.sent();
         let unpriced = |allowed| Pricing { allowed, hold: None, life: None };
-        let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000));
+        let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000))?;
         let action = decide(&cached.situation);
         assert_eq!(action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
         let relaid = view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowered(action))?;
@@ -185,7 +188,7 @@ mod tests {
         assert_eq!(texts[2], &"c".repeat(1_000), "only until she fits: what follows stays whole");
         assert_eq!(texts[3], &"d".repeat(1_000), "her newest stays whole");
         // Nothing fits whole: every item collapses, her newest too, and it is still sent.
-        let fit = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10));
+        let fit = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10))?;
         assert_eq!(decide(&fit.situation), Action::Fit);
         assert!(fit.lowered(Action::Fit).len() >= 2);
         Ok(())

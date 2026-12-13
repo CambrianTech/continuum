@@ -202,7 +202,7 @@ impl LlmDeliberationFaculty {
         let start_room = if funds_head { room_all - head_growth } else { room_all };
         // What holding costs her every act, at the context her view holds (her act-time lines): her
         // working memory is a cache, so what she stopped using is evicted when holding it costs more.
-        let hold = continuum_context::depth::Hold::of(&act.price, view_tokens);
+        let hold = continuum_context::depth::Hold::of(&act.price, view_tokens, next_act_tokens);
         let sized = |claims: &[Claim]| match continuum_context::view::start_grants(claims, &act.plan, start_room, next_act_tokens, hold) {
             // Test seam (Codex on #5564): an allocator answering for one fewer source than asked, so a
             // test drives the real prompt and contribute boundary with a mismatch.

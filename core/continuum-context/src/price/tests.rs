@@ -37,6 +37,27 @@ fn the_fit_recovers_known_lines_and_its_marginal_is_the_derivative() {
     assert!((time.seconds(35_000.0) - (sample.decode_ms + sample.prefill_ms) / 1_000.0).abs() < 1e-6);
 }
 
+// what this catches: holding priced with the re-prefill her fresh line grew under whole-view starts (Aiko, the M5,
+// 2026-12-13: a held token at ~1 prefill token an act, so her cache collapsed every act). A held token's price is what
+// attending to it adds at a fixed append: the derivative of `seconds_prefilling` with the fresh tokens held, far below
+// the whole marginal (5x on these lines) when fresh grows with context.
+#[test]
+fn a_held_token_is_priced_by_attention_never_by_the_re_prefill_its_fresh_line_learned() {
+    let decode = |c: f64| 0.05 + 2e-6 * c;
+    let prefill = |c: f64| 0.004 + 1e-7 * c;
+    let mut fit = ActTimeFit::default();
+    for input in [10_000u32, 20_000, 35_000, 50_000, 75_000] {
+        fit.observe(&act(input, input / 2, 400, decode, prefill));
+    }
+    let ContextPrice::Measured(time) = fit.price() else { panic!("five acts over a spread fit") };
+    let (context, appended) = (30_000.0, 1_500.0);
+    let Some(held) = time.seconds_per_held_token(context, appended) else { panic!("a composed curve prices holding") };
+    let step = 1.0;
+    let numeric = (time.seconds_prefilling(context + step, appended) - time.seconds_prefilling(context - step, appended)) / (2.0 * step);
+    assert!((held - numeric).abs() < 1e-9 * numeric.abs().max(1.0), "{held} vs {numeric}");
+    assert!(held < time.seconds_per_token(context), "the whole marginal also carries the re-prefill: {held} vs {}", time.seconds_per_token(context));
+}
+
 // what this catches: a price minted from too few acts or from acts all at one context (the slope
 // is undetermined there), or a slope inside its own error: unmeasured is a type, never a number.
 #[test]

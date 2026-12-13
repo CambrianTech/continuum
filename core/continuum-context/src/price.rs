@@ -356,6 +356,20 @@ impl ActTime {
             + fresh * self.prefill.slope * (1.0 - fresh_slope / 2.0)
     }
 
+    /// The seconds one more held token costs an act whose prompt is reused and `appended` tokens are new: what attending
+    /// to it adds to her decode and to prefilling what she appends, the derivative of [`Self::seconds_prefilling`] with
+    /// the fresh tokens fixed. Never [`Self::seconds_per_token`], which also prices the re-prefill her fitted fresh line
+    /// grew with context (whole-view starts re-prefilled her view each act), so a cache decision that charges its own
+    /// re-prefill counted it twice and held tokens cost about one prefill token each act (Aiko, the M5, 2026-12-13: a
+    /// collapse every act, 5-12k of a 23-26k prompt re-prefilled). `None` on the whole-act curve, which cannot separate
+    /// the two.
+    pub fn seconds_per_held_token(&self, context: f64, appended: f64) -> Option<f64> {
+        match self.curve {
+            Curve::Composed => Some(self.output * self.decode.slope + appended * self.prefill.slope),
+            Curve::Whole => None,
+        }
+    }
+
     /// One standard error of [`Self::seconds_per_token`] at `context`, from the three slopes'
     /// errors (the lines are fitted independently).
     pub fn seconds_per_token_se(&self, context: f64) -> f64 {

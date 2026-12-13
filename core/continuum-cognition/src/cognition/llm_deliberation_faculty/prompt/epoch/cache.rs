@@ -85,7 +85,8 @@ impl LlmDeliberationFaculty {
         let activity = streams.activity;
         self.views.with_mut(activity, |held| {
             let Some(view) = held.as_mut() else { return Ok(None) };
-            let cached = view.cached(&cost, &sources, pricing);
+            let decided_at = std::time::Instant::now();
+            let cached = continuum_base::time_sync!("delib.view.cache.price", view.cached(&cost, &sources, pricing))?;
             let action = Start::priced(&cached.situation);
             let situation = &cached.situation;
             let (from, predicted) = match action {
@@ -94,7 +95,9 @@ impl LlmDeliberationFaculty {
                 Action::Fit => (0, situation.priced(0)),
             };
             let lowered = cached.lowered(action);
-            let relaid = view.relay(&cost, &sources, &lowered)?;
+            let priced_us = decided_at.elapsed().as_micros();
+            let relaid = continuum_base::time_sync!("delib.view.cache.relay", view.relay(&cost, &sources, &lowered))?;
+            let decided_us = decided_at.elapsed().as_micros();
             view.withhold(&withheld);
             continuum_base::probe!(
                 class = "delib.view.cache",
@@ -108,6 +111,8 @@ impl LlmDeliberationFaculty {
                 predicted_reprefills = predicted.reprefills,
                 relaid_from = situation.relaid_from,
                 kept_blocks = relaid.kept_blocks,
+                priced_us,
+                decided_us,
                 epoch = relaid.start.epoch,
                 start_chars = relaid.start.chars,
                 hold = ?pricing.hold,

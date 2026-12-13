@@ -86,21 +86,24 @@ pub struct Room {
 pub enum Hold {
     /// Her act time is not measured: holding has no cost term.
     Unpriced,
-    /// Prefill tokens one held token costs per act: `seconds_per_token / prefill seconds per token`.
+    /// Prefill tokens one held token costs per act: `seconds_per_held_token / prefill seconds per token`.
     PerAct(f64),
 }
 
 impl Hold {
-    /// The hold price of her act at `context` held tokens, from her measured act-time lines.
-    pub fn of(price: &crate::price::ContextPrice, context: usize) -> Self {
-        let crate::price::ContextPrice::Measured(time) = price else {
+    /// The hold price of her act at `context` held tokens when each act appends `appended` (her measured tail), from her
+    /// measured act-time lines ([`crate::price::ActTime::seconds_per_held_token`]): unpriced while either is unmeasured.
+    pub fn of(price: &crate::price::ContextPrice, context: usize, appended: Option<usize>) -> Self {
+        let (crate::price::ContextPrice::Measured(time), Some(appended)) = (price, appended) else {
             return Self::Unpriced;
         };
         let context = context as f64;
         let prefill = time.prefill.at(context);
-        let per_token = time.seconds_per_token(context);
-        // A line that prices a prefill token at no time, or holding at none or less, measured no trade to make.
-        if prefill > 0.0 && per_token > 0.0 { Self::PerAct(per_token / prefill) } else { Self::Unpriced }
+        match time.seconds_per_held_token(context, appended as f64) {
+            // A line that prices a prefill token at no time, or holding at none or less, measured no trade to make.
+            Some(per_token) if prefill > 0.0 && per_token > 0.0 => Self::PerAct(per_token / prefill),
+            _ => Self::Unpriced,
+        }
     }
 
     /// What holding `tokens` costs one act, in prefill tokens.
