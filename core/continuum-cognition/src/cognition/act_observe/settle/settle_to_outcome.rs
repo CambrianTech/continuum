@@ -787,11 +787,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 // turn; it must never HIDE the fault). Only a SUSTAINED fault
                 // (budget spent) surrenders the turn with inference_error, exactly
                 // as before.
-                // A generation the act deadline dropped in flight is no transient fault: its
-                // retry waits out another whole bound on the same engine (up to three, so one
-                // turn held four). It surrenders now, a failed act: demand and a failure for
-                // the resident ledger, never a completion (Fable on #5498).
-                if budget.allows(acts + non_act_steps + 1) && !dropped_in_flight {
+                // A generation her condemned engine dropped is retried the same way, on the engine
+                // that replaces it: giving the turn up would throw away her thought for nothing
+                // (Joel, 2026-12-13: "aborts are just wasted compute").
+                if budget.allows(acts + non_act_steps + 1) {
                     delib_retries += 1;
                     non_act_steps += 1;
                     continuum_base::probe!(
