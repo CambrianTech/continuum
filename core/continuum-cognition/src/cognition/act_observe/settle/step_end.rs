@@ -1,137 +1,50 @@
 use super::*;
 
-/// PURE: whether an act at its deadline gets one more bound. Only while its generation is
-/// advancing, and as long as it advances: there is NO ceiling. A moving act is never killed by
-/// elapsed time (Joel, 2026-11-16: "so often it's some dumb mistake and abort because of
-/// JavaScript web dev styled promise or timeout architecture rather than streaming that
-/// sabotaged the mind"). The ceiling it replaces (two extensions, 3x the bound) dropped
-/// generations that were still running: Eitan on enrico, 2026-10-26, extended at 20:43:18 and
-/// 21:08:18 and dropped "at the ceiling" at 21:33:18 with its work and its prefill thrown away.
-/// Fairness between minds is the scheduler's preemption (save her state, run another,
-/// CONTINUUM-ENGINE 4.7.13), never a kill. A condemned engine, an idle or silent slot, or a
-/// new task on it still ends the act at the checkpoint, exactly as before.
-pub(super) fn extends(
-    condemned: bool,
-    previous: Option<crate::inference::llama_server::SlotWork>,
-    now: Option<crate::inference::llama_server::SlotWork>,
-) -> bool {
-    !condemned && crate::inference::llama_server::slot_advanced(previous, now)
+/// Await one settle step until it ends: by finishing, or by its engine being condemned, both events. No clock ends it
+/// (Joel, 2026-12-13: "Your safety measures are the whole problem"). The act deadline this replaces dropped
+/// generations in flight: on the M5 the same day, residents' 1M-token prefills were dropped at 1,500 s and prefilled
+/// again, so the Core did the work twice and the mind got nothing. Fairness between minds is the lane's preemption,
+/// never a kill; a request lost inside an engine is that engine's defect to end with its own event.
+///
+/// A condemned engine ends the step AT ONCE: the relaunch's drain waits for this step's guard (card 4d2a64a2).
+/// `Err` says whether the step's generation was already dispatched: a step ended after that point dropped a
+/// generation in flight.
+pub(super) async fn until_step_ends<F: std::future::Future>(act: Option<crate::cognition::admission_clock::ActAt>, step: F) -> Result<F::Output, Abandoned> {
+    until_step_ends_or(act, step, crate::inference::llama_server::until_condemned()).await
 }
 
-/// Await one settle step under the act bound, where the bound is a CHECKPOINT while the
-/// act's own generation advances (card 6f3218ed). IntelMac, 2026-09-27: five of seven
-/// cancellations in an hour were generations dropped at 24.6 to 25.0 min, alive and queued
-/// or prefilling, because the bound was pure elapsed time and the measured turn that
-/// would raise it is what this tier rarely completes. At the deadline the persona's
-/// pinned slot is read (`llama_server::in_flight_slot`): processing at the first
-/// checkpoint, or the same task with its work moved at a later one, extends by one bound,
-/// for as long as it keeps moving ([`extends`]). No pinned slot, an idle or silent slot, or a new task on it
-/// ends the act exactly as before (`Err(Elapsed)`), so a request lost inside a busy engine
-/// still ends. Registered admission queue intervals are excluded from this
-/// step's watchdog clock: they retain FIFO ownership without a pinned engine
-/// slot while relevant grants or blocking holders advance at each act-bound
-/// checkpoint. A stalled/unknown queue ends the act. On grant the unspent budget
-/// resumes; no other await gets this exemption.
-///
-/// `Err` says whether the step's generation was already dispatched: a step ended after
-/// that point dropped a generation in flight and must never be counted as a lane wait.
-///
-/// A condemned engine ends the step AT ONCE, not at its next checkpoint: the relaunch's
-/// drain waits for this step's guard, so every second held here is the whole node dark
-/// (card 4d2a64a2: 23 minutes on enrico, 2026-10-26). Condemned means the daemon decided to
-/// replace the engine (`llama_server::condemn`), never a transient not-ready snapshot.
-pub(super) async fn until_act_stalls<F: std::future::Future>(
-    deadline: tokio::time::Instant,
-    bound: std::time::Duration,
-    act: Option<crate::cognition::admission_clock::ActAt>,
-    step: F,
-) -> Result<F::Output, Abandoned> {
-    until_act_stalls_or(deadline, bound, act, step, crate::inference::llama_server::until_condemned()).await
-}
-
-/// [`until_act_stalls`] with the condemnation it listens for given, so a test can raise it.
-pub(super) async fn until_act_stalls_or<F: std::future::Future, C: std::future::Future<Output = ()>>(
-    deadline: tokio::time::Instant,
-    bound: std::time::Duration,
+/// [`until_step_ends`] with the condemnation it listens for given, so a test can raise it.
+pub(super) async fn until_step_ends_or<F: std::future::Future, C: std::future::Future<Output = ()>>(
     act: Option<crate::cognition::admission_clock::ActAt>,
     step: F,
     condemned: C,
 ) -> Result<F::Output, Abandoned> {
     use crate::cognition::admission_clock;
-    let persona = act.map(|a| a.persona);
-    let (queue_tx, mut queue_rx) = tokio::sync::watch::channel(admission_clock::QueueTime::new(deadline, bound, act));
-    let step = admission_clock::scope(queue_tx.clone(), step);
+    let (step_tx, step_rx) = tokio::sync::watch::channel(admission_clock::Step::of(act));
+    // Pinned outside the select so the step is still alive when a condemnation reads its stage: a branch future the
+    // select owned would be dropped (its stages unwound) before the handler runs.
+    let step = admission_clock::scope(step_tx, step);
     tokio::pin!(step);
-    tokio::pin!(condemned);
-    let mut extensions = 0u32;
-    let mut previous = None;
-    loop {
-        let state = *queue_rx.borrow_and_update();
-        let due = if state.stalled { Some(tokio::time::Instant::now()) } else { state.deadline() };
-        tokio::select! {
-            biased;
-            out = &mut step => return Ok(out),
-            _ = queue_rx.changed() => continue,
-            () = &mut condemned => {
-                let abandoned = Abandoned::at(&queue_rx);
-                // WHICH generation this ends, so a relaunch's cost is named one by one, never
-                // inferred from timestamps (Codex on the 2026-11-02 06:26Z M5 re-home): its turn
-                // and step, and the slot and endpoint it was dispatched to; `None` when unknown.
-                // The slot and endpoint are the ones this generation was DISPATCHED to (its own
-                // in-flight registration). The engine process is not named: the live engine read
-                // now could be a replacement or another endpoint, never proof of where this ran.
-                let pinned = persona.and_then(crate::inference::llama_server::in_flight_slot);
-                continuum_base::probe!(
-                    class = "settle.tick.condemned",
-                    persona = ?persona,
-                    turn = ?act.map(|a| a.turn),
-                    step = ?act.map(|a| a.step),
-                    slot = ?pinned.as_ref().map(|p| p.slot),
-                    endpoint = ?pinned.as_ref().map(|p| p.root.as_str()),
-                    dispatched = abandoned.dispatched,
-                    stage = abandoned.stage.map_or("unnamed", |(name, _)| name),
-                    extensions = extensions as u64,
-                    "the engine was condemned mid-act: ending the act now, so the relaunch's drain is not held to its next checkpoint"
-                );
-                return Err(abandoned);
-            }
-            _ = async {
-                match due {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
-                if state.stalled { return Err(Abandoned::at(&queue_rx)); }
-                let pinned = persona.and_then(crate::inference::llama_server::in_flight_slot);
-                // her generation's work from whichever engine serves her: the HTTP slot she is pinned
-                // to, else the in-process engine's steps for her (the M5, 2026-11-27: with only the
-                // HTTP adapter registered, every resident read `None` and was ended mid-prefill)
-                let now = match &pinned {
-                    Some(p) => crate::inference::llama_server::slot_work(&p.root, p.slot, act_probe_client()).await,
-                    None => state.generation.and_then(crate::inference::llama_server::engine_work),
-                };
-                // A condemned engine is never extended on: its relaunch cuts this act anyway,
-                // and holding on keeps that relaunch's drain (and the whole node) waiting.
-                if !extends(crate::inference::llama_server::engine_condemned(), previous, now) {
-                    return Err(Abandoned::at(&queue_rx));
-                }
-                extensions += 1;
-                previous = now;
-                queue_tx.send_modify(|state| state.extend());
-                continuum_base::probe!(
-                    class = "settle.tick.extended",
-                    slot = pinned.as_ref().map(|p| p.slot as u64).unwrap_or(0), // 0 when the in-process engine serves her
-                    source = if pinned.is_some() { "http_slot" } else { "in_process_engine" },
-                    extensions = extensions as u64,
-                    bound_s = bound.as_secs(),
-                    "the act reached its deadline with its generation still advancing (its pinned slot, or the in-process engine) — busy, not dead; one more bound"
-                );
-            }
+    tokio::select! {
+        biased;
+        out = &mut step => Ok(out),
+        () = condemned => {
+            let abandoned = Abandoned::at(&step_rx);
+            continuum_base::probe!(
+                class = "settle.tick.condemned",
+                persona = ?act.map(|a| a.persona),
+                turn = ?act.map(|a| a.turn),
+                step = ?act.map(|a| a.step),
+                dispatched = abandoned.dispatched,
+                stage = abandoned.stage.map_or("unnamed", |(name, _)| name),
+                "the engine was condemned mid-act: ending the act now, so the relaunch's drain is not held"
+            );
+            Err(abandoned)
         }
     }
 }
 
-/// A step its deadline ended, and whether its generation had been dispatched by then.
+/// A step its engine's condemnation ended, and whether its generation had been dispatched by then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Abandoned {
     pub(super) dispatched: bool,
@@ -141,16 +54,10 @@ pub(super) struct Abandoned {
 }
 
 impl Abandoned {
-    fn at(clock: &tokio::sync::watch::Receiver<crate::cognition::admission_clock::QueueTime>) -> Self {
-        let state = clock.borrow();
+    fn at(step: &tokio::sync::watch::Receiver<crate::cognition::admission_clock::Step>) -> Self {
+        let state = step.borrow();
         Self { dispatched: state.dispatched, stage: state.stage.map(|(name, entered)| (name, entered.elapsed())) }
     }
-}
-
-/// One client for the act deadline's slot reads, built once per process.
-pub(super) fn act_probe_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(reqwest::Client::new)
 }
 
 // The working-memory trail-head bound lives in `working_memory.rs` now (its home — WM owns

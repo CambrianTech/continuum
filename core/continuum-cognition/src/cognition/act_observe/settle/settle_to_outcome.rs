@@ -150,33 +150,9 @@ pub(super) async fn settle_to_outcome<'c>(
                 turn_acts: turn_acts.clone(),
             };
         }
-        // THE ACT'S DEADLINE IS SIZED FROM THE TURN IT MUST HOLD (card ebce2ba0).
-        // `TICK_DEADLINE` was a flat 25 minutes, and on the M5 2026-09-20 it reaped five
-        // generations MID-FLIGHT at 1,207,290 / 1,228,814 / 1,491,253 / 1,492,283 /
-        // 1,492,456 ms of elapsed generation — the deadline expiring, less however far
-        // into the act the model call had started. Each of those left a `cancelled`
-        // capture reading "request future dropped before a terminal response": the
-        // substrate reaping its own healthy work, then reading the silence as a lazy
-        // citizen. A turn whose own stated bound (the `turn_bound` the request carries,
-        // #4277) exceeds the act's cannot finish inside the act.
-        //
-        // So the constant becomes a FLOOR under her measured expectation, never a
-        // ceiling over it — the same rule every waiting seam below already follows.
-        // `act_bound_with_source` covers TWO turn bounds because an act is a lane wait
-        // PLUS the generation after it, and the serving gate's own wait is one.
-        let (act_bound, act_bound_source) = crate::inference::turn_bound::act_bound_with_source(
-            TICK_DEADLINE,
-            cycle.acting().and_then(|body| {
-                crate::cognition::llm_deliberation_faculty::expected_occupancy_for(body.persona_id)
-            }),
-        );
-        let tick_deadline = tokio::time::Instant::now() + act_bound;
         if !first_step {
             if let (Some(input), Some(body)) = (conversation.as_deref_mut(), cycle.acting()) {
-                let received = match tokio::time::timeout_at(tick_deadline, input.perceive_ready()).await {
-                    Ok(received) => received,
-                    Err(_elapsed) => Err("tick deadline exceeded during room input admission; input remains owned by the conversation".into()),
-                };
+                let received = input.perceive_ready().await;
                 let admitted = received.and_then(|messages| {
                     let recipient = crate::cognition::conversation::persona_identity::PersonaIdentity::new(
                         body.persona_id, body.persona_name.clone(),
@@ -390,9 +366,7 @@ pub(super) async fn settle_to_outcome<'c>(
         // enrico 2026-10-26, Eitan's generation ran on slot 1 for 75 min, was extended twice,
         // and the act read `lane_starved` because the drop left zero receipts).
         let mut dropped_in_flight = false;
-        let (step, step_metrics, step_receipts) = match until_act_stalls(
-            tick_deadline,
-            act_bound,
+        let (step, step_metrics, step_receipts) = match until_step_ends(
             acting_persona.map(|persona| crate::cognition::admission_clock::ActAt {
                 persona,
                 turn: burst.turn,
@@ -407,39 +381,19 @@ pub(super) async fn settle_to_outcome<'c>(
         .await
         {
             Ok(r) => r,
+            // Her engine was condemned mid-act (an event, never a clock): the turn ends as infra and resumes on the
+            // engine that replaces it.
             Err(abandoned) => {
                 dropped_in_flight = abandoned.dispatched;
-                continuum_base::probe!(
-                    class = "settle.tick.deadline",
-                    room = %room_id,
-                    acts_so_far = acts as u64,
-                    dropped_in_flight = dropped_in_flight,
-                    // WHICH await held, and for how long (card 5e79e1c1): the M5's 25-minute
-                    // parks were anonymous until this, and a stall is fixed by its name.
-                    stage = abandoned.stage.map_or("unnamed", |(name, _)| name),
-                    stage_s = abandoned.stage.map_or(0, |(_, held)| held.as_secs()),
-                    deadline_s = act_bound.as_secs(),
-                    // Which sized it: `turn_bound` = her measured turn raised the floor,
-                    // `floor` = she has no measured turn yet and the constant governed.
-                    // A `floor` row on a slow box is the next thing to fix.
-                    bound_source = act_bound_source.as_str(),
-                    floor_s = TICK_DEADLINE.as_secs(),
-                    "tick exceeded its deadline — ending the turn LOUDLY as infra (never a capability verdict); the hold releases with the drive. Any generation in flight is dropped and says so on persona.generation.dropped"
-                );
                 (
                     SettleStep::InferenceFailed {
                         error: format!(
-                            "tick exceeded {}s deadline ({}) at act {} in stage {} — an in-tick await parked                              (infra), turn ended loudly so the measured hold releases",
-                            act_bound.as_secs(),
-                            act_bound_source.as_str(),
+                            "her engine was condemned at act {} in stage {}: the turn resumes on its replacement",
                             acts,
                             abandoned.stage.map_or("unnamed", |(name, _)| name)
                         ),
                     },
                     None,
-                    // The tick was killed by the watchdog before the Workspace returned, so
-                    // there is no receipt to carry; a generation dropped in flight is
-                    // counted by `dropped_in_flight`, not here.
                     Vec::new(),
                 )
             }

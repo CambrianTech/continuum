@@ -243,8 +243,8 @@ impl LlmDeliberationFaculty {
             // been running, and (on the non-observing path, which owns the stream) how
             // much answer, reasoning and how many COMPLETE tool calls were thrown away.
             // Five generations died here unwitnessed on the M5 2026-09-20 at 1,207,290 /
-            // 1,228,814 / 1,491,253 / 1,492,283 / 1,492,456 ms — the act deadline, whose
-            // own bound is now derived from the same expectation (`act_bound_with_source`).
+            // 1,228,814 / 1,491,253 / 1,492,283 / 1,492,456 ms — the act deadline, deleted
+            // 2026-12-13: only a condemned engine ends a step now (`settle::until_step_ends`).
             if let Some(sink) = ws.token_sink.as_ref() {
                 // The CALLER owns this stream (a live Speak), so the witness cannot see
                 // the chunks and reports `observed = false` rather than a false zero.

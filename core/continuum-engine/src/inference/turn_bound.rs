@@ -35,32 +35,11 @@ use std::time::Duration;
 /// eternal-hold class the floors exist for.
 pub const TURN_BOUND_HEADROOM: u32 = 2;
 
-/// The FLOOR under one ACT — perceive, deliberate, act, observe — never the ceiling.
-/// Filed with the act bound it floors ([`act_bound_with_source`]) so the engine's stream
-/// ceiling (`sse_stream`) and the mind's settle loop read ONE number from below.
-/// A mind with a measured turn raises it (card
-/// ebce2ba0); this constant governs alone until she has one, and no derived bound ever
-/// sinks below it.
-///
-/// The detached solve's stall watchdog derives its allowance from this
-/// (`commands::agent::solve::ACT_STALL_ALLOWANCE` = 3x): a run whose ledger has not
-/// advanced for several of these is wedged; one that advances at any pace is not.
-/// KNOWN BOUNDARY, recorded rather than half-fixed: that watchdog reads the CONSTANT, so
-/// once a box's measured turn passes ~19 minutes the derived act bound (4x the
-/// expectation) exceeds the 75-minute stall allowance and a single honest act could read
-/// as a stall. No box in the fleet's measured range is there today (the M5 measures ~7
-/// min a turn), and the attempt ceiling fires long before on one that slow. Making the
-/// watchdog per-persona is a change to `commands/agent/solve.rs`, which has its own
-/// required-read and belongs in its own card.
-pub const TICK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25 * 60);
-
-/// The act floor times its checkpoint extensions (25 min x 3, card 6f3218ed): the cap on
-/// a stalled stream's wait (`sse_stream`) and on how far a seat's measured service time
-/// may RAISE a remote request's deadline. It is not a proven owner-cancellation boundary:
-/// the act's own bound is expectation-derived, and a current bound already above this
-/// is left as it is.
-// derived-or-floor: a ceiling, the act bound's own 3x ceiling; it only ENDS a wait.
-pub const ACT_CEILING: std::time::Duration = std::time::Duration::from_secs(TICK_DEADLINE.as_secs() * 3);
+/// The cap on a stalled HTTP stream's wait (`sse_stream`) and on how far a seat's measured service time may RAISE a
+/// remote request's deadline: 75 minutes, the old act floor's 25 minutes times its three checkpoints (card 6f3218ed).
+/// The act itself has no deadline any more (2026-12-13); these adapter-edge waits are the next to become events.
+// derived-or-floor: a ceiling inherited from the deleted act floor; it only ENDS an adapter wait.
+pub const ACT_CEILING: std::time::Duration = std::time::Duration::from_secs(75 * 60);
 
 /// Which candidate a waiting seam ended up bound by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,30 +98,7 @@ pub fn effective_bound_with_source(
     }
 }
 
-/// How many TURN-LENGTHS an ACT is owed. An act is not one generation: it is the wait
-/// for a lane PLUS the generation that follows it (plus the tools it runs). The lane
-/// wait is itself bounded by one turn bound ([`effective_bound`] at the serving gate),
-/// so two turn bounds is the smallest honest cover for the pair — anything less and the
-/// act's own deadline reaps a generation that was still inside its stated bound.
-pub const ACT_BOUND_TURNS: u32 = 2;
 
-/// PURE: the bound one ACT is owed, from the mind's measured expectation, with `floor`
-/// (the named act deadline) as a FLOOR and never a ceiling.
-///
-/// Measured on the M5 2026-09-20 (card ebce2ba0): five generations were dropped mid-flight
-/// at 1,207,290 / 1,228,814 / 1,491,253 / 1,492,283 / 1,492,456 ms — all of them the 25-minute
-/// act deadline expiring, minus however far into the act the generation had started. A turn
-/// whose own stated bound exceeds the act's cannot finish inside the act; the act must be
-/// the larger of the two, or the substrate reaps its own healthy work.
-pub fn act_bound_with_source(
-    floor: Duration,
-    expected: Option<Duration>,
-) -> (Duration, BoundSource) {
-    effective_bound_with_source(
-        floor,
-        from_expectation(expected).map(|b| b.saturating_mul(ACT_BOUND_TURNS)),
-    )
-}
 
 /// The receipt when a bound trips: what bound, who set it, what the mind expected, and
 /// where. `at` names the waiting seam (`pre_stream_headers`, `stream_queue`,
@@ -189,36 +145,6 @@ mod tests {
         assert_eq!(effective_bound_with_source(FLOOR, Some(long)).1, BoundSource::TurnBound);
     }
 
-    // what this catches (card ebce2ba0): an ACT covers a lane wait AND the generation
-    // after it, so its bound is TWO turn bounds — and the named act deadline is a FLOOR.
-    // The M5's five mid-flight drops (1,207,290 / 1,228,814 / 1,491,253 / 1,492,283 /
-    // 1,492,456 ms elapsed) were the 25-minute deadline reaping generations that were
-    // still inside their own stated bound. A regression that clamps the act DOWN to the
-    // constant reinstates exactly that.
-    #[test]
-    fn an_act_is_two_turn_bounds_with_the_named_deadline_as_a_floor() {
-        const ACT_FLOOR: Duration = Duration::from_secs(25 * 60);
-        assert_eq!(
-            act_bound_with_source(ACT_FLOOR, None),
-            (ACT_FLOOR, BoundSource::Floor),
-            "unmeasured = the named deadline, never a guess"
-        );
-        // A fast box: 2 minutes a turn. 4 x 120 s = 480 s, under the floor — the floor holds.
-        assert_eq!(
-            act_bound_with_source(ACT_FLOOR, Some(Duration::from_secs(120))),
-            (ACT_FLOOR, BoundSource::Floor)
-        );
-        // The M5's measured shape: ~7 min a turn. 4 x 424 s = 1,696 s — ABOVE the 1,500 s
-        // deadline that was reaping her, so the act now covers the turn it asked for.
-        let (bound, source) = act_bound_with_source(ACT_FLOOR, Some(Duration::from_secs(424)));
-        assert_eq!(source, BoundSource::TurnBound);
-        assert!(bound > ACT_FLOOR, "a turn the deadline cannot hold RAISES the deadline");
-        assert_eq!(bound, Duration::from_secs(424) * TURN_BOUND_HEADROOM * ACT_BOUND_TURNS);
-        // And the act always outlasts the lane wait its own turn bound sets, so the gate
-        // can never eat the whole act: 2x the turn bound vs 1x at the gate.
-        let gate = from_expectation(Some(Duration::from_secs(424))).expect("a bound");
-        assert!(bound >= gate.saturating_mul(2), "act >= lane wait + generation");
-    }
 
     // what this catches: the bound is the expectation WITH headroom (an expectation is a
     // median, not a ceiling), an absence stays an absence (never a fabricated bound), and

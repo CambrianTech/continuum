@@ -18,7 +18,7 @@
 use std::time::Duration;
 
 use super::super::policy::{Choice, Policy, PolicyId};
-use super::super::use_case::{Deferred, Gate, UseCase, Violation};
+use super::super::use_case::{Gate, UseCase, Violation};
 
 /// An item's index in [`Situation::items`], in view order (oldest first).
 pub type Slot = u16;
@@ -126,6 +126,10 @@ pub enum Action {
     Keep,
     /// Collapse every item at or after `from` worth collapsing ([`Situation::collapses`]).
     Collapse { from: Slot },
+    /// Over what she may hold with no cut that fits: every item collapsible, her newest and her work in hand at their
+    /// summary with a handle she can expand (goal 7's one exception). Never a refusal: what does not fit whole fits
+    /// collapsed (Joel, 2026-12-13: "The refusals I told you were the wrong idea").
+    Fit,
 }
 
 /// What followed: what the act re-prefilled, what her view held after, the re-reads of collapsed items over the epoch,
@@ -150,7 +154,7 @@ impl UseCase for Start {
     const NAME: &'static str = "start";
 
     /// `Keep` while her view fits what she may hold; every cut point with something worth collapsing at or after it.
-    /// Over what she may hold, only cuts that bring her under; none such defers (the turn is refused for capacity).
+    /// Over what she may hold, only cuts that bring her under; none such forces [`Action::Fit`], never a deferral.
     fn envelope(situation: &Situation, admissible: &mut Vec<Action>) -> Gate<Action> {
         let held = situation.held();
         let over = held > u64::from(situation.allowed);
@@ -171,7 +175,7 @@ impl UseCase for Start {
             }
         }
         if admissible.is_empty() {
-            return Gate::Defer(Deferred { condition: "nothing collapsible brings her view within what she may hold", have: held as f64, need: f64::from(situation.allowed) });
+            return Gate::Forced(Action::Fit);
         }
         Gate::Choose
     }
@@ -199,6 +203,7 @@ impl Policy<Start> for Priced {
         let value = |action: &Action| match action {
             Action::Keep => Some(0.0),
             Action::Collapse { from } => situation.saving(*from),
+            Action::Fit => None,
         };
         let best = admissible
             .iter()
@@ -276,8 +281,8 @@ mod tests {
         assert_eq!(choose(&situation), Action::Collapse { from: 2 });
     }
 
-    // what this catches: a view over what she may hold kept, or cut where the cut does not bring it under. Only cuts
-    // that fit are offered; with nothing collapsible the decision defers (the turn refuses for capacity).
+    // what this catches: a view over what she may hold kept, cut where the cut does not bring it under, or refused.
+    // Only cuts that fit are offered; with none, every item collapses, her newest to its summary: never a refusal.
     #[test]
     fn an_overflow_is_cut_to_fit_or_deferred() {
         let mut situation = aiko(None);
@@ -288,6 +293,6 @@ mod tests {
         assert_eq!(choose(&situation), Action::Collapse { from: 2 }, "unpriced, the latest cut that fits");
         situation.items.iter_mut().for_each(|item| item.protected = true);
         let mut admissible = Vec::new();
-        assert!(matches!(Start::envelope(&situation, &mut admissible), Gate::Defer(_)));
+        assert_eq!(Start::envelope(&situation, &mut admissible), Gate::Forced(Action::Fit));
     }
 }
