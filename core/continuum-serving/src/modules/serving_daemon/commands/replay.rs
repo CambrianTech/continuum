@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::ai::adapter::DispatchTermsPolicy;
 use crate::ai::think::{DispatchTerms, Think, ThinkBudget};
 use crate::ai::{ChatMessage, RequestId, TextGenerationRequest};
 use crate::inference::in_process_engine::node_engine;
@@ -92,6 +91,19 @@ pub enum ReplayRefused {
     NotServing(String),
     #[error("no residents are published, so none could be quiesced: refused, a replay beside unquiesced residents measures contention")]
     NoFleet,
+    #[error("its prose could not be measured in the engine's tokens: {0}")]
+    Unmeasured(Unmeasured),
+}
+
+/// Why the engine's tokens per character of synthetic prose could not be measured.
+#[derive(Debug, thiserror::Error)]
+pub enum Unmeasured {
+    #[error("the caller stated no tail, the sample the measure is taken over")]
+    NoSample,
+    #[error("a calibration act was refused: {0}")]
+    Refused(String),
+    #[error("twice the prose read no more tokens than once ({once} and {twice})")]
+    NoGrowth { once: u32, twice: u32 },
 }
 
 /// A replay mind's id: fixed by her index, so a later run resumes her.
@@ -99,9 +111,35 @@ fn mind(index: usize) -> Uuid {
     Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("continuum serving/replay mind {index}").as_bytes())
 }
 
-/// Characters of synthetic prose per token, to size a mind's context from the engine's cells. A ballpark: what each mind
-/// actually held is the window's account (`vitals/window` prompt tokens), which says whether the pool was exceeded.
-const CHARS_PER_TOKEN: u64 = 4;
+/// The engine's own measure of synthetic prose, in characters per token: one act of `sample` characters of prose, then
+/// one of twice that (the same seed, so the longer prose extends the shorter), and the tokens between them are the
+/// added prose's alone, her template's overhead counted in both. The node's own model and tokenizer decide it, never a
+/// ballpark; what each mind then held is still the window's account (`vitals/window`).
+async fn chars_per_token(adapter: &Arc<dyn crate::ai::AIProviderAdapter>, sample: usize) -> Result<f64, Unmeasured> {
+    if sample == 0 {
+        return Err(Unmeasured::NoSample);
+    }
+    let persona = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"continuum serving/replay calibration");
+    let mut read = Vec::with_capacity(2);
+    for chars in [sample, 2 * sample] {
+        let spec = SyntheticSpec { minds: 1, acts: 1, shared_head_chars: 0, base_chars: chars, tail_chars: 0, reply_chars: 0, switch: 0.0, seed: 1, n_predict: 1 };
+        let Some(act) = synthetic::build(&spec).acts.into_iter().next() else { return Err(Unmeasured::NoSample) };
+        let messages: Vec<ChatMessage> = act.request.messages.iter().map(|m| ChatMessage::text(m.role.clone(), m.content.clone())).collect();
+        let generation = TextGenerationRequest {
+            max_tokens: Some(1),
+            persona_id: Some(persona.to_string()),
+            purpose: Some("serving/replay".into()),
+            ..TextGenerationRequest::new(RequestId::mint(), messages)
+        };
+        let answered = adapter.generate_under(generation, DispatchTerms::thinking(Think::Budget(ThinkBudget(0)))).await;
+        read.push((act.request.messages.iter().map(|m| m.content.len()).sum::<usize>(), answered.map_err(|refused| Unmeasured::Refused(refused.to_string()))?.usage.input_tokens));
+    }
+    let [(once_chars, once), (twice_chars, twice)] = [read[0], read[1]];
+    match twice.checked_sub(once).filter(|grown| *grown > 0) {
+        Some(grown) => Ok((twice_chars - once_chars) as f64 / f64::from(grown)),
+        None => Err(Unmeasured::NoGrowth { once, twice }),
+    }
+}
 
 pub async fn run(params: ServingReplayParams) -> Result<ServingReplayResult, ReplayRefused> {
     let engine = node_engine().ok_or(ReplayRefused::NoEngine)?;
@@ -110,11 +148,12 @@ pub async fn run(params: ServingReplayParams) -> Result<ServingReplayResult, Rep
     let lease = crate::cognition::extensions::quiesce_fleet().ok_or(ReplayRefused::NoFleet)?;
     let minds = geometry.n_seq_max as usize + 2;
     let share = u64::from(geometry.n_ctx) / u64::from(geometry.n_seq_max.max(1));
+    let chars_per_token = chars_per_token(&adapter, params.tail_chars as usize).await.map_err(ReplayRefused::Unmeasured)?;
     let spec = SyntheticSpec {
         minds,
         acts: minds * params.acts_per_mind as usize,
         shared_head_chars: 0,
-        base_chars: (share * CHARS_PER_TOKEN) as usize,
+        base_chars: (share as f64 * chars_per_token) as usize,
         tail_chars: params.tail_chars as usize,
         reply_chars: params.reply_chars as usize,
         switch: 1.0,
