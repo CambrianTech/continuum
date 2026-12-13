@@ -83,6 +83,8 @@ impl UnifiedTier<'_, '_> {
             paging.device_landed(way, time.device);
         }
         let total = paging.total();
+        // its running totals ride the next row, so a pointer bind without one loses no count
+        if worth_a_row(took, bytes) {
         continuum_base::probe!(
             class = "persona.blocks.moved",
             key = ?mind.persona,
@@ -106,5 +108,17 @@ impl UnifiedTier<'_, '_> {
             routing_bytes = blocks.held().routing_bytes,
             "a mind's blocks moved: a hot handoff reuses her rows, an eviction or restore copies them"
         );
+        }
     }
 }
+
+/// A move worth its own probe row: one that copied bytes, or took longer than a pointer bind does. Every move still
+/// reaches the bus and the run's account (`vitals/window`); a row for each pointer bind (~2 a second a mind, p50 98 us
+/// on the M5 2026-12-12) filled the size-capped probe file in ~9 minutes, so a turnover 30 minutes back could not be read.
+pub fn worth_a_row(took: std::time::Duration, copied_bytes: u64) -> bool {
+    copied_bytes > 0 || took > SLOWER_THAN_A_BIND
+}
+
+/// Ten times the pointer bind's measured median (98 us, 6,407 swaps on the M5, 2026-12-12): a bind slower than this
+/// paged her in or waited, the swaps the account's total hides (p90 72 ms, max 11.6 s, all zero-byte binds).
+const SLOWER_THAN_A_BIND: std::time::Duration = std::time::Duration::from_millis(1);

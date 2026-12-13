@@ -44,8 +44,9 @@ fn emitter() -> &'static Result<Mutex<Emitter<continuum_base::time::Stamped<Engi
     NODE.get_or_init(|| node().emitter::<continuum_base::time::Stamped<EngineSwap>>(ENGINE_SWAP).map(Mutex::new))
 }
 
-/// Say `swap` on the node's bus, with its probe.
+/// Say `swap` on the node's bus, with its probe when it is worth a row.
 pub fn say(swap: EngineSwap) {
+    if continuum_persona_llama::worth_a_row(swap.took, swap.traffic.kv_bytes.saturating_add(swap.traffic.rs_bytes)) {
     continuum_base::probe!(
         class = "engine.swap",
         persona = %swap.persona,
@@ -59,6 +60,7 @@ pub fn say(swap: EngineSwap) {
         move_id = swap.traffic.move_id,
         "a mind's blocks moved"
     );
+    }
     for time in swap.landed.iter().flatten() {
         continuum_base::probe!(
             class = "engine.swap.device",

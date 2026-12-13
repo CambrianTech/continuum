@@ -29,7 +29,7 @@ mod learn;
 mod lesson;
 mod gene_block;
 mod paging;
-pub use paging::Held;
+pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
 pub use kv_home::KvHome;
 pub use lesson::Learns;

@@ -7,4 +7,4 @@
 mod unified_tier;
 pub mod kv_pager;
 
-pub use unified_tier::{base_genes, Blocks, Decoded, Genes, HandOverRefusal, KvHome, GeneBlock, Held, LearnReply, Moved, Learns, Rebind, Step, Stream, Tokens, UnifiedTier};
+pub use unified_tier::{base_genes, Blocks, Decoded, Genes, HandOverRefusal, KvHome, GeneBlock, Held, LearnReply, Moved, Learns, Rebind, Step, Stream, Tokens, UnifiedTier, worth_a_row};
