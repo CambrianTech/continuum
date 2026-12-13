@@ -466,7 +466,7 @@ impl LlmDeliberationFaculty {
         // What the window holds for messages once the reply's grant, the tools sent and the framing
         // are set: arithmetic on the plan, never a budget of its own.
         let after_framing = calibration
-            .prompt_budget((context_window as usize).saturating_sub(completion_reserve))
+            .prompt_budget((context_window as usize).saturating_sub(completion_reserve).saturating_sub(crate::cognition::llm_deliberation_faculty::act_room::ENGINE_FREE_CELLS as usize))
             .saturating_sub(tools_choice.sent.tokens)
             .saturating_sub(framing_tokens);
         let window_msg_budget = after_framing.saturating_sub(ctx_floor);

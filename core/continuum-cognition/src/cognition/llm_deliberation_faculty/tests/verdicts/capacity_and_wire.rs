@@ -542,7 +542,8 @@ fn an_over_budget_prompt_is_a_budget_fault_never_a_clipped_prompt() {
     assert!(in_view(&view), "her view leads the prompt");
     let framing = LlmDeliberationFaculty::framing_cost(&view.system);
     let tools = view.estimated_prompt_tokens - framing - PromptCalibration::default().estimate_all(&view.messages);
-    let charged = view.estimated_prompt_tokens + view.completion_reserve as usize;
+    // the engine keeps one cell free past any prompt: a window equal to prompt + reserve is one short (Soren, 2026-12-12)
+    let charged = view.estimated_prompt_tokens + view.completion_reserve as usize + crate::cognition::llm_deliberation_faculty::act_room::ENGINE_FREE_CELLS as usize;
     let ledger = |context_window: usize| BudgetLedger {
         context_window: context_window as u32,
         calibration: PromptCalibration::default(),
