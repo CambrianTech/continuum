@@ -219,7 +219,7 @@ impl PersonaConversation for ScriptedConversation {
         self.prime_result.lock().clone()
     }
 
-    async fn high_water_mark(&self, _limit: usize) -> Result<u64, String> {
+    async fn high_water_mark(&self) -> Result<u64, String> {
         Ok(self.high_water)
     }
 
@@ -383,6 +383,6 @@ mod tests {
     #[tokio::test]
     async fn high_water_mark_passes_through() {
         let c = ScriptedConversation::new().with_high_water(42);
-        assert_eq!(c.high_water_mark(0).await.unwrap(), 42);
+        assert_eq!(c.high_water_mark().await.unwrap(), 42);
     }
 }

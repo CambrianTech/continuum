@@ -18,7 +18,7 @@ pub(super) async fn serve_persona_loop_inner(
     // first `next_message` returns a typed `Err("called before prime()")`
     // — fail-loud, not silently-warm.
     let mut high_water = conversation
-        .initial_water_mark(opts.page_recent_limit)
+        .initial_water_mark()
         .await
         .map_err(|e| format!("high_water_mark failed: {e}"))?;
     // Event-id ring for staleness at the loop head (see `wake_backlog::is_stale`).

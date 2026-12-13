@@ -279,14 +279,14 @@
         ));
         runtime.say_in(room.as_uuid(), "before priming").await.unwrap();
         let mut conversation = AircPersonaConversation::new(runtime.clone());
-        assert!(conversation.initial_water_mark(64).await.is_err());
+        assert!(conversation.initial_water_mark().await.is_err());
         conversation.prime().await.unwrap();
-        let cutoff = conversation.initial_water_mark(64).await.unwrap();
+        let cutoff = conversation.initial_water_mark().await.unwrap();
         assert!(cutoff > 0);
         runtime.say_in(room.as_uuid(), "after priming").await.unwrap();
-        assert!(conversation.high_water_mark(64).await.unwrap() > cutoff);
+        assert!(conversation.high_water_mark().await.unwrap() > cutoff);
         conversation.prime().await.unwrap();
-        assert_eq!(conversation.initial_water_mark(1).await.unwrap(), cutoff);
+        assert_eq!(conversation.initial_water_mark().await.unwrap(), cutoff);
     }
 
     // what this catches: c5910be2 — ready intake must use the real decoder, keep

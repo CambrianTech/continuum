@@ -197,6 +197,11 @@ pub trait AircCitizen:
         Ok(Vec::new())
     }
 
+    /// The newest lamport across her subscribed rooms, from the transcript's tip index (O(1) per
+    /// room on the daemon), `None` when they hold no events. No default: a stand-in states what
+    /// its rooms hold, so a conversation's attach cutoff is never invented.
+    async fn subscribed_tip(&self) -> Result<Option<u64>, AircError>;
+
     /// The cards she HOLDS, each with the room whose board carries it. Production reads
     /// her board index (`work_board::board_index`), so the self-tick learns her focus room
     /// without walking a single board while nothing changed. No default: a citizen that
@@ -520,6 +525,10 @@ impl AircCitizen for StubAircCitizen {
 
     async fn subscribed_rooms(&self) -> Result<Vec<Uuid>, AircError> {
         Ok(self.rooms.clone())
+    }
+
+    async fn subscribed_tip(&self) -> Result<Option<u64>, AircError> {
+        Ok(None) // a stub holds no transcript (no transport), so no event precedes its attach
     }
 
     /// Her seeded claims' cards; a stub board opens no reviews.

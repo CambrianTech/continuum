@@ -236,12 +236,12 @@ impl PersonaConversation for AircPersonaConversation {
         let active = self.refresh_membership().await?;
         // Resolve readiness once, before the host reports an attached mind.
         // Never replace an unreadable cutoff with zero or leave a pump behind.
-        let cutoff = match self.high_water_mark(64).await {
+        let cutoff = match self.high_water_mark().await {
             Ok(cutoff) => cutoff,
             Err(error) => {
                 self.stop_stream();
                 self.rooms = None;
-                return Err(format!("initial conversation watermark failed: {error}"));
+                return Err(error);
             }
         };
         self.last_lamport = cutoff;
@@ -256,14 +256,18 @@ impl PersonaConversation for AircPersonaConversation {
         Ok(())
     }
 
-    async fn initial_water_mark(&self, _limit: usize) -> Result<u64, String> {
+    async fn initial_water_mark(&self) -> Result<u64, String> {
         self.initial_watermark.ok_or_else(||
             "conversation initial watermark requested before successful prime()".to_string())
     }
 
-    async fn high_water_mark(&self, limit: usize) -> Result<u64, String> {
-        let events = self.page_subscribed_rooms(limit).await?;
-        Ok(events.iter().map(|e| e.lamport).max().unwrap_or(0)) // unwrap_or: an empty page has no lamport; 0 = never read
+    async fn high_water_mark(&self) -> Result<u64, String> {
+        // One tip per room from the transcript's index (O(1) on the daemon). Paging 64 events
+        // per room for the same number took ~4-5 s per mind at boot and timed out the daemon RPC
+        // for Atlas and Benchy, leaving them unhosted (the M5, 2026-12-13 23:17Z, and at every
+        // restart that day).
+        let tip = self.runtime.subscribed_tip().await.map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))?;
+        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
     }
 
     async fn next_message(&mut self) -> Result<Option<IncomingMessage>, String> {

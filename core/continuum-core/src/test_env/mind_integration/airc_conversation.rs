@@ -233,7 +233,7 @@ async fn membership_commands_refresh_the_callers_runtime_without_moving_focus() 
     );
     assert_eq!(
         conversation
-            .high_water_mark(32)
+            .high_water_mark()
             .await
             .expect("empty history"),
         0

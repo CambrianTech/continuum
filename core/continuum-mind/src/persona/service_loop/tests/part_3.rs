@@ -388,7 +388,6 @@ fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Oblig
             &hosted,
             &mut conversation,
             ServeOptions {
-                page_recent_limit: 10,
                 rag_fetch_limit: 10,
                 now_ms: fixed_now,
                 ..Default::default()
@@ -430,7 +429,6 @@ fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Oblig
             &hosted,
             &mut conversation,
             ServeOptions {
-                page_recent_limit: 10,
                 rag_fetch_limit: 10,
                 now_ms: fixed_now,
                 ..Default::default()

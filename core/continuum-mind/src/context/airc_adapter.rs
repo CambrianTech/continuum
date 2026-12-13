@@ -196,6 +196,10 @@ impl AircCitizen for AircHandleAdapter {
         crate::routing::airc_subscription::subscribe_every_room(&self.inner).await
     }
 
+    async fn subscribed_tip(&self) -> Result<Option<u64>, AircError> {
+        Ok(self.inner.latest_subscribed_cursor().await?.map(|cursor| cursor.lamport))
+    }
+
     async fn say_in(&self, room_id: Uuid, text: &str) -> Result<EventId, AircError> {
         crate::persona::airc_citizen::publish_line_in_room(&self.inner, room_id, continuum_airc_protocol::LineKind::Spoken, text).await
     }

@@ -115,16 +115,15 @@ pub trait PersonaConversation: Send + Sync {
     /// rather than entering a degraded path.
     async fn prime(&mut self) -> Result<(), String>;
 
-    /// Highest lamport observed in transcript history before live
-    /// subscription. Used to ignore messages that arrived BEFORE the
-    /// persona attached — avoids replying to ancient chat just
-    /// because a restart loaded them through `page_recent`.
-    async fn high_water_mark(&self, limit: usize) -> Result<u64, String>;
+    /// The newest lamport in her rooms' transcripts: their tip, read from the transcript's own
+    /// index, never by paging history. Used to ignore messages that arrived BEFORE the persona
+    /// attached — avoids replying to ancient chat just because a restart loaded them.
+    async fn high_water_mark(&self) -> Result<u64, String>;
 
     /// The cutoff established by successful priming. Live conversations freeze
     /// this at attach, so starting the loop does not issue another fallible RPC.
-    async fn initial_water_mark(&self, limit: usize) -> Result<u64, String> {
-        self.high_water_mark(limit).await
+    async fn initial_water_mark(&self) -> Result<u64, String> {
+        self.high_water_mark().await
     }
 
 

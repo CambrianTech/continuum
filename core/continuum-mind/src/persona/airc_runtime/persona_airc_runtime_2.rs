@@ -383,6 +383,10 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
             .collect())
     }
 
+    async fn subscribed_tip(&self) -> Result<Option<u64>, AircError> {
+        Ok(self.airc.latest_subscribed_cursor().await?.map(|cursor| cursor.lamport))
+    }
+
     async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
         crate::persona::work_board::board_index::standing(self.airc.as_ref()).await
     }
