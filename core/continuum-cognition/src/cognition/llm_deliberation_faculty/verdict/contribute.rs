@@ -60,22 +60,20 @@ impl LlmDeliberationFaculty {
                 // excess and the grant she then waits for is too small (Fable's audit, 2026-11-09).
                 let (_, calibration) = self.prompt_fit(&loaded);
                 let _measured = self.prompt_view_with_visual_feedback(ws, loaded.context_window, calibration, None);
-                // Her wait's named bound, derived from the queue she just joined (card 250d7603): measured
-                // lanes size it, unmeasured take the ceiling - never a constant where measurement exists.
-                crate::inference::resource_admission::grants_wait_bound()
             },
             crate::capacity::mind_window::evaluation_after,
         ))
         .await
         {
             Ok(decided) => decided,
-            // A deferral (LaneStarved): nothing dispatched, her act budget kept, the next tick asks again.
+            // Structural: this process publishes no grants, so her window on the shared pool can never be decided here.
+            // Never a timer or a give-up: an ungranted mind waits inside `decide_and_hold` until she is granted.
             Err(refused) => {
                 continuum_base::probe!(
                     class = "delib.window.refused",
                     persona = %self.persona_name,
                     reason = %refused,
-                    "the first grants evaluation after her measure granted her no window"
+                    "no grants are published in this process: her window cannot be decided here"
                 );
                 return Some(Contribution::deliberation_fault(refused.to_string()));
             }
