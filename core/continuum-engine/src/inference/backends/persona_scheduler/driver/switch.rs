@@ -139,8 +139,10 @@ impl Driver<'_, '_> {
     pub(super) fn retire_previous(&mut self) -> Result<(), TurnError> {
         let Some(previous) = self.engine.finish_retirement()? else { return Ok(()) };
         if resident(&previous) || self.live_one_offs.contains(&previous.id()) {
+            let id = previous.id();
             self.parked_for_pager(&previous);
-            self.parked.insert(previous.id(), previous);
+            self.parked.insert(id, previous);
+            self.commit_if_due(id);
         }
         Ok(())
     }

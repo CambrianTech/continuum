@@ -118,3 +118,23 @@ fn write_replace_keeping_keeps_the_mode_and_writes_through_a_link() {
     write_replace_keeping(&fresh, b"first").unwrap();
     assert_eq!(std::fs::read(&fresh).unwrap(), b"first", "a file that does not exist yet is created");
 }
+
+// what this catches: a generation's clone of a mind's live file that follows the live file after it, or replaces a
+// file already at the name. The clone holds the bytes at the call and keeps them when the source is written on;
+// an occupied name is refused with its bytes untouched. A filesystem with no clones says Unsupported, never copies.
+#[test]
+fn a_clone_keeps_the_bytes_at_the_call_and_never_replaces_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("her.live");
+    let kept = dir.path().join("her.kv");
+    std::fs::write(&live, b"rows through 3").unwrap();
+    match clone_new(&live, &kept) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => return, // this test host's filesystem has no clones
+        result => result.unwrap(),
+    }
+    std::fs::write(&live, b"rows through 9, rewritten").unwrap();
+    assert_eq!(std::fs::read(&kept).unwrap(), b"rows through 3", "the clone is the bytes at the call");
+    let occupied = clone_new(&live, &kept).unwrap_err();
+    assert_eq!(occupied.kind(), io::ErrorKind::AlreadyExists, "{occupied}");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"rows through 3", "a refused clone leaves the name as it was");
+}

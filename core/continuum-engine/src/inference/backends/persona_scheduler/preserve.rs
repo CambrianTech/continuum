@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 mod mind_files;
-pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
+pub(super) use mind_files::{Committing, HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
 
 /// Why preserved minds cannot be opened or published. Each leaves the last complete generation
 /// standing.

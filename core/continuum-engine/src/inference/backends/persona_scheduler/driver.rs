@@ -119,6 +119,7 @@ mod learning;
 mod lesson_stream;
 mod in_work;
 mod basis;
+mod commit;
 mod divergence;
 use basis::Basis;
 mod prefix;
@@ -209,6 +210,8 @@ struct Driver<'c, 'm> {
     on_board: on_board::CoreHeld,
     /// The stop has suspended every mind: no new turn is taken.
     stopping: bool,
+    /// Each resident's work at risk since her last commit, and what committing her costs (driver/commit.rs).
+    commits: commit::Commits,
     /// Every resident hosted here, between her turns too (driver/residents.rs).
     hosted: residents::Hosted,
     /// The runtime the stages and the KV pager run on (driver/residency.rs).
@@ -392,6 +395,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         live,
         model_id: config.model.clone(),
         stopping: false,
+        commits: commit::Commits::default(),
         learning: learning::Learning::default(),
         in_work: config.in_work.clone().map(Arc::new),
         on_board: on_board::CoreHeld::new(),

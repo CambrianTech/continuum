@@ -81,6 +81,22 @@ impl KvMemory {
         Ok(())
     }
 
+    /// Commit her file as it stands to a generation at `to` and keep it: every dirty page written, her file synced,
+    /// then a copy-on-write clone placed at `to` (a new name: the generation's). The clone shares her blocks, so it
+    /// costs metadata; she goes on writing her own file, and what the clone holds stays as it was. `false` when her
+    /// storage is no file of hers. `Unsupported` where the filesystem has no clones.
+    pub(super) fn commit(&mut self, to: &Path) -> io::Result<bool> {
+        let Self::Mapped { block, path, .. } = self else { return Ok(false) };
+        if let Some(held) = block.as_ref() {
+            if let Backing::Mapped(map) = held.region().backing() {
+                map.flush()?;
+            }
+        }
+        continuum_host::durable::fence_path(path)?;
+        continuum_host::durable::clone_new(path, to)?;
+        Ok(true)
+    }
+
     /// Hand her file to the next start at `to`: every dirty page written and the file synced, the
     /// mapping dropped (Windows refuses to rename a file mapped here), then one durable rename. The
     /// caller has released the fork's view of it. `false` when her storage is no file of hers.
