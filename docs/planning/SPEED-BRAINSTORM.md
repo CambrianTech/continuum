@@ -375,3 +375,25 @@ validator posts numbers:
   acts, not a chat benchmark.
 - **One model on every node.** Q2_K keeps about 17 GB resident, so the M5, the 5090 and smaller nodes run one
   family; a lesson learned on one node's genome applies on another without conversion.
+
+### A mind's context as a frame graph (Fable, 2026-12-13; Joel: "objects get better, rag more focused, coherent, causal, caches more efficient, blocked and grouped via trees... more of a graphics pipeline")
+
+Measured on the M5, 2.3 h and 36 turns: healthy appends ran ~3k fresh tokens each; three turns carried almost all the
+rest (8044b75b 394,659 fresh, 23 min; Benchy 83,242 with 0 reused after a sound collapse; 33,936 after a restart). None
+was inside one owner: the view decides where her prompt changes, the engine decides where it can rewind (a hybrid's
+recurrent state only to a checkpoint), and neither saw the other's positions.
+
+- **The prompt is a tree, the KV follows it.** Head > activities > sources > items, each node a contiguous span. The
+  prompt carries its seams (node boundaries) to the engine; the engine checkpoints at seams, never only by depth below her
+  end. A collapse is a subtree's level of detail, cut at a seam the engine holds, so what the relay keeps is what the
+  engine reuses (first slice: `Seams { head, view }` replacing `view_messages`).
+- **Price the cut by the seam.** The cache decision (`cases::start`) prices a collapse from the nearest held seam at or
+  before its cut, an engine fact handed up, never the block index alone.
+- **Shared subtrees across minds** (radix, S5): her head and a room's shared sources are the same subtree in several
+  minds; one KV span, many references, like instanced meshes.
+- **Causal order, not age.** Items carry their cause (`cause::Cause`); a collapse takes a subtree nothing live depends on
+  (an outcome her open card still reads stays), the depth test of the scene.
+- **Double-buffered views.** Her next act's view renders and tokenizes while this act decodes; the submit only swaps.
+- **Every provider its own ladder** (`Source::ladder`, landed 83682ed960 / 6d12529e76): results page, conversation folds
+  to a recap, code to its outline; one walk (`Leveled::reduce_over`) chooses levels for every consumer.
+- **Checkpoint placement learned from cuts.** The seams where her collapses actually cut, recorded, place her rungs.
