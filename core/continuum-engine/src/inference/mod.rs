@@ -28,6 +28,7 @@ pub mod engine_client;
 pub use engine_client::engine_client;
 pub mod engine_stall;
 pub mod stderr_relay;
+pub mod native_log_sink;
 pub mod backend_receipt;
 pub(crate) mod engine_install;
 mod launch_inputs;

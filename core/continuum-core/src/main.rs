@@ -185,6 +185,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // means "edit the file, reboot" holds under launchd exactly as on the direct path.
     // Every saved value records the build that wrote it: provenance, never compared.
     continuum_saved_state::record_build(env!("CONTINUUM_BUILD_GIT_SHA"));
+    // The in-process engine's warnings and errors become capped probes, never uncapped stderr.
+    continuum_core::inference::native_log_sink::install();
     let applied = continuum_base::config_env::apply_to_process();
     if applied > 0 {
         eprintln!("continuum-core: applied {applied} assignment(s) from config.env");
