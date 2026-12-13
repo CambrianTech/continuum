@@ -275,7 +275,7 @@ impl<'m> Context<'m> {
         if n_embd <= 0 {
             return Err(format!("embed: invalid n_embd {n_embd}"));
         }
-        let batch = Batch::for_tokens(tokens.to_vec());
+        let batch = Batch::for_embedding(tokens.to_vec());
         self.decode(&batch)?;
         let ptr = unsafe { sys::llama_get_embeddings_seq(self.ptr.as_ptr(), 0) };
         if ptr.is_null() {
@@ -441,7 +441,9 @@ pub(super) enum BatchStorage {
     /// Owns the token Vec that `inner.token` points into. The Vec is never
     /// read directly from Rust — llama.cpp dereferences the raw pointer
     /// during decode — but it MUST outlive the batch, so we pin it here.
-    OneSequence(#[allow(dead_code)] Vec<i32>),
+    /// `outputs`, when not empty, is the per-token output flags `inner.logits` points into (an
+    /// embedding batch marks every token); empty leaves llama's default, the last token only.
+    OneSequence { _tokens: Vec<i32>, _outputs: Vec<i8> },
     /// C-allocated via `llama_batch_init`; must `llama_batch_free` on drop.
     /// The seq_id[i] slots are llama-owned (pre-allocated with n_seq_max
     /// slots each); we write INTO them on push, never replace the pointers.
@@ -473,7 +475,24 @@ impl Batch {
         let inner = unsafe { sys::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
         Self {
             inner,
-            storage: BatchStorage::OneSequence(tokens),
+            storage: BatchStorage::OneSequence { _tokens: tokens, _outputs: Vec::new() },
+        }
+    }
+
+    /// Single-sequence batch for a pooled embedding: positions auto-assigned as in
+    /// [`Self::for_tokens`], every token marked as an output, which pooling reads. Without the
+    /// marks llama overrode the batch on every embedding and said so ("embeddings required but
+    /// some input tokens were not marked as outputs -> overriding", the M5 2026-12-12).
+    pub fn for_embedding(mut tokens: Vec<i32>) -> Self {
+        backend_init();
+        let mut outputs = vec![1i8; tokens.len()];
+        // SAFETY: both Vecs are kept alive in `storage` for the batch's life and never resized;
+        // llama_batch_get_one points at the token slice, `logits` at the flags, neither owned.
+        let mut inner = unsafe { sys::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
+        inner.logits = outputs.as_mut_ptr();
+        Self {
+            inner,
+            storage: BatchStorage::OneSequence { _tokens: tokens, _outputs: outputs },
         }
     }
 
@@ -503,7 +522,7 @@ impl Batch {
                 n_seq_max,
                 capacity,
             } => (n_seq_max, capacity),
-            BatchStorage::OneSequence(_) => panic!("push() on single-sequence batch"),
+            BatchStorage::OneSequence { .. } => panic!("push() on single-sequence batch"),
         };
         assert!(
             self.inner.n_tokens < capacity,
