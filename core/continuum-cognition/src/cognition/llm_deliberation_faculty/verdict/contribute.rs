@@ -208,18 +208,7 @@ impl LlmDeliberationFaculty {
                 return Some(self.output_room_refused(short, Arc::new(capacity_readiness.as_ref().clone().with_fit_window(fit_window))));
             }
             if let Some(error) = view.capacity_error {
-                continuum_base::probe!(
-                    class = "delib.prompt.capacity",
-                    persona = %self.persona_name,
-                    required_tokens = error.required_tokens,
-                    budget_tokens = error.budget_tokens,
-                    context_window = fit_window,
-                    "required prompt input cannot fit; refusing an incomplete prompt"
-                );
-                return Some(
-                    Contribution::prompt_capacity_refused(error)
-                        .with_capacity_readiness(capacity_readiness.clone()),
-                );
+                return Some(self.capacity_short(error, capacity_readiness.clone()));
             }
             // FAIL LOUD, never a blank mind (companion to the `delib.prompt.empty`
             // probe in the fitter): a view with NO conversation from a room that HAS
@@ -432,7 +421,7 @@ impl LlmDeliberationFaculty {
                     if newest_refit_sent {
                         let error = self.newest_refit_refused(requested, available, view.completion_reserve);
                         return Some(
-                            Contribution::prompt_capacity_refused(error).with_capacity_readiness(Arc::new(
+                            self.capacity_short(error, Arc::new(
                                 capacity_readiness.as_ref().clone().with_fit_window(fit_window),
                             )),
                         );
@@ -468,8 +457,7 @@ impl LlmDeliberationFaculty {
                         }
                         Err(error) => {
                             return Some(
-                                Contribution::prompt_capacity_refused(error)
-                                    .with_capacity_readiness(Arc::new(
+                                self.capacity_short(error, Arc::new(
                                         capacity_readiness.as_ref().clone().with_fit_window(fit_window),
                                     )),
                             )

@@ -365,6 +365,23 @@
         assert_eq!(EmissionStop::classify(true, true), EmissionStop::CutMidAnswer);
     }
 
+    // what this catches (Joel, 2026-12-13: a refusal "should bubble up ... so the orchestrator helps adjust/fit"):
+    // a mind's changed need sitting in the ledger until some unrelated event made the grants publisher evaluate. A
+    // changed need or floor wakes it at once.
+    #[tokio::test]
+    async fn a_changed_demand_wakes_the_orchestrator() {
+        let home = tempfile::tempdir().expect("tmp home");
+        let reg = WorkingSetRegistry::with_store(continuum_kernel::system_resources::disk_reporters::TrackedDir::new("personas", home.path().join("personas")).writer());
+        let her = p(12);
+        let mut moves = crate::capacity::window_grant::demand_moves();
+        moves.borrow_and_update();
+        reg.record_need(her, NeedSample::AtLeast { at_least: 90_000 }, 1);
+        assert!(moves.has_changed().expect("the sender lives"), "a new need wakes the publisher");
+        moves.borrow_and_update();
+        reg.record_floor(her, 40_000, 2);
+        assert!(moves.has_changed().expect("the sender lives"), "a new floor wakes the publisher");
+    }
+
     // what this catches (card cec2c526): her dreams' distillation need lives in its own file and
     // survives a restart without a window-demand file, so a reboot never sends her first dream back
     // to her act's room; and a dream never writes her act need.

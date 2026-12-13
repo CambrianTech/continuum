@@ -210,6 +210,7 @@ pub fn typical_tokens(d: &PersonaDemand) -> Option<u32> {
 mod held_need;
 use held_need::push_need;
 pub use held_need::{need_sample, need_tokens, resident_need, NeedSample};
+use crate::capacity::window_grant::demand_moved;
 
 /// What a lane must hold for her: the typical turn, else the last one — one honest
 /// sample, never the peak — and at least her newest turn when it overflowed the window she was
@@ -427,12 +428,18 @@ impl WorkingSetRegistry {
     /// Record one turn's need — exact for a turn the fit HELD (see [`need_sample`] for what
     /// counts), a lower bound for a turn whose view overflowed its grant ([`NeedSample`]).
     /// Persisted with the demand.
+    /// A changed demand wakes the grants publisher at once ([`demand_moved`]): the orchestrator that
+    /// fits every mind hears what she needs when she needs it, never at an unrelated later evaluation.
     pub fn record_need(&self, persona: Uuid, sample: NeedSample, now_ms: u64) {
         if sample.value() == 0 {
             return;
         }
+        let before = self.observed.get(&persona).and_then(|d| need_tokens(&d));
         let updated = self.record_need_in_memory(persona, sample, now_ms);
         self.save(persona, &updated);
+        if need_tokens(&updated) != before {
+            demand_moved();
+        }
     }
 
     pub(crate) fn record_need_in_memory(&self, persona: Uuid, sample: NeedSample, now_ms: u64) -> PersonaDemand {
@@ -457,6 +464,7 @@ impl WorkingSetRegistry {
         let updated = self.record_floor_in_memory(persona, floor_tokens, now_ms);
         if before != Some(floor_tokens) {
             self.save(persona, &updated);
+            demand_moved();
         }
     }
 
