@@ -61,6 +61,8 @@ struct Recorded {
     /// recorded window's start (since the record's), the median of its steps' actual over predicted engine time.
     /// A step in the world costs its fitted cost times the drift of the window it falls in.
     drift: Vec<(Duration, f64)>,
+    /// Her first decode step's extra after a switch, by her depth (`first_step.rs`).
+    first_step: Option<super::first_step::FirstStep>,
 }
 
 /// Each window's drift: its steps' engine time over what the whole-record fits predict for them, the median.
@@ -162,6 +164,8 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut latencies: Vec<f64> = Vec::new();
     let mut last_issue = 0.0f64;
     let mut decode_at: Vec<(Duration, PersonaId, f64)> = Vec::new();
+    // decode steps a switch brought her into: priced by `first_step`, never replayed as her held steps
+    let mut switched_decode: Vec<super::first_step::Switched> = Vec::new();
     let mut empty_switches = 0u64;
     let (mut present_sum, mut issues) = (0u64, 0u64);
     let mut hourly: Vec<(u64, u64)> = Vec::new();
@@ -262,6 +266,14 @@ fn record(windows: &[&Window]) -> Recorded {
                                         turn.prompt += tokens;
                                     }
                                 }
+                                Phase::Decode if matches!(action, Action::Switch(_)) => {
+                                    decode_steps += 1;
+                                    // her depth in tokens: what her turn reused, her prompt and what she decoded so far
+                                    if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
+                                        switched_decode.push(super::first_step::Switched { mind: mind.mind, depth: (turn.at + turn.prompt + turn.decode) as f64, took: took.as_secs_f64() });
+                                        turn.decode += tokens;
+                                    }
+                                }
                                 Phase::Decode => {
                                     decode_steps += 1;
                                     decode_at.push((Duration::from_secs_f64((t - origin.unwrap_or(t)).max(0.0)), mind.mind, took.as_secs_f64())); // unwrap_or: origin is set above
@@ -327,6 +339,12 @@ fn record(windows: &[&Window]) -> Recorded {
     }
     gaps.sort();
     println!("  gaps carried by decode steps (over {OUTSIDE}x her median): {}, {:.0} s", gaps.len(), gaps.iter().map(|(_, g)| g.as_secs_f64()).sum::<f64>());
+    let held: HashMap<PersonaId, f64> = decode.iter().filter_map(|(mind, v)| median(v).map(|m| (*mind, m))).collect();
+    let first_step = super::first_step::FirstStep::fit(&switched_decode, &held);
+    match &first_step {
+        Some(fit) => println!("  first step after a switch: {}", fit.describe()),
+        None => println!("  first step after a switch: no switched decode step against held ones; a switch adds no decode cost here"),
+    }
     let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(&v).map(|m| (mind, seconds(m)))).collect();
     let drift = drift(windows, &chunk, &decode);
     Recorded {
@@ -340,6 +358,7 @@ fn record(windows: &[&Window]) -> Recorded {
         gaps,
         batch: batch.into_iter().filter_map(|(width, v)| median(&v).map(|m| (width, seconds(m)))).collect(),
         switch_in,
+        first_step,
     }
 }
 
@@ -373,10 +392,11 @@ struct Result {
 
 /// One bounded mind's account in a run: her turns finished, the longest she waited before her turn's first step, and the
 /// longest she waited for any step.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Resident {
     finished: usize,
-    first_step: Duration,
+    /// Each turn's wait from ready to her first step, by the urgency she was ready with.
+    initial: Vec<(Urgency, Duration)>,
     worst_wait: Duration,
 }
 
@@ -534,9 +554,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 active = Some(*mind);
                 served = Duration::ZERO;
             }
-            if !started && turn.urgency.wait_bound().is_some() {
-                let first = &mut out.minds.entry(*mind).or_default().first_step;
-                *first = (*first).max(now.saturating_sub(began));
+            if !started {
+                out.minds.entry(*mind).or_default().initial.push((turn.urgency, now.saturating_sub(began)));
             }
             if !started {
                 core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
@@ -566,7 +585,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                     None => decode_of(mind).mul_f64(drift),
                 };
                 let took = (if width > 1 { recorded.batch.get(&width).copied().unwrap_or(single * width) } else { single }) // unwrap_or: a width never recorded is priced as that many single steps; ESTIMATED
-                    + if switched { costs.switch } else { Duration::ZERO };
+                    + match (&recorded.first_step, switched) {
+                        (Some(fit), true) => fit.at(at),
+                        (None, _) | (_, false) => Duration::ZERO,
+                    };
                 decode_left = decode_left.saturating_sub(1);
                 out.decode_busy += took / width;
                 out.decode_steps += 1;
@@ -661,7 +683,13 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         let mut minds: Vec<_> = result.minds.iter().collect();
         minds.sort_by_key(|(mind, _)| **mind);
         for (mind, resident) in minds {
-            println!("    {mind:?}: {} turns finished, first step after at most {:.1} s, worst wait {:.1} s", resident.finished, resident.first_step.as_secs_f64(), resident.worst_wait.as_secs_f64());
+            let initial = [Urgency::Urgent, Urgency::Want, Urgency::Content].into_iter().filter_map(|urgency| {
+                let mut waits: Vec<f64> = resident.initial.iter().filter(|(u, _)| *u == urgency).map(|(_, w)| w.as_secs_f64()).collect();
+                waits.sort_by(f64::total_cmp);
+                let at = |p: f64| waits[((waits.len() - 1) as f64 * p) as usize];
+                (!waits.is_empty()).then(|| format!("{urgency:?} n={} p50 {:.1} p90 {:.1} max {:.1} s", waits.len(), at(0.5), at(0.9), at(1.0)))
+            }).collect::<Vec<_>>().join("; ");
+            println!("    {mind:?}: {} bounded turns finished, worst bounded wait {:.1} s; initial wait {initial}", resident.finished, resident.worst_wait.as_secs_f64());
         }
     }
 }

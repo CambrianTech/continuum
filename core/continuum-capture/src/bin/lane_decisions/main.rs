@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+mod first_step;
 mod fits;
 mod world;
 mod sim;
@@ -16,6 +17,12 @@ use continuum_sage::decide::cases::lane::{Action, Mind, Outcome, Situation};
 use continuum_sage::decide::{Basis, Known, Measured};
 
 type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome>;
+
+/// The value after `name` on the command line.
+fn flag(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|arg| arg == name).and_then(|i| args.get(i + 1).cloned())
+}
 
 fn ms(d: Duration) -> String {
     format!("{:.0}", d.as_secs_f64() * 1_000.0)
@@ -135,11 +142,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return race(&class);
     }
     if std::env::args().any(|arg| arg == "--world") {
-        // one core run (a session): its turns' think times are only meaningful within it; the busiest by events
+        // one core run (a session): its turns' think times are only meaningful within it; `--session <id>` names it (as
+        // `--sessions` lists them), else the busiest by events
         let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
-        let Some(session) = recording.sessions.iter().max_by_key(|s| s.windows.iter().map(|w| w.events.len()).sum::<usize>() + s.unsealed.len()) else { return Ok(()) };
+        let named = flag("--session").map(|id| u64::from_str_radix(&id, 16)).transpose()?;
+        let events = |s: &continuum_capture::decision_frames::Session<_, _, _>| s.windows.iter().map(|w| w.events.len()).sum::<usize>() + s.unsealed.len();
+        if std::env::args().any(|arg| arg == "--sessions") {
+            for s in &recording.sessions {
+                let span = s.windows.last().map_or(Duration::ZERO, |w| w.head.to);
+                println!("session {:016x}: {} windows, {} s, {} events", s.id, s.windows.len(), span.as_secs(), events(s));
+            }
+            return Ok(());
+        }
+        let session = match named {
+            Some(id) => recording.sessions.iter().find(|s| s.id == id),
+            None => recording.sessions.iter().max_by_key(|s| events(s)),
+        };
+        let Some(session) = session else { return Ok(()) };
         let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
-        let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
+        // `--from <s> --to <s>`: the windows within those seconds of the session's origin (whole windows; the grid is the
+        // session's own)
+        let from = flag("--from").map(|s| s.parse::<u64>()).transpose()?.map_or(Duration::ZERO, Duration::from_secs); // map_or: no --from is the session's start
+        let to = flag("--to").map(|s| s.parse::<u64>()).transpose()?.map_or(Duration::MAX, Duration::from_secs); // map_or: no --to is its end
+        let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).filter(|w| w.head.from >= from && w.head.to <= to).collect();
         let span = windows.last().map_or(Duration::ZERO, |w| w.head.to).saturating_sub(windows.first().map_or(Duration::ZERO, |w| w.head.from));
         println!("session {:016x}: {} windows over {} s", session.id, windows.len(), span.as_secs());
         let Some(costs) = fits::switch_cost(&windows) else { return Ok(()) };
