@@ -34,7 +34,7 @@ pub enum TurnBlockRefused {
     /// The board gave no place for the span's forms.
     Place(String),
     /// The flash tier's directory could not be made.
-    Flash(String),
+    Flash(continuum_kernel::resources::topology::NoScratch),
 }
 
 impl std::fmt::Display for TurnBlockRefused {
@@ -53,9 +53,8 @@ impl TurnBlocks {
     /// host memory (`Ram`) whatever the device; a region the board cannot keep in memory goes to the flash scratch.
     pub fn of(model: Arc<Model>) -> Result<Self, TurnBlockRefused> {
         let daemon = continuum_kernel::resources::ResourceDaemon::global().ok_or(TurnBlockRefused::NoBoard)?;
-        let flash = continuum_kernel::resources::topology::flash_dir();
-        let topology = continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash)
-            .map_err(|refused| TurnBlockRefused::Flash(refused.to_string()))?;
+        let flash = continuum_kernel::resources::topology::scratches().map_err(TurnBlockRefused::Flash)?;
+        let topology = continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash.to_vec());
         Self::with(model, Arc::new(topology))
     }
 

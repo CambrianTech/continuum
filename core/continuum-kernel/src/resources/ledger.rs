@@ -447,7 +447,7 @@ impl ResourceLeaseLedger {
             return self.capacity(kind).saturating_sub(self.fixed(kind)).min(self.ceiling(pool));
         }
         let on_pool = |of: fn(&Self, ResourceKind) -> u64| {
-            ResourceKind::ALL.into_iter().filter(|at| *at == kind || self.backing.get(at) == Some(&kind)).map(|at| of(self, at)).fold(0, u64::saturating_add)
+            self.kinds().into_iter().filter(|at| *at == kind || self.backing.get(at) == Some(&kind)).map(|at| of(self, at)).fold(0, u64::saturating_add)
         };
         let external = self.physical_used(kind).saturating_sub(on_pool(Self::measured));
         self.capacity(kind).saturating_sub(on_pool(Self::fixed).saturating_add(external))
@@ -849,7 +849,7 @@ impl ResourceLeaseLedger {
     /// but `available` stays `capacity − granted`, unchanged by measurement.
     pub fn board(&self) -> LeaseBoard {
         let mut kinds = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.kinds() {
             let capacity_bytes = self.capacity(kind);
             let lease_count = self.leases.values().filter(|held| held.meta.kind == kind).count() as u32;
             let measured_bytes = self.measured(kind);
@@ -897,7 +897,7 @@ impl ResourceLeaseLedger {
         attributions.sort_by(|a, b| {
             a.consumer_id
                 .cmp(&b.consumer_id)
-                .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+                .then_with(|| a.kind.cmp(&b.kind))
         });
 
         LeaseBoard {
@@ -930,6 +930,7 @@ mod account;
 pub use account::{AccountShape, External, HolderAccount, HolderReading, PlaceAccount};
 mod asks;
 mod held;
+mod kinds;
 use held::Held;
 mod shrinks;
 mod told;

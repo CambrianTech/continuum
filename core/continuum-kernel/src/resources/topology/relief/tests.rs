@@ -81,22 +81,22 @@ fn relief_lets_the_least_worth_go_first_and_brings_the_most_worth_back_first() {
 #[tokio::test]
 async fn a_regions_lease_follows_it_between_memory_and_flash() {
     let daemon = ResourceDaemon::start(
-        vec![Arc::new(MockCapacitySource::new(ResourceKind::Ram, 1 << 20)), Arc::new(MockCapacitySource::new(ResourceKind::Disk, 1 << 20))],
+        vec![Arc::new(MockCapacitySource::new(ResourceKind::Ram, 1 << 20)), Arc::new(MockCapacitySource::new(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 1 << 20))],
         vec![],
         DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
     );
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let Ok(topology) = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf()) else { panic!("test: its flash dir") };
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, vec![crate::resources::topology::Scratch::of_test_dir(dir.path())]);
     let Ok(region) = topology.region(PAGE) else { panic!("test: memory has room") };
     let slab = Slab::new(7u32, region);
     let page = PAGE as u64;
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (page, page), "in memory, and its file's backing");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (page, page), "in memory, and its file's backing");
     assert_eq!(move_region(&slab, Placement::Paged), Ok(()));
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, page), "on flash: the memory lease went, the backing stays");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (0, page), "on flash: the memory lease went, the backing stays");
     assert_eq!(move_region(&slab, Placement::Resident(TierKind::Ram)), Ok(()));
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (page, page), "back: memory leased again");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (page, page), "back: memory leased again");
     drop(slab);
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, 0));
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (0, 0));
 }
 
 // what this catches (Codex, review of 4fd8319b51): a promotion that moves the bytes first and leases after, leaving an
@@ -105,12 +105,12 @@ async fn a_regions_lease_follows_it_between_memory_and_flash() {
 #[tokio::test]
 async fn a_promotion_with_no_room_in_memory_is_refused_before_anything_moves() {
     let daemon = ResourceDaemon::start(
-        vec![Arc::new(MockCapacitySource::new(ResourceKind::Ram, 2 * PAGE as u64)), Arc::new(MockCapacitySource::new(ResourceKind::Disk, 1 << 20))],
+        vec![Arc::new(MockCapacitySource::new(ResourceKind::Ram, 2 * PAGE as u64)), Arc::new(MockCapacitySource::new(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 1 << 20))],
         vec![],
         DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
     );
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let Ok(topology) = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf()) else { panic!("test: its flash dir") };
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, vec![crate::resources::topology::Scratch::of_test_dir(dir.path())]);
     let Ok(region) = topology.region(PAGE) else { panic!("test: memory has room") };
     let slab = Slab::new(8u32, region);
     assert_eq!(move_region(&slab, Placement::Paged), Ok(()));
@@ -122,10 +122,10 @@ async fn a_promotion_with_no_room_in_memory_is_refused_before_anything_moves() {
         reclaim_policy: crate::resources::lease::ReclaimPolicy::Pinned,
     };
     let Ok(game) = daemon.acquire_guarded(&request) else { panic!("test: the game takes memory") };
-    let before = (granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk));
+    let before = (granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp())));
     assert_eq!(move_region(&slab, Placement::Resident(TierKind::Ram)), Err(PageRefusal::Unclaimed(Placement::Resident(TierKind::Ram))));
     assert_eq!(slab.placement(), Placement::Paged, "refused before the OS moved a byte");
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), before, "neither ledger moved");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), before, "neither ledger moved");
     drop(game);
     assert_eq!(move_region(&slab, Placement::Resident(TierKind::Ram)), Ok(()), "room again: it comes back, charged first");
     assert_eq!(granted(&daemon, ResourceKind::Ram), PAGE as u64);

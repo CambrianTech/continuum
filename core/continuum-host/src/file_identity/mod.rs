@@ -22,6 +22,12 @@ pub fn of(file: &File) -> io::Result<FileIdentity> {
     os::identity(file)
 }
 
+/// The volume `path` is on, as [`FileIdentity::volume`] names it: a directory too (a drive's mount
+/// root), which a plain open refuses on Windows.
+pub fn volume_of(path: &std::path::Path) -> io::Result<u64> {
+    os::volume_of(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,5 +44,7 @@ mod tests {
         assert_eq!(first, of(&File::open(&path).unwrap()).unwrap());
         std::fs::rename(&other, &path).unwrap();
         assert_ne!(first, of(&File::open(&path).unwrap()).unwrap());
+        // a directory and a file in it are on one volume, the file's own
+        assert_eq!(volume_of(dir.path()).unwrap(), first.volume);
     }
 }

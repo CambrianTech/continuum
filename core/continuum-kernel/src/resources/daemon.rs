@@ -496,10 +496,11 @@ impl ResourceDaemon {
     /// pressure relief reaches the lease pool. Each view's `evict_at_least` is
     /// the non-blocking queue post.
     pub fn register_with_broker(self: &Arc<Self>, broker: &PressureBroker) {
-        for kind in ResourceKind::ALL {
+        let kinds = self.governor.lock().kinds();
+        for kind in kinds {
             broker.register(Arc::new(LeasePoolView {
                 kind,
-                tier_name: format!("leases-{}", kind.label()),
+                tier_name: format!("leases-{}", kind.name()),
                 daemon: Arc::downgrade(self),
             }));
         }
@@ -605,17 +606,21 @@ impl ResourceDaemon {
             // lease — the arbiter weighs victims against true oversubscription, not
             // just our own grants. Precomputed into a Copy array so the reconcile
             // closures don't borrow the guard.
-            let mut pmap = [0.0f64; 3];
-            for kind in ResourceKind::ALL {
-                let ceil = g.capacity(kind);
-                if ceil > 0 {
-                    pmap[kind_idx(kind)] = (g.committed(kind) as f64 / ceil as f64).clamp(NO_CONTENTION, FULL_CONTENTION);
-                }
-            }
+            let pmap: std::collections::BTreeMap<ResourceKind, f64> = g
+                .kinds()
+                .into_iter()
+                .filter_map(|kind| {
+                    let ceil = g.capacity(kind);
+                    (ceil > 0).then(|| (kind, (g.committed(kind) as f64 / ceil as f64).clamp(NO_CONTENTION, FULL_CONTENTION)))
+                })
+                .collect();
 
             let plans = g.reconcile_for_demand(
                 now,
-                |k| pmap[kind_idx(k)],
+                |k| match pmap.get(&k) {
+                    Some(&pressure) => pressure,
+                    None => NO_CONTENTION, // an axis with no ceiling: no contention to weigh
+                },
                 |k| demand.get(&k).copied().unwrap_or(0), // unwrap_or: a kind no consumer asked for this tick is a demand of 0 bytes, not an unknown
             );
             (plans, g.board(), g.accounts())
@@ -922,13 +927,6 @@ impl ResourcePool for LeasePoolView {
 
 // ---- small helpers ----------------------------------------------------------
 
-fn kind_idx(kind: ResourceKind) -> usize {
-    match kind {
-        ResourceKind::Vram => 0,
-        ResourceKind::Ram => 1,
-        ResourceKind::Disk => 2,
-    }
-}
 
 pub mod ask;
 pub mod shrink;

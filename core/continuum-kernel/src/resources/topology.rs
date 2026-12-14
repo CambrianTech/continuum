@@ -5,7 +5,6 @@
 //! stops gives it back. Moving what already lives on a tier down and back up is the pager's; choosing where new forms
 //! start is this.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use continuum_blocks::{Claim, ClaimRefused, Placement, Region, RegionRefusal, Regions, TierKind};
@@ -76,27 +75,24 @@ fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
     LeaseRequest { consumer_id: BLOCKS_CONSUMER_ID.to_owned(), kind, bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }
 }
 
-/// Where the flash tier's nameless scratch files are made on this node: the one place, read by the regions that make
-/// them and by the board's disk axis that counts their drive (`DiskCapacitySource`).
-pub fn flash_dir() -> PathBuf {
-    crate::paths::continuum_root().join("cache").join("blocks")
-}
+pub mod scratch;
+pub use scratch::{scratches, NoScratch, Scratch};
 
 /// The node's regions for blocks' forms.
 pub struct Topology {
     daemon: Arc<ResourceDaemon>,
     /// The tier host memory is on this node (`Unified` where the device shares it, else `Ram`).
     memory: TierKind,
-    /// Where nameless scratch files are made: the drive the flash tier is.
-    flash: PathBuf,
+    /// Where nameless scratch files are made, in placement order: each a volume the flash tier is, each its
+    /// own disk axis on the board. Every directory exists (`scratch::made`): a region never maps into a
+    /// directory nobody made (the M5, 2026-12-07: every span refused `NotFound`).
+    flash: Vec<Scratch>,
 }
 
 impl Topology {
-    /// The regions over `daemon`'s board, their scratch files made in `flash`, which exists from here on: a
-    /// region never maps into a directory nobody made (the M5, 2026-12-07: every span refused `NotFound`).
-    pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: PathBuf) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&flash)?;
-        Ok(Self { daemon, memory, flash })
+    /// The regions over `daemon`'s board, their scratch files made in the first of `flash` with room.
+    pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: Vec<Scratch>) -> Self {
+        Self { daemon, memory, flash }
     }
 
     /// Whether the board has room for `bytes` of `kind` now.
@@ -110,18 +106,27 @@ impl Regions for Topology {
         let wanted = bytes as u64;
         // the board can change between reading it and leasing: a lease refused here is the same refusal, its room gone
         let no_room = |tier: TierKind| move |_: super::lease::LeaseError| RegionRefusal::NoRoom { bytes, tier };
-        if !self.room(ResourceKind::Disk, wanted) {
+        // the backing on the first volume, in placement order, whose axis grants it
+        let Some((scratch, backing)) = self.flash.iter().find_map(|scratch| {
+            let disk = ResourceKind::Disk(scratch.volume);
+            match self.room(disk, wanted) {
+                // refused between reading the board and leasing: that volume's room is gone, the next is asked
+                true => self.daemon.acquire_guarded(&lease(disk, wanted)).ok().map(|backing| (scratch, backing)),
+                false => None,
+            }
+        }) else {
+            continuum_base::probe!(class = "blocks.region.no_flash", bytes = wanted, volumes = ?self.flash.iter().map(|s| s.volume).collect::<Vec<_>>(),
+                "no volume the flash tier is on has room for a region's backing");
             return Err(RegionRefusal::NoRoom { bytes, tier: TierKind::Flash });
-        }
-        let backing = self.daemon.acquire_guarded(&lease(ResourceKind::Disk, wanted)).map_err(no_room(TierKind::Flash))?;
+        };
         let memory_kind = memory_kind(self.memory);
         let memory = match self.room(memory_kind, wanted) {
             true => Some(self.daemon.acquire_guarded(&lease(memory_kind, wanted)).map_err(no_room(self.memory))?),
             false => None,
         };
         let tier = if memory.is_some() { self.memory } else { TierKind::Flash };
-        continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, bytes = wanted, "a home's region leased on the board: its backing, and memory if it has room");
-        Ok(Region::scratch(tier, &self.flash, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted })))
+        continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, bytes = wanted, volume = %scratch.volume, "a home's region leased on the board: its backing, and memory if it has room");
+        Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted })))
     }
 }
 
