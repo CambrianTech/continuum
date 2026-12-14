@@ -147,6 +147,8 @@ fn run() -> Result<(), String> {
 
     let (mut same_seq, mut other_seq) = (Vec::new(), Vec::new());
     let (mut switches, mut decode_time, mut decoded, mut prefill_time) = (Vec::new(), Duration::ZERO, 0usize, Duration::ZERO);
+    // a decode step's wall time to her logits: the first after a switch (her prompt already held) against the rest
+    let (mut first_steps, mut held_steps) = (Vec::new(), Vec::new());
     let run = Instant::now();
     for turn in 0..minds * rounds {
         // the next mind in turn order (the scheduler's choice in the engine; round-robin here)
@@ -187,11 +189,18 @@ fn run() -> Result<(), String> {
             }
             prefill_time += t.elapsed();
         }
+        let after_switch = prompt.is_empty();
         let t = Instant::now();
-        for _ in 0..decode_tokens {
+        for i in 0..decode_tokens {
+            let step = Instant::now();
             engine.submit(Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: Arc::clone(&genes), learns: None }).map_err(|e| e.to_string())?;
             pos = pos.advanced(1).map_err(|e| e.to_string())?;
             last = argmax(engine.tier().logits_ith(0));
+            match (i, after_switch) {
+                (0, true) => first_steps.push(step.elapsed()),
+                (0, false) => {}
+                _ => held_steps.push(step.elapsed()),
+            }
         }
         decode_time += t.elapsed();
         decoded += decode_tokens;
@@ -200,6 +209,8 @@ fn run() -> Result<(), String> {
     }
 
     switches.sort();
+    first_steps.sort();
+    held_steps.sort();
     same_seq.sort();
     other_seq.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
@@ -223,6 +234,10 @@ fn run() -> Result<(), String> {
         at(&same_seq, 0.5),
         other_seq.len(),
         at(&other_seq, 0.5)
+    );
+    println!(
+        "persona_switch: decode step to logits: first after a switch n={} p50 {:.2} ms p90 {:.2} ms | held n={} p50 {:.2} ms p90 {:.2} ms",
+        first_steps.len(), at(&first_steps, 0.5), at(&first_steps, 0.9), held_steps.len(), at(&held_steps, 0.5), at(&held_steps, 0.9)
     );
     Ok(())
 }
