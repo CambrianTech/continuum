@@ -28,7 +28,7 @@ use super::optimizer_slots::{OptimizerLease, Role, Slot, Slots};
 mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod shadow;
-pub use shadow::{FreshGeometry, ShadowMeasure};
+pub use shadow::{FreshGeometry, WalkGeometry, ShadowMeasure};
 mod lesson;
 mod walk;
 pub use walk::{WalkUnit, Walked, Walking};
@@ -42,6 +42,9 @@ pub use super::held::BufferType;
 /// The memory owner's answer for one reply's shared workspace. Native code asks it before it
 /// allocates; it must not allocate itself.
 pub trait ReplyAdmission: Send {
+    /// Host bytes still covered for recurrent checkpoints when the reply actually starts.
+    fn walk_coverage(&self) -> u64;
+
     /// Before the shared workspace grows: checks a lease already held (`held`) against the plan
     /// (`required`). It never takes or consumes a lease, so a repeated measurement is never charged
     /// twice.
@@ -634,6 +637,8 @@ impl RunState {
 struct Released;
 
 impl ReplyAdmission for Released {
+    fn walk_coverage(&self) -> u64 { 0 }
+
     fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
         false
     }
@@ -869,6 +874,8 @@ mod tests {
     struct Open;
 
     impl ReplyAdmission for Open {
+        fn walk_coverage(&self) -> u64 { 0 }
+
         fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
             true
         }

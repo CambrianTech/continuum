@@ -60,6 +60,8 @@ impl OptimizerLease for Guard {
 }
 
 impl ReplyAdmission for Guard {
+    fn walk_coverage(&self) -> u64 { 0 }
+
     fn workspace(&self, _buffer: BufferType, _required: u64, _held: u64) -> bool {
         true
     }

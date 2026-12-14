@@ -70,7 +70,7 @@ impl Learns for UnifiedTier<'_, '_> {
         let rows = walk.lesson;
         let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(walk.tile.get()).min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
         let mut learner = Learner::new(self.ctx);
-        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole(), walk.host_bytes).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
+        let measured = learner.cost(shadow, llama::WalkGeometry { tile, reply: rows.reply(), lesson: rows.whole(), host_bytes: walk.host_bytes }).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
         Ok((measured.optimizer, measured.workspace))
     }
 

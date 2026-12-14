@@ -9,6 +9,7 @@ use crate::resources::{LeaseGuard, ResourceKind};
 
 /// Built from the same measured rows and guarded leases used to admit the command.
 pub struct LearningMemory {
+    host: Option<crate::resources::LeaseView>,
     rows: Vec<(MemoryRow, Cell<u64>)>,
 }
 
@@ -24,6 +25,7 @@ impl LearningMemory {
         {
             return Err("already-held workspace is evidence, not a reservation");
         }
+        let mut host_view = None;
         for (kind, resource, host) in [
             (LeaseKind::Ram, ResourceKind::Ram, true),
             (LeaseKind::Vram, ResourceKind::Vram, false),
@@ -42,6 +44,7 @@ impl LearningMemory {
                     if view.kind() != resource {
                         return Err("learning grant covers another memory class");
                     }
+                    if host { host_view = Some(view); }
                 }
                 _ => return Err("learning rows do not match the guarded reservation"),
             }
@@ -50,6 +53,7 @@ impl LearningMemory {
             }
         }
         Ok(Self {
+            host: host_view,
             rows: rows.into_iter().map(|row| (row, Cell::new(0))).collect(),
         })
     }
@@ -67,6 +71,13 @@ impl LearningMemory {
 }
 
 impl ReplyAdmission for LearningMemory {
+    fn walk_coverage(&self) -> u64 {
+        let Some(host) = &self.host else { return 0 };
+        let held = host.bytes_at(continuum_base::time::EpochMs::now().millis());
+        self.rows.iter().filter(|(row, _)| row.host && row.role.leases() && row.role != MemoryRole::WalkHost)
+            .fold(held, |left, (row, _)| left.saturating_sub(row.bytes))
+    }
+
     /// `held` is what the shared buffer already holds and `required` what the reply's graph needs in it. Learning is
     /// never walled here: the device's allocator is the physical bound (ggml_backend_sched_alloc_graph_admitted). Growth
     /// past what the seat leased is said, so the governor sees it and rebalances by priority (Joel 12-08: "Memory is

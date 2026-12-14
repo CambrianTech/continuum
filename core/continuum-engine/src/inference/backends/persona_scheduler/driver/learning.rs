@@ -545,8 +545,17 @@ impl Driver<'_, '_> {
         };
         // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
         // end at the lesson's context, so the reply is the reply rows alone
+        // A one-row device tile can still shrink its host footprint by spacing checkpoints.
+        // Read the live grant and board after prefill, before native stride selection.
+        let covered = admission.walk_coverage();
+        let free = self.on_board.free_ram();
+        let Some(limit) = WalkLimit::within(seated.tile, seated.walk_bytes, covered, free) else {
+            return (StepOutcome::Unchanged, None);
+        };
+        continuum_base::probe!(class = "learning.walk.limit", quoted = seated.walk_bytes.get(), covered, free, limit = limit.walk_bytes.get(),
+            "host checkpoint budget at the reply boundary");
         let reply = match self.engine.active_mut() {
-            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, seated.tile, seated.walk_bytes),
+            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, limit),
             None => return refused("nothing was bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
@@ -624,10 +633,34 @@ fn smaller_tile(tile: std::num::NonZeroU32, over: f64) -> Option<std::num::NonZe
     std::num::NonZeroU32::new(scaled.clamp(1, half.get()))
 }
 
+struct WalkLimit {
+    tile: std::num::NonZeroU32,
+    walk_bytes: NonZeroUsize,
+}
+
+impl WalkLimit {
+    fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, covered: u64, free: u64) -> Option<Self> {
+        let available = covered.saturating_add(free).min(quote.get() as u64);
+        Some(Self { tile, walk_bytes: NonZeroUsize::new(available as usize)? })
+    }
+}
+
+#[test]
+fn one_row_still_reprices_host_checkpoints() {
+    let tile = std::num::NonZeroU32::MIN;
+    let quote = NonZeroUsize::new(100).expect("test: nonzero quote");
+    let limit = |held, free| WalkLimit::within(tile, quote, held, free).map(|walk| walk.walk_bytes.get());
+    assert_eq!(limit(0, 12), Some(12));
+    assert_eq!(limit(30, 12), Some(42));
+    assert_eq!(limit(100, u64::MAX), Some(100));
+    assert_eq!(limit(0, 0), None);
+}
+
 /// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
 /// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
 /// on every one whose next token is hers, and the tail she held past that prefix, restored after.
-fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::NonZeroU32, walk_bytes: NonZeroUsize) -> Option<LearnReply> {
+fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, limit: WalkLimit) -> Option<LearnReply> {
+    let WalkLimit { tile, walk_bytes } = limit;
     let last_context = rendered.reply_from.checked_sub(1)?;
     let n_cached = common_prefix(held, &rendered.tokens).min(last_context);
     let tokens = rendered.tokens[n_cached..].to_vec();
@@ -676,7 +709,7 @@ mod tests {
     fn her_reply_learns_from_the_prefix_she_holds_and_restores_her_tail() {
         let rendered = Rendered { tokens: vec![1, 2, 3, 4, 50, 51], reply_from: 4 };
         let held = [1, 2, 9, 9];
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered, std::num::NonZeroU32::MIN, NonZeroUsize::MIN).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered, WalkLimit { tile: std::num::NonZeroU32::MIN, walk_bytes: NonZeroUsize::MIN }).expect("test: a reply");
         assert_eq!(reply.n_cached, 2, "learned from the prefix she holds");
         assert_eq!(reply.tokens, vec![3, 4, 50, 51]);
         assert_eq!(reply.labels, vec![Label::Unlabelled, Label::Target(50), Label::Target(51), Label::Unlabelled], "only her reply is a target");
@@ -688,7 +721,7 @@ mod tests {
     #[test]
     fn a_lesson_she_holds_whole_still_learns_her_reply_from_its_first_token() {
         let rendered = Rendered { tokens: vec![1, 2, 3, 50], reply_from: 3 };
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered, std::num::NonZeroU32::MIN, NonZeroUsize::MIN).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered, WalkLimit { tile: std::num::NonZeroU32::MIN, walk_bytes: NonZeroUsize::MIN }).expect("test: a reply");
         assert_eq!(reply.n_cached, 2);
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);
         assert_eq!(reply.restore, vec![3, 50, 7]);

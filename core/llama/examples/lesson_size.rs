@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut learner = Learner::new(&mut ctx);
     for (reply, lesson) in pairs {
         let tile = NonZeroU32::new(512.min(reply.get())).ok_or("a reply of no rows")?;
-        let ShadowMeasure { optimizer, workspace } = learner.cost(&shadow, tile, reply, lesson)?;
+        let ShadowMeasure { optimizer, workspace } = learner.cost(&shadow, llama::WalkGeometry { tile, reply, lesson, host_bytes: std::num::NonZeroUsize::MAX })?;
         let sum = |rows: &[llama::MemoryRow], role: MemoryRole| rows.iter().filter(|row| row.role == role).map(|row| row.bytes).sum::<u64>();
         println!(
             "reply {reply:>6} lesson {lesson:>6}: optimizer {:>14} B, workspace required {:>16} B, held {:>14} B, growth {:>14} B, walk host {:>14} B",

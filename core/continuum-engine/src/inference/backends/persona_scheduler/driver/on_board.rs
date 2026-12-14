@@ -55,6 +55,11 @@ pub(super) struct CoreHeld {
 }
 
 impl CoreHeld {
+    pub(super) fn free_ram(&self) -> u64 {
+        let Some(daemon) = &self.daemon else { return 0 };
+        crate::resources::Free::of(&daemon.board()).kind(ResourceKind::Ram).map_or(0, |ram| ram.available)
+    }
+
     pub(super) fn new() -> Self {
         Self { daemon: ResourceDaemon::global(), reading: Held::default(), device: Pool::default(), host: Pool::default(), claim: None }
     }
