@@ -278,7 +278,7 @@ fn need_first_switches_to_a_more_urgent_mind_and_otherwise_continues() {
 #[test]
 fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
     let registry = lane::algorithms::<u8>().expect("test: distinct names register"); // expect: the test's own precondition
-    assert_eq!(registry.names().collect::<Vec<_>>(), vec!["baseline", "need-first", "cost-model", "linear-ucb"]);
+    assert_eq!(registry.names().collect::<Vec<_>>(), vec!["baseline", "need-first", "cost-model", "least-left", "linear-ucb"]);
     assert!(matches!(registry.create("no-such-algorithm"), Err(Unknown { use_case: "lane", name: "no-such-algorithm" })));
     assert!(lane::algorithms::<u8>().and_then(|r| r.register("cost-model", || Box::new(Baseline))).is_err(), "a name means one algorithm");
 
