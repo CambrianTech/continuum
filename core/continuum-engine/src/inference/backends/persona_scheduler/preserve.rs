@@ -268,8 +268,22 @@ impl Preserved {
     }
 
     /// Her entry names nothing left (its history is gone): no manifest this core publishes carries it.
-    pub(super) fn retire(&mut self, mind: &PreservedMind) {
+    fn retire(&mut self, mind: &PreservedMind) {
         self.last.retain(|kept| kept != mind);
+    }
+
+    /// Her entry names a history that is gone. Without a kept pair it holds nothing of hers and is retired. With one,
+    /// her learning outlives her history: the entry stays (naming the pair, so no sweep takes it, and her commits keep
+    /// it current) until her next write replaces it, and her cold start resumes the pair (the 5090 2026-12-14: a crash
+    /// lost her .kv, her entry was retired, and the next stop swept both residents' pairs).
+    pub(super) fn history_gone(&mut self, mind: &PreservedMind) -> HistoryGone {
+        match &mind.shadow {
+            Some(pair) => HistoryGone::Learned(pair.clone()),
+            None => {
+                self.retire(mind);
+                HistoryGone::Retired
+            }
+        }
     }
 
     /// Her entry, refused at this resume: kept in every manifest this core publishes.
@@ -340,6 +354,15 @@ impl Preserved {
         hers.shadow = Some(pair.clone());
         Ok(self.publish(served, &manifest)?)
     }
+}
+
+/// What an entry whose history is gone leaves her.
+#[derive(Debug, PartialEq)]
+pub(super) enum HistoryGone {
+    /// Nothing: the entry is retired.
+    Retired,
+    /// Her kept pair: she starts cold with it, and the entry stays until her next write.
+    Learned(PreservedShadow),
 }
 
 /// Why her shadow's pair was not committed between stops: her next stop writes it with her blocks.
@@ -538,5 +561,40 @@ mod tests {
         let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();
         assert_eq!(left, ["a.g2.cpb", "a.g2.iwa", "a.g2.iwo"].map(str::to_owned));
+    }
+
+    // what this catches (Codex, 5090 2026-12-14 10:17Z): an entry whose .kv a crash lost was retired with the pair it
+    // named, so the next publish swept her kept learning; a shadowless entry whose history is gone kept in every manifest
+    #[test]
+    fn an_entry_whose_history_is_gone_keeps_her_learning_and_retires_only_without_it() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        // her .kv and .tok are gone; her record and her pair are not
+        for file in ["a.g1.cpb", "b.g1.cpb", "a.g1.iwa", "a.g1.iwo"] {
+            std::fs::write(preserved.path(file), file).expect("test: write"); // expect: the test's own precondition
+        }
+        let pair = PreservedShadow { adapter: "a.g1.iwa".into(), optimizer: "a.g1.iwo".into() };
+        let learned = PreservedMind { shadow: Some(pair.clone()), kv: Some("a.g1.kv".into()), ..mind(1, "a.g1.cpb") };
+        let unlearned = mind(2, "b.g1.cpb");
+        preserved.remember(&[learned.clone(), unlearned.clone()]);
+
+        assert_eq!(preserved.history_gone(&learned), HistoryGone::Learned(pair), "her cold start resumes her pair");
+        assert_eq!(preserved.history_gone(&unlearned), HistoryGone::Retired);
+        assert_eq!(preserved.last(), [learned.clone()], "only the entry with nothing of hers left the generation");
+
+        // a stop that wrote no one (her first turn not yet run) publishes: her pair survives its sweep
+        let manifest = next_manifest(preserved.last(), preserved.held(), &[]);
+        preserved.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
+        assert!(preserved.path("a.g1.iwa").exists() && preserved.path("a.g1.iwo").exists(), "her pair outlives the publish");
+        assert!(!preserved.path("b.g1.cpb").exists(), "the retired entry's files are swept");
+
+        // her first commit while cold keeps her next pair on the entry that stayed
+        for file in ["a.g2.iwa", "a.g2.iwo"] {
+            std::fs::write(preserved.path(file), file).expect("test: write"); // expect: the test's own precondition
+        }
+        let next = PreservedShadow { adapter: "a.g2.iwa".into(), optimizer: "a.g2.iwo".into() };
+        preserved.keep_shadow(&served, learned.persona, &next).expect("test: kept"); // expect: the test's own precondition
+        assert!(preserved.path("a.g2.iwa").exists() && !preserved.path("a.g1.iwa").exists(), "her commit replaced her pair");
     }
 }

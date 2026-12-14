@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use continuum_persona_engine::engine::{BatchError, DecodeError, HandoffError, PersonaEngine, RetireError, StageError};
 use continuum_persona_engine::persona::{Epoch, Footprint, Held, MindId, PersonaId, PersonaParts, PersonaUnit};
-use continuum_persona_engine::residency::TierRefusal;
+use continuum_persona_engine::residency::{Tier, TierRefusal};
 use continuum_persona_llama::{Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
 use llama::{ContextParams, FlashAttn, Model, Pos};
 use uuid::Uuid;
@@ -241,6 +241,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     let mut minds = minds;
     minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
     let mut parked = HashMap::new();
+    let mut cold: HashMap<PersonaId, (preserve::PreservedShadow, preserve::PreservedMind)> = HashMap::new();
     for mind in minds {
         let id = PersonaId(mind.persona);
         let epoch = Epoch(mind.epoch);
@@ -262,14 +263,41 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
             // not tried again at every start (the M5 2026-12-12: entries naming .tok files deleted at 14:02Z were
             // refused at each of the day's starts)
-            Err(refused) if refused.names_nothing() => {
-                continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
-                    "a preserved entry names a history that is gone: it is retired, and another of hers, or her context, serves her");
-                preserved.retire(&mind);
-            }
+            // her history is gone but her learning is not: she starts cold with her kept pair, and her entry stays in the
+            // manifest (naming the pair, so no sweep takes it) until her next write replaces it (the 5090 2026-12-14: a
+            // crash lost her .kv, her entry was retired, and the next stop swept both residents' pairs)
+            Err(refused) if refused.names_nothing() => match preserved.history_gone(&mind) {
+                // another entry of hers that verifies serves her first: she starts cold only once every entry was tried
+                preserve::HistoryGone::Learned(pair) => {
+                    continuum_base::probe!(class = "persona.engine.history_gone_learned", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
+                        "her history is gone and her kept learning is not: her entry stays until her next write, and without another entry she starts cold with her pair");
+                    cold.entry(id).or_insert((pair, mind));
+                }
+                preserve::HistoryGone::Retired => {
+                    continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
+                        "a preserved entry names a history that is gone and no learning: it is retired, and another of hers, or her context, serves her");
+                }
+            },
             Err(refused) => {
                 log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
                 continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
+                preserved.hold(mind);
+            }
+        }
+    }
+    for (id, (pair, mind)) in cold {
+        if parked.contains_key(&id) {
+            continue;
+        }
+        match tier.blocks_for(MindId { persona: id, epoch: Epoch(1) }) {
+            Ok(blocks) => {
+                continuum_base::probe!(class = "persona.engine.resumed_cold_learned", persona = %mind.persona, "she starts cold with her kept learning's pair");
+                let parts = Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: in_work::InWork::resumed(Some(pair)), decode: Tenure::Resident };
+                parked.insert(id, Mind::new(id, Epoch(1), parts));
+            }
+            Err(unseated) => {
+                continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %unseated,
+                    "no blocks were made for her cold start: her entry and her kept learning are held on disk");
                 preserved.hold(mind);
             }
         }
