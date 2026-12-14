@@ -474,6 +474,39 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue, lane::Action::Switch(0)]), "paid: the switch is the policy's to weigh");
 }
 
+// Two background minds pay the same copy as residents. An urgent act must
+// still get through even when its last cold restore was very expensive.
+#[test]
+fn a_dream_pays_for_another_dream_but_never_delays_an_urgent_act() {
+    let ms = Duration::from_millis;
+    let dream = |id| lane::Mind {
+        urgency: Urgency::Content, deadline: None, switch_in: hers(ms(162)), on_core: hers(ms(32)), ..mind(id, 194)
+    };
+    let peers = lane::Situation { running: Some(dream(1)), ready: vec![dream(2)], batch_width: 1, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&peers), (Gate::Choose, vec![lane::Action::Continue]));
+    let urgent = lane::Mind { urgency: Urgency::Urgent, switch_in: hers(ms(4000)), ..mind(2, 1010) };
+    let working = lane::Mind { on_core: hers(ms(32)), ..mind(1, 0) };
+    let pressed = lane::Situation { running: Some(working), ready: vec![urgent], ..peers };
+    assert_eq!(envelope::<Lane<u8>>(&pressed).0, Gate::Forced(lane::Action::Switch(0)));
+}
+
+// 5090 a8ffaf52e9: an 80 ms copy followed by 24 ms of decoding. The waiting
+// mind saw 104 ms pass, but only one token was served before the next offer.
+#[test]
+fn a_copy_does_not_buy_the_next_voluntary_switch() {
+    let ms = Duration::from_millis;
+    let offers = |held, waited, price| {
+        let running = lane::Mind { switch_in: hers(price), on_core: hers(ms(held)), ..mind(1, 0) };
+        let waiter = lane::Mind { switch_in: hers(price), ..mind(2, waited) };
+        envelope::<Lane<u8>>(&lane::Situation { running: Some(running), ready: vec![waiter], batch_width: 1, background_owed: false })
+    };
+    assert_eq!(offers(24, 104, ms(80)), (Gate::Choose, vec![lane::Action::Continue]));
+    assert!(offers(96, 176, ms(80)).1.contains(&lane::Action::Switch(0)));
+    assert!(offers(24, 24, Duration::from_micros(10)).1.contains(&lane::Action::Switch(0)));
+    assert_eq!(offers(24, 990, ms(80)).0, Gate::Forced(lane::Action::Switch(0)));
+}
+
+
 // what this catches: a Core whose minds are always switched in never measures a plain step, so it never learns a
 // switch's rebuild and prices every switch at its pointer bind: the M5, 2026-12-12, binds p50 51 us, about one switch
 // a token, 29,967 graphs encoded for another mind in one 2,364-token turn. An unpriced running mind keeps the Core one

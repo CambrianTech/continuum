@@ -138,15 +138,21 @@ pub enum Action {
 /// bound (her KV copied in over PCIe), forcing the switch at every step only moved KV: the 5090 on
 /// 78c8cdc26a, 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced `Switch` of one token each,
 /// switch-ins of 241 and 820 ms against a 1 s bound, 845 s of 900 switching, no turn finished.
-/// The service that pays for her switch is whatever the Core gave while she waited, whoever received it: her own wait
-/// counts as much as the running mind's hold. The hold alone restarts at every bind, so two resident minds trading the
+/// For deadline enforcement, elapsed wait counts as much as the running mind's hold. The hold alone restarts at every bind, so two resident minds trading the
 /// Core by pointer each kept a hold of milliseconds and a mind priced in seconds (cold after a restart) was never
 /// paid for: the M5 on 27e7375b71, 2026-12-10 14:44:45-14:45:42Z, two minds alternated for 57 s while two waited to
 /// 86.7 s against a 1 s bound.
 /// Zero when either rests on the initial: nothing to weigh, the bound decides.
-/// Only a mind with a bound of her own holds a tenure: a dream yields to an act at once, whatever it cost.
+/// Peers of the same urgency pay for a switch on every tier, including background work. A higher urgency preempts.
 pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
-    if running.deadline.is_none() {
+    remaining_tenure(running, waiter, waiter.waited)
+}
+
+// A voluntary switch must be earned by useful service alone. Wall time includes
+// the copy that brought the running mind in. Counting it here lets one copy
+// pay for the next. The deadline path above still ages cold waiters across binds.
+fn remaining_tenure<K>(running: &Mind<K>, waiter: &Mind<K>, wait_credit: Duration) -> Duration {
+    if waiter.urgency > running.urgency {
         return Duration::ZERO;
     }
     // Her switch is priced only against a plain step of hers, so an unpriced mind keeps the Core for one more step:
@@ -158,7 +164,7 @@ pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
         return running.step.value().max(Duration::from_nanos(1)); // one step of hers is owed; a step is never zero
     }
     match (running.on_core.measured(), waiter.switch_in.measured()) {
-        (Some(held), Some(price)) => price.saturating_sub(held.max(waiter.waited)),
+        (Some(held), Some(price)) => price.saturating_sub(held.max(wait_credit)),
         (None, _) | (_, None) => Duration::ZERO,
     }
 }
@@ -452,10 +458,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         if !outranked {
             admissible.push(Action::Continue);
         }
-        // A policy's switch away from her is paid for by her service exactly as a forced one is: left to choose, the
+        // A policy's switch away from her is paid for by her service alone: left to choose, the
         // 5090's linear-UCB switched away 2,032 times in 1,011 s, 2,006 of them after one token, 459 of 528 engine
         // seconds moving KV (Codex, 2026-12-08 02:45Z, trace 13b11d05fe28403b). Outranked, the class decides.
-        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if tenure(running, &ready[*slot as usize]) > Duration::ZERO)));
+        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if remaining_tenure(running, &ready[*slot as usize], Duration::ZERO) > Duration::ZERO)));
         // the running mind and the ready minds of the top class that decode, as many as the streams beside her hold:
         // a batch is one decode step, so a mind still prefilling is never in one
         let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);
