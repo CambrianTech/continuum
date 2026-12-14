@@ -55,9 +55,9 @@ pub(super) struct CoreHeld {
 }
 
 impl CoreHeld {
-    pub(super) fn free_ram(&self) -> u64 {
-        let Some(daemon) = &self.daemon else { return 0 };
-        crate::resources::Free::of(&daemon.board()).kind(ResourceKind::Ram).map_or(0, |ram| ram.available)
+    pub(super) fn free_ram(&self) -> Option<u64> {
+        let daemon = self.daemon.as_ref()?;
+        crate::resources::Free::of(&daemon.board()).kind(ResourceKind::Ram).map(|ram| ram.available)
     }
 
     pub(super) fn new() -> Self {

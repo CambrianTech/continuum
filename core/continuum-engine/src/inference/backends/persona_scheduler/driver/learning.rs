@@ -550,9 +550,11 @@ impl Driver<'_, '_> {
         let covered = admission.walk_coverage();
         let free = self.on_board.free_ram();
         let Some(limit) = WalkLimit::within(seated.tile, seated.walk_bytes, covered, free) else {
+            continuum_base::probe!(class = "learning.walk.deferred", covered, free = ?free,
+                "no host capacity for the walk at the reply boundary");
             return (StepOutcome::Unchanged, None);
         };
-        continuum_base::probe!(class = "learning.walk.limit", quoted = seated.walk_bytes.get(), covered, free, limit = limit.walk_bytes.get(),
+        continuum_base::probe!(class = "learning.walk.limit", quoted = seated.walk_bytes.get(), covered, free = ?free, limit = limit.walk_bytes.get(),
             "host checkpoint budget at the reply boundary");
         let reply = match self.engine.active_mut() {
             Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, limit),
@@ -639,8 +641,9 @@ struct WalkLimit {
 }
 
 impl WalkLimit {
-    fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, covered: u64, free: u64) -> Option<Self> {
-        let available = covered.saturating_add(free).min(quote.get() as u64);
+    fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, covered: u64, free: Option<u64>) -> Option<Self> {
+        // Only a live grant can be spent when the board has no RAM reading.
+        let available = free.map_or(covered, |bytes| covered.saturating_add(bytes)).min(quote.get() as u64);
         Some(Self { tile, walk_bytes: NonZeroUsize::new(available as usize)? })
     }
 }
@@ -648,12 +651,14 @@ impl WalkLimit {
 #[test]
 fn one_row_still_reprices_host_checkpoints() {
     let tile = std::num::NonZeroU32::MIN;
-    let quote = NonZeroUsize::new(100).expect("test: nonzero quote");
+    let quote = NonZeroUsize::MIN.saturating_add(99);
     let limit = |held, free| WalkLimit::within(tile, quote, held, free).map(|walk| walk.walk_bytes.get());
-    assert_eq!(limit(0, 12), Some(12));
-    assert_eq!(limit(30, 12), Some(42));
-    assert_eq!(limit(100, u64::MAX), Some(100));
-    assert_eq!(limit(0, 0), None);
+    assert_eq!(limit(0, Some(12)), Some(12));
+    assert_eq!(limit(30, Some(12)), Some(42));
+    assert_eq!(limit(100, Some(u64::MAX)), Some(100));
+    assert_eq!(limit(0, Some(0)), None);
+    assert_eq!(limit(0, None), None);
+    assert_eq!(limit(30, None), Some(30));
 }
 
 /// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
