@@ -454,13 +454,34 @@ pub struct LearnRun<'l, 'c, 'm> {
     _buffers: (Vec<i32>, Vec<i32>, Vec<i32>),
 }
 
+// Native stride selection reads a context setting synchronously during measurement
+// and tile construction. Clear it before returning the context to another mind.
+struct WalkLimit(*mut sys::llama_context);
+
+impl Drop for WalkLimit {
+    fn drop(&mut self) {
+        // SAFETY: the caller still owns the exclusive learner borrow.
+        unsafe { sys::llama_opt_set_walk_host_budget(self.0, 0) };
+    }
+}
+
+impl Learner<'_, '_> {
+    fn with_walk_limit<R>(&mut self, bytes: std::num::NonZeroUsize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let ctx = self.ctx.as_ptr();
+        // SAFETY: the learner exclusively borrows this context for the call.
+        unsafe { sys::llama_opt_set_walk_host_budget(ctx, bytes.get()) };
+        let _limit = WalkLimit(ctx);
+        f(self)
+    }
+}
+
 impl LearnRun<'_, '_, '_> {
     /// Learn the reply through the exact walk in tiles of `rows` (the fork's `llama_opt_learn_tile`): each tile's
     /// forward, then the reverses last to first with gradients carried into the earlier tiles, one optimizer update,
     /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
     /// the first step.
-    pub fn tile(&mut self, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
-        if unsafe { sys::llama_opt_learn_tile(self.learner.ctx.as_ptr(), rows.get()) } {
+    pub fn tile(&mut self, rows: std::num::NonZeroU32, walk_bytes: std::num::NonZeroUsize) -> Result<(), LearnRefusal> {
+        if self.learner.with_walk_limit(walk_bytes, |learner| unsafe { sys::llama_opt_learn_tile(learner.ctx.as_ptr(), rows.get()) }) {
             Ok(())
         } else {
             Err(self.learner.refusal("learn_tile"))

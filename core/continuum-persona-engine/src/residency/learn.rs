@@ -21,6 +21,14 @@ pub struct LessonRows {
     whole: NonZeroU32,
 }
 
+/// A device tile changes the number of checkpoints, never the length of the reply.
+#[derive(Debug, Clone, Copy)]
+pub struct WalkMeasure {
+    pub lesson: LessonRows,
+    pub tile: NonZeroU32,
+    pub host_bytes: std::num::NonZeroUsize,
+}
+
 impl LessonRows {
     /// A lesson of `whole` rows whose last `reply` are trained; none when the reply is longer than
     /// the lesson holding it.
@@ -73,7 +81,7 @@ pub trait Learns: Execute {
 
     /// What an attached `shadow`'s optimizer, and a lesson of up to `rows`, would hold, allocating
     /// nothing: `(optimizer, workspace)`.
-    fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
+    fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, walk: WalkMeasure) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
     /// What one in-place step of the attached `shadow` would hold: `rows.reply()` labelled rows at the end of a context
     /// of `rows.whole()`, committed in the step and nothing retained: `(optimizer, workspace)`.
     fn measure_in_place(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;

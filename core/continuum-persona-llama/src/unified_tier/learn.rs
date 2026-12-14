@@ -29,6 +29,8 @@ pub struct LearnReply {
     pub restore: Vec<i32>,
     /// The rows one tile of the reply learns at once: its workspace is one tile's (`LearnRun::tile`).
     pub tile: std::num::NonZeroU32,
+    /// The walk portion of the host bytes already charged to this shadow.
+    pub walk_bytes: std::num::NonZeroUsize,
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
@@ -62,12 +64,13 @@ impl Learns for UnifiedTier<'_, '_> {
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
-    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
+    fn measure(&mut self, mind: MindId, shadow: &Shadow, walk: continuum_persona_engine::residency::WalkMeasure) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
         self.settle()?;
         // the walk's tile is one ubatch (the fork's opt_tiles_past_ubatch), or the reply when it is shorter
-        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
+        let rows = walk.lesson;
+        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(walk.tile.get()).min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
         let mut learner = Learner::new(self.ctx);
-        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
+        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole(), walk.host_bytes).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
         Ok((measured.optimizer, measured.workspace))
     }
 
@@ -117,7 +120,7 @@ impl Learns for UnifiedTier<'_, '_> {
         let mut learner = Learner::new(self.ctx);
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
-        if let Err(untiled) = run.tile(reply.tile) {
+        if let Err(untiled) = run.tile(reply.tile, reply.walk_bytes) {
             continuum_base::probe!(class = "learning.reply.untiled", mind = ?mind, tile = reply.tile.get(), refusal = %untiled,
                 "native code refused the reply's tiles: it drains and restores, nothing learned");
             run.drain();
