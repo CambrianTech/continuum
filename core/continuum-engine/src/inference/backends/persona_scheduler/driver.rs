@@ -291,6 +291,12 @@ pub(super) struct Start {
     pub(super) stages_on: tokio::runtime::Handle,
 }
 
+/// Take only the submissions already waiting at this frame boundary. A producer
+/// that keeps sending cannot extend the drain and keep the Core from stepping.
+fn frame_submissions(requests: &mut Receiver<Submission>) -> impl Iterator<Item = Submission> + '_ {
+    (0..requests.len()).map_while(move |_| requests.try_recv().ok())
+}
+
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
@@ -420,6 +426,16 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // stays within the stage's grant plus one step (Codex on f530b00670). With nothing to step, or
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
+        // A lesson yielding to a new submission must actually let intake run.
+        // Otherwise an empty turn list can start another lesson ahead of a
+        // queued turn or suspend (12.38 s to admission on the 5090).
+        if !driver.holding() {
+            for submission in frame_submissions(&mut requests) {
+                if let Some(stop) = driver.take(submission, &mut turns) {
+                    driver.acknowledge(stop, &stages_on);
+                }
+            }
+        }
         let holding = driver.holding();
         // Learning between generations: with no turn, or when the lane owed the background class a step at its last
         // choice and no generation is running. A running generation is never stepped around.
@@ -469,11 +485,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 None => {} // the stages took what waited
             }
             continue;
-        }
-        while let Ok(submission) = requests.try_recv() {
-            if let Some(stop) = driver.take(submission, &mut turns) {
-                driver.acknowledge(stop, &stages_on);
-            }
         }
         let Some(index) = driver.pick(&turns) else { continue };
         if driver.streams > 1 {
@@ -615,6 +626,25 @@ fn report(stop: tokio::sync::oneshot::Sender<Suspended>, suspended: Suspended) {
 mod tests {
     use super::*;
     use continuum_persona_engine::residency::Native;
+
+    // A suspend queued behind a wake must be visible before the next lesson.
+    // An arrival during intake belongs to the next frame.
+    #[test]
+    fn frame_takes_the_waiting_suspend_without_chasing_new_wakes() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, _reply) = tokio::sync::oneshot::channel();
+        assert!(tx.send(Submission::NeedsChanged).is_ok());
+        assert!(tx.send(Submission::Suspend(stop)).is_ok());
+        {
+            let mut frame = frame_submissions(&mut rx);
+            assert!(matches!(frame.next(), Some(Submission::NeedsChanged)));
+            assert!(tx.send(Submission::NeedsChanged).is_ok());
+            assert!(matches!(frame.next(), Some(Submission::Suspend(_))));
+            assert!(frame.next().is_none());
+        }
+        assert!(matches!(frame_submissions(&mut rx).next(), Some(Submission::NeedsChanged)));
+        assert!(frame_submissions(&mut rx).next().is_none());
+    }
 
     // what this catches: a device failure read as one refused turn. ggml-metal fails every compute after one
     // command buffer fails, so the engine must end (IntelMac Radeon, 2026-12-05: 264 refused decodes in 3 min on
