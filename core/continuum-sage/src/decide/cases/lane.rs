@@ -507,11 +507,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for NeedFirst
     }
 }
 
-/// The algorithm serving runs unless its configuration names another: least left first, the switch priced
-/// (`lane_least_left`). On the M5's recorded session (13,000 s, 2026-12-14) the world replay put it at turn p50 22.7 s,
-/// p90 280.8 s, worst bounded wait 523 s against the linear UCB's 39.8 s, 359.8 s and 1,292 s, at 91 tok/s busy
-/// against 79; estimated, so its live window decides.
-pub const SERVING: &str = super::lane_least_left::NAME;
+/// The algorithm serving runs unless its configuration names another: the stock linear UCB over the
+/// lane's features. Least left first (`lane_least_left`) is registered for replay; on the M5 (bf202b5507,
+/// 2026-12-14 09:52-10:07Z) 4,511 of 5,259 decisions were forced by the bound, so no policy decided the window.
+pub const SERVING: &str = super::super::linear_ucb::NAME;
 
 /// How many decisions the lane keeps for replay, and how many a learner remembers: one per step, so
 /// at 26 ms a step about three and a half minutes, what replay can check a learner against.
