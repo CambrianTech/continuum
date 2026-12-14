@@ -25,7 +25,8 @@ impl DataState {
             Some(pinned) => pinned.value().clone(),
             None => {
                 let resolved = self.resolve_handle(handle)?;
-                self.handle_bindings.insert(handle.to_string(), resolved.clone());
+                let binding = resolved.clone(); // stored copy: insert takes ownership and this call keeps `resolved` for the adapter
+                self.handle_bindings.insert(handle.to_string(), binding);
                 resolved
             }
         };

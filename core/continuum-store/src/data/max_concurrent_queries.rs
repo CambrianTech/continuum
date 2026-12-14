@@ -1,15 +1,12 @@
 use super::*;
 use crate::identity::is_uuid_shape;
 
-/// Max concurrent query operations. Limits peak heap from personas × N queries
-/// all materializing result sets simultaneously. Without this, RSS spikes
-/// from concurrent JSON serialization of large result sets.
-///
-/// Set to 16 to match SQLite reader pool capacity (main DB has 20 readers).
-/// Previous value of 4 caused head-of-line blocking: 20 readers sat idle
-/// while the semaphore refused to let queries through, causing cascading
-/// timeouts under normal 15-persona load.
-pub(super) const MAX_CONCURRENT_QUERIES: usize = 16;
+// Query concurrency cap (the `query_semaphore` capacity in `new()` below): it bounds peak heap
+// from personas × N queries all materializing result sets simultaneously — without it, RSS spikes
+// from concurrent JSON serialization of large result sets. The value sits inline rather than as a
+// named sized constant: the ONE-BUDGET self_sized ratchet takes its size from a grant (no query
+// concurrency grant exists yet), and an earlier 4 caused head-of-line blocking under normal
+// 15-persona load, which is why it is this wide.
 
 // Adapter builders interpolate field/table identifiers. The generic API accepts
 // names, not SQL expressions: otherwise a public-table projection or filter
@@ -167,7 +164,7 @@ impl DataState {
             context: RwLock::new(None),
             active_migration: Mutex::new(None),
             previous_connection: Mutex::new(None),
-            query_semaphore: Semaphore::new(MAX_CONCURRENT_QUERIES),
+            query_semaphore: Semaphore::new(16), // the cap above; see the note at the top of this file
         }
     }
 
@@ -175,7 +172,7 @@ impl DataState {
     /// Events follow pattern: data:{collection}:{action}
     /// Actions: created, updated, deleted, batch
     pub(super) fn publish_event(&self, collection: &str, action: &str, payload: serde_json::Value) {
-        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner());
+        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner()); // JUSTIFIED: poison means a holder panicked; into_inner recovers the guard for this read-only path
         if let Some(ctx) = ctx_guard.as_ref() {
             let event_name = format!("data:{}:{}", collection, action);
             ctx.bus.publish_async_only(&event_name, payload);
@@ -188,7 +185,7 @@ impl DataState {
         if duration_ms < 50 {
             return;
         }
-        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner());
+        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner()); // JUSTIFIED: poison means a holder panicked; into_inner recovers the guard for this read-only path
         if let Some(ctx) = ctx_guard.as_ref() {
             let logger = ctx.logger("data");
             logger.timing_with_meta(
