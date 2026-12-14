@@ -21,7 +21,7 @@
 //! - HEADER_COMMAND_PATH / HEADER_COMMAND_KIND stamp the path and kind (the ingress
 //!   contract decides authority on them before decoding)
 //! - kind == KIND_PEER, path == "ai/generate", env == None in the body
-//! - params decode as TextGenerationRequest and the messages survived
+//! - params decode as ai/generate's GenerateParams and the request's messages survived
 //!
 //! Reply (substrate → caller):
 //! - AircCommandResponse::Ok carries the serialized TextGenerationResponse, every field
@@ -135,8 +135,10 @@ async fn spawn_ai_generate_responder(
         assert_eq!(request.kind, KIND_PEER);
         assert_eq!(request.path, "ai/generate");
         assert_eq!(request.env, None);
-        let decoded: TextGenerationRequest =
-            serde_json::from_value(request.params).expect("params decode as TextGenerationRequest");
+        // `ai/generate` carries the request under its own key; the command envelope owns `requestId`.
+        let decoded = serde_json::from_value::<continuum_core::commands::ai::generate::GenerateParams>(request.params)
+            .expect("params decode as ai/generate's GenerateParams")
+            .request;
         assert!(!decoded.messages.is_empty(), "non-empty messages");
         let correlation = frame.correlation();
         handler.on_addressed(frame).await;
