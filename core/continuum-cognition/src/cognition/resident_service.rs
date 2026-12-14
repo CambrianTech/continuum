@@ -105,7 +105,7 @@ fn turn_of(
             };
             Some(match &refusal.cause {
                 CapacityCause::Window(error) => window(*error),
-                CapacityCause::OutputRoom(short) => window(PromptCapacityError::from(short.clone())),
+                CapacityCause::OutputRoom(short) => window(PromptCapacityError::from(short)),
                 CapacityCause::NoPlace { bytes } => Refusal::NoPlace { bytes: *bytes },
             })
         }

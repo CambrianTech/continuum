@@ -91,8 +91,8 @@ pub struct Topology {
 
 impl Topology {
     /// The regions over `daemon`'s board, their scratch files made in the first of `flash` with room.
-    pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: Vec<Scratch>) -> Self {
-        Self { daemon, memory, flash }
+    pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: &[Scratch]) -> Self {
+        Self { daemon, memory, flash: flash.to_vec() }
     }
 
     /// Whether the board has room for `bytes` of `kind` now.

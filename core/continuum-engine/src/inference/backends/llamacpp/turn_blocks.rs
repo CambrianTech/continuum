@@ -79,7 +79,7 @@ impl TurnBlocks {
     pub fn of(model: Arc<Model>) -> Result<Self, TurnBlockRefused> {
         let daemon = continuum_kernel::resources::ResourceDaemon::global().ok_or(TurnBlockRefused::NoBoard)?;
         let flash = continuum_kernel::resources::topology::scratches().map_err(TurnBlockRefused::Flash)?;
-        let topology = continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash.to_vec());
+        let topology = continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash);
         Self::with(model, Arc::new(topology))
     }
 

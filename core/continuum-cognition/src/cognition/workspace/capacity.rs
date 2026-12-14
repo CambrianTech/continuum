@@ -26,9 +26,9 @@ impl std::fmt::Display for PromptCapacityError {
 /// never retried unchanged.
 pub use continuum_context::allocation::IrreducibleShortfall;
 
-impl From<IrreducibleShortfall> for PromptCapacityError {
+impl From<&IrreducibleShortfall> for PromptCapacityError {
     /// As a capacity refusal: the window her turn needs against the window she has.
-    fn from(short: IrreducibleShortfall) -> Self {
+    fn from(short: &IrreducibleShortfall) -> Self {
         Self { required_tokens: short.needed as usize, budget_tokens: short.window as usize }
     }
 }
@@ -48,7 +48,7 @@ impl std::fmt::Display for CapacityCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Window(error) => std::fmt::Display::fmt(error, f),
-            Self::OutputRoom(short) => std::fmt::Display::fmt(&PromptCapacityError::from(short.clone()), f),
+            Self::OutputRoom(short) => std::fmt::Display::fmt(&PromptCapacityError::from(short), f),
             Self::NoPlace { bytes } => write!(f, "the board has no room for {bytes} bytes of her prompt's forms"),
         }
     }
@@ -297,7 +297,7 @@ mod tests {
         assert!(projection.note_transition(None, room, "resumed", "placement"));
         assert!(!refusal.note_transition(None, room, "resumed", "input"));
         assert!(!refusal.note_transition(None, room, "stopped", "stop"));
-        let next = CapacityRefusal::from(refusal.cause.clone());
+        let next = CapacityRefusal::from(refusal.cause);
         assert_ne!(next.id, refusal.id);
         assert!(next.note_transition(None, room, "parked", "capacity"));
         assert!(next.note_transition(None, room, "stopped", "stop"));

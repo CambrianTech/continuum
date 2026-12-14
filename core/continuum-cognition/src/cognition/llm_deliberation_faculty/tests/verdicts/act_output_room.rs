@@ -227,7 +227,7 @@ async fn a_grant_that_shrinks_before_dispatch_re_renders_her_turn_against_it() {
         .lock()
         .unwrap() // JUSTIFIED: test fixture lock, never poisoned
         .push_back(InferenceError::GrantChanged { rendered, current: Some(current) });
-    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", adapter.clone())
+    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
         .with_context_window(rendered)
         .with_tools(vec![read_tool()])
         .with_working_set(measured(persona, 338, 96));
@@ -333,7 +333,7 @@ async fn a_board_with_no_room_for_her_prompt_parks_her_on_room_never_a_fault() {
         .lock()
         .unwrap() // JUSTIFIED: test fixture lock, never poisoned
         .push_back(InferenceError::NoPlace { bytes: 52_651, tier: crate::ai::inference_error::TierKind::Flash });
-    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", adapter.clone())
+    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
         .with_context_window(65_536)
         .with_tools(vec![read_tool()])
         .with_working_set(measured(persona, 338, 96));

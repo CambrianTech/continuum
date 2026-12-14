@@ -26,7 +26,7 @@ pub(super) fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
 async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() {
     let daemon = daemon(64 * 1024, 1 << 20);
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, vec![super::scratch::Scratch::of_test_dir(dir.path())]);
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
     let Ok(first) = topology.region(48 * 1024) else { panic!("test: memory has room") };
     assert_eq!(first.tier(), TierKind::Ram);
     assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (48 * 1024, 48 * 1024), "in memory: leased as memory and as its file's backing");
@@ -59,11 +59,11 @@ async fn a_full_volume_places_the_backing_on_the_next_one_with_room() {
         DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
     );
     let (Ok(c), Ok(d)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
-    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, vec![Scratch::on(full, c.path()), Scratch::on(roomy, d.path())]);
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[Scratch::on(full, c.path()), Scratch::on(roomy, d.path())]);
     let Ok(region) = topology.region(4096) else { panic!("the second volume has room") };
     assert_eq!(region.tier(), TierKind::Flash);
     assert_eq!((granted(&daemon, ResourceKind::Disk(full)), granted(&daemon, ResourceKind::Disk(roomy))), (0, 4096), "backed on the volume with room");
     drop(region);
-    let only_full = Topology::new(Arc::clone(&daemon), TierKind::Ram, vec![Scratch::on(full, c.path())]);
+    let only_full = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[Scratch::on(full, c.path())]);
     assert!(matches!(only_full.region(4096), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "no volume with room: refused");
 }
