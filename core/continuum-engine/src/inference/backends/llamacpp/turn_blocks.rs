@@ -25,14 +25,14 @@ pub struct TurnBlocks {
 }
 
 /// Why her turn could not be held as a block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum TurnBlockRefused {
     /// The node has no resource board to lease a block's region on (a process with no daemon).
     NoBoard,
     /// The model's tokenizer could not name its vocabulary.
     Encoder(String),
     /// The board gave no place for the span's forms.
-    Place(String),
+    Place(continuum_context::block::PlaceRefused),
     /// The flash tier's directory could not be made.
     Flash(continuum_kernel::resources::topology::NoScratch),
 }
@@ -42,8 +42,33 @@ impl std::fmt::Display for TurnBlockRefused {
         match self {
             Self::NoBoard => f.write_str("no resource board to lease a block's region on"),
             Self::Encoder(why) => write!(f, "the model's tokenizer: {why}"),
-            Self::Place(why) => write!(f, "no place for her span's forms: {why}"),
+            Self::Place(why) => write!(f, "no place for her span's forms: {why:?}"),
             Self::Flash(why) => write!(f, "the flash tier's directory: {why}"),
+        }
+    }
+}
+
+/// A form that found no place, as the request it refused: the board's `NoRoom` is a wait for room, typed; any
+/// other refusal is a fault of the request.
+pub(crate) fn place_refused(refused: &continuum_context::block::PlaceRefused) -> crate::ai::inference_error::InferenceError {
+    use continuum_blocks::RegionRefusal;
+    use continuum_context::block::PlaceRefused;
+    match refused {
+        PlaceRefused::Region(region) => match region.as_ref() {
+            RegionRefusal::NoRoom { bytes, tier } => crate::ai::inference_error::InferenceError::NoPlace { bytes: *bytes, tier: *tier },
+            RegionRefusal::Empty | RegionRefusal::Layout { .. } | RegionRefusal::OutOfMemory { .. } | RegionRefusal::Mapping(_) => {
+                crate::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {region}"))
+            }
+        },
+        PlaceRefused::Unfit(unfit) => crate::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {unfit:?}")),
+    }
+}
+
+impl From<TurnBlockRefused> for crate::ai::inference_error::InferenceError {
+    fn from(refused: TurnBlockRefused) -> Self {
+        match &refused {
+            TurnBlockRefused::Place(place) => place_refused(place),
+            TurnBlockRefused::NoBoard | TurnBlockRefused::Encoder(_) | TurnBlockRefused::Flash(_) => Self::Transient(refused.to_string()),
         }
     }
 }
@@ -83,7 +108,7 @@ impl TurnBlocks {
             frame,
             keep: KEEP,
         };
-        let (block, found) = self.library.tokens(birth, ids).map_err(|refused| TurnBlockRefused::Place(format!("{refused:?}")))?;
+        let (block, found) = self.library.tokens(birth, ids).map_err(TurnBlockRefused::Place)?;
         continuum_base::probe!(class = "blocks.generated.held", generation = %generation, tokens = ids.len() as u64, shared = ?found, "her generated span held as a block in token form");
         Ok(block)
     }
@@ -105,7 +130,7 @@ impl TurnBlocks {
             frame,
             keep: KEEP,
         };
-        self.library.bytes(birth, text.as_bytes()).map(|(block, _)| block).map_err(|refused| TurnBlockRefused::Place(format!("{refused:?}")))
+        self.library.bytes(birth, text.as_bytes()).map(|(block, _)| block).map_err(TurnBlockRefused::Place)
     }
 }
 
@@ -128,5 +153,29 @@ impl Watch for Told {
     fn changed(&self, block: Weak<MemoryBlock>, change: Change) {
         let id = block.upgrade().map(|block| block.id());
         continuum_base::probe!(class = "blocks.generated.changed", block = ?id, change = ?change, "a generated span's form changed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_blocks::{RegionRefusal, TierKind};
+    use continuum_context::block::PlaceRefused;
+    use std::sync::Arc;
+
+    // what this catches: the 5090 (2026-12-14), the board's NoRoom stringified into a deliberation fault 1,238
+    // times. It reaches the caller typed, so the turn parks on room; any other refusal stays the request's fault.
+    #[test]
+    fn a_board_with_no_room_is_a_typed_wait_and_any_other_refusal_a_fault() {
+        let no_room = PlaceRefused::Region(Arc::new(RegionRefusal::NoRoom { bytes: 52_651, tier: TierKind::Flash }));
+        assert_eq!(
+            crate::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(no_room)),
+            crate::ai::inference_error::InferenceError::NoPlace { bytes: 52_651, tier: TierKind::Flash }
+        );
+        let empty = PlaceRefused::Region(Arc::new(RegionRefusal::Empty));
+        assert!(matches!(
+            crate::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(empty)),
+            crate::ai::inference_error::InferenceError::Transient(_)
+        ));
     }
 }

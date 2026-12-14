@@ -258,7 +258,7 @@ mod tests {
             outcome.deferred_before_dispatch = replay_input;
             let (step, _, receipts) = SettleStep::from_settled(outcome);
             assert!(
-                matches!(step, SettleStep::CapacityRefused { error: actual, replay_input: replay } if actual.error == error && replay == replay_input)
+                matches!(step, SettleStep::CapacityRefused { error: actual, replay_input: replay } if actual.cause == crate::cognition::workspace::CapacityCause::Window(error) && replay == replay_input)
             );
             assert!(receipts.is_empty());
         }

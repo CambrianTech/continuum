@@ -28,7 +28,19 @@ use llama::Model;
 use continuum_context::block::MemoryBlock;
 use std::sync::Arc;
 
+use crate::ai::inference_error::InferenceError;
 use crate::inference::backends::llamacpp::TurnBlocks;
+
+/// A form of `what` that could not be read, as the request it refused: no place for it is the board's
+/// (`NoPlace` when it had no room); any other refusal is the request's fault.
+fn form_refused(what: &str, refused: &continuum_context::block::FormRefused) -> InferenceError {
+    match refused {
+        continuum_context::block::FormRefused::Place(place) => crate::inference::backends::llamacpp::place_refused(place),
+        continuum_context::block::FormRefused::Stale(_) | continuum_context::block::FormRefused::Encoder(_) => {
+            InferenceError::Transient(format!("{what} has no tokens: {refused:?}"))
+        }
+    }
+}
 use crate::ai::RequestId;
 
 /// What her stream held after her last act, kept to encode only what follows it.
@@ -123,7 +135,7 @@ impl HeldViews {
     /// span, where her next act holds her through: the text is tokenized, her spans are her ids as the engine decoded
     /// them, never re-rendered or re-tokenized. Her stream's entry becomes this prompt, so an act that follows it
     /// tokenizes only its tail.
-    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, super::Seams), String> {
+    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, super::Seams), InferenceError> {
         let started = Instant::now();
         // the model's start of sequence, if it opens one, ahead of her first piece (a piece is never a prompt's start)
         let (mut tokens, mut seam, mut settled, mut spanned) = (model.tokenize("", true, true)?, None, None, 0usize);
@@ -131,8 +143,8 @@ impl HeldViews {
         for part in parts {
             match part {
                 PromptPart::Text(text) => {
-                    let piece = blocks.rendered(text, frame).map_err(|refused| refused.to_string())?;
-                    piece.tokens(frame, |ids| tokens.extend_from_slice(ids)).map_err(|refused| format!("a rendered piece has no tokens: {refused:?}"))?;
+                    let piece = blocks.rendered(text, frame)?;
+                    piece.tokens(frame, |ids| tokens.extend_from_slice(ids)).map_err(|refused| form_refused("a rendered piece", &refused))?;
                     pieces.push(piece);
                 }
                 PromptPart::Span(span) => {
@@ -144,7 +156,7 @@ impl HeldViews {
                                 ids.len()
                             });
                             pieces.push(std::sync::Arc::clone(block));
-                            read.map_err(|refused| format!("her generated span has no tokens: {refused:?}"))?
+                            read.map_err(|refused| form_refused("her generated span", &refused))?
                         }
                         crate::ai::generated_span::Resident::Saved(ids) => {
                             tokens.extend_from_slice(ids);

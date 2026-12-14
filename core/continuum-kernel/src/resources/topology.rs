@@ -76,7 +76,7 @@ fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
 }
 
 pub mod scratch;
-pub use scratch::{scratches, NoScratch, Scratch};
+pub use scratch::{flash_room, scratches, NoScratch, Scratch};
 
 /// The node's regions for blocks' forms.
 pub struct Topology {
