@@ -507,9 +507,11 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for NeedFirst
     }
 }
 
-/// The algorithm serving runs unless its configuration names another: the stock linear UCB over the
-/// lane's features (on trial live against the cost model, which it matched in simulation).
-pub const SERVING: &str = super::super::linear_ucb::NAME;
+/// The algorithm serving runs unless its configuration names another: least left first, the switch priced
+/// (`lane_least_left`). On the M5's recorded session (13,000 s, 2026-12-14) the world replay put it at turn p50 22.7 s,
+/// p90 280.8 s, worst bounded wait 523 s against the linear UCB's 39.8 s, 359.8 s and 1,292 s, at 91 tok/s busy
+/// against 79; estimated, so its live window decides.
+pub const SERVING: &str = super::lane_least_left::NAME;
 
 /// How many decisions the lane keeps for replay, and how many a learner remembers: one per step, so
 /// at 26 ms a step about three and a half minutes, what replay can check a learner against.
@@ -527,5 +529,6 @@ pub fn algorithms<K: Copy + Debug + PartialEq + Send + 'static>() -> Result<supe
         .register("baseline", || Box::new(super::super::Baseline))? // cold: the registry is built once, when the lane is
         .register("need-first", || Box::new(NeedFirst))? // cold: the registry is built once, when the lane is
         .register("cost-model", || Box::new(super::lane_cost::CostModel::unseeded()))? // cold: the registry is built once, when the lane is
+        .register(super::lane_least_left::NAME, || Box::new(super::lane_least_left::LeastLeft))? // cold: the registry is built once, when the lane is
         .register(super::super::linear_ucb::NAME, || Box::new(super::super::LinearUcb::<Lane<K>, FEATURES, TARGETS>::new(DECISIONS))) // cold: the registry is built once, when the lane is
 }

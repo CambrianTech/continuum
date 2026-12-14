@@ -169,7 +169,7 @@ where
     const SITUATION: usize = 8 + (SLOTS + 1) * MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
     const OUTCOME: usize = 7 * 8;
-    const POLICIES: &'static [&'static str] = &["baseline", "need-first", "cost-model", super::super::linear_ucb::NAME];
+    const POLICIES: &'static [&'static str] = &["baseline", "need-first", "cost-model", super::super::linear_ucb::NAME, super::lane_least_left::NAME]; // appended: a recorded index keeps its name
     const CONDITIONS: &'static [&'static str] = &[];
 
     fn pack_situation(s: &Situation<K>, out: &mut Vec<u8>) -> Result<(), Unpackable> {

@@ -636,7 +636,7 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     println!("  switch transfers recorded: {} over {} minds, median {} ms", transfers.len(), recorded.switch_in.len(), shown(median(&transfers).map(|secs| secs * 1e3), 3));
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
     let Some(most) = NonZeroU64::new(2048) else { return };
-    for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
+    for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("least-left", false, false), ("least-left", true, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
         let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole, gaps_busy) else {
             println!("  {algorithm}: could not run");
             continue;
