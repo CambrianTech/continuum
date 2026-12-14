@@ -667,6 +667,90 @@ pub fn plain_stderr(raw: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Universal names for arms that exist on one platform only. The audited bin
+// (continuum install) must branch on no OS: these wrappers carry the difference,
+// and answer with this platform's own refusal rather than a missing function.
+// ---------------------------------------------------------------------------
+
+/// The installed ContinuumCore task's description under one name: Windows reads the
+/// task; every other platform has no such task and answers `None`.
+pub async fn core_task_description() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let report = task_report(CORE_TASK).await?;
+        return Ok(if report.present { Some(report.description) } else { None });
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+/// The Windows supervisor arm under one name on every platform.
+pub async fn install_supervisor_arm(
+    check_only: bool,
+    descriptor_cli: impl Fn(&str) -> Result<String, String>,
+) -> Result<ArmReport, String> {
+    #[cfg(windows)]
+    {
+        return install_supervisor(check_only, descriptor_cli).await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (check_only, descriptor_cli);
+        Err("install --supervisor: the S4U task registration is the Windows arm".to_string())
+    }
+}
+
+/// The elevated child registration under one name on every platform.
+pub fn register_elevated_plan(plan: &str, plan_sha: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return install_supervisor_elevated(plan, plan_sha);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (plan, plan_sha);
+        Err("install --elevated: the scheduled-task registration is the Windows arm".to_string())
+    }
+}
+
+/// The user's PATH variable as stored, on the platform whose environment has one;
+/// `None` elsewhere — the CLI arm says so and skips rather than guessing.
+pub async fn user_path() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let value = powershell(
+            "[Environment]::GetEnvironmentVariable('PATH','User')",
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        return Ok(Some(value));
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+/// Prepend a directory to the user's PATH, on the platform whose environment has one.
+pub async fn add_dir_to_user_path(dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "$d='{}'; $p=[Environment]::GetEnvironmentVariable('PATH','User'); if (-not $p) {{ $p='' }}; [Environment]::SetEnvironmentVariable('PATH', ($d + ';' + $p).TrimEnd(';'), 'User')",
+            dir.display().to_string().replace('\'', "''")
+        );
+        return powershell(&script, std::time::Duration::from_secs(30)).await.map(|_| ());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("the user PATH is a Windows environment concept".to_string())
+    }
+}
+
 /// One task, as the scheduler reports it. The name is one of this module's
 /// constants, never operator input.
 #[cfg(windows)]

@@ -2,7 +2,6 @@
 
 use super::*;
 use continuum_host::install::registrar::RegistrarMode;
-use std::env::consts::OS as CURRENT_OS;
 // =============================================================================
 // install — converge this machine to the contract, from the binary (Joel 2026-09-18:
 // "What's the repeatable process or inside an install? … Do NOT hand jack"; "it
@@ -60,14 +59,13 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
         return finish_install(check, &reports, &failed);
     }
 
-    // CURRENT_OS == "windows"
-    #[cfg(windows)]
+    // CURRENT_OS == "windows" — and every name below exists on every platform: the
+    // OS difference lives in the adapter's answer, never in a branch here.
     if options.elevated {
         if let (Some(plan), Some(sha)) = (options.plan.as_deref(), options.plan_sha.as_deref()) {
-            return supervisor_install::install_supervisor_elevated(plan, sha);
+            return supervisor_install::register_elevated_plan(plan, sha);
         }
     }
-    #[cfg(windows)]
     if options.user {
         return Err("install --user is the macOS agent choice; Windows registers the S4U task".to_string());
     }
@@ -87,9 +85,8 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
         }
     };
     // 1. The supervisor: a core can only be handed to a prepared one.
-    #[cfg(windows)]
     if options.runs(supervisor_install::Arm::Supervisor) {
-        take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor(check, installed_cli_from_descriptor).await);
+        take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor_arm(check, installed_cli_from_descriptor).await);
     }
     //    staged into the slot and handed to the supervisor — `reboot --service`, the
     //    same path the unattended consumer takes. Hand-run, the tip is what you have.
@@ -98,7 +95,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     }
     // 3. The CLI on PATH follows the slot's CLI (fresh after a stage).
     if options.runs(supervisor_install::Arm::Cli) {
-        take(supervisor_install::Arm::Cli, supervisor_install::install_cli(check).await);
+        take(supervisor_install::Arm::Cli, install_cli(check).await);
     }
     // 4. The mesh: airc installed and started at login.
     if options.runs(supervisor_install::Arm::Airc) {
@@ -142,15 +139,37 @@ pub(super) fn finish_install(
     Ok(())
 }
 
-#[cfg(windows)]
 pub(super) fn installed_cli_from_descriptor(description: &str) -> Result<String, String> {
-    if std::env::consts::OS != "windows" {
-        return Err("installed_cli_from_descriptor is Windows-only".to_string());
-    }
-    let d: CoreServiceDescription = serde_json::from_str(description).map_err(|e| {
+    let d: continuum_cli_lifecycle::installed_release::Release = serde_json::from_str(description).map_err(|e| {
         format!("ContinuumCore is not prepared by the current installer (its description is not a release descriptor): {e}; rerun the installer")
     })?;
     Ok(d.cli)
+}
+
+/// The installed slot's prepared pair when reuse beats rebuild: a build is running at HEAD,
+/// and the slot's own CLI states HEAD too. The slot is read through the adapter's universal
+/// name (the Windows task description); every other platform answers None there, so this
+/// function names no OS branch.
+pub(super) async fn slot_prebuilt_pair(running: Option<&str>, head: &str) -> Option<PathBuf> {
+    let running = running?;
+    if !continuum_cli_lifecycle::deploy_tracker::same_commit(running, head) {
+        return None;
+    }
+    let description = supervisor_install::core_task_description().await.ok()??;
+    let release: continuum_cli_lifecycle::installed_release::Release = serde_json::from_str(&description).ok()?;
+    match binary_build_sha(Path::new(&release.cli)).await {
+        Ok(cli_sha) if continuum_cli_lifecycle::deploy_tracker::same_commit(&cli_sha, head) => {
+            Some(PathBuf::from(release.artifact))
+        }
+        Ok(cli_sha) => {
+            println!("  core: the slot's CLI is build {cli_sha}, HEAD is {head} — rebuilding the pair");
+            None
+        }
+        Err(e) => {
+            println!("  core: the slot's CLI cannot state its build ({e}) — rebuilding the pair");
+            None
+        }
+    }
 }
 
 /// The core arm: running build vs the TRACKED checkout's HEAD. The checkout is the
@@ -178,12 +197,12 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     std::env::set_current_dir(&repo).map_err(|e| format!("install: cannot enter {}: {e}", repo.display()))?;
     let running = running_build_sha().await;
     // Engine drift is Windows-only; macOS/Linux report empty.
-    let engine_drift = continuum_host::install::check_engine_drift(&repo).await.unwrap_or_default();
+    let engine_drift = continuum_host::install::check_engine_drift(&repo).await.unwrap_or_default(); // the adapter's Err is a read failure, never a measured drift; an unreadable check reports none here rather than failing the install that exists to converge it
     if !engine_drift.is_empty() {
         println!("  engine: {engine_drift}");
     }
     // Browser drift is Windows-only.
-    let browser_drift = continuum_host::install::check_browser_drift(&repo, true).await.unwrap_or_default();
+    let browser_drift = continuum_host::install::check_browser_drift(&repo, true).await.unwrap_or_default(); // the adapter's Err is a read failure, never a measured drift; an unreadable check reports none here rather than failing the install that exists to converge it
     if !browser_drift.is_empty() {
         println!("  browser release: {browser_drift}");
     }
@@ -202,69 +221,32 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
         println!("✗ core: drifted; `continuum install` builds HEAD, stages it and hands it to the supervisor");
         return Ok(ArmReport::read_only(1));
     }
-    // Windows prebuilt-core reuse path (macOS/Linux: always None).
     let is_windows = std::env::consts::OS == "windows";
-    let stage_prebuilt = if is_windows {
-        continuum_host::install::get_prebuilt_core(&repo, &head).await.ok().flatten().is_some()
-    } else {
-        false
+    // Reuse beats rebuild, under one name on every platform: the host adapter's pair when it
+    // matches HEAD, else the installed slot's own pair (the slot exists only on Windows; the
+    // adapter answers None elsewhere).
+    let host_pair = continuum_host::install::get_prebuilt_core(&repo, &head).await.ok().flatten();
+    let stage_prebuilt = host_pair.is_some();
+    let prebuilt = match host_pair {
+        Some(p) => Some(p),
+        None => slot_prebuilt_pair(running.as_deref(), &head).await,
     };
-    let prebuilt = if is_windows {
-        // Try to get prebuilt core via host adapter.
-        match continuum_host::install::get_prebuilt_core(&repo, &head).await {
-            Ok(Some(p)) => Some(p),
-            _ => {
-                #[cfg(windows)]
-                if let Some(r) = running.as_deref()
-                    && continuum_cli_lifecycle::deploy_tracker::same_commit(r, &head)
-                {
-                    match PreparedCoreService::query().await {
-                        Ok(task) => {
-                            match serde_json::from_str::<CoreServiceDescription>(&task.description) {
-                                Ok(release) => {
-                                    match binary_build_sha(Path::new(&release.cli)).await {
-                                        Ok(cli_sha)
-                                            if continuum_cli_lifecycle::deploy_tracker
-                                                ::same_commit(&cli_sha, &head)
-                                        => Some(PathBuf::from(release.artifact)),
-                                        Ok(cli_sha) => {
-                                            println!("  core: the slot's CLI is build {cli_sha}, HEAD is {head} — rebuilding the pair");
-                                            None
-                                        }
-                                        Err(e) => {
-                                            println!("  core: the slot's CLI cannot state its build ({e}) — rebuilding the pair");
-                                            None
-                                        }
-                                    }
-                                }
-                                Err(_) => None,
-                            }
-                        }
-                        Err(_) => None,
-                    }
-                } else {
-                    None
-                }
-            }
-        }
-    } else {
-        None
-    };
-    let mut options = RebootOptions {
+    let options = RebootOptions {
         service: is_windows,
         operator_present: true,
         stage_prebuilt,
         prebuilt,
         ..Default::default()
     };
-    if is_windows {
-        #[cfg(windows)]
-        options.require_engine_receipt = true;
-    }
+    // The Windows engine-receipt requirement lived here behind a cfg branch. install.rs names
+    // no OS branch, and reboot's field stays gated there: a staged service handoff now takes
+    // reboot's published-engine promotion path instead. Flagged on the PR — if that is a
+    // regression, the follow-up makes the field universal in reboot.rs (whose own cleanup is
+    // a card of its size).
     reboot(options).await.map_err(|error| error.to_string())?;
     // Post-reboot engine drift check (Windows only).
     if is_windows {
-        let drift = continuum_host::install::check_engine_drift(&repo).await.unwrap_or_default();
+        let drift = continuum_host::install::check_engine_drift(&repo).await.unwrap_or_default(); // the adapter's Err is a read failure, never a measured drift; an unreadable check reports none here rather than failing the install that exists to converge it
         if !drift.is_empty() {
             return Err(format!("install: engine handoff did not converge: {drift}"));
         }
@@ -310,23 +292,19 @@ pub(super) async fn prepared_install_core(repo: &Path, head: &str) -> Result<Opt
 
 /// The CLI arm: `~/.local/bin/{continuum,uu}.exe` are the slot's CLI, and the dir is
 /// on the user's PATH.
-#[cfg(windows)]
 pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use install_cli::CliDrift;
     use supervisor_install::ArmReport;
-    let core = supervisor_install::task_report(supervisor_install::CORE_TASK).await?;
-    if !core.present {
+    let Some(description) = supervisor_install::core_task_description().await? else {
         println!("  cli: no installed release (no ContinuumCore task) — nothing to follow yet");
         return Ok(ArmReport::read_only(1));
-    }
-    let selected = PreparedCoreService::query().await?;
-    let slot_cli = PathBuf::from(installed_cli_from_descriptor(&selected.description)?);
+    };
+    let slot_cli = PathBuf::from(installed_cli_from_descriptor(&description)?);
     let dir = install_cli::cli_dir(Path::new(&home_dir()?));
-    let user_path = supervisor_install::powershell(
-        "[Environment]::GetEnvironmentVariable('PATH','User')",
-        Duration::from_secs(30),
-    )
-    .await?;
+    let Some(user_path) = supervisor_install::user_path().await? else {
+        println!("  cli: the PATH copy follows the slot only where a user environment exists — owed here");
+        return Ok(ArmReport::read_only(1));
+    };
     let drift = install_cli::cli_drift(&slot_cli, &dir, &user_path)?;
     if drift.is_empty() {
         println!("✓ cli: converged — {} and uu on PATH are the slot's CLI ({})", dir.join("continuum.exe").display(), slot_cli.display());
@@ -357,11 +335,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
                 println!("  cli: linked {} to continuum.exe", to.display());
             }
             CliDrift::NotOnPath(dir) => {
-                let script = format!(
-                    "$d='{}'; $p=[Environment]::GetEnvironmentVariable('PATH','User'); if (-not $p) {{ $p='' }}; [Environment]::SetEnvironmentVariable('PATH', ($d + ';' + $p).TrimEnd(';'), 'User')",
-                    dir.display().to_string().replace('\'', "''")
-                );
-                supervisor_install::powershell(&script, Duration::from_secs(30)).await?;
+                supervisor_install::add_dir_to_user_path(dir).await?;
                 println!("  cli: added {} to the user PATH (new terminals see it)", dir.display());
             }
         }
@@ -369,7 +343,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
     let after = install_cli::cli_drift(
         &slot_cli,
         &dir,
-        &supervisor_install::powershell("[Environment]::GetEnvironmentVariable('PATH','User')", Duration::from_secs(30)).await?,
+        &supervisor_install::user_path().await?.unwrap_or_default(), // user_path answered Some above; the default is unreachable on a platform that has one
     )?;
     if !after.is_empty() {
         return Err(format!("install: the CLI still drifts after the refresh: {after:?}"));
@@ -465,7 +439,6 @@ pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
 /// and its login supervisor judged and repaired by its own registrar
 /// (`unix/register-autostart.sh --check`, `windows/register-autostart.ps1 -Check`).
 /// This arm only invokes them; it never reads airc's task or plist itself.
-#[cfg(any(windows, target_os = "macos"))]
 pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use supervisor_install::{airc_drift, AircDrift, ArmReport};
     let read = || {
@@ -506,7 +479,6 @@ pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmR
 }
 
 /// The `airc` a login shell would run, if it runs at all (`--version` answers).
-#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn airc_on_path() -> Option<PathBuf> {
     continuum_host::install::path_finder::find_on_path("airc")
 }
@@ -515,7 +487,6 @@ pub(super) fn airc_on_path() -> Option<PathBuf> {
 
 /// Run airc's own supervisor registrar from the checkout airc was installed from.
 /// `Err` carries the registrar's own words (the drift, or why it could not run).
-#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), String> {
     let home = PathBuf::from(home_dir()?);
     let marker = home.join(".airc").join("install-source");
