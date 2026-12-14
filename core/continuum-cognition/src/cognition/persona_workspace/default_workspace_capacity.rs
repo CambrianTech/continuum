@@ -518,11 +518,10 @@ pub(super) fn assemble_workspace_cycle(
     // `Decision::Act`; the organism executes it. Without hands it's speak-only (the
     // safe default), and offering tools would be a lie. The tool SURFACE is the
     // single source of truth (`command_registry × AiSafe`), never hardcoded.
-    // The persona's genome handle — shared between the deliberation faculty (which
-    // reads it on every generation) and the WorkspaceCycle (which pages genes
-    // in/out). One ArcSwap, two holders: a page-in on the cycle is seen by the
-    // faculty's next generation. This is the page-in wire the genome loop measures.
-    let genome = super::super::llm_deliberation_faculty::empty_genome();
+    // The persona's genome slot — shared between the deliberation faculty (which
+    // reads it on every generation and adopts a proposal at her view's start) and the
+    // WorkspaceCycle (which proposes the composer's set and pages genes in for exams).
+    let genome = super::super::genome_slot::empty_genome();
     // The persona's decoding handle — shared (one ArcSwap, two holders) so the eval
     // window's greedy flip on the cycle is seen by the faculty's next generation,
     // exactly like the genome handle. `None` in live cognition (her lived warmth).

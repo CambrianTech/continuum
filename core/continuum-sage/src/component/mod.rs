@@ -49,8 +49,8 @@ pub use worker::start;
 
 use std::future::Future;
 
-use crate::dataflow::{StageId, TopicName};
-use crate::Qos;
+use continuum_flow::dataflow::{StageId, TopicName};
+use continuum_flow::Qos;
 
 /// Something that works on its own. Implement this and nothing else: [`start`] gives it the mechanism.
 pub trait Component: Send + Sized + 'static {

@@ -1,0 +1,7 @@
+[package]
+name = "continuum-contest"
+version = "0.1.0"
+edition = "2021"
+description = "Selection: the fittest survives, wherever the system chooses between alternatives the work must judge. Contestants by identity and genome revision, a crash-safe history of trials, seeded balanced assignment, and differentiators that compare two contestants' evidence and may say not yet. docs/architecture/SELECTION.md."
+
+[dependencies]

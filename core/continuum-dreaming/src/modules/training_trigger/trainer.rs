@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 
 use continuum_sage::component::{Bus, Component, Ctx, Key, Source, Taken, Urgency, Wiring};
-use continuum_sage::dataflow::{Event, Snapshot, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Event, Snapshot, TopicName};
+use continuum_flow::Qos;
 
 use super::cleaner::{Seated, SEATED};
 use super::{OwnedKind, TrainingTriggerState};
@@ -129,7 +129,7 @@ impl Component for Trainer {
             Wake::Said(said) => {
                 let state = Arc::clone(&self.state);
                 // owned, so shutdown's join waits for a seat's act in flight
-                if let Err(refused) = self.state.run_operation(OwnedKind::Recover, None, async move { state.heard_from_engine(said).await }).await {
+                if let Err(refused) = self.state.run_operation(OwnedKind::Settle, None, async move { state.heard_from_engine(said).await }).await {
                     continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a Said arrived as the trigger stopped; its seat is settled at shutdown");
                 }
                 ctx.need(Urgency::Content);
@@ -138,7 +138,7 @@ impl Component for Trainer {
             Wake::Free(free) => {
                 let state = Arc::clone(&self.state);
                 // only the buckets held for memory are looked at: never a whole pass per board change
-                if let Err(refused) = self.state.run_operation(OwnedKind::Recover, None, async move { state.heard_free(&free).await }).await {
+                if let Err(refused) = self.state.run_operation(OwnedKind::Replan, None, async move { state.heard_free(&free).await }).await {
                     continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a free-memory change arrived as the trigger stopped");
                 }
                 ctx.need(Urgency::Content);
@@ -163,7 +163,7 @@ impl Component for Trainer {
 mod tests {
     use super::*;
     use continuum_sage::component::{presence_key, Owner, Telemetry, TELEMETRY};
-    use continuum_sage::dataflow::OwnerId;
+    use continuum_flow::dataflow::OwnerId;
 
     /// The trainer's handled count once it reaches `at_least`: the first count at or past it, so a
     /// pass nothing asked for shows as a count past the one expected.

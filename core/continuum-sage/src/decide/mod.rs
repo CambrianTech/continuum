@@ -5,7 +5,7 @@
 //! and its constraints (outcomes no policy may trade). A policy chooses inside the envelope by index;
 //! the resource's owner executes the choice and reports what happened, which closes the record and is
 //! what the policy learns from at that moment. Records name the revisions a decision read (SAGE's
-//! [`crate::dataflow::InputRevision`]), never copies of owner payloads, so another policy can be
+//! [`continuum_flow::dataflow::InputRevision`]), never copies of owner payloads, so another policy can be
 //! replayed on exactly what was known, in the order it became known.
 //!
 //! It decides at every lane step, so a decision allocates nothing once its buffers reach their high-water mark: actions are `Copy`

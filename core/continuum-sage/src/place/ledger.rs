@@ -87,6 +87,8 @@ pub enum Refusal {
     Lapsed(ClaimId),
     /// The claim holds nothing on that place.
     NotOnPlace(ClaimId),
+    /// The ask holds no claim (never granted, already gone, or unknown to its owner's table).
+    NoClaim,
 }
 
 /// A wait withdrawn because a place's capacity fell below what it needs: its owner hears it as never
@@ -159,6 +161,22 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             }
             None => true,
         });
+    }
+
+    /// Whether claim `id` is live (prepared, committed or retired).
+    pub fn has_claim(&self, id: ClaimId) -> bool {
+        self.claims.contains_key(&id)
+    }
+
+    /// What claim `id` holds on `place` now: a committed holding, or a retired one still charged. `None`
+    /// for a claim not holding there (prepared, gone, or on another place). The one record of a holding's
+    /// size: a view over the claim never keeps its own copy.
+    pub fn holding(&self, id: ClaimId, place: P) -> Option<Q> {
+        let held = match self.claims.get(&id)? {
+            Stage::Committed { held, .. } | Stage::Retired { held } => held,
+            Stage::Prepared(_) => return None,
+        };
+        held.iter().find(|need| need.place == place).map(|need| need.amount)
     }
 
     pub fn accounts(&self, place: P) -> Option<Accounts<Q>> {

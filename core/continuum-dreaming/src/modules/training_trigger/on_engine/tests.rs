@@ -2,17 +2,9 @@
 use super::*;
 use crate::commands::training_trigger::test_support::ex;
 
-fn row(id: Uuid, learned: u32, examples: usize) -> Arrival {
-    Arrival {
-        id,
-        sequence: 1,
-        key: BucketKey { persona_id: Uuid::nil(), trait_kind: "geography".into(), base_model: "qwen".into() },
-        persona_name: "fixture".into(),
-        examples: (0..examples).map(|i| ex(&format!("q{i}"), &format!("a{i}"))).collect(),
-        learned,
-        lora: None,
-        schedule: None,
-    }
+fn row(id: Uuid, learned: u32, examples: u64) -> Counted {
+    let key = BucketKey { persona_id: Uuid::nil(), trait_kind: "geography".into(), base_model: "qwen".into() };
+    Counted { id, sequence: 1, key, learned, examples }
 }
 
 // what this catches: a seat told a lesson its bucket already holds (in the journal, in the newest
@@ -23,14 +15,14 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     let rows = vec![row(a, 1, 3), row(b, 0, 2)];
     let none = HashMap::new();
-    let (position, _) = next_lesson(&rows, &none, &none).expect("test: a waits");
+    let position = next_lesson(&rows, &none, &none).expect("test: a waits");
     assert_eq!(position, Position { submission: a, learned: 1 }, "past the journal's cursor");
 
     let checkpointed = HashMap::from([(a, 2)]);
-    assert_eq!(next_lesson(&rows, &checkpointed, &none).map(|(p, _)| p), Some(Position { submission: a, learned: 2 }), "past the generation");
+    assert_eq!(next_lesson(&rows, &checkpointed, &none), Some(Position { submission: a, learned: 2 }), "past the generation");
 
     let progress = HashMap::from([(a, 3)]);
-    assert_eq!(next_lesson(&rows, &checkpointed, &progress).map(|(p, _)| p), Some(Position { submission: b, learned: 0 }), "a is done this seat: b is next");
+    assert_eq!(next_lesson(&rows, &checkpointed, &progress), Some(Position { submission: b, learned: 0 }), "a is done this seat: b is next");
 
     let progress = HashMap::from([(a, 3), (b, 2)]);
     assert!(next_lesson(&rows, &checkpointed, &progress).is_none(), "nothing left");
@@ -377,5 +369,29 @@ mod held_off {
         assert!(matches!(kept.0.lock().last(), Some(Learning::Seat(_))), "its optimizer and workspace are carved too: it seats");
         assert_eq!(free_vram(&state), Some(0), "every stage spent the reserve, nothing more was asked and nothing is left over");
         drop(rest);
+    }
+
+    // what this catches (card 764701f0): a bucket's whole-seat ask granted after its rows were
+    // retired. The grant is taken into its reserve and the bucket is seated again, finds nothing to
+    // learn and seats nothing, and the reserve stayed pinned with no seat to spend it. Now it goes back.
+    #[tokio::test]
+    async fn a_reserve_granted_to_a_bucket_with_nothing_to_learn_goes_back() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let free_vram = |state: &Arc<TrainingTriggerState>| state.authority.resources.board().kinds.iter().find(|k| k.kind == crate::resources::ResourceKind::Vram).map(|k| k.available_bytes);
+        let occupied = occupy(&state);
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        refused(&state, &key, &kept, 512 << 20).await;
+        let submissions: Vec<Uuid> = state.counts_of(&key).await.expect("test: her rows read").iter().map(|row| row.id).collect();
+        state
+            .retire(crate::modules::training_trigger::RetireSelection::Submissions(submissions), "test: withdrawn while she waits".into(), None)
+            .await
+            .expect("test: her pending rows retire");
+        drop(occupied); // the release grants her whole-seat ask
+        let told = kept.told();
+        state.on_free(&port, "qwen").await;
+        assert_eq!(kept.told(), told, "nothing left to learn: nothing is measured");
+        assert!(!state.seated_on_engine(&key));
+        assert_eq!(free_vram(&state), Some(1 << 30), "the granted reserve went back: the whole 1 GiB is free");
     }
 }

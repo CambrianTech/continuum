@@ -2,7 +2,7 @@
 //! It claims its topic on a bus under its own name and numbers what it says, so whoever hears it
 //! reads one writer's sequence and nobody hand-builds a run id to say it.
 
-use crate::dataflow::{OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation, TopicName};
+use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation, TopicName};
 
 use super::{Bus, Key, Taken};
 

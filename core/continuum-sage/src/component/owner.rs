@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{need_key, node, presence_key, start, Bus, Component, Need, Profiler, Telemetry, Teller, NEED, TELEMETRY};
-use crate::dataflow::{OwnerId, Reader};
+use continuum_flow::dataflow::{OwnerId, Reader};
 
 /// Where an owner's parts hear and say: the node's bus, or one the owner holds (a mind's own).
 enum Holds {
@@ -138,7 +138,7 @@ impl Drop for Owner {
 mod tests {
     use super::*;
     use crate::component::{Ctx, Urgency, Wiring};
-    use crate::Qos;
+    use continuum_flow::Qos;
 
     /// Echoes acts; says the urgency it is told to (an act of 0 means content, 1 want, 2 urgent).
     struct Echo {

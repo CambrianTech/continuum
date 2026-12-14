@@ -14,8 +14,9 @@
 //!   off the request path and pages back in every pinned gene that is in host RAM, so the next
 //!   request does not pay the engine's on-demand page-in (a counted miss,
 //!   `lora_page_in_on_demand_total`).
-//! - **Each mind's phenotype lives here.** It is what pins her genes, and the composer's
-//!   hysteresis and held scales read it back ([`GeneResidency::previous`]): one copy.
+//! - **Each mind's phenotype lives here.** It is what pins her genes. The composer holds her
+//!   scales against what her blocks hold, as the engine says it (`applied_basis`), never this copy:
+//!   it empties on a restart her blocks survive.
 //!
 //! Probes: `genome.page` (gene, direction, bytes, ms) and `genome.page.failed`.
 
@@ -102,7 +103,7 @@ pub fn victims(
 
 #[derive(Default)]
 struct State {
-    /// Each mind's current phenotype: pins its genes, and is the composer's "previous".
+    /// Each mind's current phenotype: what pins her genes.
     phenotypes: HashMap<Uuid, Vec<ActiveAdapterRequest>>,
     heat: HashMap<String, Heat>,
     /// The engine's catalog as last read.
@@ -126,11 +127,6 @@ impl GeneResidency {
     pub fn global() -> &'static Arc<GeneResidency> {
         static ONE: std::sync::OnceLock<Arc<GeneResidency>> = std::sync::OnceLock::new();
         ONE.get_or_init(|| Arc::new(GeneResidency::default()))
-    }
-
-    /// What `persona` ran last turn (empty when she has run nothing this process).
-    pub fn previous(&self, persona: Uuid) -> Vec<ActiveAdapterRequest> {
-        self.state.lock().phenotypes.get(&persona).cloned().unwrap_or_default() // unwrap_or_default: a mind with no turn this process ran no genes
     }
 
     /// `persona` runs `phenotype` from now: it pins her genes and heats each one.

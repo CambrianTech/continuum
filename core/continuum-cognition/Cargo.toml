@@ -16,6 +16,7 @@ build = "../continuum-core/build.rs"
 
 [dependencies]
 continuum-kernel = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-service = { workspace = true }  # each resident's turns become her service window (card 1c157668)

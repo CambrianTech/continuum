@@ -11,7 +11,7 @@
 use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
-use continuum_sage::dataflow::Resize;
+use continuum_flow::dataflow::Resize;
 
 /// The node writer's window and what is reserved in it.
 struct Room {

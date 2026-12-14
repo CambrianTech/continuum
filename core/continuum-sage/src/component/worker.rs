@@ -5,8 +5,8 @@ use super::delivered::{Delivered, What};
 use super::observe::Meter;
 use super::wiring::Wiring;
 use super::{ctx, presence_key, Bus, Component, Ctx, Need, Observe, Presence, Running, Telemetry, Urgency, NEED, OBSERVE, PRESENCE, TELEMETRY};
-use crate::dataflow::{OwnerId, Publisher, Reader, RunId, StageId, StageIncarnation, TopicName};
-use crate::{spawn_stage, Capacity, Qos, Stage};
+use continuum_flow::dataflow::{OwnerId, Publisher, Reader, RunId, StageId, StageIncarnation, TopicName};
+use continuum_flow::{spawn_stage, Capacity, Qos, Stage};
 
 struct Worker<P: Component> {
     component: P,

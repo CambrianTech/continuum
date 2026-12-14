@@ -19,6 +19,8 @@ members = [
     "core/continuum-tool-protocol",
     "core/continuum-gateway",
     "core/continuum-base",
+    "core/continuum-flow",
+    "core/continuum-contest",
     "core/continuum-sage",
     "core/continuum-blocks",
     "core/continuum-git",
@@ -483,6 +485,8 @@ continuum-positron = { path = "core/continuum-positron" }
 continuum-process = { path = "core/continuum-process" }
 continuum-prompt = { path = "core/continuum-prompt" }
 continuum-rooms = { path = "core/continuum-rooms" }
+continuum-flow = { path = "core/continuum-flow" }
+continuum-contest = { path = "core/continuum-contest" }
 continuum-sage = { path = "core/continuum-sage" }
 continuum-saved-state = { path = "core/continuum-saved-state" }
 continuum-sentinel = { path = "core/continuum-sentinel" }

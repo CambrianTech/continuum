@@ -55,9 +55,9 @@ async fn build_receipts_are_bounded_owned_and_fail_closed() {
     }
     std::fs::write(&receipt.0, "{broken").unwrap();
     assert!(receipt.deployment_failure().is_err());
-    assert!(matches!(receipt.classify_deployment_failure("installer failed".into()), PublishedCoreError::OperationalBlocked(_)));
+    assert!(matches!(receipt.classify_deployment_failure("installer failed"), PublishedCoreError::OperationalBlocked(_)));
     std::fs::write(&receipt.0, "").unwrap();
-    assert!(matches!(receipt.classify_deployment_failure("installer failed".into()), PublishedCoreError::OperationalBlocked(_)));
+    assert!(matches!(receipt.classify_deployment_failure("installer failed"), PublishedCoreError::OperationalBlocked(_)));
     drop(receipt);
     assert!(!receipt_path.exists());
 

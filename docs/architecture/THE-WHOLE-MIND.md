@@ -101,6 +101,8 @@ and no central list to update. Her mind grows the way SAGE does, one subscriptio
 
 Her need is the fold of her parts' needs; the lane shares the Core among minds by it.
 
+How each part is built (the `MindPart` parent, the part families, her state's one owner, and how every part's events reach her tools, the desktop and the grid): [MIND-PARTS.md](MIND-PARTS.md).
+
 ## 4. Timescales, all at once
 
 | Loop | Time | Brain | RTOS | Here |
@@ -216,7 +218,8 @@ Her genome works like a person's: she does not choose her genes, any more than a
 - **Never a selection step.** No part of her, and nothing outside her, calls "activate this skill": the weights are
   an output of her state.
 
-**The commons: one genome everyone improves.** Every mind's genome draws from, and gives back to, one shared pool, so
+**The commons: one gene pool everyone improves.** Every mind's genome draws from, and gives back to, the gene pool
+(local and private, public where a gene is seeded), so
 nobody starts from zero and every gene gets measurably better forward:
 - **Mint, continue, fork, decided by behavior.** New experience far from every gene mints one; near a gene, it is
   continued and the gene's own held-out exam decides: green, the gene deepened; red, the new material speciates into

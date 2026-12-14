@@ -272,8 +272,11 @@ impl MemoryPressureMonitor {
                 .store(pressure.to_bits(), Ordering::Relaxed);
             CURRENT_PRESSURE_LEVEL.store(level.to_u8(), Ordering::Relaxed);
             // Publish the honest free-physical-bytes number too, so a subsystem sizing
-            // a large elective allocation can veto against real headroom, not the ratio.
-            publish_available(available, observed);
+            // a large elective allocation can veto against real headroom, not the ratio;
+            // with it, what THIS process holds of host memory, read in this same poll (its
+            // own bytes, mapped files excluded: one sample epoch per place, card c964c4c3).
+            let ours = crate::resources::Reading::from(continuum_host::process_usage::footprint(std::process::id()));
+            publish_host(HostFrame { free: available, ours, observed });
 
             // Hysteresis.
             if level == st.prev_level {

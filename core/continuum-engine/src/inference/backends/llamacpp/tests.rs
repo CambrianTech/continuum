@@ -152,8 +152,8 @@
         use crate::inference::learning::{
             Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
         };
-        use continuum_sage::dataflow::Event;
-        use continuum_sage::{Qos, Stage};
+        use continuum_flow::dataflow::Event;
+        use continuum_flow::{Qos, Stage};
         use std::sync::atomic::{AtomicU64, Ordering};
 
         /// Room for any seat: a fit that never collapses a lesson.
@@ -220,7 +220,7 @@
             state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
 
             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
-            let (input, _worker) = continuum_sage::spawn_stage(Heard(tx), continuum_sage::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
+            let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
 
             let her = uuid::Uuid::new_v4();
@@ -334,7 +334,7 @@
             let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
             state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
-            let (input, _worker) = continuum_sage::spawn_stage(Heard(tx), continuum_sage::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
+            let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
             let port: &dyn LearnPort = &backend;
 

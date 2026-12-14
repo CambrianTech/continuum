@@ -181,6 +181,8 @@ pub struct TrainingTriggerState {
     /// Finite admitted operations outlive a cancelled caller. Shutdown drains
     /// this set; dropping a caller never aborts a writer or releases its lease.
     operations: parking_lot::Mutex<tokio::task::JoinSet<()>>,
+    /// The operations in `operations` a stop aborts rather than joins (`owned::AtStop::Cancel`), by handle.
+    cancel_at_stop: parking_lot::Mutex<Vec<tokio::task::AbortHandle>>,
     /// What each operation in `operations` (and the serving wake's pass) is, while it runs.
     running: owned::Running,
     #[cfg(test)]
@@ -198,7 +200,7 @@ impl TrainingTriggerState {
     pub(crate) async fn bucket_example_count(&self, persona_id: Uuid, trait_kind: &str, base_model: &str) -> Option<usize> {
         let key = BucketKey { persona_id, trait_kind: trait_kind.to_string(), base_model: base_model.to_string() };
         let unlearned = self.unlearned_in(&key).await.ok()?;
-        (unlearned > 0).then_some(unlearned as usize)
+        (unlearned > 0).then_some(unlearned as usize) // as: a test fixture's count fits
     }
 
     /// The live model catalog, as it reads now: what a submit resolves its base against.
@@ -230,6 +232,7 @@ impl TrainingTriggerState {
             authority,
             on_engine: on_engine::OnEngine::default(),
             operations: parking_lot::Mutex::new(tokio::task::JoinSet::new()),
+            cancel_at_stop: parking_lot::Mutex::new(Vec::new()),
             running: owned::Running::default(),
             #[cfg(test)]
             operation_pause: std::sync::Mutex::new(None),

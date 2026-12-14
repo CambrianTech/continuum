@@ -13,6 +13,7 @@ build = "../continuum-core/build.rs"
 continuum-process = { workspace = true }
 continuum-academy = { workspace = true }
 continuum-kernel = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # her senses are a worker on the dataflow substrate
 continuum-engine = { workspace = true }
 continuum-hands = { workspace = true }

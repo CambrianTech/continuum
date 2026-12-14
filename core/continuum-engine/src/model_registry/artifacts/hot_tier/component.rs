@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use continuum_sage::component::{node, start, Component, Ctx, Key, Known, LastSeen, Novelty, Running, Source, Urgency, Wiring};
-use continuum_sage::dataflow::{OwnerId, Publisher, Snapshot, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{OwnerId, Publisher, Snapshot, TopicName};
+use continuum_flow::Qos;
 
 use super::Promotion;
 

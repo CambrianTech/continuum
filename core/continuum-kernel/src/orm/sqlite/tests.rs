@@ -437,6 +437,25 @@
             ) // test: the assertion failing loudly
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn append_advances_only_its_domain_on_a_partitioned_store() {
+            let (adapter, dir) = arrivals().await;
+            let db = rusqlite::Connection::open(dir.path().join("test.db")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE orm_sequence_heads (
+                    domain TEXT NOT NULL DEFAULT 'append', collection TEXT NOT NULL,
+                    high INTEGER NOT NULL, PRIMARY KEY (domain, collection));
+                 INSERT INTO orm_sequence_heads VALUES
+                    ('append', 'arrivals', 41), ('other', 'arrivals', 99);",
+            ).unwrap();
+            assert_eq!(seq_of(&adapter.batch(vec![append("a1", "m1")]).await), (42, true));
+            let other: i64 = db.query_row(
+                "SELECT high FROM orm_sequence_heads WHERE domain='other' AND collection='arrivals'",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(other, 99);
+        }
         // what this catches: an arrival order that is not commit order, or a duplicate import
         // minting a second arrival for one message (the replay cursor would deliver it twice).
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

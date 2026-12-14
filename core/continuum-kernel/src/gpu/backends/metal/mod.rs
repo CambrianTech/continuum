@@ -14,8 +14,8 @@
 //! - `free_bytes` → Mach `host_statistics64(HOST_VM_INFO64)` summing
 //!   free + speculative + inactive page counts × page size. System-wide
 //!   free; the signal that catches "another app grabbed our headroom."
-//! - `process_bytes` → Mach `task_info(mach_task_self(), TASK_VM_INFO)`
-//!   → `phys_footprint`. This process's authoritative footprint, including
+//! - `process_bytes` → this process's `phys_footprint` (`continuum_host::process_usage::footprint`)
+//!   This process's authoritative footprint, including
 //!   unified-memory GPU buffers mapped into our address space.
 //! - `utilization` → the IOKit registry: the `IOAccelerator` service's
 //!   `PerformanceStatistics` → `Device Utilization %` (`io_accelerator.rs`), the number
@@ -204,7 +204,7 @@ impl GpuDeviceProbe for MetalProbe {
 ///
 /// - **Unified**: `read_system_free_bytes()` for free (host VM
 ///   stats — accurate for shared-pool Apple Silicon) +
-///   `read_process_phys_footprint()` for process (includes unified
+///   `continuum_host::process_usage::footprint` for process (includes unified
 ///   GPU buffers mapped into our address space).
 ///
 /// - **Discrete**: `device.current_allocated_size()` for this
@@ -227,7 +227,7 @@ fn sample_memory(
     match mode {
         MemoryMode::Unified => (
             mach_ffi::read_system_free_bytes(),
-            mach_ffi::read_process_phys_footprint(),
+            continuum_host::process_usage::footprint(std::process::id()),
         ),
         MemoryMode::Discrete => {
             // Metal's own property — infallible, so this arm always measures.

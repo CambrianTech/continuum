@@ -1,6 +1,21 @@
 #![cfg(test)]
 use super::*;
 
+/// Claim `card` and submit a patch for it: what moves a code card to Review since airc #1691
+/// (a card moves to Review only with something to review: a submission or a linked PR).
+async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: WorkCardId) {
+    let claim = airc.claim_work_card(ClaimWorkCard { card_id: card, ttl_ms: 600_000 }).await.expect("the card is claimed");
+    let artifact = airc_work::SubmissionArtifact {
+        hash: airc_blobs::ContentHash::from_bytes(b"patch"), size_bytes: 5, mime: Some("text/x-patch".into()),
+    };
+    airc.submit_work_in(room, airc_lib::SubmitWork {
+        submission_id: airc_work::SubmissionId::new(), card_id: card, claim_id: claim,
+        instance: "ordinary".into(), base_sha: airc_work::GitObjectId::new("a".repeat(40)).expect("hex"),
+        head: airc_work::GitObjectId::new("c".repeat(40)).expect("hex"),
+        artifact,
+    }).await.expect("the submission moves it to Review");
+}
+
     /// what this catches: a citizen's card landing somewhere other than the room she
     /// named (the old "current room" default put project cards in #general), or under
     /// an identity that is not hers — work/create is how an activity's participants
@@ -160,7 +175,7 @@ use super::*;
                 .await
                 .expect("the PR links and the card moves to Review");
             } else {
-                raw_advance(&airc, parent, CardState::Review, "test").await.expect("to review");
+                submitted_for_review(&airc, &room, parent).await;
             }
             let review = airc
                 .create_work_card_in(
@@ -203,7 +218,7 @@ use super::*;
             .create_work_card_in(&room, CreateWorkCard::new(repo.clone(), "a fix", Priority::P1))
             .await
             .expect("parent card created");
-        raw_advance(&airc, parent, CardState::Review, "test").await.expect("to review");
+        submitted_for_review(&airc, &room, parent).await;
         let review = airc
             .create_work_card_in(
                 &room,

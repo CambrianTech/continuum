@@ -488,6 +488,34 @@ fn a_view_turnover_keeps_her_tool_set() {
     assert_eq!(wire(&next.tools), wire(&first.tools), "and so does every act after it");
 }
 
+// what this catches (card c4905d7f; Benchy on the M5, 2026-11-29: 131,083 tokens re-prefilled at a
+// set change mid-epoch): a gene set the composer proposed reaching her request while her view only
+// appends, or never reaching it when her view turns over. An append keeps the held set; the act
+// whose view turns over adopts the proposal, so the change costs the prefill the start pays anyway.
+#[test]
+fn a_proposed_gene_set_waits_for_her_view_to_turn_over() {
+    use crate::cognition::genome_slot::Proposed;
+    use crate::genome::composer::{Composed, Phenotype};
+    let gene = |path: &str| crate::ai::types::ActiveAdapterRequest { name: path.into(), path: path.into(), domain: String::new(), scale: 1.0 };
+    let room = crate::identity::ActivityRoom::mint();
+    let ws_of = |turns: usize| {
+        let turns = (0..turns).map(|i| BurstTurn::attributed(i % 2 == 1, "Peer", format!("history_{i} ").repeat(100), Some(i as u64))).collect();
+        Workspace::new(crate::cognition::workspace::Burst::from_turns(room, turns))
+    };
+    let faculty = asha_with_hands();
+    faculty.genome.page_in(Arc::new(vec![gene("held")]));
+    let first = faculty.prompt_view_within(&ws_of(120), 200_000);
+    assert!(first.capacity_error.is_none(), "precondition: the first act starts her view");
+    let proposal = Composed { proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
+    assert_eq!(faculty.genome.propose(proposal), Proposed::Deferred);
+    faculty.prompt_view_within(&ws_of(121), 200_000);
+    assert_eq!(*faculty.genome.applied(), vec![gene("held")], "an act that appends sends the held set");
+    let window = faculty.messages_unfitted(&ws_of(122), None).tokens() as u32 / 2;
+    let turned = faculty.prompt_view_within(&ws_of(122), window);
+    assert!(turned.capacity_error.is_none(), "precondition: the smaller window turns her view over, it does not refuse");
+    assert_eq!(*faculty.genome.applied(), vec![gene("routed")], "the act whose view turned over adopts the proposal");
+}
+
 // what this catches: a held set sent past a window that can no longer hold it (an over-budget
 // prompt the server refuses), the turn refused instead (Aiko on the M5, 2026-11-07: her core hands
 // whole, 11,377 tokens, refused her turns on a 30,566 window), a verb dropped to make room (she is

@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 use continuum_base::capture::CaptureSink;
-use continuum_sage::dataflow::OwnerId;
+use continuum_flow::dataflow::OwnerId;
 
 use super::{EngineIncarnation, SequenceChange, SequenceId, StepId, StepWork, WorkloadEvent};
 

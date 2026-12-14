@@ -30,10 +30,10 @@
 //! stored value. It returns what the device said, `None` for what the device didn't,
 //! and the base decides the rest — once, for CUDA, Metal, Vulkan and MLX alike.
 
-use super::monitor::{GpuMonitor, MemoryMode};
+use super::monitor::{GpuFrame, GpuMonitor, MemoryMode};
 use crate::runtime::{spawn_daemon, Daemon, DaemonChannel};
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::Duration;
@@ -119,17 +119,11 @@ const NO_SENSOR: i32 = i32::MIN;
 /// Wraps any [`GpuDeviceProbe`] and implements [`GpuMonitor`] on its behalf.
 pub struct MonitoredGpu<P: GpuDeviceProbe> {
     probe: P,
-    /// Last MEASURED free bytes. Meaningless until `free_sampled`; never written
-    /// from a `None` sample term.
-    free_bytes: AtomicU64,
-    /// Has a real free-bytes reading ever landed? This is what makes "unknown"
-    /// representable, and its absence is what let a backend seed a fabricated
-    /// full-tank reading at construction.
-    free_sampled: AtomicBool,
-    /// When the probe behind `free_bytes` STARTED (nanoseconds, [`crate::resources::Observed`]): written after
-    /// `free_bytes` with Release and read before it with Acquire, so a reader never pairs a newer instant with an
-    /// older reading (Codex on #6124). Kept with the reading when a probe fails.
-    free_observed: AtomicU64,
+    /// The last tick that measured free: its free bytes, what THIS process held in that same tick (or
+    /// Unavailable when that tick did not read it, never an older tick's value beside a newer free), and
+    /// the instant the probe began. `None` until a real reading lands; a tick that measured nothing leaves
+    /// it whole (card c964c4c3: one sample epoch per place).
+    frame: parking_lot::Mutex<Option<GpuFrame>>,
     process_bytes: AtomicU64,
     /// Utilization × 1000 so it fits an atomic.
     utilization_x1000: AtomicU32,
@@ -153,9 +147,7 @@ impl<P: GpuDeviceProbe> MonitoredGpu<P> {
     pub fn spawn(probe: P) -> Arc<Self> {
         let monitor = Arc::new(Self {
             probe,
-            free_bytes: AtomicU64::new(0),
-            free_sampled: AtomicBool::new(false),
-            free_observed: AtomicU64::new(0),
+            frame: parking_lot::Mutex::new(None),
             process_bytes: AtomicU64::new(0),
             utilization_x1000: AtomicU32::new(0),
             temperature_mc: AtomicI32::new(NO_SENSOR),
@@ -180,9 +172,9 @@ impl<P: GpuDeviceProbe> MonitoredGpu<P> {
     /// that measured nothing leaves both as they were.
     pub(crate) fn absorb_observed(&self, sample: GpuSample, started: crate::resources::Observed) {
         if let Some(free) = sample.free_bytes {
-            self.free_bytes.store(free, Ordering::Relaxed);
-            self.free_sampled.store(true, Ordering::Relaxed);
-            self.free_observed.store(started.nanos(), Ordering::Release);
+            // the frame holds this tick's own process reading or none, never an older tick's beside a newer free
+            let ours = crate::resources::Reading::from(sample.process_bytes);
+            *self.frame.lock() = Some(GpuFrame { free, ours, observed: started });
         }
         if let Some(proc_bytes) = sample.process_bytes {
             self.process_bytes.store(proc_bytes, Ordering::Relaxed);
@@ -266,14 +258,11 @@ impl<P: GpuDeviceProbe> GpuMonitor for MonitoredGpu<P> {
     }
 
     fn free_bytes(&self) -> Option<u64> {
-        self.free_sampled
-            .load(Ordering::Relaxed)
-            .then(|| self.free_bytes.load(Ordering::Relaxed))
+        self.frame.lock().map(|frame| frame.free)
     }
 
-    fn free_reading(&self) -> Option<(u64, crate::resources::Observed)> {
-        let observed = crate::resources::Observed::from_nanos(self.free_observed.load(Ordering::Acquire));
-        self.free_bytes().map(|free| (free, observed))
+    fn frame(&self) -> Option<GpuFrame> {
+        *self.frame.lock()
     }
 
     fn process_bytes(&self) -> u64 {
@@ -354,9 +343,7 @@ mod tests {
         // way.
         MonitoredGpu {
             probe: ScriptedProbe::new(total, script),
-            free_bytes: AtomicU64::new(0),
-            free_sampled: AtomicBool::new(false),
-            free_observed: AtomicU64::new(0),
+            frame: parking_lot::Mutex::new(None),
             process_bytes: AtomicU64::new(0),
             utilization_x1000: AtomicU32::new(0),
             temperature_mc: AtomicI32::new(NO_SENSOR),
@@ -389,10 +376,23 @@ mod tests {
     fn the_free_reading_carries_its_probe_start_and_a_failed_probe_keeps_both() {
         let m = monitor_with(64, vec![]);
         let started = crate::resources::Observed::from_nanos(7);
-        m.absorb_observed(GpuSample { free_bytes: Some(16), ..Default::default() }, started);
-        assert_eq!(m.free_reading(), Some((16, started)));
+        m.absorb_observed(GpuSample { free_bytes: Some(16), process_bytes: Some(4), ..Default::default() }, started);
+        let frame = GpuFrame { free: 16, ours: crate::resources::Reading::Measured(4), observed: started };
+        assert_eq!(m.frame(), Some(frame));
         m.absorb_observed(GpuSample::default(), crate::resources::Observed::from_nanos(9));
-        assert_eq!(m.free_reading(), Some((16, started)), "a probe that measured nothing moves neither");
+        assert_eq!(m.frame(), Some(frame), "a probe that measured nothing moves no term of the frame");
+    }
+
+    /// What this catches (card c964c4c3; Codex on step 1 part 3: one sample epoch per place): a tick that read
+    /// free but not this process's bytes, paired with an older tick's process bytes, so `ours` and `used`
+    /// would describe two different moments.
+    #[test]
+    fn a_tick_without_process_bytes_frames_ours_unavailable_never_the_last_value() {
+        let m = monitor_with(64, vec![]);
+        m.absorb_observed(GpuSample { free_bytes: Some(16), process_bytes: Some(4), ..Default::default() }, crate::resources::Observed::from_nanos(7));
+        let later = crate::resources::Observed::from_nanos(9);
+        m.absorb_observed(GpuSample { free_bytes: Some(12), ..Default::default() }, later);
+        assert_eq!(m.frame(), Some(GpuFrame { free: 12, ours: crate::resources::Reading::Unavailable, observed: later }));
     }
 
     /// What this catches: a failed read overwriting a good reading — the second half

@@ -131,7 +131,7 @@ Extracted from `Component` at each pattern's second real instance:
 - **Projector** (proposed: keyed cached rendering, render only on change): first instance the channel digest;
   second, the next grounding source.
 - **Detector** (proposed: stream in, change events out; Awareness subscribes to every detector).
-- **Part of a mind** (proposed: started on her bus with her identity, rests when she rests, need folds into hers).
+- **Part of a mind** (designed in [MIND-PARTS.md](MIND-PARTS.md): `MindPart`, started on her bus with her identity, rests and suspends with her, need folds into hers, every topic declares its reach; families Sense, Detector, Appraiser, Keeper, Actor, Learner, Settle).
 - **Prepare** (proposed: watches the Core's queue and need ranking and each mind's prompt frames, and issues
   prepare-to-wake: transition prep, prefill during tool calls, prefix prep).
 

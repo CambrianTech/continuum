@@ -66,8 +66,9 @@ function binaryClosure(workspace, binaries, root = '.') {
   return [...roots].every(visit) ? closure : null;
 }
 
-// Whether a manifest or lock change only adds workspace members the binaries never compile, read
-// from the PR's own patch: the root Cargo.toml adds member lines and nothing else; Cargo.lock adds
+// Whether a manifest or lock change only adds the workspace members in `inert`, read
+// from the PR's own patch: the root Cargo.toml adds member lines, and each such member's `[workspace.dependencies]`
+// path entry, and nothing else; Cargo.lock adds
 // whole `[[package]]` blocks of those members (no `source`, so no new external crate) and changes
 // nothing else. A missing patch (too large for the API) proves nothing.
 function onlyAddsMembers(file, inert) {
@@ -76,7 +77,12 @@ function onlyAddsMembers(file, inert) {
   if (lines.some(l => l.startsWith('-'))) return false;
   const added = lines.filter(l => l.startsWith('+')).map(l => l.slice(1).trim()).filter(Boolean);
   if (file.filename === 'Cargo.toml') {
-    return added.length > 0 && added.every(l => inert.has(l.match(/^"([^"]+)",?$/)?.[1]));
+    const member = l => inert.has(l.match(/^"([^"]+)",?$/)?.[1]);
+    const dependency = l => {
+      const [, name, dir] = l.match(/^([\w-]+) = \{ path = "([^"]+)" \}$/) ?? [];
+      return name !== undefined && inert.has(`name:${name}`) && inert.has(dir);
+    };
+    return added.length > 0 && added.every(l => member(l) || dependency(l));
   }
   const names = added.map(l => l.match(/^name = "([^"]+)"$/)?.[1]).filter(Boolean);
   return names.length > 0
@@ -299,7 +305,13 @@ function selectChecks(files, evidence = {}) {
   const rustPaths = paths.filter(p => !docs(p) && !windows(p));
   const rust = rustPaths.length > 0;
   const workspace = evidence.eventName === 'push' ? null : evidence.workspace;
-  const scope = !rust ? { crates: [], cli: false } : selectCrates(rustPaths, workspace);
+  // a manifest and lock edit that only adds members selects no crate by itself: a new member is selected by its own
+  // files, and a crate that comes to depend on it by its own Cargo.toml; only an edit beyond that reaches every crate
+  // (#6312: one new leaf crate ran all 41 crates' lib tests, 14 to 19 minutes each)
+  const members = workspace && Array.isArray(workspace.crates) ? new Set(workspace.crates.flatMap(c => [c.dir, `name:${c.name}`])) : null;
+  const byPath = new Map(files.map(f => [f.filename, f]));
+  const additive = p => members !== null && (p === 'Cargo.toml' || p === 'Cargo.lock') && byPath.has(p) && onlyAddsMembers(byPath.get(p), members);
+  const scope = !rust ? { crates: [], cli: false } : selectCrates(rustPaths.filter(p => !additive(p)), workspace);
   // a target is built only from paths that still exist after the change: a deleted example or bin
   // (or a rename's old name) is gone, so cargo has nothing to build (#6283: `--example learn_in_place`
   // on the PR that deleted it)

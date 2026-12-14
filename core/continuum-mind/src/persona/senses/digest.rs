@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use continuum_sage::component::{Component, Ctx, Known, LastSeen, Urgency, Wiring};
-use continuum_sage::dataflow::Snapshot;
-use continuum_sage::Qos;
+use continuum_flow::dataflow::Snapshot;
+use continuum_flow::Qos;
 use uuid::Uuid;
 
 use crate::cognition::channel_digest::{ChannelDigestBuilder, DEFAULT_GROUNDING};
@@ -94,7 +94,7 @@ mod tests {
     use airc_lib::AircError;
     use async_trait::async_trait;
     use continuum_sage::component::{presence_key, start, Bus, Key, Presence, PRESENCE};
-    use continuum_sage::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
+    use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
 
     use super::*;
     use crate::cognition::attention::AttentionDial;
@@ -184,7 +184,7 @@ mod tests {
     /// Wait until the digest has handled `count` strips in all. Each handled input publishes two
     /// presence frames (Acting, then Ready) after the Ready it starts with, so the frame number says
     /// how many were handled even when the reader coalesced past one of them.
-    async fn handled(presence: &mut continuum_sage::dataflow::Reader<Presence>, count: u64) {
+    async fn handled(presence: &mut continuum_flow::dataflow::Reader<Presence>, count: u64) {
         loop {
             let through = match presence.latest() {
                 Some(frame) => frame.revision.through,

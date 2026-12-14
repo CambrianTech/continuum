@@ -6,6 +6,7 @@ description = "Work flows through queues, never locks: quality-of-service classe
 
 [dependencies]
 tokio = { workspace = true }
+continuum-flow = { workspace = true } # the floor: Qos, stages, the clock, dataflow
 continuum-base = { workspace = true } # probes on the dataflow graph's seams
 async-trait = { workspace = true }
 futures-util = { workspace = true }

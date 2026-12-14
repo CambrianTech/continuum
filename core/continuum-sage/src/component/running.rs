@@ -3,7 +3,7 @@
 
 use super::delivered::Delivered;
 use super::Component;
-use crate::{StageInput, StageWorker};
+use continuum_flow::{StageInput, StageWorker};
 
 /// Tells a running part acts; holds no lifetime.
 pub struct Teller<P: Component> {
@@ -45,7 +45,7 @@ impl<P: Component> Running<P> {
     /// a producer that must not lose a record grows the window first, synchronously. Taken once: the
     /// taker becomes the window's only sizer (the component's own `Ctx::resize` no longer reaches it),
     /// and a second take finds nothing. None when it hears no such topic, or it was taken.
-    pub fn take_window(&self, topic: crate::dataflow::TopicName) -> Option<std::sync::Arc<dyn crate::dataflow::Resize>> {
+    pub fn take_window(&self, topic: continuum_flow::dataflow::TopicName) -> Option<std::sync::Arc<dyn continuum_flow::dataflow::Resize>> {
         self.windows.lock().remove(&topic)
     }
 

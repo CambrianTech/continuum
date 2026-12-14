@@ -394,12 +394,12 @@ impl LlmDeliberationFaculty {
             view_messages: None,
             tool_choice: None,
             response_format: None,
-            // Page in the persona's current genome (wait-free read). Empty → None,
-            // so the base model runs with no LoRA; a paged-in gene rides into the
-            // request as `active_adapters`, which the adapter injects as
-            // `"lora":[{id,scale}]`. This is the measured page-in seam.
+            // The genes her blocks run under (wait-free read; `genome_slot`): what she holds
+            // until her view starts, then what the composer proposed. Empty → None, so the base
+            // model runs with no LoRA; a gene rides into the request as `active_adapters`, which
+            // the adapter injects as `"lora":[{id,scale}]`.
             active_adapters: {
-                let genome = self.genome.load();
+                let genome = self.genome.applied();
                 (!genome.is_empty()).then(|| genome.as_ref().clone())
             },
             request_id: None,

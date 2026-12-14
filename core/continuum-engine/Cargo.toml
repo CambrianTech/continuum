@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 continuum-persona-engine = { workspace = true }
 continuum-persona-llama = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }
 continuum-process = { workspace = true }
 continuum-blocks = { workspace = true } # the persona scheduler joins its minds' live KV home as an instance under a lease

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use continuum_sage::component::{Bus, Component, Ctx, Key, Wiring};
-use continuum_sage::dataflow::{Emitter, Event, Publisher, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Emitter, Event, Publisher, TopicName};
+use continuum_flow::Qos;
 use uuid::Uuid;
 
 use continuum_grounding::room_thread::{RoomThread, Seed, Unread};

@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::RwLock;
 
 use super::Telemetry;
-use crate::dataflow::{OwnerId, Reader};
+use continuum_flow::dataflow::{OwnerId, Reader};
 
 /// One part's measured numbers, by name.
 struct Gauge {

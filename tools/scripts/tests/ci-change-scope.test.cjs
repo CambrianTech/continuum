@@ -11,8 +11,8 @@ const select = (...paths) => {
 
 // Tested crates a kernel change does not reach: the floor (base, host, git, service, saved-state) and
 // the leaves that depend on nothing in the workspace (the codec continuum-context, the flow
-// continuum-flow, the proving ground's types continuum-proving-types).
-const BELOW_KERNEL = ['continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay'];
+// continuum-flow, the proving ground's types continuum-proving-types, selection's floor continuum-contest).
+const BELOW_KERNEL = ['continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay'];
 // continuum-sage is under the kernel (the kernel's disk relief is a SAGE component); step-replay reads captures
 // on continuum-base alone: neither depends on the kernel or the CLI lifecycle.
 
@@ -156,7 +156,7 @@ test('a crate-local change runs that crate and every crate that depends on it', 
   const aboveFloor = TESTED_CRATES.filter(n => !BELOW_KERNEL.includes(n));
   assert.deepEqual(scope(['core/continuum-kernel/src/lib.rs']), { crates: aboveFloor, cli: false });
   // A floor change runs the floor crate and every crate built on it.
-  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-base', 'continuum-service', 'continuum-context', 'continuum-flow', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
+  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-base', 'continuum-service', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
   // continuum-git is used by hands (a citizen's git) and core (the deploy tree): both run, and every crate above hands.
   assert.deepEqual(scope(['core/continuum-git/src/index_lock.rs']), crates('continuum-git', 'continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   // Untested crates reach the tested ones through the graph: llama -> engine -> ...
@@ -322,4 +322,23 @@ test('CRLF workspace comments do not become phantom crate members', () => {
   fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\r\nmembers = [\r\n # "core/removed"\r\n]\r\n');
   assert.deepEqual(readWorkspace(root).crates, []);
   fs.rmSync(root, { recursive: true });
+});
+
+// A PR adding a crate tests that crate, not the workspace (#6312: one new leaf crate ran all 41 crates' lib tests, 14
+// to 19 minutes each, and the binaries on three platforms, because its root Cargo.toml also adds the crate's
+// [workspace.dependencies] path entry). A manifest and lock edit that only adds members, and those members' path
+// entries, selects no crate by itself; the new crate is selected by its own files. Anything else still selects every
+// crate. (On the fixture graph, whose crates are not in TESTED_CRATES: the leaf's own files select nothing tested.)
+test('a new crate selects only itself, and only a provable addition narrows', () => {
+  const withEntry = { ...addsMember, patch: addsMember.patch + '\n@@ -30,2 +31,3 @@\n kernel = { path = "core/kernel" }\n+leaf = { path = "core/leaf" }' };
+  const files = [{ filename: 'core/leaf/src/lib.rs' }, { filename: 'core/leaf/Cargo.toml' }, withEntry, addsLock];
+  const select = (changed, eventName = 'pull_request') => selectChecks(changed, { eventName, workspace: graph }).crates;
+  assert.deepEqual(select(files), [], 'the member line, its path entry and its lock block select no other crate');
+  const every = extra => select([...files.filter(f => f.filename !== extra.filename), extra]);
+  assert.deepEqual(every({ ...withEntry, patch: withEntry.patch + '\n+[profile.release]' }), TESTED_CRATES, 'a manifest change beyond members');
+  assert.deepEqual(every({ ...withEntry, patch: withEntry.patch.replace('+leaf = { path', '+serde = { path') }), TESTED_CRATES, 'a path entry for something not a member');
+  assert.deepEqual(every({ ...addsLock, patch: addsLock.patch + '\n+source = "registry+https://github.com/rust-lang/crates.io-index"' }), TESTED_CRATES, 'a new external crate in the lock');
+  assert.deepEqual(every({ filename: 'Cargo.lock' }), TESTED_CRATES, 'a lock diff too large to carry its patch');
+  assert.deepEqual(select(files, 'push'), TESTED_CRATES, 'after a merge every crate runs');
+  assert.equal(selectChecks(leafPR.map(f => f.filename === 'Cargo.toml' ? withEntry : f), proof).publication, false, 'and the binaries skip a leaf crate with its path entry');
 });
