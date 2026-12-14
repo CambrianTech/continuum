@@ -294,7 +294,11 @@ pub fn switch_cost(windows: &[&Window]) -> Option<super::world::NodeCosts> {
             }
         }
     }
-    prefills.extend(open.into_values().map(|p| [p.0 as f64, p.1, p.2, p.3, p.5]));
+    // the prefills still open, in one order every run: the ridge's memory weighs its newest samples most, so the map's
+    // per-process order moved the fitted switch cost (42 then 43 ms) and with it every replay's waits (p90 556 then 1010 s)
+    let mut still_open: Vec<_> = open.into_iter().collect();
+    still_open.sort_by_key(|(mind, _)| *mind);
+    prefills.extend(still_open.into_iter().map(|(_, p)| [p.0 as f64, p.1, p.2, p.3, p.5]));
     prefills.retain(|p| p[0] > 0.0 && p[3] > 0.0);
     if prefills.len() < 8 {
         println!("  switch cost: {} prefills, too few to fit", prefills.len());
