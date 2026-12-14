@@ -229,12 +229,12 @@ fn the_deploy_consumer_deploys_only_a_clean_checkout_toward_a_tip_not_running() 
     {
         let envelope = continuum_cli_lifecycle::installed_release::Envelope { schema: 2, active_release: "receipt".into(), bootstrap: "bootstrap.exe".into() };
         let mut report = super::supervisor_install::TaskReport { present: true, enabled: true, actions: 1, command: envelope.bootstrap.clone(), arguments: envelope.arguments("deploy"), user_sid: "S-1-5-21".into(), ..Default::default() };
-        assert!(super::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"));
+        assert!(super::supervisor_install::consumer_rollout::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"));
         report.arguments = "deploy-consume".into();
-        assert!(!super::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "legacy direct task cannot satisfy the receipt guard");
+        assert!(!super::supervisor_install::consumer_rollout::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "legacy direct task cannot satisfy the receipt guard");
         report.arguments = envelope.arguments("deploy");
         report.command = "other.exe".into();
-        assert!(!super::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "changed registration refuses");
+        assert!(!super::supervisor_install::consumer_rollout::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "changed registration refuses");
     }
 
 

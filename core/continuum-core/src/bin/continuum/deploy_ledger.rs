@@ -404,11 +404,11 @@ pub(super) async fn running_build_sha() -> Option<String> {
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
 }
 
-/// Ensure a detached worktree exists at [`super::tracked_checkout::deploy_worktree_path`] for the given `tip`.
+/// Ensure a detached worktree exists at [continuum_core::runtime::tracked_checkout::deploy_worktree_path] for the given `tip`.
 /// Creates it via `git worktree add --detach` from `repo`, or refreshes an existing one
-/// if the tip changed. Returns the worktree path (which is always [`super::tracked_checkout::deploy_worktree_path`]).
+/// if the tip changed. Returns the worktree path (which is always [continuum_core::runtime::tracked_checkout::deploy_worktree_path]).
 pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, String> {
-    let worktree = super::tracked_checkout::deploy_worktree_path()
+    let worktree = continuum_core::runtime::tracked_checkout::deploy_worktree_path()
         .ok_or_else(|| "deploy-consume: no continuum home to create the deploy worktree".to_string())?;
 
     // Check if a valid worktree already exists for this tip.

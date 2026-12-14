@@ -69,59 +69,6 @@ pub(super) fn retry_launcher(ping: &Value) -> Result<PathBuf, String> {
         .ok_or_else(|| "resource retry cannot prove the active launcher CLI (external, legacy or unreadable ownership)".into())
 }
 
-pub(super) async fn verify_consumer_protocol(cli: &Path) -> Result<(), String> {
-    let mut command = supervisor_install::quiet_command(cli);
-    command.args(["deploy-consume", "--protocol"]).stdin(Stdio::null());
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    // Same bounded startup diagnostic as the existing live-core provenance probe.
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
-        .await.map_err(|_| "consumer protocol probe exceeded the existing 30s provenance bound".to_string())?
-        .map_err(|e| format!("cannot verify consumer protocol at {}: {e}", cli.display()))?;
-    let expected = continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL.to_string();
-    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != expected {
-        return Err(format!("registered consumer {} does not declare the cooperating lease protocol; finish its supported rollout before retry", cli.display()));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(super) fn retry_task_matches(report: &supervisor_install::TaskReport, envelope: &continuum_cli_lifecycle::installed_release::Envelope, mode: &str, sid: &str) -> bool {
-    report.present && report.enabled && report.actions == 1
-        && report.command.eq_ignore_ascii_case(&envelope.bootstrap)
-        && report.arguments == envelope.arguments(mode) && report.user_sid == sid
-}
-
-#[cfg(windows)]
-pub(super) async fn verify_registered_consumer(root: &Path) -> Result<continuum_cli_lifecycle::installed_release::ValidatedRelease, String> {
-    use continuum_cli_lifecycle::installed_release;
-    let sid = supervisor_install::caller_sid().await?;
-    let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
-    let mut selected = None;
-    let mut selected_text = None;
-    for (task, mode) in [(supervisor_install::CORE_TASK, "core"), (supervisor_install::DEPLOY_TASK, "deploy")] {
-        let report = supervisor_install::task_report(task).await?;
-        let envelope = installed_release::envelope(&report.description)?
-            .ok_or_else(|| format!("{task} has a legacy/unreadable launcher; complete supervisor rollout before retry"))?;
-        envelope.validate(root, &program_files, &sid)?;
-        if !retry_task_matches(&report, &envelope, mode, &sid) {
-            return Err(format!("{task} does not match its registered supervisor authority; preserve resource conditions"));
-        }
-        let text = installed_release::read_receipt(Path::new(&envelope.active_release))?;
-        if selected_text.as_ref().is_some_and(|previous| previous != &text) {
-            return Err("registered release changed while verifying consumer rollout".into());
-        }
-        if selected.is_none() {
-            let payload = continuum_core::paths::payload_root(root)?;
-            let release = installed_release::validate_receipt(&text, root, &payload, &sid)?;
-            verify_consumer_protocol(Path::new(&release.release.cli)).await?;
-            selected = Some(release); // retain sealed payload pins through compare-and-clear
-            selected_text = Some(text);
-        }
-    }
-    selected.ok_or_else(|| "registered consumer release is absent".into())
-}
-
 /// The consumer follows the REQUEST, not a tip it once read: while it waits on CI for one
 /// tip the tracker keeps writing newer requests beside it, and on canary GitHub keeps the
 /// running build and only the newest QUEUED push (older queued pushes are dropped and show
@@ -165,21 +112,24 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
     // The parent's launch permit ends at spawn. Reacquire in the consumer and
     // retain custody for its whole pass so a delayed Scheduler/detached child
     // cannot begin work inside a maintenance window.
-    #[cfg(windows)]
-    let _maintenance_permit = supervisor_install::maintenance::StartupPermit::acquire_deploy(&continuum_root()?)?;
+    let _maintenance_permit = supervisor_install::consumer_rollout::acquire_deploy_permit(&continuum_root()?)?;
     let attempts_path = consume_attempts_path()?;
     let _consumer_lease = ConsumeLedger::take_lease(&attempts_path)?;
     if let Some((build, digest)) = options.retry_resource {
         let root = continuum_root()?;
-        #[cfg(windows)]
-        let _install_lease = take_install_lease(&root)?;
+        let _install_lease = supervisor_install::consumer_rollout::acquire_install_lease(&root)?;
         // Supported launchers must have completed the cooperating-protocol rollout.
         // Previously launched old consumers must be quiesced by their lifecycle owner;
         // this lease cannot exclude arbitrary manually launched noncooperating binaries.
         let cli = retry_launcher(&running_core_provenance("deploy/consumer-capability", "resource retry rollout").await?)?;
-        verify_consumer_protocol(&cli).await?;
-        #[cfg(windows)]
-        let _registered_release = verify_registered_consumer(&root).await?;
+        supervisor_install::consumer_rollout::verify_consumer_protocol(&cli).await?;
+        // The payload-root thunk keeps continuum-core's kernel path out of cli-lifecycle and
+        // resolves only on Windows, where a registered consumer is verified at all.
+        let _registered_release = supervisor_install::consumer_rollout::verify_registered_consumer(
+            &root,
+            || continuum_core::paths::payload_root(&root),
+        )
+        .await?;
         let claim_path = continuum_cli_lifecycle::deploy_claim::claim_path(&root);
         if claim_path.exists() && continuum_cli_lifecycle::deploy_claim::read(&root).is_none() {
             return Err("deploy claim is unreadable; preserve it and resolve ownership before resource retry".into());
