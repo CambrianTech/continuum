@@ -41,8 +41,9 @@ enum Growth {
     /// `shrink` times (never below 1). A growth that fails is said and tried again at her next prefill one step smaller:
     /// her learning fits what the engine can hold, and is never switched off.
     Ungrown { shrink: u32 },
-    /// Her shadow, her pace within its row bound, and the optimizer steps last said.
-    Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64 },
+    /// Her shadow, her pace within its row bound, the optimizer steps last said, and the steps her kept pair holds
+    /// (written at a commit, so a stop writes a pair only for steps since).
+    Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64, kept: u64 },
 }
 
 impl Default for Growth {
@@ -110,7 +111,7 @@ impl Driver<'_, '_> {
                 Ok((shadow, ceiling)) => {
                     continuum_base::probe!(class = "learning.in_work.grown", persona = %persona.0, ceiling = ceiling.get(),
                         "her shadow learns: her prefill trains it, at most this many rows a step");
-                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0 }
+                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0 }
                 }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
@@ -131,7 +132,7 @@ impl Driver<'_, '_> {
     pub(super) fn in_work_stepped(&mut self, persona: PersonaId, rows: u32, labelled: Option<NonZeroU32>, took: Duration) {
         let Some(her) = self.engine.active_mut().filter(|her| her.id() == persona) else { return };
         let mind = MindId { persona, epoch: her.epoch() };
-        let Growth::Learning { shadow, pace, said } = &mut her.parts_mut().learning.now else { return };
+        let Growth::Learning { shadow, pace, said, .. } = &mut her.parts_mut().learning.now else { return };
         let Some(labelled) = labelled else {
             pace.served(rows, took);
             return;
@@ -147,6 +148,7 @@ impl Driver<'_, '_> {
                 }
                 continuum_base::probe!(class = "learning.in_work.committed", persona = %persona.0, steps, rows, labelled = labelled.get(),
                     took_ms = took.as_millis() as u64, "her prefill committed optimizer steps into her shadow as she served");
+                self.keep_at_commit(persona, &shadow, steps);
             }
             Ok(_) => {}
             Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %persona.0, refusal = %refusal,
@@ -216,13 +218,10 @@ impl Driver<'_, '_> {
         // only a shadow that committed a step has learned anything: one grown and never stepped (unpriced, or no step
         // yet, so her block was never mapped) has nothing newer than the pair she had
         let shadow = match learning.now {
-            Growth::Learning { shadow, said, .. } if said > 0 => shadow,
+            Growth::Learning { shadow, said, kept, .. } if said > kept => shadow,
             Growth::Learning { .. } | Growth::Ungrown { .. } => return learning.kept,
         };
-        let flush = || match &shadow.storage {
-            Some(storage) => storage.lock().map_err(|_| std::io::Error::other("her optimizer's storage lock was poisoned"))?.flush(),
-            None => Ok(()),
-        };
+        let flush = || flushed(&shadow);
         match kept::write(home, persona.0, generation, &shadow.adapter, &self.block_path(persona), flush) {
             Ok(pair) => {
                 continuum_base::probe!(class = "learning.in_work.kept", persona = %persona.0, generation = generation.number(), "her shadow was kept with her: her next start resumes it");
@@ -236,9 +235,49 @@ impl Driver<'_, '_> {
         }
     }
 
+    /// Her pair at a commit, written and published at once: a crash loses only the steps since, never pairs her weights
+    /// with another generation's moments (Codex, 2026-12-14; failpoints in `preserve.rs`). A pair not kept here is said,
+    /// and her stop writes it with her blocks.
+    fn keep_at_commit(&mut self, persona: PersonaId, shadow: &Shadow, steps: u64) {
+        let Some(store) = self.store.as_ref() else { return }; // no preserved home: her stop says so
+        let started = std::time::Instant::now();
+        let pair = match kept::write(store.dir(), persona.0, Generation::fresh(), &shadow.adapter, &self.block_path(persona), || flushed(shadow)) {
+            Ok(pair) => pair,
+            Err(why) => {
+                continuum_base::probe!(class = "learning.in_work.commit_unkept", persona = %persona.0, steps, why = %why, "her pair was not written at this commit: her stop writes it");
+                return;
+            }
+        };
+        let served = super::super::preserve::ServedModel { model: self.model_id.clone() };
+        let Some(store) = self.store.as_mut() else { return };
+        match store.keep_shadow(&served, persona.0, &pair) {
+            Ok(unremoved) => {
+                if let Some(her) = self.engine.active_mut().filter(|her| her.id() == persona) {
+                    let learning = &mut her.parts_mut().learning;
+                    learning.kept = Some(pair);
+                    if let Growth::Learning { kept, .. } = &mut learning.now {
+                        *kept = steps;
+                    }
+                }
+                continuum_base::probe!(class = "learning.in_work.commit_kept", persona = %persona.0, steps, took_ms = started.elapsed().as_millis() as u64,
+                    unremoved = unremoved.len() as u64, "her pair was published at this commit: a crash resumes these steps");
+            }
+            Err(why) => continuum_base::probe!(class = "learning.in_work.commit_unpublished", persona = %persona.0, steps, why = %why,
+                "her pair was written but not named: the next publish sweeps it, her stop writes her pair"),
+        }
+    }
+
     /// The most rows a step of hers labels: one ubatch, the engine's own step. Never memory: her pace sets the share.
     fn ceiling(&self) -> Result<NonZeroU32, Ungrowable> {
         u32::try_from(self.batch.get()).ok().and_then(NonZeroU32::new).ok_or(Ungrowable::Unaddressable)
+    }
+}
+
+/// Her optimizer's block flushed to its file, so a copy of it is her moments as committed.
+fn flushed(shadow: &Shadow) -> std::io::Result<()> {
+    match &shadow.storage {
+        Some(storage) => storage.lock().map_err(|_| std::io::Error::other("her optimizer's storage lock was poisoned"))?.flush(),
+        None => Ok(()),
     }
 }
 
