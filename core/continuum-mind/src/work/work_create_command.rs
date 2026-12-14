@@ -1,4 +1,6 @@
 use super::*;
+// a card's priority on the wire: the board's one `CardPriority`, a closed set serde refuses anything outside
+pub use crate::persona::board_nav::CardPriority;
 
 // ─────────────────────────── work/create ─────────────────────────
 /// Create a new work card on the shared board.
@@ -25,17 +27,6 @@ pub struct WorkCreateParams {
     /// p0 (urgent) to p3 (whenever). Defaults to p2.
     #[serde(default)]
     pub priority: Option<CardPriority>,
-}
-
-// A card's priority on the wire: a closed set serde refuses anything outside, never a
-// string read loosely into a default. (`//`, not `///`: a doc comment ships in her tool schema.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CardPriority {
-    P0,
-    P1,
-    P2,
-    P3,
 }
 
 impl From<CardPriority> for Priority {
