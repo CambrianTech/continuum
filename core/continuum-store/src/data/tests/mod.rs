@@ -686,3 +686,36 @@ use crate::orm::types::CollectionSchema;
 
 mod part_2;
 mod part_3;
+
+// what this catches (card e29b2b80): the store re-resolving an already-open handle mid-life — a
+// process-global home pin (a fixture's HomeGuard) moving `main` to another file, so its ensure ran
+// on one database and the next write landed on an empty other ("no such table: chat_arrivals"). The
+// first resolution binds; every later call keeps that file.
+#[tokio::test]
+async fn a_handle_keeps_the_file_it_first_resolved() {
+    use continuum_kernel::paths::test_home::HomeGuard;
+
+    let state = DataState::new();
+    let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
+    let guard_a = HomeGuard::set(home_a.path()).await;
+    let first = state
+        .adapter_with_identity("main")
+        .await
+        .expect("the handle resolves under the pinned home")
+        .0;
+    assert!(
+        first.contains(home_a.path().to_string_lossy().as_ref()),
+        "the pin took effect at first resolution: {first}"
+    );
+    drop(guard_a); // restores the prior process home
+
+    let home_b = tempfile::tempdir().expect("fixture B"); // test: temp dir creation
+    let _guard_b = HomeGuard::set(home_b.path()).await; // a later fixture pins a different home mid-run
+    let second = state
+        .adapter_with_identity("main")
+        .await
+        .expect("the handle still resolves")
+        .0;
+
+    assert_eq!(first, second, "an opened store keeps its file: the pin moved HOME, not this state's binding");
+}

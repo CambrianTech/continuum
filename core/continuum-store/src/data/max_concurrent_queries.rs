@@ -114,6 +114,8 @@ pub struct DataState {
     /// Adapter cache: connection_string -> initialized adapter (polymorphic)
     /// Lazy initialization per unique connection string
     pub(crate) adapters: DashMap<String, Arc<dyn StorageAdapter>>,
+    /// Caller handle -> resolved connection string, pinned at FIRST resolution. An opened store keeps its file: `resolve_handle` reads process env (`HOME` for `"main"`), and a test's HomeGuard pins those vars mid-run — re-reading them per call would move the ensure from one database to an empty other under a live store ("no such table", card e29b2b80).
+    pub(super) handle_bindings: DashMap<String, String>,
     /// Mutex only used during adapter initialization (one-time setup)
     pub(super) init_lock: Mutex<()>,
     /// Each resolved backend/collection owns a detachable corpus cell.
@@ -158,6 +160,7 @@ impl DataState {
     pub fn new() -> Self {
         Self {
             adapters: DashMap::new(),
+            handle_bindings: DashMap::new(),
             init_lock: Mutex::new(()),
             vector_cache: crate::runtime::shared_compute::SharedCompute::new(),
             paginated_queries: DashMap::new(),
