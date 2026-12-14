@@ -154,6 +154,31 @@ fn progress_moves_the_journal_only_with_the_generation_that_holds_it() {
     assert!(matches!(told.as_slice(), [Told::Measure(_), Told::Load(_), Told::Seat(_), Told::Learn(..), Told::Checkpoint(..), Told::Learn(..), Told::Release(_)]), "{told:?}");
 }
 
+// A repeated yield cannot strand an earlier update or credit the unfinished example.
+#[test]
+fn a_yield_publishes_only_the_completed_prefix_before_retry() {
+    let port = Port::default();
+    let mut run = seated(&port);
+    let seat = run.seat;
+    let submission = Uuid::new_v4();
+    let first = Position { submission, learned: 0 };
+    let next = Position { submission, learned: 1 };
+    assert!(!run.save_before_retry());
+    let step = run.learn(&port, first, lesson(), 0, guard().0).expect("test: ready");
+    run.hear(&port, &Said::Step { seat, step, outcome: learned(1, 0.5) });
+    let step = run.learn(&port, next, lesson(), 0, guard().0).expect("test: ready");
+    assert!(!run.save_before_retry());
+    assert_eq!(run.hear(&port, &Said::Step { seat, step, outcome: StepOutcome::Unchanged }), Some(Heard::Again { position: next }));
+    assert!(run.save_before_retry());
+    let into = PathBuf::from("/gen/yield");
+    assert!(run.checkpoint(&port, PathBuf::from("/gen/yield"), Arc::from("binding")).expect("test: ready"));
+    assert!(!run.save_before_retry());
+    assert_eq!(run.hear(&port, &Said::Generation { seat, outcome: GenerationOutcome::Saved { into: into.clone(), steps: 1 } }),
+        Some(Heard::Saved { into, steps: 1, positions: vec![next] }));
+    assert!(!run.save_before_retry());
+    assert!(run.learn(&port, next, lesson(), 0, guard().0).is_ok());
+}
+
 // what this catches: a step answer for a lesson this seat did not tell (another seat's, or a stale
 // step) counted as learned, or a second lesson told while one is in flight.
 #[test]

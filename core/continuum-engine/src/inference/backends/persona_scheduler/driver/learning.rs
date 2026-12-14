@@ -643,7 +643,10 @@ struct WalkLimit {
 impl WalkLimit {
     fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, covered: u64, free: Option<u64>) -> Option<Self> {
         // Only a live grant can be spent when the board has no RAM reading.
-        let available = free.map_or(covered, |bytes| covered.saturating_add(bytes)).min(quote.get() as u64);
+        let available = match free {
+            Some(bytes) => covered.saturating_add(bytes),
+            None => covered,
+        }.min(quote.get() as u64);
         Some(Self { tile, walk_bytes: NonZeroUsize::new(available as usize)? })
     }
 }

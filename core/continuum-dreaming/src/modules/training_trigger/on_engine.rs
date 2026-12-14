@@ -677,7 +677,18 @@ impl TrainingTriggerState {
                 });
                 self.advance(port, seat, key).await
             }
-            Heard::Again { .. } => self.advance(port, seat, key).await,
+            Heard::Again { .. } => {
+                // A busy stream can keep the same lesson pending through every pass.
+                // Publish the completed prefix once. Saved resumes this same shadow.
+                {
+                    let mut seats = self.on_engine.seats.lock();
+                    let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
+                    if held.run.save_before_retry() {
+                        return checkpoint(port.as_ref(), held);
+                    }
+                }
+                self.advance(port, seat, key).await
+            }
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
                 self.with_seat(seat, |held| {
                     held.finishing = true;

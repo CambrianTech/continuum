@@ -157,6 +157,12 @@ impl<G: Send> SeatRun<G> {
         self.phase == Phase::Seated && self.in_flight.is_none()
     }
 
+    /// After a yield, save earlier updates before retrying a lesson that may yield again.
+    /// A generation already in flight owns its answer and will advance this seat.
+    pub(crate) fn save_before_retry(&self) -> bool {
+        self.ready() && !self.progress.is_empty() && self.checkpoints.is_empty()
+    }
+
     /// The workspace lease each lesson's admission is a view over, once seated.
     pub(crate) fn workspace(&self) -> Option<&G> {
         self.workspace.as_ref()
