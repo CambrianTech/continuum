@@ -442,6 +442,39 @@ pub struct NodeCosts {
     pub switch: Duration,
 }
 
+// Replay only. Minimize transfer/Q + Q/act_bound for a single decode stream.
+// Age ranks peers by time waiting per unit of service including the next bind.
+// Offer the chosen decoder alongside all background work. An urgent offer or
+// a foreground prefill keeps the ordinary lane. Compare waits from the world,
+// since the lane alone cannot see the other decoders during this experiment.
+fn amortized<K: Copy>(s: &lane::Situation<K>) -> Option<K> {
+    let current = s.running.as_ref()?;
+    if s.batch_width != 1 || current.urgency != Urgency::Want
+        || s.ready.iter().chain([current]).any(|m| m.urgency == Urgency::Urgent || (m.urgency == Urgency::Want && m.phase != Phase::Decode))
+    {
+        return None;
+    }
+    let mut winner = None;
+    let mut best = -1.0;
+    for m in s.ready.iter().filter(|m| m.urgency == Urgency::Want) {
+        let price = m.switch_in.measured()?;
+        let cost = price.saturating_add(m.step.measured()?);
+        if cost.is_zero() { return None; }
+        let score = m.waited.as_secs_f64() / cost.as_secs_f64();
+        if score > best {
+            winner = Some((m, price));
+            best = score;
+        }
+    }
+    let (next, price) = winner?;
+    let quantum = (price.as_secs_f64() * Urgency::act_bound().as_secs_f64()).sqrt();
+    Some(if current.switch_unpriced || current.on_core.measured()?.as_secs_f64() < quantum {
+        current.mind
+    } else {
+        next.mind
+    })
+}
+
 /// Run the world for `span` of simulated time with the lane algorithm `algorithm`.
 fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool, gaps_busy: bool) -> Option<Result> {
     #[derive(Clone, Copy)]
@@ -450,7 +483,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         Ready { turn: Turn, prompt_left: u64, at: u64, decode_left: u64, ready_since: Duration, began: Duration, started: bool },
         Done,
     }
-    let decider = Decider::new(lane::algorithms::<PersonaId>().ok()?.create(algorithm).ok()?, lane::DECISIONS);
+    let trial = algorithm == "amortized";
+    let decider = Decider::new(lane::algorithms::<PersonaId>().ok()?.create(if trial { "linear-ucb" } else { algorithm }).ok()?, lane::DECISIONS);
     let sizing = Decider::new(chunk::algorithms().ok()?.create(chunk::RACE).ok()?, chunk::DECISIONS);
     let mut core = LaneCore::new(decider, sizing);
     // as wide as the widest batch the node recorded (its streams), or one
@@ -461,6 +495,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].ready_at })).collect();
     let mut active: Option<PersonaId> = None;
     // the active mind's service since her bind, as the engine records it (`PersonaEngine::holding`): her tenure
+    let mut applied = 0_u64;
     let mut served = Duration::ZERO;
     let mut out = Result::default();
     let mut transfers: HashMap<PersonaId, usize> = HashMap::new();
@@ -516,6 +551,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         core.begin();
         let mut offered: Vec<PersonaId> = Vec::new();
         let mut running_offered = None;
+        let mut seen = Vec::new();
         for mind in &minds {
             let Some(State::Ready { turn, prompt_left, at, ready_since, .. }) = state.get(mind).copied() else { continue };
             let _ = turn;
@@ -528,6 +564,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 phase: if prompt_left > 0 { Phase::Prefill { remaining: prompt_left, at } } else { Phase::Decode },
                 held: if active == Some(*mind) { served } else { Duration::ZERO },
             };
+            if trial { seen.push(m); }
             if active == Some(*mind) {
                 core.offer(m, true);
                 running_offered = Some(*mind);
@@ -552,6 +589,20 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         out.hourly[hour].0 += (offered.len() + usize::from(running_offered.is_some())) as u64;
         out.hourly[hour].1 += 1;
         out.decisions += 1;
+        if trial {
+            if let Some(winner) = amortized(core.situation()) {
+                applied += 1;
+                core.begin();
+                offered.clear();
+                running_offered = None;
+                for m in seen {
+                    if m.mind != winner && m.urgency != Urgency::Content { continue; }
+                    let running = active == Some(m.mind);
+                    if !core.offer(m, running) { return None; }
+                    if running { running_offered = Some(m.mind); } else { offered.push(m.mind); }
+                }
+            }
+        }
         let step = match core.decide(now, most, 0) {
             Closed::Decided(step) => step,
             Closed::Undecided => return None,
@@ -682,6 +733,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             out.open += 1;
         }
     }
+    if trial { println!("  amortized applied {applied} / {} decisions", out.decisions); }
     Some(out)
 }
 
@@ -700,7 +752,7 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     println!("  switch transfers recorded: {} over {} minds, median {} ms", transfers.len(), recorded.switch_in.len(), shown(median(&transfers).map(|secs| secs * 1e3), 3));
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
     let Some(most) = NonZeroU64::new(2048) else { return };
-    for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("least-left", false, false), ("least-left", true, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
+    for (algorithm, whole, gaps_busy) in [("amortized", false, false), ("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("least-left", false, false), ("least-left", true, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
         let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole, gaps_busy) else {
             println!("  {algorithm}: could not run");
             continue;
