@@ -24,7 +24,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
 
     if CURRENT_OS == "macos" {
         if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
-            for line in launchd::live::register_elevated(plan, sha)? {
+            for line in supervisor_install::register_elevated_lines(plan, sha)? {
                 println!("{line}");
             }
             return Ok(());
@@ -40,7 +40,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
             }
         };
         if options.runs(supervisor_install::Arm::Supervisor) {
-            take(supervisor_install::Arm::Supervisor, install_supervisor_macos(check, options.user).await);
+            take(supervisor_install::Arm::Supervisor, install_supervisor_agent(check, options.user).await);
         }
         if options.runs(supervisor_install::Arm::Core) {
             take(supervisor_install::Arm::Core, install_core(check).await);
@@ -264,32 +264,6 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     }
 }
 
-/// An install retry can reuse the verified pair in the configured Cargo release directory. Never
-/// discover an arbitrary installed binary or silently replace uncommitted work.
-#[cfg(windows)]
-pub(super) async fn prepared_install_core(repo: &Path, head: &str) -> Result<Option<PathBuf>, String> {
-    if !git_in(repo, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
-        return Ok(None);
-    }
-    let target = continuum_core::paths::cargo::target_dir(repo)?;
-    let cli = target.join("release/continuum.exe");
-    let Ok(cli_sha) = binary_build_sha(&cli).await else { return Ok(None) };
-    if !continuum_cli_lifecycle::deploy_tracker::same_commit(&cli_sha, head) {
-        return Ok(None);
-    }
-    let Some(dir) = cli.parent() else { return Ok(None) };
-    let artifact = dir.join("continuum-core-server.exe");
-    // A missing/stale candidate falls back to the normal build. The existing
-    // reboot path revalidates the selected artifact and owns claim/staging/drain.
-    match PrebuiltCore::prepare(&artifact).await {
-        Ok(candidate) => {
-            println!("  core: reusing prepared build {} beside {}", candidate.build_sha, cli.display());
-            Ok(Some(candidate.path))
-        }
-        Err(_) => Ok(None),
-    }
-}
-
 /// The CLI arm: `~/.local/bin/{continuum,uu}.exe` are the slot's CLI, and the dir is
 /// on the user's PATH.
 pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmReport, String> {
@@ -354,86 +328,15 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
 
 /// `continuum supervisor-status [--crash-test]` — the supervision receipt as a verb
 /// (a1bd8b58; Joel 2026-09-19: "careful methodical TDD and vdd" — every change ships its
-/// receipt as a self-running check, not a hand test). Reads the launchd job, its pid, the
-/// core's pid and what launchd's log said about the domain, and prints ONE of the four
-/// verdicts in [`launchd::SupervisionVerdict`]. Exit 0 only for SUPERVISED.
-///
-/// `--crash-test` is the receipt itself: `kill -9` the core and time launchd's relaunch,
-/// refusing success unless the core that answers is the job's own pid. It is refused when
-/// no job is registered — killing an unsupervised core is not a test, it is an outage.
+/// receipt as a self-running check, not a hand test). The launchd reading lives in the
+/// adapter under one name on every platform; this passes the bin's own core probe. Exit 0
+/// only for SUPERVISED. `--crash-test` is the receipt itself: kill -9 the core and time
+/// launchd's relaunch, refusing success unless the core that answers is the job's own pid —
+/// refused when no job is registered (killing an unsupervised core is not a test, it is an
+/// outage).
 pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = crash_test;
-        Err("supervisor-status reads launchd; on Windows the ContinuumCore task is the supervisor (card 7b56a84b)".to_string())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use launchd::{live, supervision_verdict};
-        let socket = socket_path();
-        let core_pid = || live::serving_core_pid(&socket);
-        let job = live::job()?;
-        let job_pid = job.as_ref().and_then(|j| live::job_pid(&j.domain));
-        let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(15 * 60));
-        let verdict: launchd::SupervisionVerdict = supervision_verdict(job.as_ref().map(|j| j.domain.clone()), job_pid, core_pid(), on_demand);
-        eprintln!("{}", verdict.line());
-        println!(
-            "{}",
-            serde_json::json!({
-                "domain": job.as_ref().map(|j| j.domain.target()),
-                "slot": job.as_ref().map(|j| j.slot.display().to_string()),
-                "job_pid": job_pid,
-                "core_pid": core_pid(),
-                "domain_on_demand_only_last_15m": on_demand,
-                "verdict": format!("{verdict:?}"),
-                "healthy": verdict.is_healthy(),
-            })
-        );
-        if !crash_test {
-            return if verdict.is_healthy() { Ok(()) } else { Err(verdict.line()) };
-        }
-        let Some(job) = job else {
-            return Err("--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string());
-        };
-        let Some(victim) = core_pid() else {
-            return Err("--crash-test refused: no core is answering to crash".to_string());
-        };
-        if job_pid != Some(victim) {
-            return Err(format!(
-                "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
-            ));
-        }
-        eprintln!("▶ crash test: kill -9 {victim}; waiting for {} to relaunch it", job.domain.target());
-        let runs_before = live::spawn_runs(&job.domain);
-        // SAFETY: a plain signal to a pid this process just read as the supervised core.
-        let rc = unsafe { libc::kill(victim as i32, libc::SIGKILL) };
-        if rc != 0 {
-            return Err(format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()));
-        }
-        let t0 = std::time::Instant::now();
-        let fresh = move || core_pid().filter(|p| *p != victim);
-        match live::wait_owned(&job, runs_before, fresh, core_is_up, Duration::from_secs(120)).await {
-            Ok(pid) => {
-                let secs = t0.elapsed().as_secs();
-                eprintln!("✅ healed: {} relaunched the core (pid {pid}) in {secs}s", job.domain.target());
-                println!("{}", serde_json::json!({ "crash_test": "healed", "seconds": secs, "pid": pid }));
-                if secs > 60 {
-                    return Err(format!("healed, but in {secs}s — the receipt is 60 s"));
-                }
-                Ok(())
-            }
-            Err(why) => {
-                let again = live::domain_on_demand_only_recently(Duration::from_secs(5 * 60));
-                Err(format!(
-                    "NOT HEALED after {}s: {why}{}",
-                    t0.elapsed().as_secs(),
-                    if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
-                ))
-            }
-        }
-    }
+    supervisor_install::supervisor_status_arm(crash_test, socket_path(), core_is_up).await
 }
-
 /// The airc arm: continuum makes sure the mesh it talks through is installed and comes
 /// back after a reboot. airc stays its own product: installed by its own installer,
 /// and its login supervisor judged and repaired by its own registrar
@@ -502,144 +405,37 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
     result
 }
 
-/// The macOS supervisor arm of `continuum install` (card a1bd8b58): READ the registered
-/// supervision against the contract ([`launchd::mac_drift`]), and on drift — unless
-/// `--check` — WRITE: stop any core on the socket through the save rail, register with
-/// the binary as the command (the system LaunchDaemon by default, one sudo, the draft
-/// bound to the consent by its digest; `--user` = the agent), hand it the launch, and
-/// refuse a core launchd does not own. Then read again: the report is what remains.
-#[cfg(target_os = "macos")]
-pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
-    use launchd::{live, mac_drift, Domain, MacDrift};
-    use supervisor_install::ArmReport;
+/// The macOS supervisor arm under one name on every platform: the body lives in the adapter
+/// (cli-lifecycle owns launchd), and this passes the bin's own pieces — the socket, the home,
+/// the slot path, the artifact/command/library-path computations, the save-rail stop, and the
+/// core probe. On every other platform the adapter answers with this arm's refusal.
+pub(super) async fn install_supervisor_agent(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
     let socket = socket_path();
-    let want = if user {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        Domain::Gui(unsafe { libc::getuid() })
-    } else {
-        Domain::System
-    };
     let home = home_dir()?;
-    let read = || -> Result<Vec<MacDrift>, String> {
-        let job = live::job()?;
-        let plist = match &job {
-            Some(j) => {
-                let path = j.domain.plist_path(Path::new(&home));
-                Some(std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?)
-            }
-            None => None,
-        };
-        let job_pid = job.as_ref().and_then(|j| live::job_pid(&j.domain));
-        let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(15 * 60));
-        Ok(mac_drift(
-            job.as_ref().zip(plist.as_deref()).map(|(j, p)| (&j.domain, p)),
-            &want,
-            job_pid,
-            live::serving_core_pid(&socket),
-            on_demand,
-        ))
-    };
-    let before = read()?;
-    if before.is_empty() {
-        println!("✓ supervisor: converged — {} owns the core, binary as the command, lanes survive a kickstart", want.target());
-        return Ok(ArmReport::converged());
-    }
-    for d in &before {
-        println!("  supervisor: {d:?}");
-    }
-    if check {
-        println!("✗ supervisor: drifted; `continuum install` registers {} and hands it the launch", want.target());
-        return Ok(ArmReport::read_only(before.len()));
-    }
-
-    let artifact = resolve_core_artifact()?;
-    let payload = continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?;
-    let slot = payload.join("bin").join("continuum-core-server");
-    // What launchd must carry for the exec to find its libraries: ORT and the runtime
-    // library dirs, read off a Command so it is the direct launch's computation. NOT
-    // config.env — the core applies that file to itself on every boot
-    // (`config_env::apply_to_process`); frozen into the plist it would outlive an edit
-    // until the next `install` (Fable, #4228 review).
-    let mut probe = direct_core_command(&artifact, &socket);
-    apply_runtime_library_path(&mut probe)?;
-    let mut env: Vec<(String, String)> = probe
-        .get_envs()
-        .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
-        .collect();
-    // launchd's PATH is the system's; the core finds airc and the engines on the
-    // operator's. Captured at install, visible in the plist, no login shell needed.
-    if let Ok(path) = std::env::var("PATH") {
-        env.push(("PATH".to_string(), path));
-    }
-    // Whatever core holds the socket — an orphan, or the previous registration's own pid
-    // — goes down through the save rail before the job is booted out, which would end it
-    // without one. Like `reboot`, an unsaved module is printed, not fatal: the goal is a
-    // supervised core, and refusing would leave the node down.
-    if let Some(pid) = live::serving_core_pid(&socket) {
-        let owned = live::job()?.and_then(|j| live::job_pid(&j.domain)) == Some(pid);
-        println!(
-            "▶ a core (pid {pid}) is serving {socket}{} — stopping it through the save rail before re-registering",
-            if owned { " under the existing launchd job" } else { " outside launchd" }
-        );
-        let _ = stop_with(true).await?;
-    }
-    let job = live::install(want.clone(), &artifact, &slot, &socket, &env)?;
-    // `resolve_core_artifact` prefers the installed slot over a fresh build, so on a node
-    // that already has one this REGISTERS what is in the slot; the core arm (or `reboot`)
-    // is what brings HEAD to the slot.
-    if artifact.canonicalize().ok() == job.slot.canonicalize().ok() {
-        println!("  artifact: the slot's own binary (the core arm brings HEAD to the slot)");
-    } else {
-        println!("  artifact: staged {} into the slot", artifact.display());
-    }
-    println!("✓ registered {} → {} {socket}", job.domain.target(), job.slot.display());
-    // The system daemon was started by its bootstrap (RunAtLoad) inside the elevated half
-    // — a kickstart there needs root and is not owed. The agent is kickstarted: on a gui
-    // domain in on-demand-only mode bootstrap does NOT start it (measured).
-    // A system daemon was spawned by that bootstrap already, so a refusal there may be in
-    // this count; the wait then runs to its ceiling instead of failing fast (not wrong).
-    let runs_before = live::spawn_runs(&job.domain);
-    if matches!(job.domain, Domain::Gui(_)) {
-        live::kickstart(&job.domain)?;
-    }
-    let core_pid = || live::serving_core_pid(&socket);
-    match live::wait_owned(&job, runs_before, core_pid, core_is_up, Duration::from_secs(5 * 60)).await {
-        Ok(pid) => println!("✓ {} owns the core (pid {pid}); `continuum supervisor-status --crash-test` proves the heal", job.domain.target()),
-        Err(why) => {
-            let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(3 * 60));
-            return Err(format!(
-                "registered but NOT supervised: {why}{}",
-                if on_demand {
-                    " — launchd: \"pending spawn, domain in on-demand-only mode\": the user agent cannot run on this Mac; run `continuum install` (system, sudo once)"
-                } else {
-                    ""
-                }
-            ));
-        }
-    }
-    let after = read()?;
-    for d in &after {
-        println!("  supervisor: still {d:?}");
-    }
-    Ok(ArmReport { drift_before: before.len(), drift_after: after.len() })
+    // The slot the registration stages into: `resolve_core_artifact` prefers an installed
+    // one over a fresh build, so on a node that already has a slot this registers what is
+    // in it; the core arm (or `reboot`) is what brings HEAD to the slot.
+    let slot = continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?
+        .join("bin")
+        .join("continuum-core-server");
+    supervisor_install::install_supervisor_macos_arm(
+        check,
+        user,
+        socket,
+        home,
+        slot,
+        resolve_core_artifact,
+        direct_core_command,
+        apply_runtime_library_path,
+        || stop_with(true),
+        core_is_up,
+    )
+    .await
 }
 
-/// `continuum uninstall`: unregister the job from launchd (both domains). The staged
-/// binary and `~/.continuum` stay; a running core is stopped by the bootout.
+/// `continuum uninstall`: unregister the job from launchd (both domains). The staged binary
+/// and `~/.continuum` stay; a running core is stopped by the bootout. The arm lives in the
+/// adapter under one name on every platform.
 pub(super) async fn uninstall() -> Result<(), String> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("continuum uninstall: the macOS arm is here; Windows unregisters through register-core-service.ps1 until its arm lands in this verb".to_string())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let removed = launchd::live::uninstall()?;
-        if removed.is_empty() {
-            println!("no launchd job registered for {}", launchd::LABEL);
-        }
-        for domain in removed {
-            println!("✓ removed {}", domain.target());
-        }
-        Ok(())
-    }
+    supervisor_install::uninstall_macos_arm()
 }
