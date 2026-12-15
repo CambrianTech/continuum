@@ -335,6 +335,31 @@ above at its coarsest, on one link and a mind as the unit; each step below refin
 Learning rides the same law (fa998f73): its labelled rows and her optimizer moments are blocks with worth, scheduled
 by priority and traffic beside serving, never a seat that admission can refuse.
 
+**Resident means resident for execution (proposed, Fable 2026-12-14; review: Codex for every non-Metal adapter).** The
+Unified link's one verb, `ggml_backend_buffer_set_resident` (fork, dispatched per backend by proc address), promises:
+from `true` until `false`, every graph the backend runs reads the buffer's memory without a device fault. Paged in is
+not enough. Measured on the M5 (944 `persona.engine.step_split` samples on 9e9255e9f5): the first step after a bind ran
+65 ms on the device at 128k-400k tokens and 117-123 ms past 400k, against 25-30 ms for her next step. Metal's
+implementation only requested residency; a paged op reads her pages through its table, so no command buffer names them,
+and the device faulted them in on her first step.
+- *One contract, an adapter per backend, only the diff in each.* Metal (unified): the buffer's allocations join or
+  leave the ONE residency set the device's queue holds (a queue holds at most 32 sets; the engine has one per page
+  buffer, and adding each aborted the M5 core on every boot, 2026-12-14). CPU: nothing to do. CUDA device memory:
+  resident by construction; a Dedicated mind's view is made resident by the DMA readiness contract above, not by this
+  verb. CUDA managed or integrated memory (a Grace/Jetson-class node): prefetch to the device and advise it there, Codex's
+  adapter. A backend without the proc is a counted readiness miss, never a silent slow step.
+- *One caller.* Only the pager's Unified link (`kv_pager.rs` via `llama_persona_set_resident`) and a mind's admission
+  call it; weights and compute buffers are bound per command and never pass through it.
+- *Gate.* The serving replay command (`serving_daemon/commands/replay.rs`, under the fleet lease) on the M5 and on the
+  5090, before it merges: the first step after a bind within the measured noise of her next at every depth bucket, no
+  core abort, turns completed and act time against the last healthy window.
+- *A crash inside a mind's custody (same review).* A start adopts her handed-over KV file into its live directory and
+  hands it back at a clean stop; an abort between the two left no file the next start recognized, and a later start
+  reclaimed the orphan (the M5, 2026-12-14: every active mind re-prefilled 176k-366k tokens). Proposed: adoption is
+  recorded durably in the manifest before the start serves her, so a start after an abort re-adopts the file at the
+  generation her record names; rows past the record's count are unread until rewritten. To confirm in review: no
+  row at or below the record's count is rewritten in place between adoption and hand-over.
+
 ## A mind's memory: the first consumer
 
 **Built: her storage is hers for life, and the Core's stream is a view of it.** Each mind's KV and recurrent state
