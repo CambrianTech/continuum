@@ -29,8 +29,16 @@ pub(super) enum StoreError {
     /// The disk class that owns minds' files is not registered in this process (boot registers it).
     #[error("disk class persona-blocks has no directory in this process: boot registers the classes first")]
     Unregistered,
-    #[error("cannot move preserved minds into their model directory: {0}")]
-    Migration(String),
+    #[error("cannot move the node manifest: {0}")]
+    UnreadableManifest(continuum_saved_state::Loaded<()>),
+    #[error("model directory already holds another generation")]
+    DifferentGeneration,
+    #[error("cannot verify the model manifest: {0}")]
+    UnreadableDestination(continuum_saved_state::Loaded<()>),
+    #[error("invalid preserved block name {}", .0.display())]
+    InvalidBlock(PathBuf),
+    #[error("preserved block already exists at {}", .0.display())]
+    DuplicateBlock(PathBuf),
     #[error("persona-blocks {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: std::io::Error },
     #[error(transparent)]
@@ -275,7 +283,7 @@ impl Preserved {
         let minds = match old.load(&Singleton, &served) {
             Loaded::Absent | Loaded::Diverged { .. } => return Ok(home),
             Loaded::Matched(minds) => minds,
-            other => return Err(StoreError::Migration(other.describe())),
+            other => return Err(StoreError::UnreadableManifest(other.map(|_| ()))),
         };
         for mind in &minds.0 {
             home.take_custody(mind.persona).map_err(io)?;
@@ -286,13 +294,13 @@ impl Preserved {
             Loaded::Absent => {
                 for name in minds.0.iter().flat_map(PreservedMind::files) {
                     if Path::new(name).file_name() != Some(name.as_ref()) || name.contains([':', '/', '\\']) || !block_file(name) {
-                        return Err(StoreError::Migration(format!("invalid block name {name}")));
+                        return Err(StoreError::InvalidBlock(PathBuf::from(name)));
                     }
                     let from = root.join(name);
                     let to = home.path(name);
                     if from.try_exists().map_err(io)? {
                         if to.try_exists().map_err(io)? {
-                            return Err(StoreError::Migration(format!("duplicate block {name}")));
+                            return Err(StoreError::DuplicateBlock(to));
                         }
                         std::fs::rename(from, to).map_err(io)?;
                     }
@@ -300,7 +308,8 @@ impl Preserved {
                 home.store.save_over(&Singleton, &served, &minds, 0)?;
             }
             Loaded::Matched(current) if current.0 == minds.0 => {}
-            other => return Err(StoreError::Migration(format!("destination conflict: {}", other.describe()))),
+            Loaded::Matched(_) => return Err(StoreError::DifferentGeneration),
+            other => return Err(StoreError::UnreadableDestination(other.map(|_| ()))),
         }
         old.remove(&Singleton)?;
         Ok(home)
@@ -438,7 +447,7 @@ mod tests {
         flat.publish(&served, &[mind(1, "a.cpb")])?;
         drop(flat);
         std::fs::write(dir.join("1.tok"), "collision")?;
-        assert!(Preserved::for_model(root.path(), &served.model).is_err());
+        assert!(matches!(Preserved::for_model(root.path(), &served.model), Err(StoreError::DuplicateBlock(path)) if path == dir.join("1.tok")));
         assert_eq!(std::fs::read_to_string(dir.join("1.tok"))?, "collision");
         assert_eq!(std::fs::read_to_string(dir.join("a.cpb"))?, "record");
         std::fs::remove_file(dir.join("1.tok"))?;
