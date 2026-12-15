@@ -113,10 +113,14 @@ impl UnifiedTier<'_, '_> {
             }
             _ => None,
         };
+        let profiled = timing.is_some() && self.observe.latest().is_some_and(|switch| *switch.value == continuum_sage::component::Observe::Kernels);
+        if profiled {
+            self.ctx.profile_next_graph(); // observed at Kernels: this timed step runs per op (UNIFIED-PAGING, the first step after a bind)
+        }
         let submitted = std::time::Instant::now();
         let decoded = self.ctx.decode(&self.batch);
         let submit = submitted.elapsed();
-        let timed = timing.map(|(nth_after_bind, tokens, from, reused_before)| super::Timed { submitted, submit, nth_after_bind, tokens, from, graph_reused: self.ctx.graphs_reused() > reused_before });
+        let timed = timing.map(|(nth_after_bind, tokens, from, reused_before)| super::Timed { submitted, submit, nth_after_bind, tokens, from, graph_reused: self.ctx.graphs_reused() > reused_before, profiled });
         if let (Err(_), Some(mind)) = (&decoded, lesson) {
             self.cancel_lesson(mind)?;
         }
