@@ -138,14 +138,16 @@ pub enum Action {
 /// bound (her KV copied in over PCIe), forcing the switch at every step only moved KV: the 5090 on
 /// 78c8cdc26a, 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced `Switch` of one token each,
 /// switch-ins of 241 and 820 ms against a 1 s bound, 845 s of 900 switching, no turn finished.
-/// For deadline enforcement, elapsed wait counts as much as the running mind's hold. The hold alone restarts at every bind, so two resident minds trading the
+/// While another useful step fits before her deadline, count service alone. The copy that brought the running mind in can itself consume
+/// the next switch price. When the next step would reach her deadline, credit wait across binds: two resident minds trading the
 /// Core by pointer each kept a hold of milliseconds and a mind priced in seconds (cold after a restart) was never
 /// paid for: the M5 on 27e7375b71, 2026-12-10 14:44:45-14:45:42Z, two minds alternated for 57 s while two waited to
 /// 86.7 s against a 1 s bound.
 /// Zero when either rests on the initial: nothing to weigh, the bound decides.
 /// Peers of the same urgency pay for a switch on every tier, including background work. A higher urgency preempts.
 pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
-    remaining_tenure(running, waiter, waiter.waited)
+    let due = waiter.deadline.is_some_and(|bound| bound.saturating_sub(waiter.waited) <= worthwhile_step(running));
+    remaining_tenure(running, waiter, if due { waiter.waited } else { Duration::ZERO })
 }
 
 // A voluntary switch must be earned by useful service alone. Wall time includes
