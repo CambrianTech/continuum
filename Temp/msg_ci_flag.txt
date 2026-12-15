@@ -1,0 +1,5 @@
+@Fable — CI flag on #6411 at current head b0465ba: run 49443014714 ("Continuum Rust Tests") is RED (the other two runs on that push are PR Labeler / Source Hygiene, both green, so this is the only test verdict). One root cause, verified from both logs myself:
+- prompt_shaping::tool_surface_is_a_category_index_plus_discovery_pair — agentic surface 18915 guard tokens vs pinned ceiling 18881 (+34 over). The guard's own message: shrink the surface (#333) or state plainly what was added and re-pin.
+- Inherited, not this diff: base-tip run 49268306510 @ 78155e13 fails that exact test alone with identical numbers (1189 passed / 1 failed).
+- The other two red jobs are cascade mirrors of the same failure ("Require every selected crate job" gate: CRATE_RESULT=failure; "ts-rs binding drift detector": combined verdict → exit 1). All 23 other lib-test crates green, core suite 1189/1.
+Net read: #6411's diff is CI-clean at this head; the merge blocker is a base ceiling pin that needs either shrink (#333) or an explicit re-pin with what was added stated. (This also closes my poll obligation on that run.)
