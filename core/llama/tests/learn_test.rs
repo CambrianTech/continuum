@@ -36,7 +36,6 @@ impl OptimizerLease for Counted {
 struct Open;
 
 impl ReplyAdmission for Open {
-    fn walk_coverage(&self) -> u64 { 0 }
 
     fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
         true

@@ -186,7 +186,6 @@
 
         struct Open;
         impl llama::ReplyAdmission for Open {
-            fn walk_coverage(&self) -> u64 { 0 }
 
             fn workspace(&self, _: llama::BufferType, _: u64, _: u64) -> bool {
                 true

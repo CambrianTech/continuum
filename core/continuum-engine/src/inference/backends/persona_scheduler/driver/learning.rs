@@ -332,9 +332,8 @@ impl Driver<'_, '_> {
             return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
         }
         match measured {
-            Ok((optimizer, workspace, tile)) => {
-                let Some(walk_bytes) = workspace.iter().find(|row| row.role == llama::MemoryRole::WalkHost)
-                    .and_then(|row| usize::try_from(row.bytes).ok()).and_then(NonZeroUsize::new) else {
+            Ok((optimizer, mut workspace, tile)) => {
+                let Some(walk_bytes) = take_walk_quote(&mut workspace) else {
                     return say(Said::Seat { seat, state: SeatState::Refused { why: "missing native walk host measurement".into() } });
                 };
                 let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
@@ -546,16 +545,18 @@ impl Driver<'_, '_> {
         // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
         // end at the lesson's context, so the reply is the reply rows alone
         // A one-row device tile can still shrink its host footprint by spacing checkpoints.
-        // Read the live grant and board after prefill, before native stride selection.
-        let covered = admission.walk_coverage();
         let free = self.on_board.free_ram();
-        let Some(limit) = WalkLimit::within(seated.tile, seated.walk_bytes, covered, free) else {
-            continuum_base::probe!(class = "learning.walk.deferred", covered, free = ?free,
-                "no host capacity for the walk at the reply boundary");
+        let Some(limit) = WalkLimit::within(seated.tile, seated.walk_bytes, free) else {
+            continuum_base::probe!(class = "learning.walk.deferred", free = ?free, "no host capacity at the reply boundary");
             return (StepOutcome::Unchanged, None);
         };
-        continuum_base::probe!(class = "learning.walk.limit", quoted = seated.walk_bytes.get(), covered, free = ?free, limit = limit.walk_bytes.get(),
-            "host checkpoint budget at the reply boundary");
+        let consumer = format!("learning:{}:walk", seated.seat.0);
+        let Some(guard) = self.on_board.try_walk(&consumer, limit.walk_bytes.get() as u64) else {
+            return (StepOutcome::Unchanged, None);
+        };
+        let admission = Box::new(WalkAdmission { inner: admission, _guard: guard });
+        continuum_base::probe!(class = "learning.walk.limit", seat = %seated.seat.0, tile = limit.tile.get(),
+            quoted = seated.walk_bytes.get(), free = ?free, limit = limit.walk_bytes.get(), "host bytes charged for this walk");
         let reply = match self.engine.active_mut() {
             Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, limit),
             None => return refused("nothing was bound after reaching the lesson's context".into()),
@@ -635,18 +636,53 @@ fn smaller_tile(tile: std::num::NonZeroU32, over: f64) -> Option<std::num::NonZe
     std::num::NonZeroU32::new(scaled.clamp(1, half.get()))
 }
 
+/// A walk is scratch space for the active backward pass. Only its price survives
+/// prefill. The other rows remain with the workspace owner.
+fn take_walk_quote(workspace: &mut Vec<llama::MemoryRow>) -> Option<NonZeroUsize> {
+    let mut quotes = workspace.iter().filter(|row| row.role == llama::MemoryRole::WalkHost);
+    let quote = quotes.next()?;
+    if !quote.host || quotes.next().is_some() {
+        return None;
+    }
+    let bytes = NonZeroUsize::new(usize::try_from(quote.bytes).ok()?)?;
+    workspace.retain(|row| row.role != llama::MemoryRole::WalkHost);
+    Some(bytes)
+}
+
+#[test]
+fn prefill_keeps_the_walk_quote_without_holding_its_ram() {
+    let walk = llama::MemoryRow {
+        device: "CPU".into(), buffer_type: "CPU".into(), role: llama::MemoryRole::WalkHost, bytes: 29_962_741_280, host: true,
+    };
+    let other = llama::MemoryRow { role: llama::MemoryRole::SharedComputeGrowth, bytes: 32, ..walk.clone() };
+    let mut rows = vec![other.clone(), walk.clone()];
+    assert_eq!(take_walk_quote(&mut rows).map(|n| n.get() as u64), Some(walk.bytes));
+    assert_eq!(rows, [other]);
+    assert!(take_walk_quote(&mut rows).is_none());
+    assert!(take_walk_quote(&mut vec![walk.clone(), walk]).is_none());
+}
+
+/// Follows the native reply through completion or quarantine, independent of
+/// the seat lifetime. Device workspace remains under its original admission.
+struct WalkAdmission {
+    inner: Box<dyn ReplyAdmission>,
+    _guard: crate::resources::LeaseGuard,
+}
+
+impl ReplyAdmission for WalkAdmission {
+    fn workspace(&self, buffer: llama::BufferType, required: u64, held: u64) -> bool {
+        self.inner.workspace(buffer, required, held)
+    }
+}
+
 struct WalkLimit {
     tile: std::num::NonZeroU32,
     walk_bytes: NonZeroUsize,
 }
 
 impl WalkLimit {
-    fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, covered: u64, free: Option<u64>) -> Option<Self> {
-        // Only a live grant can be spent when the board has no RAM reading.
-        let available = match free {
-            Some(bytes) => covered.saturating_add(bytes),
-            None => covered,
-        }.min(quote.get() as u64);
+    fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, free: Option<u64>) -> Option<Self> {
+        let available = free?.min(quote.get() as u64);
         Some(Self { tile, walk_bytes: NonZeroUsize::new(available as usize)? })
     }
 }
@@ -655,13 +691,11 @@ impl WalkLimit {
 fn one_row_still_reprices_host_checkpoints() {
     let tile = std::num::NonZeroU32::MIN;
     let quote = NonZeroUsize::MIN.saturating_add(99);
-    let limit = |held, free| WalkLimit::within(tile, quote, held, free).map(|walk| walk.walk_bytes.get());
-    assert_eq!(limit(0, Some(12)), Some(12));
-    assert_eq!(limit(30, Some(12)), Some(42));
-    assert_eq!(limit(100, Some(u64::MAX)), Some(100));
-    assert_eq!(limit(0, Some(0)), None);
-    assert_eq!(limit(0, None), None);
-    assert_eq!(limit(30, None), Some(30));
+    let limit = |free| WalkLimit::within(tile, quote, free).map(|walk| walk.walk_bytes.get());
+    assert_eq!(limit(Some(12)), Some(12));
+    assert_eq!(limit(Some(u64::MAX)), Some(100));
+    assert_eq!(limit(Some(0)), None);
+    assert_eq!(limit(None), None);
 }
 
 /// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the

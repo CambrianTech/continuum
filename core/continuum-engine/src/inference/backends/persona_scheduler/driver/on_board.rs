@@ -55,6 +55,25 @@ pub(super) struct CoreHeld {
 }
 
 impl CoreHeld {
+    /// Charge the walk only once its own stream is ready for the optimizer.
+    pub(super) fn try_walk(&self, consumer: &str, bytes: u64) -> Option<crate::resources::LeaseGuard> {
+        use crate::inference::serving_lifecycle::{Admission, LifecycleGate};
+        use crate::inference::training_admission::try_training_memory;
+
+        let gate = LifecycleGate::global()?;
+        match try_training_memory(self.daemon.as_ref()?, Admission::Free(&gate), consumer, ResourceKind::Ram, bytes) {
+            Ok(Ok(guard)) => Some(guard),
+            Ok(Err(wait)) => {
+                continuum_base::probe!(class = "learning.walk.wait", consumer, bytes, why = ?wait, "the walk yields before allocation");
+                None
+            }
+            Err(reason) => {
+                continuum_base::probe!(class = "learning.walk.refused", consumer, bytes, why = %reason, "the walk could not be admitted");
+                None
+            }
+        }
+    }
+
     pub(super) fn free_ram(&self) -> Option<u64> {
         let daemon = self.daemon.as_ref()?;
         crate::resources::Free::of(&daemon.board()).kind(ResourceKind::Ram).map(|ram| ram.available)
