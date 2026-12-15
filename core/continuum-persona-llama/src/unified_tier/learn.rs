@@ -43,7 +43,7 @@ fn bounded_tile(requested: std::num::NonZeroU32, ubatch: u32) -> Option<std::num
 
 #[test]
 fn elastic_walk_never_exceeds_the_native_tile() {
-    let rows = |n| std::num::NonZeroU32::new(n).expect("nonzero rows");
+    let rows = |n: u32| std::num::NonZeroU32::MIN.saturating_add(n - 1);
     assert_eq!(bounded_tile(rows(511), 256), Some(rows(256)));
     assert_eq!(bounded_tile(rows(255), 256), Some(rows(255)));
     assert_eq!(bounded_tile(rows(511), 0), None);
