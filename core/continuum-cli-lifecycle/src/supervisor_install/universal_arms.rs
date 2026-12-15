@@ -331,14 +331,14 @@ where
             Ok(pid) => println!("✓ {} owns the core (pid {pid}); `continuum supervisor-status --crash-test` proves the heal", job.domain.target()),
             Err(why) => {
                 let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(3 * 60));
-                let detail = format!(
+                let detail = Diagnosis(format!(
                     "registered but NOT supervised: {why}{}",
                     if on_demand {
                         " — launchd: \"pending spawn, domain in on-demand-only mode\": the user agent cannot run on this Mac; run `continuum install` (system, sudo once)"
                     } else {
                         ""
                     }
-                );
+                ));
                 return Err(ArmError::Failed { kind: ArmFailureKind::NotSupervised, detail });
             }
         }
@@ -436,11 +436,11 @@ where
             }
             Err(why) => {
                 let again = live::domain_on_demand_only_recently(Duration::from_secs(5 * 60));
-                let detail = format!(
+                let detail = Diagnosis(format!(
                     "NOT HEALED after {}s: {why}{}",
                     t0.elapsed().as_secs(),
                     if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
-                );
+                ));
                 Err(ArmError::Failed { kind: ArmFailureKind::WaitOwned, detail })
             }
         }

@@ -1,6 +1,6 @@
 //! Unix/macOS: find on PATH using `which`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 pub fn find(name: &str) -> Option<PathBuf> {

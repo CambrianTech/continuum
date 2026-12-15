@@ -708,13 +708,11 @@ pub async fn caller_sid() -> Result<String, String> {
 }
 
 /// The unelevated verb: read both tasks, judge drift, elevate once if needed,
-/// verify by re-reading. `descriptor_cli` reads the installed CLI out of the core
-/// task's description (the release descriptor) — the caller owns that type.
+/// verify by re-reading. (The `descriptor_cli` closure this used to take was never read —
+/// the installed CLI comes from the task's release descriptor via `envelope.bootstrap`;
+/// card 77ec829d dropped the dead parameter through the wrapper chain.)
 #[cfg(windows)]
-pub async fn install_supervisor(
-    check_only: bool,
-    _descriptor_cli: impl Fn(&str) -> Result<String, String>,
-) -> Result<ArmReport, String> {
+pub async fn install_supervisor(check_only: bool) -> Result<ArmReport, String> {
     let core = task_report(CORE_TASK).await?;
     if !core.present {
         return Err(format!(

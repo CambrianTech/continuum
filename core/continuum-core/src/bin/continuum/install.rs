@@ -86,7 +86,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     };
     // 1. The supervisor: a core can only be handed to a prepared one.
     if options.runs(supervisor_install::Arm::Supervisor) {
-        take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor_arm(check, installed_cli_from_descriptor).await.map_err(|e| e.to_string()));
+        take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor_arm(check).await.map_err(|e| e.to_string()));
     }
     //    staged into the slot and handed to the supervisor — `reboot --service`, the
     //    same path the unattended consumer takes. Hand-run, the tip is what you have.
