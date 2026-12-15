@@ -21,7 +21,7 @@ pub enum ArmError {
     OtherPlatform { refusal: &'static str },
     /// A dynamic failure: `kind` names what failed so a caller can match; `detail` carries the
     /// diagnosis words for Display and the operator.
-    Failed { kind: ArmFailureKind, detail: String },
+    Failed { kind: ArmFailureKind, detail: Diagnosis },
 }
 
 /// What an arm call's [`ArmError::Failed`] was — the matchable half of it.
@@ -43,12 +43,23 @@ pub enum ArmFailureKind {
     UnsupervisedVerdict,
 }
 
+/// The diagnosis words of a failed arm call — its own type, so the variant carries typed
+/// text rather than any String; Display says them to the operator.
+#[derive(Debug)]
+pub struct Diagnosis(pub String);
+
+impl std::fmt::Display for Diagnosis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl ArmError {
     /// Wrap an already-flattened upstream failure — a base runner's own words — as this arm's
     /// typed error. The flattening happened below this layer; wrapping it here is what keeps the
     /// seam matchable instead of adding another format site.
     pub fn upstream(why: String) -> Self {
-        Self::Failed { kind: ArmFailureKind::UpstreamCall, detail: why }
+        Self::Failed { kind: ArmFailureKind::UpstreamCall, detail: Diagnosis(why) }
     }
 }
 
@@ -88,18 +99,18 @@ pub async fn core_task_description() -> Result<Option<String>, ArmError> {
     }
 }
 
-/// The Windows supervisor arm under one name on every platform.
-pub async fn install_supervisor_arm(
-    check_only: bool,
-    descriptor_cli: impl Fn(&str) -> Result<String, String>,
-) -> Result<ArmReport, ArmError> {
+/// The Windows supervisor arm under one name on every platform. The base verb's old
+/// `descriptor_cli` closure was never read by it (the installed CLI comes from the task's
+/// release descriptor via `envelope.bootstrap`), so the dead parameter is dropped here too —
+/// card 77ec829d, keeping a Result<_, String> contract out of this file.
+pub async fn install_supervisor_arm(check_only: bool) -> Result<ArmReport, ArmError> {
     #[cfg(windows)]
     {
-        return install_supervisor(check_only, descriptor_cli).await.map_err(upstream);
+        return install_supervisor(check_only).await.map_err(upstream);
     }
     #[cfg(not(windows))]
     {
-        let _ = (check_only, descriptor_cli);
+        let _ = check_only;
         Err(ArmError::OtherPlatform { refusal: "install --supervisor: the S4U task registration is the Windows arm" })
     }
 }
@@ -207,13 +218,16 @@ pub struct MacosSupervisorArm {
 /// rail, register with the binary as the command (system LaunchDaemon by default;
 /// [`SupervisorDomain::UserAgent`] = the agent), hand it the launch, and refuse a core
 /// launchd does not own.
-pub async fn install_supervisor_macos_arm<STOP, STOP_FUT>(
+pub async fn install_supervisor_macos_arm<STOP, STOP_FUT, UP, UP_FUT>(
     arm: MacosSupervisorArm,
     stop_core: STOP,
+    up: UP,
 ) -> Result<ArmReport, ArmError>
 where
     STOP: FnOnce() -> STOP_FUT,
     STOP_FUT: std::future::Future<Output = Result<(), ArmError>>,
+    UP: Fn() -> UP_FUT,
+    UP_FUT: std::future::Future<Output = bool>,
 {
     #[cfg(target_os = "macos")]
     {
@@ -234,7 +248,7 @@ where
                     let path = j.domain.plist_path(std::path::Path::new(&home));
                     let text = std::fs::read_to_string(&path).map_err(|e| ArmError::Failed {
                         kind: ArmFailureKind::UpstreamCall,
-                        detail: format!("cannot read {}: {e}", path.display()),
+                        detail: Diagnosis(format!("cannot read {}: {e}", path.display())),
                     })?;
                     Some(text)
                 }
@@ -313,7 +327,7 @@ where
             live::kickstart(&job.domain).map_err(upstream)?;
         }
         let core_pid = || live::serving_core_pid(&socket);
-        match live::wait_owned(&job, runs_before, core_pid, || async { true }, Duration::from_secs(5 * 60)).await {
+        match live::wait_owned(&job, runs_before, core_pid, up, Duration::from_secs(5 * 60)).await {
             Ok(pid) => println!("✓ {} owns the core (pid {pid}); `continuum supervisor-status --crash-test` proves the heal", job.domain.target()),
             Err(why) => {
                 let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(3 * 60));
@@ -336,7 +350,7 @@ where
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (arm.mode, arm.domain, stop_core);
+        let _ = (arm.mode, arm.domain, stop_core, up);
         Err(ArmError::OtherPlatform { refusal: "install --supervisor: the launchd agent registration is the macOS arm" })
     }
 }
@@ -378,25 +392,25 @@ where
             return if verdict.is_healthy() {
                 Ok(())
             } else {
-                Err(ArmError::Failed { kind: ArmFailureKind::UnsupervisedVerdict, detail: verdict.line() })
+                Err(ArmError::Failed { kind: ArmFailureKind::UnsupervisedVerdict, detail: Diagnosis(verdict.line()) })
             };
         }
         let Some(job) = job else {
             return Err(ArmError::Failed {
                 kind: ArmFailureKind::CrashTestRefused,
-                detail: "--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string(),
+                detail: Diagnosis("--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string()),
             });
         };
         let Some(victim) = core_pid() else {
             return Err(ArmError::Failed {
                 kind: ArmFailureKind::CrashTestRefused,
-                detail: "--crash-test refused: no core is answering to crash".to_string(),
+                detail: Diagnosis("--crash-test refused: no core is answering to crash".to_string()),
             });
         };
         if job_pid != Some(victim) {
-            let detail = format!(
+            let detail = Diagnosis(format!(
                 "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
-            );
+            ));
             return Err(ArmError::Failed { kind: ArmFailureKind::CrashTestRefused, detail });
         }
         eprintln!("▶ crash test: kill -9 {victim}; waiting for {} to relaunch it", job.domain.target());
@@ -404,7 +418,7 @@ where
         // SAFETY: a plain signal to a pid this process just read as the supervised core.
         let rc = unsafe { libc::kill(victim as i32, libc::SIGKILL) };
         if rc != 0 {
-            let detail = format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error());
+            let detail = Diagnosis(format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()));
             return Err(ArmError::Failed { kind: ArmFailureKind::KillFailed, detail });
         }
         let t0 = std::time::Instant::now();
@@ -415,7 +429,7 @@ where
                 eprintln!("✅ healed: {} relaunched the core (pid {pid}) in {secs}s", job.domain.target());
                 println!("{}", serde_json::json!({ "crash_test": "healed", "seconds": secs, "pid": pid }));
                 if secs > 60 {
-                    let detail = format!("healed, but in {secs}s — the receipt is 60 s");
+                    let detail = Diagnosis(format!("healed, but in {secs}s — the receipt is 60 s"));
                     return Err(ArmError::Failed { kind: ArmFailureKind::HealedTooSlow, detail });
                 }
                 Ok(())

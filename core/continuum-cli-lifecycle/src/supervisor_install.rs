@@ -674,6 +674,7 @@ pub use universal_arms::{
     add_dir_to_user_path, core_task_description, install_supervisor_arm,
     install_supervisor_macos_arm, register_elevated_lines, register_elevated_plan,
     supervisor_status_arm, uninstall_macos_arm, user_path,
+    ArmError, ArmFailureKind, ArmMode, MacosSupervisorArm, SupervisorDomain,
 };
 
 /// One task, as the scheduler reports it. The name is one of this module's

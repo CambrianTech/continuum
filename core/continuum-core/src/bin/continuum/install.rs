@@ -1,7 +1,7 @@
 //! Install/uninstall of the supervisor, CLI, core and airc arms.
 
 use super::*;
-use continuum_host::install::registrar::RegistrarMode;
+use continuum_host::install::registrar::{RegistrarMode, RegistrarOutcome};
 // =============================================================================
 // install — converge this machine to the contract, from the binary (Joel 2026-09-18:
 // "What's the repeatable process or inside an install? … Do NOT hand jack"; "it
@@ -24,7 +24,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
 
     if CURRENT_OS == "macos" {
         if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
-            for line in supervisor_install::register_elevated_lines(plan, sha)? {
+            for line in supervisor_install::register_elevated_lines(plan, sha).map_err(|e| e.to_string())? {
                 println!("{line}");
             }
             return Ok(());
@@ -63,7 +63,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     // OS difference lives in the adapter's answer, never in a branch here.
     if options.elevated {
         if let (Some(plan), Some(sha)) = (options.plan.as_deref(), options.plan_sha.as_deref()) {
-            return supervisor_install::register_elevated_plan(plan, sha);
+            return supervisor_install::register_elevated_plan(plan, sha).map_err(|e| e.to_string());
         }
     }
     if options.user {
@@ -86,7 +86,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     };
     // 1. The supervisor: a core can only be handed to a prepared one.
     if options.runs(supervisor_install::Arm::Supervisor) {
-        take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor_arm(check, installed_cli_from_descriptor).await);
+        take(supervisor_install::Arm::Supervisor, supervisor_install::install_supervisor_arm(check, installed_cli_from_descriptor).await.map_err(|e| e.to_string()));
     }
     //    staged into the slot and handed to the supervisor — `reboot --service`, the
     //    same path the unattended consumer takes. Hand-run, the tip is what you have.
@@ -269,13 +269,13 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
 pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use install_cli::CliDrift;
     use supervisor_install::ArmReport;
-    let Some(description) = supervisor_install::core_task_description().await? else {
+    let Some(description) = supervisor_install::core_task_description().await.map_err(|e| e.to_string())? else {
         println!("  cli: no installed release (no ContinuumCore task) — nothing to follow yet");
         return Ok(ArmReport::read_only(1));
     };
     let slot_cli = PathBuf::from(installed_cli_from_descriptor(&description)?);
     let dir = install_cli::cli_dir(Path::new(&home_dir()?));
-    let Some(user_path) = supervisor_install::user_path().await? else {
+    let Some(user_path) = supervisor_install::user_path().await.map_err(|e| e.to_string())? else {
         println!("  cli: the PATH copy follows the slot only where a user environment exists — owed here");
         return Ok(ArmReport::read_only(1));
     };
@@ -309,7 +309,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
                 println!("  cli: linked {} to continuum.exe", to.display());
             }
             CliDrift::NotOnPath(dir) => {
-                supervisor_install::add_dir_to_user_path(dir).await?;
+                supervisor_install::add_dir_to_user_path(dir).await.map_err(|e| e.to_string())?;
                 println!("  cli: added {} to the user PATH (new terminals see it)", dir.display());
             }
         }
@@ -317,7 +317,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
     let after = install_cli::cli_drift(
         &slot_cli,
         &dir,
-        &supervisor_install::user_path().await?.unwrap_or_default(), // user_path answered Some above; the default is unreachable on a platform that has one
+        &supervisor_install::user_path().await.map_err(|e| e.to_string())?.unwrap_or_default(), // user_path answered Some above; the default is unreachable on a platform that has one
     )?;
     if !after.is_empty() {
         return Err(format!("install: the CLI still drifts after the refresh: {after:?}"));
@@ -335,7 +335,8 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
 /// refused when no job is registered (killing an unsupervised core is not a test, it is an
 /// outage).
 pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
-    supervisor_install::supervisor_status_arm(crash_test, socket_path(), core_is_up).await
+    let socket = socket_path();
+    supervisor_install::supervisor_status_arm(crash_test, &socket, core_is_up).await.map_err(|e| e.to_string())
 }
 /// The airc arm: continuum makes sure the mesh it talks through is installed and comes
 /// back after a reboot. airc stays its own product: installed by its own installer,
@@ -396,13 +397,18 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
     let source = std::fs::read_to_string(&marker)
         .map_err(|e| format!("cannot read {} to find airc's checkout: {e}; run `airc update`", marker.display()))?;
     let source = PathBuf::from(source.trim());
-    let (result, stdout) = continuum_host::install::registrar::run_registrar(&source, airc, mode);
-    if result.is_ok() && mode == RegistrarMode::Repair {
-        if let Some(out) = stdout {
+    let outcome = continuum_host::install::registrar::run_registrar(&source, airc, mode);
+    if matches!(outcome, RegistrarOutcome::Converged { .. }) && mode == RegistrarMode::Repair {
+        if let RegistrarOutcome::Converged { stdout: Some(out) } = &outcome {
             print!("  airc: {}", out);
         }
     }
-    result
+    match outcome {
+        RegistrarOutcome::Converged { .. } => Ok(()),
+        // The outcome's own Display carries the registrar's words (its stderr when it wrote
+        // any, else the exit status; for CouldNotRun, the typed cause).
+        other => Err(other.to_string()),
+    }
 }
 
 /// The macOS supervisor arm under one name on every platform: the body lives in the adapter
@@ -410,6 +416,7 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
 /// the slot path, the artifact/command/library-path computations, the save-rail stop, and the
 /// core probe. On every other platform the adapter answers with this arm's refusal.
 pub(super) async fn install_supervisor_agent(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
+    use supervisor_install::{ArmMode, MacosSupervisorArm, SupervisorDomain};
     let socket = socket_path();
     let home = home_dir()?;
     // The slot the registration stages into: `resolve_core_artifact` prefers an installed
@@ -419,23 +426,43 @@ pub(super) async fn install_supervisor_agent(check: bool, user: bool) -> Result<
         .join("bin")
         .join("continuum-core-server");
     supervisor_install::install_supervisor_macos_arm(
-        check,
-        user,
-        socket,
-        home,
-        slot,
-        resolve_core_artifact,
-        direct_core_command,
-        apply_runtime_library_path,
-        || stop_with(true),
+        MacosSupervisorArm {
+            mode: if check { ArmMode::CheckOnly } else { ArmMode::Converge },
+            domain: if user { SupervisorDomain::UserAgent } else { SupervisorDomain::System },
+            socket,
+            home,
+            slot,
+            resolve_artifact: resolve_core_artifact_for_arm,
+            command_of: direct_core_command,
+            library_path_on: apply_runtime_library_path_for_arm,
+        },
+        || stop_core_for_arm(),
         core_is_up,
     )
     .await
+    .map_err(|e| e.to_string())
+}
+
+/// The bin's artifact resolver behind the arm's typed error (the adapter answers ArmError).
+fn resolve_core_artifact_for_arm() -> Result<std::path::PathBuf, supervisor_install::ArmError> {
+    resolve_core_artifact().map_err(supervisor_install::ArmError::upstream)
+}
+
+/// The bin's library-path computation behind the arm's typed error.
+fn apply_runtime_library_path_for_arm(cmd: &mut std::process::Command) -> Result<(), supervisor_install::ArmError> {
+    apply_runtime_library_path(cmd).map_err(supervisor_install::ArmError::upstream)
+}
+
+/// The save-rail stop behind the arm's typed error.
+async fn stop_core_for_arm() -> Result<(), supervisor_install::ArmError> {
+    // The arm's body discards the outcome (`let _ = stop_core().await?`): the save rail has
+    // printed what it saved; only the failure travels.
+    stop_with(true).await.map(|_| ()).map_err(supervisor_install::ArmError::upstream)
 }
 
 /// `continuum uninstall`: unregister the job from launchd (both domains). The staged binary
 /// and `~/.continuum` stay; a running core is stopped by the bootout. The arm lives in the
 /// adapter under one name on every platform.
 pub(super) async fn uninstall() -> Result<(), String> {
-    supervisor_install::uninstall_macos_arm()
+    supervisor_install::uninstall_macos_arm().map_err(|e| e.to_string())
 }
