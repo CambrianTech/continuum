@@ -560,14 +560,16 @@ impl Driver<'_, '_> {
         if lesson.whole() > seated.rows.whole() {
             return (StepOutcome::TooLong { need: lesson.whole() }, None);
         }
-        let free = self.on_board.free_ram();
+        let consumer = format!("learning:{}:walk", seated.seat.0);
+        // Price the walk against the same consumer as admission. Global free includes other owners' floors.
+        let free = self.on_board.walk_room(&consumer);
         let Some(limit) = WalkLimit::within(tile.min(lesson.reply()), seated.walk_bytes, free) else {
             continuum_base::probe!(class = "learning.walk.deferred", free = ?free, "no host capacity at the reply boundary");
             return (StepOutcome::Unchanged, None);
         };
         // Every exit after attach, including a declined quote, must pass through detach.
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
-            Ok(()) => self.walk_attached(walk::AttachedWalk { mind, lesson, limit }, &seated, admission, go_on),
+            Ok(()) => self.walk_attached(walk::AttachedWalk { mind, lesson, limit, consumer }, &seated, admission, go_on),
             Err(refusal) => refused(refusal.to_string()),
         };
         match self.engine.detach_shadow(mind) {

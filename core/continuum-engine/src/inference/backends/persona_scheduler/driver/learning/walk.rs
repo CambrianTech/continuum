@@ -7,14 +7,15 @@ pub(super) struct AttachedWalk {
     pub(super) mind: MindId,
     pub(super) lesson: LessonRows,
     pub(super) limit: WalkLimit,
+    pub(super) consumer: String,
 }
 
 impl Driver<'_, '_> {
     pub(super) fn walk_attached(&mut self, attached: AttachedWalk, seated: &Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> (StepOutcome, Option<Arc<str>>) {
-        let AttachedWalk { mind, lesson, mut limit } = attached;
+        let AttachedWalk { mind, lesson, mut limit, consumer } = attached;
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
-        let free = self.on_board.free_ram();
-        if limit.tile != seated.tile.measured {
+        let free = self.on_board.walk_room(&consumer);
+        if limit.tile != seated.tile.measured || free.is_none_or(|bytes| bytes < seated.walk_bytes.get() as u64) {
             let Some(host_bytes) = free.and_then(|bytes| usize::try_from(bytes).ok()).and_then(NonZeroUsize::new) else {
                 return (StepOutcome::Unchanged, None);
             };
@@ -40,7 +41,6 @@ impl Driver<'_, '_> {
                 }
             }
         }
-        let consumer = format!("learning:{}:walk", seated.seat.0);
         let Some(guard) = self.on_board.try_walk(&consumer, limit.walk_bytes.get() as u64) else {
             return (StepOutcome::Unchanged, None);
         };
@@ -101,6 +101,11 @@ fn one_row_still_reprices_host_checkpoints() {
     let quote = NonZeroUsize::MIN.saturating_add(99);
     let limit = |free| WalkLimit::within(tile, quote, free).map(|walk| walk.walk_bytes.get());
     assert_eq!(limit(Some(12)), Some(12));
+    // Kimi, 2026-12-15: two different board readings included the same unavailable 33,640,704 bytes.
+    for (board, room) in [(23_254_053_644_u64, 23_220_412_940_u64), (22_407_319_892, 22_373_679_188)] {
+        let quoted = NonZeroUsize::new(board as usize);
+        assert_eq!(quoted.and_then(|q| WalkLimit::within(tile, q, Some(room))).map(|w| w.walk_bytes.get()), Some(room as usize));
+    }
     assert_eq!(limit(Some(u64::MAX)), Some(100));
     assert_eq!(limit(Some(0)), None);
     assert_eq!(limit(None), None);

@@ -74,9 +74,9 @@ impl CoreHeld {
         }
     }
 
-    pub(super) fn free_ram(&self) -> Option<u64> {
+    pub(super) fn walk_room(&self, consumer: &str) -> Option<u64> {
         let daemon = self.daemon.as_ref()?;
-        crate::resources::Free::of(&daemon.board()).kind(ResourceKind::Ram).map(|ram| ram.available)
+        Some(daemon.available_for(consumer, ResourceKind::Ram))
     }
 
     pub(super) fn new() -> Self {
