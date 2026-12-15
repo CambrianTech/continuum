@@ -96,7 +96,13 @@ impl Learns for UnifiedTier<'_, '_> {
     }
 
     fn retain(&mut self, shadow: &Shadow, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {
-        Learner::new(self.ctx).retain_shadow(&shadow.adapter, lease)
+        let mut learner = Learner::new(self.ctx);
+        // A new optimizer would keep the failed workspace alive. Retry native recovery
+        // here too, in case the previous release could not restore the scheduler.
+        if !recover_workspace(&mut learner) {
+            return Err(lease);
+        }
+        learner.retain_shadow(&shadow.adapter, lease)
     }
 
     fn release(&mut self, mind: MindId, shadow: &Shadow) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
@@ -105,7 +111,12 @@ impl Learns for UnifiedTier<'_, '_> {
             self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take her shadow off", message))?;
             self.training = None;
         }
-        Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
+        let mut learner = Learner::new(self.ctx);
+        let lease = learner.release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))?;
+        // The optimizer is already gone. A pending workspace recovery must never make
+        // the driver retry this shadow's release or charge its lease a second time.
+        recover_workspace(&mut learner);
+        Ok(lease)
     }
 
     fn learn(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> Result<Finished, (TierRefusal, Box<dyn ReplyAdmission>)> {
@@ -136,5 +147,23 @@ impl Learns for UnifiedTier<'_, '_> {
             }
         }
         Ok(run.finish())
+    }
+}
+
+/// Only the learner can prove all optimizer references gone and restore serving's
+/// scheduler. The stream owner still retires the failed lesson. No step is credited.
+fn recover_workspace(learner: &mut Learner<'_, '_>) -> bool {
+    match learner.recover() {
+        Ok(None) => true,
+        Ok(Some(recovered)) => {
+            let seq = recovered.seq;
+            drop(recovered.admission);
+            continuum_base::probe!(class = "learning.workspace.recovered", seq, "native workspace released after quarantine");
+            true
+        }
+        Err(reason) => {
+            continuum_base::probe!(class = "learning.workspace.recovery_pending", why = %reason, "keeping the failed workspace under admission");
+            false
+        }
     }
 }
