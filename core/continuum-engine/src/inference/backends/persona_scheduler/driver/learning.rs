@@ -25,7 +25,7 @@ use super::Driver;
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
-    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
+    say, ElasticTile, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
 };
 
 /// What reaches the driver: every verb as told, except a lesson, which arrives rendered.
@@ -55,7 +55,7 @@ pub(crate) struct Lesson {
     pub(crate) seat: SeatId,
     pub(crate) step: StepId,
     pub(crate) rendered: Rendered,
-    pub(crate) tile: std::num::NonZeroU32,
+    pub(crate) tile: ElasticTile,
     pub(crate) admission: Box<dyn ReplyAdmission>,
 }
 
@@ -511,7 +511,7 @@ impl Driver<'_, '_> {
                 "release this shadow before another lesson can begin");
             return refused(format!("learning workspace awaiting recovery: {why}"));
         }
-        let tile = match self.engine.tier().learning_tile(mind_of(seated.mind), seated.tile.min(seated.rows.reply())) {
+        let tile = match self.engine.tier().learning_tile(mind_of(seated.mind), seated.tile.requested.min(seated.rows.reply())) {
             Ok(tile) => tile,
             Err(why) => return refused(why.to_string()),
         };
@@ -554,50 +554,22 @@ impl Driver<'_, '_> {
             Err(Unbrought::Yielded) => return (StepOutcome::Unchanged, None),
             Err(Unbrought::Refused(why)) => return refused(format!("the lesson's context could not be reached: {why}")),
         };
-        // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
-        // end at the lesson's context, so the reply is the reply rows alone
-        // A one-row device tile can still shrink its host footprint by spacing checkpoints.
-        let free = self.on_board.free_ram();
-        let Some(limit) = WalkLimit::within(tile, seated.walk_bytes, free) else {
-            continuum_base::probe!(class = "learning.walk.deferred", free = ?free, "no host capacity at the reply boundary");
-            return (StepOutcome::Unchanged, None);
-        };
-        let consumer = format!("learning:{}:walk", seated.seat.0);
-        let Some(guard) = self.on_board.try_walk(&consumer, limit.walk_bytes.get() as u64) else {
-            return (StepOutcome::Unchanged, None);
-        };
-        let admission = Box::new(WalkAdmission { inner: admission, _guard: guard });
-        continuum_base::probe!(class = "learning.walk.limit", seat = %seated.seat.0, tile = limit.tile.get(), requested = seated.tile.get(),
-            quoted = seated.walk_bytes.get(), free = ?free, limit = limit.walk_bytes.get(), "host bytes charged for this walk");
-        let reply = match self.engine.active_mut() {
-            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, limit),
-            None => return refused("nothing was bound after reaching the lesson's context".into()),
-        };
-        let Some(reply) = reply else {
-            return refused("the lesson has no reply past its context".into());
-        };
-        // her workspace was sized for a tile of her reply over a lesson of these rows: a reply of any length learns in
-        // those tiles; a longer lesson is measured again
         let Some(lesson) = seated.rendered.rows() else {
             return refused("the lesson renders to no rows a seat can hold".into());
         };
         if lesson.whole() > seated.rows.whole() {
             return (StepOutcome::TooLong { need: lesson.whole() }, None);
         }
-        let stepping = std::time::Instant::now();
+        let free = self.on_board.free_ram();
+        let Some(limit) = WalkLimit::within(tile.min(lesson.reply()), seated.walk_bytes, free) else {
+            continuum_base::probe!(class = "learning.walk.deferred", free = ?free, "no host capacity at the reply boundary");
+            return (StepOutcome::Unchanged, None);
+        };
+        // Every exit after attach, including a declined quote, must pass through detach.
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
-            Ok(()) => match self.engine.learn_active(seated.shadow, &reply, admission, go_on) {
-                Ok(Finished::Learned { steps, loss, .. }) => (StepOutcome::Learned { steps, loss }, None),
-                Ok(Finished::Unchanged { .. }) => (StepOutcome::Unchanged, None),
-                Ok(Finished::Uncertain { steps, .. }) => (StepOutcome::Uncertain { steps }, None),
-                Ok(Finished::Failed { refusal, .. }) => {
-                    (StepOutcome::Refused { why: "her restoration was not confirmed: the seat is quarantined".into() }, Some(refusal.to_string().into()))
-                }
-                Err((refusal, _admission)) => refused(refusal.to_string()),
-            },
+            Ok(()) => self.walk_attached(mind, &seated, lesson, limit, admission, go_on),
             Err(refusal) => refused(refusal.to_string()),
         };
-        self.learning.optimized = Some(stepping.elapsed());
         match self.engine.detach_shadow(mind) {
             Ok(()) => learned,
             Err(attached) => (learned.0, Some(attached.to_string().into())),
@@ -630,7 +602,7 @@ struct Seated<'a> {
     mind: PersonaId,
     rows: LessonRows,
     /// The reply rows a tile learns at once, as the trainer sized it from what her lease holds now.
-    tile: std::num::NonZeroU32,
+    tile: ElasticTile,
     walk_bytes: NonZeroUsize,
     shadow: &'a Shadow,
     rendered: &'a Rendered,
@@ -674,41 +646,8 @@ fn prefill_keeps_the_walk_quote_without_holding_its_ram() {
     assert!(take_walk_quote(&mut vec![walk.clone(), walk]).is_none());
 }
 
-/// Follows the native reply through completion or quarantine, independent of
-/// the seat lifetime. Device workspace remains under its original admission.
-struct WalkAdmission {
-    inner: Box<dyn ReplyAdmission>,
-    _guard: crate::resources::LeaseGuard,
-}
-
-impl ReplyAdmission for WalkAdmission {
-    fn workspace(&self, buffer: llama::BufferType, required: u64, held: u64) -> bool {
-        self.inner.workspace(buffer, required, held)
-    }
-}
-
-struct WalkLimit {
-    tile: std::num::NonZeroU32,
-    walk_bytes: NonZeroUsize,
-}
-
-impl WalkLimit {
-    fn within(tile: std::num::NonZeroU32, quote: NonZeroUsize, free: Option<u64>) -> Option<Self> {
-        let available = free?.min(quote.get() as u64);
-        Some(Self { tile, walk_bytes: NonZeroUsize::new(available as usize)? })
-    }
-}
-
-#[test]
-fn one_row_still_reprices_host_checkpoints() {
-    let tile = std::num::NonZeroU32::MIN;
-    let quote = NonZeroUsize::MIN.saturating_add(99);
-    let limit = |free| WalkLimit::within(tile, quote, free).map(|walk| walk.walk_bytes.get());
-    assert_eq!(limit(Some(12)), Some(12));
-    assert_eq!(limit(Some(u64::MAX)), Some(100));
-    assert_eq!(limit(Some(0)), None);
-    assert_eq!(limit(None), None);
-}
+mod walk;
+use walk::WalkLimit;
 
 /// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
 /// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
