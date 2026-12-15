@@ -551,9 +551,9 @@ pub async fn apply_act(
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
         } else if !said_lines.is_empty() || !act_lines.is_empty() {
             // Said lines lead the receipt as conversation (Message plane).
-            for said_text in &said_lines {
+            for said_text in said_lines {
                 if let Some(published) =
-                    crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, said_text.clone()).await
+                    crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, said_text).await
                 {
                     match published {
                         Ok(()) => continuum_base::probe!(
