@@ -240,6 +240,14 @@ impl CallbackHolder {
     }
 }
 
+impl Context<'_> {
+    /// Why the context refuses replies: a run whose restoration was not confirmed. Reading it never
+    /// clears it.
+    pub fn learning_quarantine(&self) -> Option<&LearnRefusal> {
+        self.learn_callbacks.as_ref().and_then(|holder| holder.quarantine.as_ref()).map(|q| &q.refusal)
+    }
+}
+
 /// Learning over one serving context. Holds no state of its own: the context does.
 pub struct Learner<'c, 'm> {
     ctx: &'c mut Context<'m>,
@@ -252,12 +260,6 @@ impl<'c, 'm> Learner<'c, 'm> {
 
     fn holder(&mut self) -> &mut CallbackHolder {
         self.ctx.learn_callbacks.get_or_insert_with(|| Box::new(CallbackHolder::empty()))
-    }
-
-    /// Why the context refuses replies: a run whose restoration was not confirmed. Reading it never
-    /// clears it.
-    pub fn quarantine(&self) -> Option<&LearnRefusal> {
-        self.ctx.learn_callbacks.as_ref().and_then(|holder| holder.quarantine.as_ref()).map(|q| &q.refusal)
     }
 
     /// Why accounting is not trusted: native code owned optimizer memory nobody admitted. No reply
@@ -330,7 +332,7 @@ impl<'c, 'm> Learner<'c, 'm> {
     /// back its lease. Until then this refuses and changes nothing: the quarantine, the retained
     /// shadows and their leases all stay. The sequence is untouched: its owner restores it.
     pub fn recover(&mut self) -> Result<Option<Recovered>, LearnRefusal> {
-        if self.quarantine().is_none() {
+        if self.ctx.learning_quarantine().is_none() {
             return Ok(None);
         }
         let retained = self.holder().shadows.len();
@@ -347,7 +349,7 @@ impl<'c, 'm> Learner<'c, 'm> {
 
     /// Select her shadow under this reply's admission and begin the reply.
     pub fn begin<'l>(&'l mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun<'l, 'c, 'm>, Refused> {
-        if let Some(refusal) = self.quarantine().or(self.accounting()) {
+        if let Some(refusal) = self.ctx.learning_quarantine().or(self.accounting()) {
             return Err(Refused { refusal: refusal.clone(), admission });
         }
         // Everything that can refuse without native state is checked before the shadow is selected.

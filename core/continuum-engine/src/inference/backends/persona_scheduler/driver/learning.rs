@@ -364,7 +364,8 @@ impl Driver<'_, '_> {
         // Zero means unlimited to the native planner. At zero free RAM ask for its
         // minimum footprint and let the existing lease owner refuse the quote.
         let host_bytes = NonZeroUsize::MIN.saturating_add((fit.ram as usize).saturating_sub(1));
-        let mut walk = WalkMeasure { lesson: rows, tile: rows.reply(), host_bytes };
+        let tile = self.engine.tier().learning_tile(mind, rows.reply())?;
+        let mut walk = WalkMeasure { lesson: rows, tile, host_bytes };
         loop {
             let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, walk)?;
             let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| smaller_walk(walk, over));
@@ -503,6 +504,17 @@ impl Driver<'_, '_> {
 
     fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
+        // A retained optimizer must finish through its owner before native recovery.
+        // Refuse the step now so that owner can checkpoint and release without a doomed prefill.
+        if let Some(why) = self.engine.tier().learning_quarantine() {
+            continuum_base::probe!(class = "learning.workspace.skipped", seat = %seated.seat.0, why = %why,
+                "release this shadow before another lesson can begin");
+            return refused(format!("learning workspace awaiting recovery: {why}"));
+        }
+        let tile = match self.engine.tier().learning_tile(mind_of(seated.mind), seated.tile.min(seated.rows.reply())) {
+            Ok(tile) => tile,
+            Err(why) => return refused(why.to_string()),
+        };
         if let Err(unbound) = self.switch_to(seated.mind, false) {
             return refused(format!("she could not be bound to learn: {unbound}"));
         }
@@ -546,7 +558,7 @@ impl Driver<'_, '_> {
         // end at the lesson's context, so the reply is the reply rows alone
         // A one-row device tile can still shrink its host footprint by spacing checkpoints.
         let free = self.on_board.free_ram();
-        let Some(limit) = WalkLimit::within(seated.tile, seated.walk_bytes, free) else {
+        let Some(limit) = WalkLimit::within(tile, seated.walk_bytes, free) else {
             continuum_base::probe!(class = "learning.walk.deferred", free = ?free, "no host capacity at the reply boundary");
             return (StepOutcome::Unchanged, None);
         };
@@ -555,7 +567,7 @@ impl Driver<'_, '_> {
             return (StepOutcome::Unchanged, None);
         };
         let admission = Box::new(WalkAdmission { inner: admission, _guard: guard });
-        continuum_base::probe!(class = "learning.walk.limit", seat = %seated.seat.0, tile = limit.tile.get(),
+        continuum_base::probe!(class = "learning.walk.limit", seat = %seated.seat.0, tile = limit.tile.get(), requested = seated.tile.get(),
             quoted = seated.walk_bytes.get(), free = ?free, limit = limit.walk_bytes.get(), "host bytes charged for this walk");
         let reply = match self.engine.active_mut() {
             Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, limit),

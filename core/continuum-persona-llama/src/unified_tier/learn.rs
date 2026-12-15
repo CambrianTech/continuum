@@ -37,6 +37,32 @@ fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display)
     TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) }
 }
 
+fn bounded_tile(requested: std::num::NonZeroU32, ubatch: u32) -> Option<std::num::NonZeroU32> {
+    std::num::NonZeroU32::new(ubatch).map(|limit| limit.min(requested))
+}
+
+#[test]
+fn elastic_walk_never_exceeds_the_native_tile() {
+    let rows = |n| std::num::NonZeroU32::new(n).expect("nonzero rows");
+    assert_eq!(bounded_tile(rows(511), 256), Some(rows(256)));
+    assert_eq!(bounded_tile(rows(255), 256), Some(rows(255)));
+    assert_eq!(bounded_tile(rows(511), 0), None);
+    assert_eq!(bounded_tile(rows(511), 512), Some(rows(511)));
+}
+
+impl UnifiedTier<'_, '_> {
+    /// One native graph per tile. Use the same bound when pricing and when the
+    /// elastic grant changes. An explicit tile replaces the fork's ubatch.
+    pub fn learning_tile(&self, mind: MindId, requested: std::num::NonZeroU32) -> Result<std::num::NonZeroU32, TierRefusal> {
+        bounded_tile(requested, self.ctx.n_ubatch()).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))
+    }
+
+    /// Read the same quarantine that begin checks, before switching minds or prefilling.
+    pub fn learning_quarantine(&self) -> Option<&llama::LearnRefusal> {
+        self.ctx.learning_quarantine()
+    }
+}
+
 impl Learns for UnifiedTier<'_, '_> {
     type Shadow = Shadow;
     type Lease = Box<dyn OptimizerLease>;
@@ -66,9 +92,11 @@ impl Learns for UnifiedTier<'_, '_> {
 
     fn measure(&mut self, mind: MindId, shadow: &Shadow, walk: continuum_persona_engine::residency::WalkMeasure) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
         self.settle()?;
-        // the walk's tile is one ubatch (the fork's opt_tiles_past_ubatch), or the reply when it is shorter
         let rows = walk.lesson;
-        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(walk.tile.get()).min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
+        let tile = walk.tile;
+        if self.learning_tile(mind, tile)? != tile || tile > rows.reply() {
+            return Err(refused(mind, "the requested tile exceeds the reply or the context ubatch"));
+        }
         let mut learner = Learner::new(self.ctx);
         let measured = learner.cost(shadow, llama::WalkGeometry { tile, reply: rows.reply(), lesson: rows.whole(), host_bytes: walk.host_bytes }).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
         Ok((measured.optimizer, measured.workspace))
