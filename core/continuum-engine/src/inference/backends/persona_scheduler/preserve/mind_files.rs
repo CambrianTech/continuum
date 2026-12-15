@@ -132,11 +132,11 @@ fn holds_exactly(checkpoint: &PersonaCheckpoint, end: usize, held: usize) -> Res
 impl Preserved {
     /// Hold `persona`'s custody for the rest of this process: an OS lock beside her files, taken without
     /// waiting, so a core that finds it held leaves her files alone. Held already is held.
-    fn take_custody(&mut self, persona: uuid::Uuid) -> io::Result<()> {
+    pub(super) fn take_custody(&mut self, persona: uuid::Uuid) -> io::Result<()> {
         if self.custody.contains_key(&persona) {
             return Ok(());
         }
-        let lock = continuum_host::durable::lock_path(&self.dir.join(format!("{persona}.custody")), false)?;
+        let lock = continuum_host::durable::lock_path(&self.root.join(format!("{persona}.custody")), false)?;
         self.custody.insert(persona, lock);
         Ok(())
     }
