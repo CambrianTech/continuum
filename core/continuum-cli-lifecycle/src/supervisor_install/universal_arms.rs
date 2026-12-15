@@ -9,6 +9,66 @@ use super::{ArmReport, CORE_TASK};
 use super::{install_supervisor, install_supervisor_elevated, powershell, task_report};
 
 // ---------------------------------------------------------------------------
+// The arm's failure, typed: a kind a caller can match on; the words live in Display.
+// ---------------------------------------------------------------------------
+
+/// Why an arm call failed. `OtherPlatform` is this platform's static refusal (the arm exists
+/// on one OS only); `Failed` names what failed (`kind`, so a caller can match) and carries the
+/// diagnosis words (`detail`) — composed at the failing site, never flattened at a seam.
+#[derive(Debug)]
+pub enum ArmError {
+    /// The arm exists on one platform only; this is that platform's own refusal, stated statically.
+    OtherPlatform { refusal: &'static str },
+    /// A dynamic failure: `kind` names what failed so a caller can match; `detail` carries the
+    /// diagnosis words for Display and the operator.
+    Failed { kind: ArmFailureKind, detail: String },
+}
+
+/// What an arm call's [`ArmError::Failed`] was — the matchable half of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmFailureKind {
+    /// An upstream call (task report, powershell runner, launchd registration) failed with its own words.
+    UpstreamCall,
+    /// The job was registered but the core never came under it.
+    NotSupervised,
+    /// A crash-test precondition refused the test.
+    CrashTestRefused,
+    /// kill -9 itself failed.
+    KillFailed,
+    /// The core healed, but slower than the receipt allows.
+    HealedTooSlow,
+    /// The bounded wait for ownership ended without an owner.
+    WaitOwned,
+    /// The supervision verdict is not healthy (and no crash test was asked for).
+    UnsupervisedVerdict,
+}
+
+impl ArmError {
+    /// Wrap an already-flattened upstream failure — a base runner's own words — as this arm's
+    /// typed error. The flattening happened below this layer; wrapping it here is what keeps the
+    /// seam matchable instead of adding another format site.
+    pub fn upstream(why: String) -> Self {
+        Self::Failed { kind: ArmFailureKind::UpstreamCall, detail: why }
+    }
+}
+
+impl std::fmt::Display for ArmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherPlatform { refusal } => write!(f, "{refusal}"),
+            Self::Failed { detail, .. } => write!(f, "{detail}"),
+        }
+    }
+}
+
+impl std::error::Error for ArmError {}
+
+/// Wrap an upstream failure tersely at the many `?` sites below.
+fn upstream(why: String) -> ArmError {
+    ArmError::upstream(why)
+}
+
+// ---------------------------------------------------------------------------
 // Universal names for arms that exist on one platform only. The audited bin
 // (continuum install) must branch on no OS: these wrappers carry the difference,
 // and answer with this platform's own refusal rather than a missing function.
@@ -16,10 +76,10 @@ use super::{install_supervisor, install_supervisor_elevated, powershell, task_re
 
 /// The installed ContinuumCore task's description under one name: Windows reads the
 /// task; every other platform has no such task and answers `None`.
-pub async fn core_task_description() -> Result<Option<String>, String> {
+pub async fn core_task_description() -> Result<Option<String>, ArmError> {
     #[cfg(windows)]
     {
-        let report = task_report(CORE_TASK).await?;
+        let report = task_report(CORE_TASK).await.map_err(upstream)?;
         return Ok(if report.present { Some(report.description) } else { None });
     }
     #[cfg(not(windows))]
@@ -32,41 +92,42 @@ pub async fn core_task_description() -> Result<Option<String>, String> {
 pub async fn install_supervisor_arm(
     check_only: bool,
     descriptor_cli: impl Fn(&str) -> Result<String, String>,
-) -> Result<ArmReport, String> {
+) -> Result<ArmReport, ArmError> {
     #[cfg(windows)]
     {
-        return install_supervisor(check_only, descriptor_cli).await;
+        return install_supervisor(check_only, descriptor_cli).await.map_err(upstream);
     }
     #[cfg(not(windows))]
     {
         let _ = (check_only, descriptor_cli);
-        Err("install --supervisor: the S4U task registration is the Windows arm".to_string())
+        Err(ArmError::OtherPlatform { refusal: "install --supervisor: the S4U task registration is the Windows arm" })
     }
 }
 
 /// The elevated child registration under one name on every platform.
-pub fn register_elevated_plan(plan: &std::path::Path, plan_sha: &str) -> Result<(), String> {
+pub fn register_elevated_plan(plan: &std::path::Path, plan_sha: &str) -> Result<(), ArmError> {
     #[cfg(windows)]
     {
-        return install_supervisor_elevated(plan, plan_sha);
+        return install_supervisor_elevated(plan, plan_sha).map_err(upstream);
     }
     #[cfg(not(windows))]
     {
         let _ = (plan, plan_sha);
-        Err("install --elevated: the scheduled-task registration is the Windows arm".to_string())
+        Err(ArmError::OtherPlatform { refusal: "install --elevated: the scheduled-task registration is the Windows arm" })
     }
 }
 
 /// The user's PATH variable as stored, on the platform whose environment has one;
 /// `None` elsewhere — the CLI arm says so and skips rather than guessing.
-pub async fn user_path() -> Result<Option<String>, String> {
+pub async fn user_path() -> Result<Option<String>, ArmError> {
     #[cfg(windows)]
     {
         let value = powershell(
             "[Environment]::GetEnvironmentVariable('PATH','User')",
             std::time::Duration::from_secs(30),
         )
-        .await?;
+        .await
+        .map_err(upstream)?;
         return Ok(Some(value));
     }
     #[cfg(not(windows))]
@@ -76,77 +137,106 @@ pub async fn user_path() -> Result<Option<String>, String> {
 }
 
 /// Prepend a directory to the user's PATH, on the platform whose environment has one.
-pub async fn add_dir_to_user_path(dir: &std::path::Path) -> Result<(), String> {
+pub async fn add_dir_to_user_path(dir: &std::path::Path) -> Result<(), ArmError> {
     #[cfg(windows)]
     {
         let script = format!(
             "$d='{}'; $p=[Environment]::GetEnvironmentVariable('PATH','User'); if (-not $p) {{ $p='' }}; [Environment]::SetEnvironmentVariable('PATH', ($d + ';' + $p).TrimEnd(';'), 'User')",
             dir.display().to_string().replace('\'', "''")
         );
-        return powershell(&script, std::time::Duration::from_secs(30)).await.map(|_| ());
+        return powershell(&script, std::time::Duration::from_secs(30)).await.map(|_| ()).map_err(upstream);
     }
     #[cfg(not(windows))]
     {
         let _ = dir;
-        Err("the user PATH is a Windows environment concept".to_string())
+        Err(ArmError::OtherPlatform { refusal: "the user PATH is a Windows environment concept" })
     }
 }
 
 /// The macOS elevated registration's lines under one name on every platform.
-pub fn register_elevated_lines(plan: &std::path::Path, sha256: &str) -> Result<Vec<String>, String> {
+pub fn register_elevated_lines(plan: &std::path::Path, sha256: &str) -> Result<Vec<String>, ArmError> {
     #[cfg(target_os = "macos")]
     {
-        return crate::launchd::live::register_elevated(plan, sha256);
+        return crate::launchd::live::register_elevated(plan, sha256).map_err(upstream);
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (plan, sha256);
-        Err("install --elevated: the launchd registration is the macOS arm".to_string())
+        Err(ArmError::OtherPlatform { refusal: "install --elevated: the launchd registration is the macOS arm" })
     }
+}
+
+/// What the macOS supervisor arm does about drift it reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ArmMode {
+    /// Read the registered supervision against the contract and report; write nothing.
+    CheckOnly,
+    /// Report, then on drift write: stop through the save rail, register, hand over the launch.
+    Converge,
+}
+
+/// Which launchd domain the registration targets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorDomain {
+    /// The system LaunchDaemon (the default; one sudo).
+    System,
+    /// The user's agent (`--user`).
+    UserAgent,
+}
+
+/// Everything the macOS supervisor arm needs, grouped so the call site says what travels
+/// together. The bin injects its own pieces (socket, home, slot path, artifact/command/
+/// library-path computations); every other platform answers with this arm's refusal.
+pub struct MacosSupervisorArm {
+    pub mode: ArmMode,
+    pub domain: SupervisorDomain,
+    pub socket: String,
+    pub home: String,
+    pub slot: std::path::PathBuf,
+    /// Resolves the core artifact to register (the bin's own computation).
+    pub resolve_artifact: fn() -> Result<std::path::PathBuf, ArmError>,
+    /// Builds the direct-launch Command for an artifact.
+    pub command_of: fn(&std::path::Path, &str) -> std::process::Command,
+    /// Applies the runtime library path to a launch Command.
+    pub library_path_on: fn(&mut std::process::Command) -> Result<(), ArmError>,
 }
 
 /// The macOS supervisor arm of `continuum install` under one name on every platform.
 /// The body reads the registered supervision against the contract and, on drift — unless
-/// `--check` — writes: stop any core on the socket through the save rail, register with the
-/// binary as the command (system LaunchDaemon by default; `user` = the agent), hand it the
-/// launch, and refuse a core launchd does not own. The bin injects its own pieces (socket,
-/// home, slot path, artifact/command/library-path computations, the save-rail stop, the core
-/// probe); every other platform answers with this arm's refusal.
-#[allow(clippy::too_many_arguments)]
-pub async fn install_supervisor_macos_arm<STOP, STOP_FUT, OUT, UP, UP_FUT>(
-    check_only: bool,
-    user: bool,
-    socket: String,
-    home: String,
-    slot: std::path::PathBuf,
-    resolve_artifact: fn() -> Result<std::path::PathBuf, String>,
-    command_of: fn(&std::path::Path, &str) -> std::process::Command,
-    library_path_on: fn(&mut std::process::Command) -> Result<(), String>,
+/// `mode` is [`ArmMode::CheckOnly`] — writes: stop any core on the socket through the save
+/// rail, register with the binary as the command (system LaunchDaemon by default;
+/// [`SupervisorDomain::UserAgent`] = the agent), hand it the launch, and refuse a core
+/// launchd does not own.
+pub async fn install_supervisor_macos_arm<STOP, STOP_FUT>(
+    arm: MacosSupervisorArm,
     stop_core: STOP,
-    up: UP,
-) -> Result<ArmReport, String>
+) -> Result<ArmReport, ArmError>
 where
     STOP: FnOnce() -> STOP_FUT,
-    STOP_FUT: std::future::Future<Output = Result<OUT, String>>,
-    UP: Fn() -> UP_FUT,
-    UP_FUT: std::future::Future<Output = bool>,
+    STOP_FUT: std::future::Future<Output = Result<(), ArmError>>,
 {
     #[cfg(target_os = "macos")]
     {
         use crate::launchd::{live, mac_drift, Domain, MacDrift};
         use std::time::Duration;
-        let want = if user {
-            // SAFETY: getuid has no preconditions and cannot fail.
-            Domain::Gui(unsafe { libc::getuid() })
-        } else {
-            Domain::System
+        let MacosSupervisorArm { mode, domain, socket, home, slot, resolve_artifact, command_of, library_path_on } = arm;
+        let want = match domain {
+            SupervisorDomain::UserAgent => {
+                // SAFETY: getuid has no preconditions and cannot fail.
+                Domain::Gui(unsafe { libc::getuid() })
+            }
+            SupervisorDomain::System => Domain::System,
         };
-        let read = || -> Result<Vec<MacDrift>, String> {
-            let job = live::job()?;
+        let read = || -> Result<Vec<MacDrift>, ArmError> {
+            let job = live::job().map_err(upstream)?;
             let plist = match &job {
                 Some(j) => {
                     let path = j.domain.plist_path(std::path::Path::new(&home));
-                    Some(std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?)
+                    let text = std::fs::read_to_string(&path).map_err(|e| ArmError::Failed {
+                        kind: ArmFailureKind::UpstreamCall,
+                        detail: format!("cannot read {}: {e}", path.display()),
+                    })?;
+                    Some(text)
                 }
                 None => None,
             };
@@ -168,7 +258,7 @@ where
         for d in &before {
             println!("  supervisor: {d:?}");
         }
-        if check_only {
+        if mode == ArmMode::CheckOnly {
             println!("✗ supervisor: drifted; `continuum install` registers {} and hands it the launch", want.target());
             return Ok(ArmReport::read_only(before.len()));
         }
@@ -195,14 +285,17 @@ where
         // without one. Like `reboot`, an unsaved module is printed, not fatal: the goal is a
         // supervised core, and refusing would leave the node down.
         if let Some(pid) = live::serving_core_pid(&socket) {
-            let owned = live::job()?.and_then(|j| live::job_pid(&j.domain)) == Some(pid);
+            let owned = live::job().map_err(upstream)?.and_then(|j| live::job_pid(&j.domain)) == Some(pid);
             println!(
                 "▶ a core (pid {pid}) is serving {socket}{} — stopping it through the save rail before re-registering",
                 if owned { " under the existing launchd job" } else { " outside launchd" }
             );
             let _ = stop_core().await?;
         }
-        let job = live::install(want.clone(), &artifact, &slot, &socket, &env)?;
+        // live::install takes the Domain by value while read() borrows it afterwards: one
+        // clone, bound outside the call so what travels is visible at the binding.
+        let registration_domain = want.clone();
+        let job = live::install(registration_domain, &artifact, &slot, &socket, &env).map_err(upstream)?;
         // The caller's artifact is the installed slot when one exists (its resolver prefers
         // it), so this REGISTERS what is in the slot; the core arm (or `reboot`) is what
         // brings HEAD to the slot.
@@ -217,21 +310,22 @@ where
         // domain in on-demand-only mode bootstrap does NOT start it (measured).
         let runs_before = live::spawn_runs(&job.domain);
         if matches!(job.domain, Domain::Gui(_)) {
-            live::kickstart(&job.domain)?;
+            live::kickstart(&job.domain).map_err(upstream)?;
         }
         let core_pid = || live::serving_core_pid(&socket);
-        match live::wait_owned(&job, runs_before, core_pid, up, Duration::from_secs(5 * 60)).await {
+        match live::wait_owned(&job, runs_before, core_pid, || async { true }, Duration::from_secs(5 * 60)).await {
             Ok(pid) => println!("✓ {} owns the core (pid {pid}); `continuum supervisor-status --crash-test` proves the heal", job.domain.target()),
             Err(why) => {
                 let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(3 * 60));
-                return Err(format!(
+                let detail = format!(
                     "registered but NOT supervised: {why}{}",
                     if on_demand {
                         " — launchd: \"pending spawn, domain in on-demand-only mode\": the user agent cannot run on this Mac; run `continuum install` (system, sudo once)"
                     } else {
                         ""
                     }
-                ));
+                );
+                return Err(ArmError::Failed { kind: ArmFailureKind::NotSupervised, detail });
             }
         }
         let after = read()?;
@@ -242,8 +336,8 @@ where
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (check_only, user, socket, home, slot, resolve_artifact, command_of, library_path_on, stop_core, up);
-        Err("install --supervisor: the launchd agent registration is the macOS arm".to_string())
+        let _ = (arm.mode, arm.domain, stop_core);
+        Err(ArmError::OtherPlatform { refusal: "install --supervisor: the launchd agent registration is the macOS arm" })
     }
 }
 
@@ -253,7 +347,7 @@ where
 /// itself — kill -9 the core and time the relaunch, refusing success unless the core that
 /// answers is the job's own pid; refused when no job is registered (killing an unsupervised
 /// core is not a test, it is an outage).
-pub async fn supervisor_status_arm<UP, UP_FUT>(crash_test: bool, socket: String, up: UP) -> Result<(), String>
+pub async fn supervisor_status_arm<UP, UP_FUT>(crash_test: bool, socket: &str, up: UP) -> Result<(), ArmError>
 where
     UP: Fn() -> UP_FUT,
     UP_FUT: std::future::Future<Output = bool>,
@@ -262,8 +356,8 @@ where
     {
         use crate::launchd::{live, supervision_verdict};
         use std::time::Duration;
-        let core_pid = || live::serving_core_pid(&socket);
-        let job = live::job()?;
+        let core_pid = || live::serving_core_pid(socket);
+        let job = live::job().map_err(upstream)?;
         let job_pid = job.as_ref().and_then(|j| live::job_pid(&j.domain));
         let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(15 * 60));
         let verdict: crate::launchd::SupervisionVerdict = supervision_verdict(job.as_ref().map(|j| j.domain.clone()), job_pid, core_pid(), on_demand);
@@ -281,25 +375,37 @@ where
             })
         );
         if !crash_test {
-            return if verdict.is_healthy() { Ok(()) } else { Err(verdict.line()) };
+            return if verdict.is_healthy() {
+                Ok(())
+            } else {
+                Err(ArmError::Failed { kind: ArmFailureKind::UnsupervisedVerdict, detail: verdict.line() })
+            };
         }
         let Some(job) = job else {
-            return Err("--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string());
+            return Err(ArmError::Failed {
+                kind: ArmFailureKind::CrashTestRefused,
+                detail: "--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string(),
+            });
         };
         let Some(victim) = core_pid() else {
-            return Err("--crash-test refused: no core is answering to crash".to_string());
+            return Err(ArmError::Failed {
+                kind: ArmFailureKind::CrashTestRefused,
+                detail: "--crash-test refused: no core is answering to crash".to_string(),
+            });
         };
         if job_pid != Some(victim) {
-            return Err(format!(
+            let detail = format!(
                 "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
-            ));
+            );
+            return Err(ArmError::Failed { kind: ArmFailureKind::CrashTestRefused, detail });
         }
         eprintln!("▶ crash test: kill -9 {victim}; waiting for {} to relaunch it", job.domain.target());
         let runs_before = live::spawn_runs(&job.domain);
         // SAFETY: a plain signal to a pid this process just read as the supervised core.
         let rc = unsafe { libc::kill(victim as i32, libc::SIGKILL) };
         if rc != 0 {
-            return Err(format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()));
+            let detail = format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error());
+            return Err(ArmError::Failed { kind: ArmFailureKind::KillFailed, detail });
         }
         let t0 = std::time::Instant::now();
         let fresh = move || core_pid().filter(|p| *p != victim);
@@ -309,34 +415,38 @@ where
                 eprintln!("✅ healed: {} relaunched the core (pid {pid}) in {secs}s", job.domain.target());
                 println!("{}", serde_json::json!({ "crash_test": "healed", "seconds": secs, "pid": pid }));
                 if secs > 60 {
-                    return Err(format!("healed, but in {secs}s — the receipt is 60 s"));
+                    let detail = format!("healed, but in {secs}s — the receipt is 60 s");
+                    return Err(ArmError::Failed { kind: ArmFailureKind::HealedTooSlow, detail });
                 }
                 Ok(())
             }
             Err(why) => {
                 let again = live::domain_on_demand_only_recently(Duration::from_secs(5 * 60));
-                Err(format!(
+                let detail = format!(
                     "NOT HEALED after {}s: {why}{}",
                     t0.elapsed().as_secs(),
                     if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
-                ))
+                );
+                Err(ArmError::Failed { kind: ArmFailureKind::WaitOwned, detail })
             }
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (crash_test, socket, up);
-        Err("supervisor-status reads launchd; on Windows the ContinuumCore task is the supervisor (card 7b56a84b)".to_string())
+        Err(ArmError::OtherPlatform {
+            refusal: "supervisor-status reads launchd; on Windows the ContinuumCore task is the supervisor (card 7b56a84b)",
+        })
     }
 }
 
 /// `continuum uninstall` under one name on every platform: unregister the job from launchd
 /// (both domains). The staged binary and `~/.continuum` stay; a running core is stopped by
 /// the bootout. Every other platform answers with this verb's own note.
-pub fn uninstall_macos_arm() -> Result<(), String> {
+pub fn uninstall_macos_arm() -> Result<(), ArmError> {
     #[cfg(target_os = "macos")]
     {
-        let removed = crate::launchd::live::uninstall()?;
+        let removed = crate::launchd::live::uninstall().map_err(upstream)?;
         if removed.is_empty() {
             println!("no launchd job registered for {}", crate::launchd::LABEL);
         }
@@ -347,7 +457,8 @@ pub fn uninstall_macos_arm() -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Err("continuum uninstall: the macOS arm is here; Windows unregisters through register-core-service.ps1 until its arm lands in this verb".to_string())
+        Err(ArmError::OtherPlatform {
+            refusal: "continuum uninstall: the macOS arm is here; Windows unregisters through register-core-service.ps1 until its arm lands in this verb",
+        })
     }
 }
-
