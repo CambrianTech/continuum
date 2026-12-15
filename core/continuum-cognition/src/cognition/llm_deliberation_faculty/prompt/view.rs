@@ -506,8 +506,8 @@ impl LlmDeliberationFaculty {
         // The surface this act sends: her head's held set and levels, or, when this act started an
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
         let (selected, menu, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
-        // The system message at the menu levels her head holds, composed once.
-        let system = self.compose_system_split(&menu, ws.now_ms).stable;
+        // The system message at the menu her head holds (its verbs and their levels), composed once.
+        let system = self.compose_head(&menu.listed, &menu.expanded, ws.now_ms).stable;
         let framing_tokens = Self::framing_cost(&system);
         // Her view as the allocation sized it: the fit below never cuts it.
         let view_len = all_messages.grounding_at;

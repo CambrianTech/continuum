@@ -101,7 +101,15 @@ pub(in super::super) struct NextHead {
     surface: SelectedSurface,
     levels: Vec<usize>,
     menu: BTreeSet<String>,
+    /// The verbs its menu lists: every verb she is authorized for when it begins (its head is rewritten anyway).
+    listed: Vec<String>,
     pub(in super::super) growth: usize,
+}
+
+/// The menu an act's head renders: the verbs it lists and the categories it shows expanded.
+pub(in super::super) struct HeldMenu {
+    pub(in super::super) listed: Vec<String>,
+    pub(in super::super) expanded: BTreeSet<String>,
 }
 
 /// This act's hands after the allocation.
@@ -217,17 +225,18 @@ impl LlmDeliberationFaculty {
         // What the next head adds, measured in ONE place for every head part: the head it renders
         // (system message at its menu, plus its tool surface) against this act's, in the
         // allocation's unit, so a rise of any head consumer is funded before it is adopted.
-        let now = charge(self.head_tokens(ws, &menu, &sent));
+        let now = charge(self.head_tokens(ws, &self.menu_listed(), &menu, &sent));
         let next = next.map(|(surface, levels, next_menu)| {
-            let growth = charge(self.head_tokens(ws, &next_menu, &surface)).saturating_sub(now) as usize;
-            NextHead { surface, levels, menu: next_menu, growth }
+            let listed = self.registry_listed();
+            let growth = charge(self.head_tokens(ws, &listed, &next_menu, &surface)).saturating_sub(now) as usize;
+            NextHead { surface, levels, menu: next_menu, listed, growth }
         });
         ToolsChoice { sent, levels, kept, moves, menu, next }
     }
 
-    /// What her head costs as it renders: the system message at `menu` and the tool `surface`.
-    fn head_tokens(&self, ws: &Workspace, menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
-        let system = self.compose_system_split(menu, ws.now_ms).stable;
+    /// What her head costs as it renders: the system message listing `listed` at `menu`, and the tool `surface`.
+    fn head_tokens(&self, ws: &Workspace, listed: &[String], menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
+        let system = self.compose_head(listed, menu, ws.now_ms).stable;
         Self::framing_cost(&system).saturating_add(surface.tokens)
     }
 
@@ -235,14 +244,14 @@ impl LlmDeliberationFaculty {
     /// levels unless this act started an epoch of her view that funded her head's next epoch
     /// (`head_funded`): then the next head (her changed moves' set, or her levels risen) is adopted
     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
-    /// it sends.
-    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>, Option<ToolsEpoch>) {
+    /// it sends. Its menu lists the verbs the head it sends lists (`HeldMenu`).
+    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, HeldMenu, Option<ToolsEpoch>) {
         let ToolsChoice { sent, levels, kept, moves, menu, next } = choice;
         if refused {
-            return (sent, menu, None);
+            return (sent, HeldMenu { listed: self.menu_listed(), expanded: menu }, None);
         }
-        let (sent, levels, menu, moves) = match next {
-            Some(next) if head_funded => (next.surface, next.levels, next.menu, moves),
+        let (sent, levels, menu, listed, moves) = match next {
+            Some(next) if head_funded => (next.surface, next.levels, next.menu, next.listed, moves),
             Some(_) if kept => {
                 let mut epoch = self.tools_epoch.lock().clone();
                 if let Some(held) = epoch.as_mut() {
@@ -250,12 +259,13 @@ impl LlmDeliberationFaculty {
                     held.levels = levels;
                     held.menu = menu.clone();
                 }
-                return (sent, menu, epoch);
+                return (sent, HeldMenu { listed: self.menu_listed(), expanded: menu }, epoch);
             }
-            _ => (sent, levels, menu, moves),
+            // her held epoch continues (its menu lists what it listed), or her first one begins (every verb)
+            _ => (sent, levels, menu, self.menu_listed(), moves),
         };
-        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() };
-        (sent, menu, Some(epoch))
+        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone(), listed: listed.clone() };
+        (sent, HeldMenu { listed, expanded: menu }, Some(epoch))
     }
 
     /// Publish only after the final fit and budget check accept the prompt. A refused fit
@@ -313,7 +323,7 @@ mod review_growth_tests {
         let choice = faculty.granted_tools(&ws, offer, &framing, &act, &charge);
         let next = choice.next.as_ref().expect("test: menu rise has next head");
         let before = faculty.compose_system_split(&choice.menu, None).stable;
-        let after = faculty.compose_system_split(&next.menu, None).stable;
+        let after = faculty.compose_head(&next.listed, &next.menu, None).stable;
         let delta = (LlmDeliberationFaculty::framing_cost(&after) + next.surface.tokens)
             .saturating_sub(LlmDeliberationFaculty::framing_cost(&before) + choice.sent.tokens);
         assert!(delta > 0, "fixture: rendered head actually grows");

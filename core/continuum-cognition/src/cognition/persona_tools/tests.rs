@@ -106,7 +106,8 @@
         ];
         let expanded: std::collections::BTreeSet<String> =
             ["code".to_string()].into_iter().collect();
-        let out = render_tool_menu(&tools, &expanded);
+        let listed: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
+        let out = render_tool_menu(&listed, &expanded);
 
         // Spine: both categories present every turn.
         assert!(out.contains("code"), "code header missing: {out}");
