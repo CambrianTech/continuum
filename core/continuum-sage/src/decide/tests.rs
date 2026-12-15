@@ -476,6 +476,43 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue, lane::Action::Switch(0)]), "paid: the switch is the policy's to weigh");
 }
 
+// A copy on the 5090 used most of the next wait before the first plain step.
+// Replay d7fadec4ae424755, decisions 929 and 930, times rounded to microseconds.
+#[test]
+fn an_incoming_copy_cannot_pay_for_a_forced_return_before_the_bound() {
+    for (served, price, waited) in [(61_000, 474_963, 519_358), (34_000, 469_160, 510_780)] {
+        let running = lane::Mind { on_core: hers(Duration::from_micros(served)), step: hers(Duration::from_millis(31)), ..mind(1, 0) };
+        let waiter = lane::Mind { switch_in: hers(Duration::from_micros(price)), waited: Duration::from_micros(waited), ..mind(2, 0) };
+        let at = |peer| lane::Situation { running: Some(running), ready: vec![peer], batch_width: 1, background_owed: false };
+        assert_eq!(envelope::<Lane<u8>>(&at(waiter)).0, Gate::Forced(lane::Action::Continue));
+        let due = lane::Mind { waited: Duration::from_secs(1), ..waiter };
+        assert_eq!(envelope::<Lane<u8>>(&at(due)).0, Gate::Forced(lane::Action::Switch(0)));
+        let urgent = lane::Mind { urgency: Urgency::Urgent, ..waiter };
+        assert_eq!(envelope::<Lane<u8>>(&at(urgent)).0, Gate::Forced(lane::Action::Switch(0)));
+    }
+}
+
+// 5090, 2026-12-15 11:23Z. Returning to an urgent decoder after one token
+// paid ~456 ms for 36 ms of service on every one of 314 observed switches.
+#[test]
+fn mixed_priority_decode_uses_only_slack_left_after_the_return_copy() {
+    let running = Mind { step: hers(Duration::from_millis(36)), on_core: hers(Duration::from_millis(36)), ..mind(1, 0) };
+    let urgent = Mind { urgency: Urgency::Urgent, switch_in: hers(Duration::from_millis(465)), unserved: Measured::Value(1), ..mind(2, 492) };
+    let at = |peer| lane::Situation { running: Some(running), ready: vec![peer], batch_width: 1, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&at(urgent)).0, Gate::Forced(lane::Action::Continue));
+    let mut with_background = at(urgent);
+    with_background.ready.push(Mind { deadline: None, urgency: Urgency::Content, ..mind(3, 0) });
+    assert_eq!(envelope::<Lane<u8>>(&with_background).0, Gate::Forced(lane::Action::Continue));
+    let arrived = Mind { waited: Duration::from_millis(4), ..urgent };
+    assert_ne!(envelope::<Lane<u8>>(&at(arrived)).0, Gate::Forced(lane::Action::Continue));
+    let tight = Mind { waited: Duration::from_millis(528), ..urgent };
+    assert_eq!(envelope::<Lane<u8>>(&at(tight)).0, Gate::Forced(lane::Action::Switch(0)));
+    let fresh = Mind { phase: Phase::Prefill { remaining: 1, at: 0 }, ..urgent };
+    assert_ne!(envelope::<Lane<u8>>(&at(fresh)).0, Gate::Forced(lane::Action::Continue));
+    let pointer = Mind { switch_in: hers(Duration::from_micros(51)), ..urgent };
+    assert_ne!(envelope::<Lane<u8>>(&at(pointer)).0, Gate::Forced(lane::Action::Continue));
+}
+
 // what this catches: a Core whose minds are always switched in never measures a plain step, so it never learns a
 // switch's rebuild and prices every switch at its pointer bind: the M5, 2026-12-12, binds p50 51 us, about one switch
 // a token, 29,967 graphs encoded for another mind in one 2,364-token turn. An unpriced running mind keeps the Core one
