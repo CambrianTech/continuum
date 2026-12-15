@@ -404,6 +404,25 @@ pub(super) async fn running_build_sha() -> Option<String> {
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
 }
 
+/// The failure a best-effort capture reported, as words for the consumer log — `None` when it exited
+/// clean. A step that only decides what comes next (`worktree remove`, `submodule sync`) does not
+/// propagate; but a dropped failure is reported where its owner reads (swallowed_errors), so the
+/// reason lands in the deploy note and any refusal that follows arrives with a cause attached.
+pub(super) fn capture_failure(outcome: &continuum_core::system_resources::bounded_command::Captured) -> Option<String> {
+    use continuum_core::system_resources::bounded_command::Captured;
+    match outcome {
+        Captured::Exited { code, stderr, .. } => (*code != Some(0)).then(|| {
+            format!(
+                "git exited {}: {}",
+                code.map_or_else(|| "by signal".to_string(), |c| c.to_string()),
+                String::from_utf8_lossy(stderr.as_bytes()).trim()
+            )
+        }),
+        Captured::TimedOut => Some("git timed out".to_string()),
+        Captured::Unstartable { error } => Some(format!("git could not run: {error}")),
+    }
+}
+
 /// Ensure a detached worktree exists at [continuum_core::runtime::tracked_checkout::deploy_worktree_path] for the given `tip`.
 /// Creates it via `git worktree add --detach` from `repo`, or refreshes an existing one
 /// if the tip changed. Returns the worktree path (which is always [continuum_core::runtime::tracked_checkout::deploy_worktree_path]).
@@ -429,8 +448,11 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
                 return Ok(worktree);
             }
         }
-        // Existing worktree points at a different commit — remove it to recreate.
-        let _ = continuum_core::system_resources::bounded_command::capture(
+        // Existing worktree points at a different commit — remove it to recreate. The removal is
+        // best-effort by design: when the directory cannot be cleared, `worktree add` below refuses
+        // with its own error — but the reason goes into the consumer's log now, so that refusal
+        // arrives with a cause attached instead of bare.
+        let removed = continuum_core::system_resources::bounded_command::capture(
             "git",
             &["-C", repo.to_string_lossy().as_ref(), "worktree", "remove", "--force", worktree.to_string_lossy().as_ref()]
                 .iter()
@@ -438,6 +460,12 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
                 .collect::<Vec<_>>(),
             std::time::Duration::from_secs(30),
         );
+        if let Some(reason) = capture_failure(&removed) {
+            deploy_note(&format!(
+                "deploy-consume: could not clear the stale worktree at {} — {reason}; the recreate below decides whether that stops this deploy",
+                worktree.display()
+            ));
+        }
     }
 
     // Create the detached worktree.
@@ -466,7 +494,7 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
     // .git file exists; it does not clone. We need sync to register all URLs from .gitmodules
     // into .git/config, then init+update to clone every submodule (including ones that were
     // present but never registered — the enrico case documented in card a1e1af51).
-    let _ = continuum_core::system_resources::bounded_command::capture(
+    let synced = continuum_core::system_resources::bounded_command::capture(
         "git",
         &[
             "-C", worktree.to_string_lossy().as_ref(),
@@ -477,6 +505,11 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
             .collect::<Vec<_>>(),
         std::time::Duration::from_secs(60),
     );
+    if let Some(reason) = capture_failure(&synced) {
+        deploy_note(&format!(
+            "deploy-consume: submodule sync in the new worktree failed ({reason}) — the update below decides whether that stops this deploy"
+        ));
+    }
 
     // Clone + checkout every registered submodule (quiet, recursive). This handles both:
     // - Fresh directories that need cloning (the enrico unregistered case)

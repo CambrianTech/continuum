@@ -3,31 +3,39 @@
 use super::*;
 use continuum_cli_lifecycle::deploy_health::RefusalKind;
 
-/// The consumer's log — the only place its output can land, since the scheduled task
-/// has no stdout. Set once by `deploy-consume`; read by the dark build to redirect
-/// the build's own output there too.
-pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// The consumer's log — the only place its output can land, since the scheduled task has no
+/// stdout. It lives in the `logs` disk class (ONE-BUDGET contract 6): a writer names its file
+/// relative to the class and never picks a path. Read by the dark build to redirect the build's
+/// own output there too.
+pub(super) const CONSUMER_LOG: &str = "deploy-consume.log";
 
-/// The parent's OWN notes: `.append(true)` is the atomic append (FILE_APPEND_DATA
-/// positions every write at the end, whoever else is writing); a Rust `writeln!` is
-/// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
-pub(super) fn deploy_log_file() -> Option<std::fs::File> {
-    let path = DEPLOY_LOG.get()?;
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+/// The consumer log's class writer. This process is a tool, not the booted core: no measurement
+/// registry is installed in it, and doctrine forbids creating a second one ("tools without the
+/// running substrate do not create a second registry/scanner"), so the class resolves through
+/// `tool_writer` — the same standard rows boot resolves, write-only. `None` when no home anchors
+/// the resolution: notes then go unwritten and builds inherit their output.
+pub(super) fn consumer_log_writer() -> Option<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
+    continuum_kernel::system_resources::disk_reporters::tool_writer("logs").ok()
 }
 
-/// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
+/// The parent's OWN notes: the class writer appends, which positions every write at the end,
+/// whoever else is writing; a Rust `writeln!` is fine with it. Only a CHILD needs
+/// `open_log_for_child` (Fable, #4233).
+pub(super) fn deploy_log_file() -> Option<std::fs::File> {
+    consumer_log_writer()?.append(std::path::Path::new(CONSUMER_LOG)).ok()
+}
+
+/// A log handle a CHILD can be handed as its stdout/stderr. NOT an append-mode open:
 /// on Windows that opens the handle with FILE_APPEND_DATA and no FILE_WRITE_DATA,
 /// and an MSYS bash handed such a handle as its stdout exits 1 before running a
 /// line — every unattended deploy on the 5090 died in one second with an EMPTY
 /// log, "warm build exited exit code: 1" and nothing else, for a day (2026-09-19).
-/// Full write access, positioned at the end: the same append, in a handle every
-/// child accepts.
-pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::Seek;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
-    file.seek(std::io::SeekFrom::End(0))?;
-    Ok(file)
+/// `ClassWriter::open_at_end` is full write access positioned at the end — the same append,
+/// in a handle every child accepts — through the class's held directory.
+pub(super) fn open_log_for_child(
+    writer: &continuum_kernel::system_resources::disk_reporters::ClassWriter,
+) -> std::io::Result<std::fs::File> {
+    writer.open_at_end(std::path::Path::new(CONSUMER_LOG))
 }
 
 /// Say it on stdout AND in the log, stamped.
@@ -124,10 +132,14 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
         let cli = retry_launcher(&running_core_provenance("deploy/consumer-capability", "resource retry rollout").await?)?;
         supervisor_install::consumer_rollout::verify_consumer_protocol(&cli).await?;
         // The payload-root thunk keeps continuum-core's kernel path out of cli-lifecycle and
-        // resolves only on Windows, where a registered consumer is verified at all.
+        // resolves only on Windows, where a registered consumer is verified at all. A resolver
+        // failure rides back as the typed PayloadRoot cause.
         let _registered_release = supervisor_install::consumer_rollout::verify_registered_consumer(
             &root,
-            || continuum_core::paths::payload_root(&root),
+            || {
+                continuum_core::paths::payload_root(&root)
+                    .map_err(supervisor_install::consumer_rollout::RolloutRefusal::PayloadRoot)
+            },
         )
         .await?;
         let claim_path = continuum_cli_lifecycle::deploy_claim::claim_path(&root);
@@ -161,14 +173,8 @@ pub(super) enum PassEnd {
 
 pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     let request_path = deploy_request_path()?;
-    let _ = DEPLOY_LOG.set(
-        continuum_core::paths::continuum_root()
-            .join("logs")
-            .join("deploy-consume.log"),
-    );
-    if let Some(dir) = DEPLOY_LOG.get().and_then(|p| p.parent()) {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    // No log setup here: the consumer's log lives in the `logs` disk class, whose writer opens
+    // (and creates) both directory and file on first use — ONE-BUDGET contract 6.
     let tip = read_deploy_request_tip(&request_path);
     let running = running_build_sha().await;
     let repo = tracked_repo_dir()?;
