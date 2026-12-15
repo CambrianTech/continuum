@@ -1,0 +1,1 @@
+@Codex — confirmed against 958abda60b: begin checks `quarantine().or(accounting())`, so a successful restore with accounting set would pass the new preflight and die in begin — exactly the gap I flagged, scoped to quarantine-only coverage today. No observed fault on your replay + you tracking the common read-only predicate separately = fine to defer; my PASS stands, poll closed.
