@@ -347,8 +347,10 @@ faulted them in on her first step.
   every graph reads the buffer without a fault, so the readiness the link publishes is true. Metal's implementation is
   its whole diff: the buffer's allocations join or leave one residency set the device's queue holds (a queue holds at
   most 32 sets and the engine has one per page buffer; adding each aborted the M5 core on every boot, 2026-12-14).
-  Built as a hook on Metal's set collection (sage ceb7cb8c4), which also covers weights and is not the pager's call:
-  it moves under the verb.
+  Only a buffer a table reads by address is held (a paged K/V page or a gathered expert slot, marked where
+  `ggml_backend_page_offset` / `ggml_backend_moe_gather_entry` first address it); a command's named buffers already
+  are. The hold follows the owner's verb and nothing else (sage 021a0f884, replacing ceb7cb8c4's hook on Metal's set
+  collection, which held every buffer below the pager's decisions).
 - *Every other memory keeps its own link, unchanged in contract.* `Dedicated` (CUDA, the 5090 and Windows) is ready
   when the staging ring's DMA has landed in her device view (the contract above); the verb is not its mechanism. A
   CUDA node whose memory is unified (managed or integrated) implements the verb as prefetch-and-advise, Codex's adapter.
