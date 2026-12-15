@@ -57,9 +57,9 @@ impl UnifiedTier<'_, '_> {
         bounded_tile(requested, self.ctx.n_ubatch()).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))
     }
 
-    /// Read the same quarantine that begin checks, before switching minds or prefilling.
-    pub fn learning_quarantine(&self) -> Option<&llama::LearnRefusal> {
-        self.ctx.learning_quarantine()
+    /// Read the same restoration and accounting errors that begin checks, before switching minds or prefilling.
+    pub fn learning_blocker(&self) -> Option<&llama::LearnRefusal> {
+        self.ctx.learning_blocker()
     }
 }
 

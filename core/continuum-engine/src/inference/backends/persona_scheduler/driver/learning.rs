@@ -506,10 +506,10 @@ impl Driver<'_, '_> {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
         // A retained optimizer must finish through its owner before native recovery.
         // Refuse the step now so that owner can checkpoint and release without a doomed prefill.
-        if let Some(why) = self.engine.tier().learning_quarantine() {
+        if let Some(why) = self.engine.tier().learning_blocker() {
             continuum_base::probe!(class = "learning.workspace.skipped", seat = %seated.seat.0, why = %why,
-                "release this shadow before another lesson can begin");
-            return refused(format!("learning workspace awaiting recovery: {why}"));
+                "native learning cannot begin, skip prefill and finish through the shadow owner");
+            return refused(format!("learning cannot begin: {why}"));
         }
         let tile = match self.engine.tier().learning_tile(mind_of(seated.mind), seated.tile.requested.min(seated.rows.reply())) {
             Ok(tile) => tile,
@@ -567,7 +567,7 @@ impl Driver<'_, '_> {
         };
         // Every exit after attach, including a declined quote, must pass through detach.
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
-            Ok(()) => self.walk_attached(mind, &seated, lesson, limit, admission, go_on),
+            Ok(()) => self.walk_attached(walk::AttachedWalk { mind, lesson, limit }, &seated, admission, go_on),
             Err(refusal) => refused(refusal.to_string()),
         };
         match self.engine.detach_shadow(mind) {

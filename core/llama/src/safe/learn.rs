@@ -234,6 +234,10 @@ struct Quarantine {
 }
 
 impl CallbackHolder {
+    fn blocker(&self) -> Option<&LearnRefusal> {
+        self.quarantine.as_ref().map(|q| &q.refusal).or(self.accounting.as_ref())
+    }
+
     fn empty() -> Self {
         let optimizer = unsafe { sys::ggml_opt_get_default_optimizer_params(std::ptr::null_mut()) };
         Self { admission: None, optimizer, shadows: Shadows::new(), selected: None, quarantine: None, accounting: None }
@@ -241,11 +245,27 @@ impl CallbackHolder {
 }
 
 impl Context<'_> {
-    /// Why the context refuses replies: a run whose restoration was not confirmed. Reading it never
-    /// clears it.
-    pub fn learning_quarantine(&self) -> Option<&LearnRefusal> {
-        self.learn_callbacks.as_ref().and_then(|holder| holder.quarantine.as_ref()).map(|q| &q.refusal)
+    /// A reply cannot start while restoration or accounting is unconfirmed.
+    /// Checking either condition leaves the admission and all optimizer leases intact.
+    pub fn learning_blocker(&self) -> Option<&LearnRefusal> {
+        self.learn_callbacks.as_deref().and_then(CallbackHolder::blocker)
     }
+}
+
+#[test]
+fn accounting_can_block_a_reply_independently_of_restoration() {
+    let mut holder = CallbackHolder::empty();
+    assert!(holder.blocker().is_none());
+    holder.accounting = Some(LearnRefusal { step: "accounting", message: String::new() });
+    assert_eq!(holder.blocker().map(|why| why.step), Some("accounting"));
+    holder.quarantine = Some(Quarantine {
+        refusal: LearnRefusal { step: "restore", message: String::new() },
+        seq: 1,
+        admission: None,
+    });
+    assert_eq!(holder.blocker().map(|why| why.step), Some("restore"));
+    holder.quarantine = None;
+    assert_eq!(holder.blocker().map(|why| why.step), Some("accounting"));
 }
 
 /// Learning over one serving context. Holds no state of its own: the context does.
@@ -332,7 +352,7 @@ impl<'c, 'm> Learner<'c, 'm> {
     /// back its lease. Until then this refuses and changes nothing: the quarantine, the retained
     /// shadows and their leases all stay. The sequence is untouched: its owner restores it.
     pub fn recover(&mut self) -> Result<Option<Recovered>, LearnRefusal> {
-        if self.ctx.learning_quarantine().is_none() {
+        if self.ctx.learn_callbacks.as_ref().is_none_or(|holder| holder.quarantine.is_none()) {
             return Ok(None);
         }
         let retained = self.holder().shadows.len();
@@ -349,7 +369,7 @@ impl<'c, 'm> Learner<'c, 'm> {
 
     /// Select her shadow under this reply's admission and begin the reply.
     pub fn begin<'l>(&'l mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun<'l, 'c, 'm>, Refused> {
-        if let Some(refusal) = self.ctx.learning_quarantine().or(self.accounting()) {
+        if let Some(refusal) = self.ctx.learning_blocker() {
             return Err(Refused { refusal: refusal.clone(), admission });
         }
         // Everything that can refuse without native state is checked before the shadow is selected.

@@ -2,8 +2,16 @@
 //! can change in either direction. A linear row estimate cannot price the native graph.
 use super::*;
 
+/// The stream and geometry that reached the backward pass together.
+pub(super) struct AttachedWalk {
+    pub(super) mind: MindId,
+    pub(super) lesson: LessonRows,
+    pub(super) limit: WalkLimit,
+}
+
 impl Driver<'_, '_> {
-    pub(super) fn walk_attached(&mut self, mind: MindId, seated: &Seated<'_>, lesson: LessonRows, mut limit: WalkLimit, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> (StepOutcome, Option<Arc<str>>) {
+    pub(super) fn walk_attached(&mut self, attached: AttachedWalk, seated: &Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> (StepOutcome, Option<Arc<str>>) {
+        let AttachedWalk { mind, lesson, mut limit } = attached;
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
         let free = self.on_board.free_ram();
         if limit.tile != seated.tile.measured {
@@ -105,17 +113,18 @@ fn smaller_for_grant(walk: WalkMeasure, device_bytes: u64, workspace: &[llama::M
 }
 
 #[test]
-fn elastic_growth_uses_the_native_price_for_the_new_tile() {
+fn elastic_growth_uses_the_native_price_for_the_new_tile() -> Result<(), &'static str> {
     let n = |v: u32| std::num::NonZeroU32::MIN.saturating_add(v - 1);
-    let lesson = LessonRows::new(n(511), n(1471)).expect("test: the reply fits inside this lesson");
+    let lesson = LessonRows::new(n(511), n(1471)).ok_or("reply must fit inside lesson")?;
     let walk = WalkMeasure { lesson, tile: n(511), host_bytes: NonZeroUsize::MIN };
     let row = llama::MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role: llama::MemoryRole::SharedComputeGrowth, bytes: 2_825_373_184, host: false };
     let grant = 2_170_227_220;
-    let next = smaller_for_grant(walk, grant, std::slice::from_ref(&row)).expect("test: the extrapolated grant is short");
+    let next = smaller_for_grant(walk, grant, std::slice::from_ref(&row)).ok_or("extrapolated grant must be short")?;
     assert_eq!(next.tile, n(255));
     assert_eq!(next.lesson.whole(), n(1471));
     assert_eq!(next.lesson.reply(), n(511));
     assert!(smaller_for_grant(walk, row.bytes, std::slice::from_ref(&row)).is_none());
     let smaller = llama::MemoryRow { bytes: 1_082_990_080, ..row };
     assert!(smaller_for_grant(next, grant, &[smaller]).is_none());
+    Ok(())
 }
