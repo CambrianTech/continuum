@@ -222,16 +222,26 @@ struct Timed {
 }
 
 impl InFlight {
-    /// It landed: said once, with its device time, when it was timed.
-    fn land(&self) {
+    /// It landed: said once, with its device time, when it was timed. `gpu` is the device's own account of the graph
+    /// it just completed (read after a synchronize, so it is this step's last graph): its work against the device
+    /// waiting before it, which splits a slow first step into slower work or a longer wait.
+    fn land(&self, gpu: Option<llama::GraphGpu>) {
         if self.landed.replace(true) {
             return;
         }
         if let Some(t) = &self.timed {
-            continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
-                tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
-                submit_us = t.submit.as_micros() as u64, device_us = t.submitted.elapsed().saturating_sub(t.submit).as_micros() as u64,
-                "a step just after her bind, split: the CPU's submit and the device's run");
+            let device_us = t.submitted.elapsed().saturating_sub(t.submit).as_micros() as u64;
+            match gpu {
+                Some(g) => continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+                    tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
+                    submit_us = t.submit.as_micros() as u64, device_us = device_us,
+                    gpu_busy_us = g.busy.as_micros() as u64, gpu_span_us = g.span.as_micros() as u64, gpu_gap_us = g.gap.as_micros() as u64,
+                    "a step just after her bind, split: the CPU's submit and the device's run"),
+                None => continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+                    tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
+                    submit_us = t.submit.as_micros() as u64, device_us = device_us,
+                    "a step just after her bind, split: the CPU's submit and the device's run"),
+            }
         }
     }
 }
@@ -290,7 +300,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     pub fn logits_ith(&self, i: i32) -> &[f32] {
         let logits = self.ctx.logits_ith(self.order.engine_index(i));
         if let Some(step) = &self.in_flight {
-            step.land();
+            step.land(self.ctx.last_graph_gpu());
         }
         logits
     }
@@ -312,7 +322,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     pub fn sample(&self, sampler: &mut TurnSampler, i: i32) -> Result<i32, ChatRefusal> {
         let token = sampler.sample(self.ctx, self.order.engine_index(i))?;
         if let Some(step) = &self.in_flight {
-            step.land();
+            step.land(self.ctx.last_graph_gpu());
         }
         Ok(token)
     }
@@ -549,7 +559,7 @@ impl Execute for UnifiedTier<'_, '_> {
     fn settle(&mut self) -> Result<(), TierRefusal> {
         self.ctx.synchronize();
         let Some(step) = self.in_flight.take() else { return Ok(()) }; // nothing submitted since the last report
-        step.land();
+        step.land(self.ctx.last_graph_gpu());
         match self.ctx.failed() {
             false => Ok(()),
             true => Err(TierRefusal { tier: TIER, mind: step.mind, reason: "the device failed her step", native: Native::DeviceFailed(llama::DecodeRefusal::ComputeFailed.to_string()) }),
@@ -560,7 +570,7 @@ impl Execute for UnifiedTier<'_, '_> {
     /// caller's to rewind.
     fn recover(&mut self) -> Recovered {
         if let Some(step) = self.in_flight.take() {
-            step.land();
+            step.land(None); // its graph failed: no completed graph is hers to read
         }
         match self.ctx.recover() {
             llama::Recovery::Computes => Recovered::Computes,
