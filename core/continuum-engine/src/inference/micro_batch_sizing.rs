@@ -18,12 +18,12 @@
 //!
 //! ## What this module provides
 //!
-//! - Device classification at compile time (Metal IntelMac vs Apple Silicon vs CUDA)
+//! - Device classes as data — the node's hardware probe classifies them at the call site;
+//!   this module holds no OS branches and invents no default micro-batch of its own
 //! - Per-class watchdog bounds (`B`) — conservative defaults from bench data
-//! - `max_ubatch(prefill_tps, device_class)` applying the formula
+//! - `max_ubatch_from_prefill_tps` applying the formula: `Some(bound)`, or `None` when no
+//!   usable bound exists (unmeasured rate, or a class with no command-buffer watchdog)
 //! - A runtime measurement tracker so each model+device pair can refine its own bound
-/// Default micro-batch size, matching lane_args::UBATCH_TOKENS.
-const UBATCH_TOKENS: u32 = 2048;
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -42,36 +42,6 @@ pub enum DeviceClass {
     Cuda,
     /// CPU-only — no command buffer, no timeout concern. Returns u32::MAX.
     Cpu,
-}
-
-impl DeviceClass {
-    /// Detect the device class at runtime from compile-time cfg and platform info.
-    ///
-    /// The detection order mirrors `hw_probe`: Metal is probed first on macOS, then CUDA
-    /// on Linux/Windows. We use cfg flags so the detection is correct even before the
-    /// hardware probe runs.
-    pub fn detect() -> Self {
-        #[cfg(all(target_os = "macos", feature = "metal"))]
-        {
-            // On macOS with Metal enabled, we need to distinguish IntelMac from Apple Silicon.
-            // We do this at runtime by checking the CPU architecture via sysinfo.
-            if cfg!(target_arch = "x86_64") {
-                return Self::MetalIntelMac;
-            } else if cfg!(target_arch = "aarch64") {
-                return Self::MetalAppleSilicon;
-            }
-        }
-
-        #[cfg(feature = "cuda")]
-        {
-            // CUDA feature compiled in — check for NVIDIA GPU at runtime.
-            // For now, default to Cuda; the caller can override if probe says otherwise.
-            return Self::Cuda;
-        }
-
-        // CPU-only build or no GPU backend enabled
-        Self::Cpu
-    }
 }
 
 // ─── Watchdog bounds ──────────────────────────────────────────────────────
@@ -97,26 +67,18 @@ pub fn watchdog_bound_secs(device_class: DeviceClass) -> f64 {
 
 // ─── The sizing formula ───────────────────────────────────────────────────
 
-/// Compute the maximum safe micro-batch size given a prefill rate and device class.
-///
-/// Formula: `max_ubatch = floor(B / (0.9 × r))` where:
-/// - `B` = watchdog bound in seconds (`watchdog_bound_secs`)
-/// - `r` = per-row prefill time in seconds = 1 / tps (since tps is tokens/second, each token
-///   takes 1/tps seconds; a "row" = one token of prompt)
-/// - 0.9 = the fraction of the ubatch that lands in the single large command buffer
-///
-/// This ensures `buffer_time ≤ B` for any model on this device class.
-///
-/// Returns at least 1 (a micro-batch of zero is a refusal, handled by the caller).
-pub fn max_ubatch_from_prefill_tps(prefill_tps: f64, device_class: DeviceClass) -> u32 {
+/// `None` when no usable bound exists: an unmeasured or non-positive rate, or a device class
+/// with no command-buffer watchdog (CPU). Absence stays absent — the caller's own ceiling governs
+/// then; this module invents no default micro-batch of its own.
+pub fn max_ubatch_from_prefill_tps(prefill_tps: f64, device_class: DeviceClass) -> Option<u32> {
     if prefill_tps <= 0.0 || !prefill_tps.is_finite() {
-        return UBATCH_TOKENS;
+        return None;
     }
 
     let b = watchdog_bound_secs(device_class);
     if b >= f64::MAX {
-        // CPU: no bound, let the ceiling decide
-        return u32::MAX;
+        // No command buffer on CPU: no bound to impose; the caller's ceiling governs.
+        return None;
     }
 
     // r = seconds per token (row)
@@ -125,12 +87,13 @@ pub fn max_ubatch_from_prefill_tps(prefill_tps: f64, device_class: DeviceClass) 
     // max_ubatch = floor(B / (0.9 * r))
     let raw = b / (0.9 * r);
     if !raw.is_finite() || raw <= 0.0 {
-        return UBATCH_TOKENS;
+        return None;
     }
 
-    let result = raw.floor() as u32;
-    // Clamp to a reasonable minimum — ubatch of 1 is wasteful but not broken
-    result.max(1)
+    // One row is the smallest micro-batch that makes progress: a device so slow that even one row
+    // exceeds the bound still runs, one row at a time — never zero (a zero-row batch stalls).
+    let floored = raw.floor();
+    Some(if floored < 1.0 { 1 } else { floored as u32 })
 }
 
 // ─── Runtime measurement tracking ─────────────────────────────────────────
@@ -155,9 +118,12 @@ pub fn record_buffer_time(device_class: DeviceClass, buffer_secs: f64) {
     };
 
     let mut bounds = MEASURED_BOUNDS.lock();
-    let current = bounds.get(&key).copied().unwrap_or(f64::MAX);
-    if buffer_secs < current {
-        bounds.insert(key, buffer_secs);
+    match bounds.get(&key) {
+        // Only a tighter measurement replaces the recorded bound; the first one always lands.
+        Some(&current) if buffer_secs >= current => {}
+        _ => {
+            bounds.insert(key, buffer_secs);
+        }
     }
 }
 
@@ -174,7 +140,7 @@ pub fn measured_bound(device_class: DeviceClass) -> f64 {
         .lock()
         .get(key)
         .copied()
-        .unwrap_or(watchdog_bound_secs(device_class))
+        .unwrap_or(watchdog_bound_secs(device_class)) // unwrap_or: no recorded measurement reads as the bench-derived default bound — card 42b8c483's data IS the claim, never an invented number.
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────
@@ -187,33 +153,37 @@ mod tests {
     fn intel_mac_20_tps_gives_ubatch_near_977() {
         // IntelMac, 4B Q4_K_M: ~20 t/s prefill → r = 0.05 s/token
         // max_ubatch = floor(44 / (0.9 * 0.05)) = floor(977.8) = 977
-        let ub = max_ubatch_from_prefill_tps(20.0, DeviceClass::MetalIntelMac);
-        assert_eq!(ub, 977, "should cap well below UBATCH_TOKENS=2048");
+        assert_eq!(
+            max_ubatch_from_prefill_tps(20.0, DeviceClass::MetalIntelMac),
+            Some(977),
+            "should cap well below the lane's 2048 ceiling"
+        );
     }
 
     #[test]
     fn intel_mac_500_tps_allows_ubatch_tokens() {
         // M5 speeds: ~500 t/s → r = 0.002 s/token
         // max_ubatch = floor(44 / (0.9 * 0.002)) = floor(24444) — way above 2048
-        let ub = max_ubatch_from_prefill_tps(500.0, DeviceClass::MetalIntelMac);
-        assert!(ub >= UBATCH_TOKENS, "fast lane should allow full ubatch");
+        // 2048 inline: the lane ceiling is the caller's fact; this test only checks a fast rate imposes no cap.
+        let ub = max_ubatch_from_prefill_tps(500.0, DeviceClass::MetalIntelMac).expect("a measured rate bounds");
+        assert!(ub >= 2048, "fast lane should allow the full ceiling");
     }
 
     #[test]
     fn apple_silicon_allows_full_ubatch() {
         // Apple Silicon has a very high bound; even slow models should pass
-        let ub = max_ubatch_from_prefill_tps(20.0, DeviceClass::MetalAppleSilicon);
-        assert!(ub >= UBATCH_TOKENS);
+        let ub = max_ubatch_from_prefill_tps(20.0, DeviceClass::MetalAppleSilicon).expect("a measured rate bounds");
+        assert!(ub >= 2048);
     }
 
     #[test]
-    fn cpu_returns_max() {
-        assert_eq!(max_ubatch_from_prefill_tps(1.0, DeviceClass::Cpu), u32::MAX);
+    fn cpu_imposes_no_bound() {
+        assert_eq!(max_ubatch_from_prefill_tps(1.0, DeviceClass::Cpu), None, "no command buffer: no bound to impose");
     }
 
     #[test]
-    fn zero_tps_returns_default() {
-        assert_eq!(max_ubatch_from_prefill_tps(0.0, DeviceClass::MetalIntelMac), UBATCH_TOKENS);
+    fn zero_tps_reads_as_absence() {
+        assert_eq!(max_ubatch_from_prefill_tps(0.0, DeviceClass::MetalIntelMac), None, "an unmeasured rate reads as absence; the caller's ceiling governs");
     }
 
     #[test]
@@ -234,7 +204,7 @@ mod tests {
         // At -ub 512, buffer ~39 s (pass). The bound B = 44 s.
         // From the pass case: r = 39 / (0.9 * 512) ≈ 0.0846 s/token → tps ≈ 11.8
         let implied_tps = 1.0 / (39.0 / (0.9 * 512.0));
-        let computed_ub = max_ubatch_from_prefill_tps(implied_tps, DeviceClass::MetalIntelMac);
+        let computed_ub = max_ubatch_from_prefill_tps(implied_tps, DeviceClass::MetalIntelMac).expect("a measured rate bounds");
         // With r ≈ 0.0846: max_ubatch = floor(44 / (0.9 * 0.0846)) = floor(578) ≈ 512-578 range
         assert!(computed_ub >= 512 && computed_ub <= 600,
             "formula should permit ub=512 pass case; got {}", computed_ub);

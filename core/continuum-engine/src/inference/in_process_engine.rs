@@ -108,22 +108,23 @@ impl InProcessEngine {
         self.published.read().clone()
     }
 
-    /// Detect which GPU backend this node targets, for micro-batch watchdog sizing.
+    /// Which watchdog bound applies to this node's launch. The backends THIS build carries are a
+    /// compile fact (features — not OS branches in logic); the chip and GPU it actually runs on come
+    /// from the hardware probe, classified by the governor's own bridge (classify_silicon, whose #52
+    /// fix separates Intel Macs that also report Metal via the platform string's arch hint).
     fn detect_device_class() -> crate::inference::micro_batch_sizing::DeviceClass {
         use crate::inference::micro_batch_sizing::DeviceClass;
-        #[cfg(all(target_os = "macos", feature = "metal"))]
-        {
-            if cfg!(target_arch = "x86_64") {
-                return DeviceClass::MetalIntelMac;
-            }
-            if cfg!(target_arch = "aarch64") {
-                return DeviceClass::MetalAppleSilicon;
-            }
+        let profile = crate::inference_capability::hw_probe::probe_hardware_profile();
+        if cfg!(feature = "metal") && profile.has_metal {
+            return match crate::governor::types::classify_silicon(&profile) {
+                crate::governor::types::TargetSilicon::MacIntelMetal => DeviceClass::MetalIntelMac,
+                _ => DeviceClass::MetalAppleSilicon,
+            };
         }
-        #[cfg(feature = "cuda")]
-        {
+        if cfg!(feature = "cuda") && profile.has_cuda {
             return DeviceClass::Cuda;
         }
+        // No Metal/CUDA backend this build carries on hardware that has one: nothing to bound.
         DeviceClass::Cpu
     }
 
@@ -161,10 +162,13 @@ impl InProcessEngine {
         // Micro-batch watchdog bound: size the ubatch so ggml-metal never hits its command-buffer timeout.
         // On IntelMac Metal, a single large buffer at ub=2048 runs ~175 s and times out; at ub=512 it runs ~39 s and passes.
         // The formula: max_ubatch = floor(B / (0.9 * r)) where B is the device-class watchdog bound and
-        // r = 1/tps (per-row prefill time in seconds). Uses the lane's live prefill rate if available.
+        // r = 1/tps (per-row prefill time in seconds). An unmeasured or unboundable rate leaves the
+        // catalog/lane ceiling to govern — the pre-watchdog behavior; no zero rate is ever invented.
         let device_class = Self::detect_device_class();
-        let tps = crate::inference::prefill_rate::rate_for(&target.model.id).unwrap_or(0.0);
-        let watchdog_ubatch = crate::inference::micro_batch_sizing::max_ubatch_from_prefill_tps(tps, device_class);
+        let watchdog_ubatch = crate::inference::prefill_rate::rate_for(&target.model.id)
+            .and_then(|tps| crate::inference::micro_batch_sizing::max_ubatch_from_prefill_tps(tps, device_class))
+            // unwrap_or: no trusted measurement reads as "the ceiling governs" — the model's own limit.
+            .unwrap_or(ceiling); // unwrap_or: an unmeasured rate leaves the catalog/lane ceiling to govern; a zero is never invented
         let n_ubatch = NonZeroU32::new(ceiling.min(watchdog_ubatch)).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
