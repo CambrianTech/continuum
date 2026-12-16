@@ -560,10 +560,21 @@ impl Contribution {
         contribution
     }
 
+    /// An act refused because the node's board had no room for `bytes` of her prompt's forms: nothing was sent,
+    /// her window is not the cause, and she is parked until the board has room (her readiness's `with_room`).
+    pub fn no_place_refused(bytes: u64) -> Self {
+        let cause = CapacityCause::NoPlace { bytes };
+        let mut contribution = Self::deliberation_fault(cause.to_string());
+        contribution.fault = None;
+        contribution.reasoning = "the board has no room for her prompt's forms".into();
+        contribution.capacity_refusal = Some(cause.into());
+        contribution
+    }
+
     /// An act refused because her required floors and measured output need do not fit her window
     /// ([`IrreducibleShortfall`]): parked like any capacity refusal, its cause typed.
     pub fn output_room_refused(short: IrreducibleShortfall) -> Self {
-        let mut contribution = Self::prompt_capacity_refused(short.clone().into());
+        let mut contribution = Self::prompt_capacity_refused(PromptCapacityError::from(&short));
         contribution.reasoning = "her measured output need does not fit the serving window".into();
         contribution.capacity_refusal = Some(short.into());
         contribution

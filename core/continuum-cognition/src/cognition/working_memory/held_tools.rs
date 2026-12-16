@@ -24,4 +24,8 @@ pub struct HeldTools {
     pub(crate) waiting: Vec<String>,
     /// The menu categories her framing shows expanded (`framing.rs`).
     pub(crate) menu: BTreeSet<String>,
+    /// The verbs her menu lists, as her head's epoch began: a rebuild that registers a verb under a held head lists
+    /// it at her head's next epoch, never by rewriting the head she holds (the M5, 2026-12-15 02:34Z on 0e6f524bf2:
+    /// one new `sage/observe` in an expanded category rewrote 181k, 276k and 365k tokens of three residents' heads).
+    pub(crate) listed: Vec<String>,
 }

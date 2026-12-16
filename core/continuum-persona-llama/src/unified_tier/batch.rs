@@ -105,7 +105,22 @@ impl UnifiedTier<'_, '_> {
             }
             _ => None,
         };
+        // the first two steps after a bind are timed, alone: what a switch costs, and the plain step beside it
+        let timing = match (steps, self.after_bind) {
+            ([(mind, step)], Some((bound, nth))) if *mind == bound && nth < 2 => {
+                self.after_bind = Some((bound, nth + 1));
+                Some((nth, step.tokens.as_slice().len(), step.from.get(), self.ctx.graphs_reused()))
+            }
+            _ => None,
+        };
+        let profiled = timing.is_some() && self.observe.latest().is_some_and(|switch| *switch.value == continuum_sage::component::Observe::Kernels);
+        if profiled {
+            self.ctx.profile_next_graph(); // observed at Kernels: this timed step runs per op (UNIFIED-PAGING, the first step after a bind)
+        }
+        let submitted = std::time::Instant::now();
         let decoded = self.ctx.decode(&self.batch);
+        let submit = submitted.elapsed();
+        let timed = timing.map(|(nth_after_bind, tokens, from, reused_before)| super::Timed { submitted, submit, nth_after_bind, tokens, from, graph_reused: self.ctx.graphs_reused() > reused_before, profiled });
         if let (Err(_), Some(mind)) = (&decoded, lesson) {
             self.cancel_lesson(mind)?;
         }
@@ -138,7 +153,7 @@ impl UnifiedTier<'_, '_> {
             TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }
         })?;
         let landed = Rc::new(Cell::new(false));
-        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind: first });
+        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind: first, timed });
         Ok(Decoded { landed })
     }
 

@@ -103,12 +103,31 @@ impl LlmDeliberationFaculty {
     /// prefix. The whole-string [`compose_system`] is `stable ++ trailing` of
     /// exactly this.
     pub fn compose_system_split(&self, expanded: &BTreeSet<String>, now_ms: Option<u64>) -> deliberation_prompt::ComposedSystemPrompt {
+        self.compose_head(&self.menu_listed(), expanded, now_ms)
+    }
+
+    /// The system prompt with its menu listing `listed`: the head an epoch of hers renders.
+    pub(in super::super) fn compose_head(&self, listed: &[String], expanded: &BTreeSet<String>, now_ms: Option<u64>) -> deliberation_prompt::ComposedSystemPrompt {
         deliberation_prompt::compose_split(&deliberation_prompt::SystemPromptParts {
             system_prompt: &self.system_prompt,
             persona_name: &self.persona_name,
-            tools: &self.tools,
+            listed,
             expanded,
             now_ms,
         })
+    }
+
+    /// The verbs her menu lists: her head's epoch's while she holds one (a verb registered since joins her menu at
+    /// her head's next epoch), else every verb she is authorized for.
+    pub(in super::super) fn menu_listed(&self) -> Vec<String> {
+        match self.tools_epoch.lock().as_ref() {
+            Some(held) => held.listed.clone(),
+            None => self.registry_listed(),
+        }
+    }
+
+    /// Every verb she is authorized for, the menu a new epoch of her head lists.
+    pub(in super::super) fn registry_listed(&self) -> Vec<String> {
+        self.tools.iter().map(|tool| tool.name.clone()).collect()
     }
 }

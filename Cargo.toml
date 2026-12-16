@@ -327,6 +327,7 @@ half = "2.7"
 # Byte slice casting (for safetensors -> tensor conversion)
 bytemuck = { version = "1.14", features = ["derive"] }
 rmp-serde = "1"  # the capture frame header: typed fields as a MessagePack array (continuum-capture::frame)
+rmpv = { version = "1", features = ["with-serde"] }  # a MessagePack value held whole, so a derived field that no longer decodes is dropped (continuum-cognition derived.rs)
 
 # HuggingFace Hub for model downloads
 # rustls, never the system OpenSSL (native-tls): one TLS stack in Rust, no OpenSSL to find, ship or patch.

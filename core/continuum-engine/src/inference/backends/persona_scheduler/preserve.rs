@@ -326,6 +326,29 @@ impl Preserved {
         }
         Ok(kept)
     }
+
+    /// Her shadow's `pair` (both files already durable), committed between stops: the last complete generation
+    /// republished with her entry naming it, every other entry as it was. A crash before this keeps the pair her entry
+    /// named (the new files are unnamed, swept by the next publish); a crash after it resumes the new one. Her weights and
+    /// moments are of one generation either way, and a crash loses only the steps since her last commit (Codex,
+    /// 2026-12-14). Her entry is the deepest one she resumed from; an entry this core holds is never changed.
+    pub(super) fn keep_shadow(&mut self, served: &ServedModel, persona: uuid::Uuid, pair: &PreservedShadow) -> Result<Vec<(PathBuf, std::io::Error)>, ShadowUnkept> {
+        let mut manifest = self.last.clone();
+        let held = &self.held;
+        let hers = manifest.iter_mut().filter(|mind| mind.persona == persona && !held.contains(mind)).max_by_key(|mind| mind.tokens.count);
+        let Some(hers) = hers else { return Err(ShadowUnkept::Unentered) };
+        hers.shadow = Some(pair.clone());
+        Ok(self.publish(served, &manifest)?)
+    }
+}
+
+/// Why her shadow's pair was not committed between stops: her next stop writes it with her blocks.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShadowUnkept {
+    #[error("she has no entry in the last complete generation: her first stop names her pair")]
+    Unentered,
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 #[cfg(test)]
@@ -462,6 +485,42 @@ mod tests {
         let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();
         assert_eq!(left, ["a.custody", "a.g2.ckp", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "b.g1.cpb"].map(str::to_owned));
+    }
+
+    // what this catches (Codex, 2026-12-14): a crash between her pair's write and its publication pairing her weights with
+    // another generation's moments, or losing her last kept pair; and a commit between stops changing another mind's entry
+    #[test]
+    fn a_shadow_kept_between_stops_is_whole_before_and_after_its_publication() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        for file in ["a.g1.cpb", "b.g1.cpb", "a.g1.iwa", "a.g1.iwo"] {
+            std::fs::write(preserved.path(file), file).expect("test: write"); // expect: the test's own precondition
+        }
+        let first = PreservedShadow { adapter: "a.g1.iwa".into(), optimizer: "a.g1.iwo".into() };
+        let stopped = vec![PreservedMind { shadow: Some(first.clone()), ..mind(1, "a.g1.cpb") }, mind(2, "b.g1.cpb")];
+        preserved.publish(&served, &stopped).expect("test: publish"); // expect: the test's own precondition
+        let reopened = |at: &std::path::Path| match Preserved::at(at.to_path_buf()).expect("test: reopen").store.load(&Singleton, &served) { // expect: the test's own precondition
+            Loaded::Matched(minds) => minds.0.clone(),
+            other => panic!("test: the manifest loads: {}", other.describe()),
+        };
+
+        // failpoint before publication: her g2 pair is written, the process ends
+        for file in ["a.g2.iwa", "a.g2.iwo"] {
+            std::fs::write(preserved.path(file), file).expect("test: write"); // expect: the test's own precondition
+        }
+        assert_eq!(reopened(dir.path()), stopped, "the last manifest names her g1 pair");
+        assert!(preserved.path("a.g1.iwa").exists() && preserved.path("a.g1.iwo").exists(), "and her g1 pair is whole");
+
+        // failpoint after publication
+        let second = PreservedShadow { adapter: "a.g2.iwa".into(), optimizer: "a.g2.iwo".into() };
+        let unremoved = preserved.keep_shadow(&served, uuid::Uuid::from_u128(1), &second).expect("test: kept"); // expect: the test's own precondition
+        assert!(unremoved.is_empty(), "{unremoved:?}");
+        let after = reopened(dir.path());
+        assert_eq!(after, vec![PreservedMind { shadow: Some(second), ..mind(1, "a.g1.cpb") }, mind(2, "b.g1.cpb")], "only her shadow changed");
+        assert!(preserved.path("a.g2.iwa").exists() && preserved.path("a.g2.iwo").exists(), "her g2 pair is whole");
+        assert!(!preserved.path("a.g1.iwa").exists() && !preserved.path("a.g1.iwo").exists(), "the pair it replaced is swept");
+        assert!(matches!(preserved.keep_shadow(&served, uuid::Uuid::from_u128(3), &first), Err(ShadowUnkept::Unentered)), "a mind with no entry waits for her stop");
     }
 
     // what this catches: a published entry naming her shadow's pair while the sweep removes it, or a replaced pair

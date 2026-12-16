@@ -252,7 +252,7 @@ optimizations, we can build advanced ai minds." The engine's decisions are alrea
 (`continuum-sage/src/decide`). A use case is a typed situation, its admissible actions, an envelope no policy
 overrides, and a measured outcome. A policy (`LinearUcb` exploring, a calibrated margin, a baseline) is chosen by
 name and learns from each closed record. Decisions are captured packed and replayed against another policy offline.
-The lane, chunk sizing, placement, prefetch and residency run on it. A mind part that chooses is one more case,
+The lane, placement, prefetch and residency run on it. A mind part that chooses is one more case,
 never a hand-coded rule or a constant:
 
 | Part | Situation (the facts it hears) | Actions | Outcome it learns from |

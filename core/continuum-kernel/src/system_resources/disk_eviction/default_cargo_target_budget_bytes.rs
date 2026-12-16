@@ -421,6 +421,16 @@ impl CargoTargetPool {
         };
         let speak = repeats == 0 || repeats.is_power_of_two() && repeats % 8 == 0;
         if speak {
+            // A decline is a fact relief's receipt depends on: probed, not only logged. On the M5
+            // (2026-12-15) every cargo pool relief asked gave 0 bytes on a full disk, and the log
+            // lines naming why were the writes the full disk refused.
+            continuum_base::probe!(
+                class = "disk.cargo.declined",
+                tier = %self.tier,
+                reason = ?reason,
+                repeats = repeats,
+                "a cargo pool declined to evict"
+            );
             crate::clog_warn!(
                 "💾 {} eviction DECLINED ({:?}{}): {}",
                 self.tier,

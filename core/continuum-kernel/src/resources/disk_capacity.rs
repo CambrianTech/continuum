@@ -8,15 +8,20 @@ use std::path::PathBuf;
 
 use super::capacity::CapacitySource;
 use super::lease::ResourceKind;
+use super::topology::Scratch;
+use crate::system_resources::volume::Volume;
 
 pub struct DiskCapacitySource {
-    /// Where the flash tier's scratch files are made ([`super::topology::flash_dir`]).
+    /// The volume this axis is.
+    volume: Volume,
+    /// A scratch directory on it ([`super::topology::scratches`]), the path its drive is found by.
     flash: PathBuf,
 }
 
 impl DiskCapacitySource {
-    pub fn new(flash: PathBuf) -> Self {
-        Self { flash }
+    /// The disk axis of the volume `scratch` is on.
+    pub fn new(scratch: &Scratch) -> Self {
+        Self { volume: scratch.volume, flash: scratch.dir.clone() }
     }
 
     fn drive(&self) -> Option<crate::system_resources::drives::DriveInfo> {
@@ -26,7 +31,7 @@ impl DiskCapacitySource {
 
 impl CapacitySource for DiskCapacitySource {
     fn kind(&self) -> ResourceKind {
-        ResourceKind::Disk
+        ResourceKind::Disk(self.volume)
     }
 
     /// The drive's bytes up to the line every write on it is admitted under (`ensure_projected_disk_capacity`: 95%),

@@ -93,7 +93,7 @@ impl<P: Component> Stage for Worker<P> {
     /// Acting while it has work and Ready when the batch is done, its need and its numbers once
     /// (measured 2026-11-23, M5: three publishes per input were ~500 ns of the base's cost).
     async fn handle_all(&mut self, inputs: &mut std::collections::VecDeque<Delivered<P::Input>>) {
-        let watched = self.observe.latest().is_some_and(|switch| *switch.value == Observe::Timing);
+        let watched = self.observe.latest().is_some_and(|switch| switch.value.timing());
         let mut handled = false;
         while let Some(delivered) = inputs.pop_front() {
             handled |= self.take(delivered, inputs.len(), watched).await;
