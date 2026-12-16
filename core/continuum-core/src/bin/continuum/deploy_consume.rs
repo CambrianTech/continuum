@@ -296,16 +296,10 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // checkout follows the tip's pin, registered or not, and none is cloned
                 // (2026-09-27 #4437; card a1e1af51, enrico's unregistered engine checkout).
                 continuum_git::submodules::align(&worktree, &|args: &[&str]| {
-                    let out = continuum_core::system_resources::bounded_command::probe(
-                        "git",
-                        &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false"]
-                            .iter()
-                            .copied()
-                            .chain(args.iter().copied())
-                            .collect::<Vec<_>>(),
-                        std::time::Duration::from_secs(60),
-                    );
-                                        out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output".into())
+                    let wt = worktree.to_string_lossy();
+                    let mut all: Vec<&str> = vec!["-C", wt.as_ref(), "-c", "submodule.recurse=false"];
+                    all.extend_from_slice(args);
+                    git_outcome(&continuum_core::system_resources::bounded_command::run_to_exit("git", &all))
                 })?;
                 // The dark build locates tools/scripts/start-server.sh by walking UP FROM
                 // THE CWD, and a scheduled task starts in System32 — the same wall the
@@ -357,16 +351,10 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                             // like. The next pass moves on toward the tip.
                             git_in(&worktree, &["checkout", "--quiet", "--detach", &key])?;
                             continuum_git::submodules::align(&worktree, &|args: &[&str]| {
-                                                                let out = continuum_core::system_resources::bounded_command::probe(
-                                    "git",
-                                    &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false"]
-                                        .iter()
-                                        .copied()
-                                        .chain(args.iter().copied())
-                                        .collect::<Vec<_>>(),
-                                    std::time::Duration::from_secs(60),
-                                );
-                                                                out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output".into())
+                                let wt = worktree.to_string_lossy();
+                                let mut all: Vec<&str> = vec!["-C", wt.as_ref(), "-c", "submodule.recurse=false"];
+                                all.extend_from_slice(args);
+                                git_outcome(&continuum_core::system_resources::bounded_command::run_to_exit("git", &all))
                             })?;
                             deploy_note(&format!(
                                 "deploy-consume: {key} is the newest core CI has published (the request is {tip}); deploying it now"

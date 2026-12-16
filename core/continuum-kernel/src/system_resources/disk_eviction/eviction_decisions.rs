@@ -268,12 +268,14 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "bf0574a4: one file per node, one row per (base, chunk) ever trained; nothing to \
              evict, only the upgrade seam to retire",
         ),
-        // The deploy consumer's detached worktree: re-creatable by construction. Owner:
-        // age-based sweep — old worktrees are harmless since deploys create fresh ones.
+        // The deploy consumer's detached worktree at `<home>/cache/deploy-checkout`: ONE fixed path,
+        // refreshed in place. A tip change removes the stale tree (`git worktree remove --force`)
+        // before recreating it at the new tip, so nothing accumulates to sweep; re-creatable by
+        // construction if pressure ever clears this class (the consumer rebuilds it on its next pass).
         (
             "deploy-checkout",
-            "31ac055d: age-based sweep of stale deploy worktrees (older than the newest \
-             deployed tip); no risk deleting a working checkout because the consumer \
-             creates its own on each pass and cleans up after itself",
+            "31ac055d: one fixed worktree path refreshed in place — a tip change removes the stale \
+             tree before recreating it, so no accumulation exists and no sweep is owed; re-creatable \
+             by construction if pressure ever clears this class",
         ),
 ];
