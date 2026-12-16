@@ -474,14 +474,16 @@ fn the_lane_wait_bound_is_derived_from_the_measured_queue_not_a_constant() {
 // the lanes were actually holding four to seven minutes.
 #[test]
 fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() {
-    use crate::inference::turn_bound::{effective_bound, effective_bound_with_source, from_expectation, BoundSource};
+    use crate::inference::turn_bound::{bound_with, effective_bound, effective_bound_with_source, BoundSource};
     use std::time::Duration;
     // The exact row: p50 82,918 ms over 2 samples, nobody ahead, 2 lanes serving.
     let queue = lane_wait_bound(0, 2, 82_918, 2).expect("measured");
     assert_eq!(queue, Duration::from_millis(165_836), "the 165 s the six minds waited");
     // A mind whose own turns measure ~7 minutes on this box may not be told a lane is
-    // hopeless in 165 s. Her bound is her expectation with headroom, and it wins.
-    let hers = from_expectation(Some(Duration::from_secs(424))).expect("a measured turn");
+    // hopeless in 165 s. Her bound is her expectation stretched by the worst turn overrun
+    // measured on the box (here: twice), and it wins.
+    let overrun = Some(2.0);
+    let hers = bound_with(Some(Duration::from_secs(424)), overrun).expect("a measured turn");
     let (bound, source) = effective_bound_with_source(queue, Some(hers));
     assert_eq!(source, BoundSource::TurnBound);
     assert_eq!(bound, hers);
@@ -501,13 +503,13 @@ fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() 
     // …and the queue keeps its own number whenever IT is the larger of the two: a
     // mind with a one-minute turn on a queue two rounds deep waits the queue's 480 s.
     let deep = lane_wait_bound(3, 2, 120_000, 12).expect("measured");
-    let short = from_expectation(Some(Duration::from_secs(60))).expect("a measured turn");
+    let short = bound_with(Some(Duration::from_secs(60)), overrun).expect("a measured turn");
     assert_eq!(deep, Duration::from_secs(480));
     assert_eq!(effective_bound(deep, Some(short)), deep, "the larger of the two, always");
     // No measured turn (her first, or an unmeasured box) → the queue governs alone,
     // exactly as before this change.
     assert_eq!(effective_bound(queue, None), queue);
-    assert_eq!(effective_bound(queue, from_expectation(None)), queue);
+    assert_eq!(effective_bound(queue, bound_with(None, overrun)), queue);
 }
 
 // what this catches (the M5, 2026-10-28): a reserved lane idling for a mention while work

@@ -17,6 +17,17 @@ impl StreamLayout {
         }
     }
 
+    /// Does this layout's engine hold a host-RAM prompt cache (`--cache-ram`)? llama-server's roster does; the
+    /// in-process Core pages each mind's KV through the block layer and allocates none, so a grant to it is RAM
+    /// charged against the streams' room that nothing ever uses (the M5 at 0e19f0a6b0, 2026-12-16 05:57Z: 10,705 MiB
+    /// granted, 3 streams fitted where 5 fit before).
+    pub fn holds_prompt_cache(self) -> bool {
+        match self {
+            Self::Roster => true,
+            Self::PersonaScheduler => false,
+        }
+    }
+
     pub fn minimum_window(self, roster_minimum: u32) -> u32 {
         match self {
             Self::Roster => roster_minimum,

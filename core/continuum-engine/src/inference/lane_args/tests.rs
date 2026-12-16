@@ -120,7 +120,7 @@
             58057,
             lanes,
             total_ctx,
-            CACHE_RAM_MIB, // the cold-start prior — these tests pin arg shape, not sizing
+            4096, // these tests pin arg shape, not sizing
             &PathBuf::from("/tmp/kv-pages/test"),
         )
     }

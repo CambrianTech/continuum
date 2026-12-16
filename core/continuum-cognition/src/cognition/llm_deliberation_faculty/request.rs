@@ -234,8 +234,7 @@ impl LlmDeliberationFaculty {
                 continuum_base::time::EpochMs::now().millis(), // pre-1970 reads 0: a pre-1970 clock stamps 0, which DENIES renewal — the conservative direction, same as no stamp
             );
             crate::cognition::vitals_pulse::record_reasoning(self.persona_id);
-            let turn_bound =
-                crate::inference::turn_bound::from_expectation(self.expected_occupancy());
+            let expected = self.expected_occupancy();
             // THE DROP WITNESS (card ebce2ba0). From here the model IS producing, and
             // the only thing that still runs if this future is torn down is a `Drop`.
             // `InFlight` is that Drop: it counts the loss on the hour's ledger and says
@@ -251,7 +250,7 @@ impl LlmDeliberationFaculty {
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
                     request_id,
-                    turn_bound,
+                    expected,
                     None,
                 );
                 let result = _admission
@@ -267,7 +266,7 @@ impl LlmDeliberationFaculty {
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
                     request_id,
-                    turn_bound,
+                    expected,
                     Some(receiver),
                 );
                 let result = _admission

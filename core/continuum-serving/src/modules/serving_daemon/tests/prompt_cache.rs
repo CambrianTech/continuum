@@ -94,7 +94,7 @@ fn the_cache_holds_the_active_rosters_states_not_every_seed_on_disk() {
     };
     let physical = 64u64 << 30;
     let decision = prompt_cache_decision(
-        Some(&fp),
+        &fp,
         &states,
         23,
         67_072,
@@ -219,10 +219,13 @@ fn the_cache_counts_the_minds_that_rotate_not_the_seeds_on_disk() {
     assert_eq!(rotating_minds(&[(now, 0)], now, None), 0);
 }
 
-// what this catches: c8a8829b / the 4096 MiB incident hid all prior branches
-// and treated a desired KV estimate as observed serialized cache capacity.
+// what this catches: c8a8829b / the 4096 MiB incident. Every branch is sized from facts and
+// names its own: a node with no seeds holds nothing; seeds with no recorded demand size one
+// served window each (the first launch that refused 4.5 GiB states for the life of the
+// process, the 5090 2026-09-16); unknown physical memory holds one full state; measured
+// demand is clamped by what the host affords. No branch ships a declared constant.
 #[test]
-fn prompt_cache_diagnostics_preserve_priors_and_distinguish_measurements() {
+fn prompt_cache_sizes_every_branch_from_facts_and_names_it() {
     use super::*;
     let fp = crate::inference::planning::serving_plan::ModelFootprint {
         model_id: "cache-fixture".into(),
@@ -232,183 +235,46 @@ fn prompt_cache_diagnostics_preserve_priors_and_distinguish_measurements() {
         capability_rank: 1,
         fixed_per_lane_bytes: 0,
     };
-    let missing = prompt_cache_decision(None, &[60000], 1, 65536, 1, 32 << 30, 0, 0);
-    assert_eq!(missing.reason, "prior_missing_footprint");
-    assert_eq!(missing.estimated_kv_bytes, None);
-    assert_eq!(missing.affordable_bytes, None);
-    // Empty demand is TWO states now, and they must not share a name. A cold node
-    // (no seeds) and a node whose residents will resume but have never recorded
-    // demand are different facts; the old single reason read benign for both — and
-    // for a third state, "residents not yet up at launch", that the caller no longer
-    // produces (it sizes from the resume set). Regression for the 5-minute turn.
-    let cold = prompt_cache_decision(
-        Some(&fp),
-        &[],
-        0,
-        65536,
-        1,
-        32 << 30,
-        fp.peak_resident_bytes(65536, 1),
-        0,
-    );
-    assert_eq!(cold.reason, "prior_no_seeds_on_disk");
-    let empty = prompt_cache_decision(
-        Some(&fp),
-        &[],
-        2,
-        65536,
-        1,
-        32 << 30,
-        fp.peak_resident_bytes(65536, 1),
-        0,
-    );
-    assert_eq!(empty.reason, "prior_seeds_without_recorded_demand");
+    let resident = fp.peak_resident_bytes(65536, 1);
+    let cold = prompt_cache_decision(&fp, &[], 0, 65536, 1, 32 << 30, resident, 0);
+    assert_eq!((cold.reason, cold.desired_mib), ("no_seeds_on_disk", 0), "no one resumes: no cache");
+    assert_eq!(cold.affordable_bytes, None);
+    let seeds = prompt_cache_decision(&fp, &[], 2, 65536, 1, 32 << 30, resident, 0);
+    assert_eq!(seeds.reason, "seeds_at_served_window");
+    assert_eq!(seeds.citizens, 0, "resuming is not demand — citizens counts demand rows");
+    let afford = seeds.affordable_bytes.expect("the seeds are clamped like any demand");
     assert_eq!(
-        empty.citizens, 0,
-        "planned is not demand — citizens counts demand rows"
+        seeds.desired_mib,
+        crate::inference::lane_args::host_prompt_cache_mib(&[65536, 65536], fp.kv_per_token, afford),
+        "one served window per resuming mind, within what the host affords"
     );
-    let unknown = prompt_cache_decision(
-        Some(&fp),
-        &[60000],
-        1,
-        65536,
-        1,
-        0,
-        fp.peak_resident_bytes(65536, 1),
-        0,
-    );
-    assert_eq!(unknown.reason, "prior_unknown_physical_memory");
-    assert_eq!(
-        missing.desired_mib,
-        crate::inference::lane_args::CACHE_RAM_MIB
-    );
-    for prior in [&missing, &cold, &empty, &unknown] {
-        assert_eq!(prior.affordable_bytes, None);
-    }
-    // what this catches: a prior that knows the geometry must hold ONE FULL STATE.
-    // The fixture above sits on the crossover (65536 × 65536 B = exactly 4096 MiB),
-    // where the constant and the floor coincide and an `assert_eq!(…, CACHE_RAM_MIB)`
-    // could not tell them apart — the coincidence that let a first-ever boot ship an
-    // undersized cache (Cormac, #4128). So drive the priors across geometries with
-    // one full state BELOW the constant and ABOVE it, and assert the invariant.
+    // The engine's check is in BYTES (`state_size > limit_size`): a limit floored to the MiB
+    // below a full state still refuses that state, across geometries below and above 4 GiB.
     let mib = 1024u64 * 1024;
-    for (kv_per_token, served_ctx) in [(16_384u64, 65_536u32), (27_360, 172_436), (65_536, 262_144)]
-    {
-        let geo = crate::inference::planning::serving_plan::ModelFootprint {
-            kv_per_token,
-            context_window: served_ctx,
-            ..fp.clone()
-        };
+    for (kv_per_token, served_ctx) in [(16_384u64, 65_536u32), (27_360, 172_436), (65_536, 262_144)] {
+        let geo = crate::inference::planning::serving_plan::ModelFootprint { kv_per_token, context_window: served_ctx, ..fp.clone() };
         let one_state_bytes = kv_per_token * served_ctx as u64;
-        let one_state_mib = one_state_bytes.div_ceil(mib) as u32;
-        let constant = crate::inference::lane_args::CACHE_RAM_MIB;
-        for (name, prior) in [
-            (
-                "cold",
-                prompt_cache_decision(
-                    Some(&geo),
-                    &[],
-                    0,
-                    served_ctx,
-                    1,
-                    32 << 30,
-                    geo.peak_resident_bytes(served_ctx, 1),
-                    0,
-                ),
-            ),
-            (
-                "seeds",
-                prompt_cache_decision(
-                    Some(&geo),
-                    &[],
-                    2,
-                    served_ctx,
-                    1,
-                    32 << 30,
-                    geo.peak_resident_bytes(served_ctx, 1),
-                    0,
-                ),
-            ),
-            (
-                "unknown",
-                prompt_cache_decision(
-                    Some(&geo),
-                    &[60_000],
-                    1,
-                    served_ctx,
-                    1,
-                    0,
-                    geo.peak_resident_bytes(served_ctx, 1),
-                    0,
-                ),
-            ),
-        ] {
-            // The engine's check is in BYTES (`state_size > limit_size`), so the
-            // invariant is asserted in bytes: a limit floored to the MiB below a
-            // full state still refuses that state.
-            assert!(
-                    (prior.desired_mib as u64) * mib >= one_state_bytes,
-                    "{name} prior at kv {kv_per_token} × ctx {served_ctx}: {} MiB < one full state {} B",
-                    prior.desired_mib,
-                    one_state_bytes
-                );
-            assert_eq!(
-                prior.desired_mib,
-                constant.max(one_state_mib),
-                "{name}: the floor lifts the prior, never lowers it"
-            );
-        }
-        // The one prior that cannot know the geometry keeps the constant.
-        assert_eq!(
-            prompt_cache_decision(None, &[], 2, served_ctx, 1, 32 << 30, 0, 0).desired_mib,
-            constant
-        );
+        let unknown = prompt_cache_decision(&geo, &[60_000], 1, served_ctx, 1, 0, geo.peak_resident_bytes(served_ctx, 1), 0);
+        assert_eq!(unknown.reason, "unknown_physical_memory");
+        assert_eq!(unknown.affordable_bytes, None);
+        assert_eq!(unknown.desired_mib as u64, one_state_bytes.div_ceil(mib), "one full state, rounded up");
     }
-    let measured = prompt_cache_decision(
-        Some(&fp),
-        &[32768, 32768],
-        2,
-        65536,
-        1,
-        32 << 30,
-        fp.peak_resident_bytes(65536, 1),
-        0,
-    );
-    // Same 4096 MiB result as the prior, but materially different evidence.
-    assert_eq!(measured.desired_mib, missing.desired_mib);
-    assert_ne!(measured, missing);
+    let measured = prompt_cache_decision(&fp, &[32768, 32768], 2, 65536, 1, 32 << 30, resident, 0);
     assert_eq!(measured.estimated_kv_bytes, Some(4 << 30));
     assert_eq!(measured.reason, "resident_demand_kv_estimate");
-    let above_floor =
-        (32u64 << 30) - fp.peak_resident_bytes(65536, 1) - host_os_floor_bytes(32 << 30);
+    let above_floor = (32u64 << 30) - resident - host_os_floor_bytes(32 << 30);
     // The grant leaves the planner's co-consumer headroom — a cache fills to its
     // grant, so a grant of everything above the floor ends at the floor (the M5,
     // 2026-09-19: 6 GB of swap under a 19.5 GB grant).
     let afford =
         (above_floor as f64 * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM)) as u64;
-    assert!(
-        afford < above_floor,
-        "the cache never gets everything above the floor"
-    );
+    assert!(afford < above_floor, "the cache never gets everything above the floor");
     assert_eq!(measured.affordable_bytes, Some(afford));
     assert_eq!(
         measured.desired_mib,
-        crate::inference::lane_args::host_prompt_cache_mib(
-            &[32768, 32768],
-            fp.kv_per_token,
-            afford
-        )
+        crate::inference::lane_args::host_prompt_cache_mib(&[32768, 32768], fp.kv_per_token, afford)
     );
-    let squeezed = prompt_cache_decision(
-        Some(&fp),
-        &[60000],
-        1,
-        65536,
-        1,
-        1,
-        fp.peak_resident_bytes(65536, 1),
-        0,
-    );
+    let squeezed = prompt_cache_decision(&fp, &[60000], 1, 65536, 1, 1, resident, 0);
     assert_eq!(squeezed.affordable_bytes, Some(0));
     assert_eq!(
         squeezed.desired_mib,
@@ -443,9 +309,9 @@ fn a_discrete_gpu_does_not_charge_vram_residency_against_host_ram() {
     );
 
     let on_unified =
-        prompt_cache_decision(Some(&fp), &demands, 2, ctx, lanes, physical, unified, 0);
+        prompt_cache_decision(&fp, &demands, 2, ctx, lanes, physical, unified, 0);
     let on_discrete =
-        prompt_cache_decision(Some(&fp), &demands, 2, ctx, lanes, physical, discrete, 0);
+        prompt_cache_decision(&fp, &demands, 2, ctx, lanes, physical, discrete, 0);
     assert_eq!(
         on_unified.affordable_bytes,
         Some(0),
@@ -548,7 +414,7 @@ fn a_full_cache_never_steps_the_serving_mode_down_by_itself() {
     for available_gib in [13u64, 20, 29, 46] {
         let available = available_gib << 30;
         let d = prompt_cache_decision(
-            Some(&fp),
+            &fp,
             &demands,
             16,
             67_340,
@@ -591,14 +457,14 @@ fn the_cache_never_promises_past_what_is_available_now() {
     };
     let physical = 63u64 << 30;
     let demands = [115_000u32, 115_000]; // ~58 GB wanted
-    let unknown = prompt_cache_decision(Some(&fp), &demands, 2, 144_640, 1, physical, 0, 0);
+    let unknown = prompt_cache_decision(&fp, &demands, 2, 144_640, 1, physical, 0, 0);
     assert_eq!(
         unknown.affordable_bytes,
         Some(grantable(physical - host_os_floor_bytes(physical))),
         "no availability reading: headroom alone, less the co-consumer share"
     );
     let available = 31u64 << 30;
-    let bound = prompt_cache_decision(Some(&fp), &demands, 2, 144_640, 1, physical, 0, available);
+    let bound = prompt_cache_decision(&fp, &demands, 2, 144_640, 1, physical, 0, available);
     assert_eq!(
         bound.affordable_bytes,
         Some(grantable_from_available(physical, available)),
@@ -607,7 +473,7 @@ fn the_cache_never_promises_past_what_is_available_now() {
     assert!(bound.desired_mib < unknown.desired_mib);
     assert_eq!(bound.available_bytes, available);
     // Less available than the floor → nothing to promise → no cache, no wrap.
-    let starved = prompt_cache_decision(Some(&fp), &demands, 2, 144_640, 1, physical, 0, 1);
+    let starved = prompt_cache_decision(&fp, &demands, 2, 144_640, 1, physical, 0, 1);
     assert_eq!(starved.affordable_bytes, Some(0));
     assert_eq!(starved.desired_mib, 0);
 }

@@ -108,10 +108,21 @@ impl ServingDaemonModule {
     }
 
     /// The host prompt cache a launch of `model` grants now: the one derivation the launch's
-    /// `--cache-ram` and the pool's host fit both read.
-    pub(super) fn launch_prompt_cache(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32) -> PromptCacheGrant {
+    /// `--cache-ram` and the pool's host fit both read. `None` when the model has no footprint:
+    /// its geometry sizes the cache, so there is nothing to launch it with.
+    pub(super) fn launch_prompt_cache(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32) -> Option<PromptCacheGrant> {
+        let fp = footprint_for(model)?;
+        Some(self.prompt_cache_for(model, &fp, served_ctx, lanes))
+    }
+
+    /// The grant for `model` of geometry `fp`: none when the engine's layout holds no prompt cache (by type, not a
+    /// measured zero), otherwise the derivation from the minds who will resume and what the host affords.
+    pub(super) fn prompt_cache_for(&self, model: &crate::model_registry::types::Model, fp: &crate::inference::planning::serving_plan::ModelFootprint, served_ctx: u32, lanes: u32) -> PromptCacheGrant {
+        if !self.server.stream_layout().holds_prompt_cache() {
+            return PromptCacheGrant { mib: 0, one_conversation_mib: 0 };
+        }
         let memory = self.system.memory();
-        derived_prompt_cache_mib(&model.id, footprint_for(model).as_ref(), served_ctx, lanes, memory.total_bytes, memory.available_bytes, self.system.gpu_memory_mode())
+        derived_prompt_cache_mib(&model.id, fp, served_ctx, lanes, memory.total_bytes, memory.available_bytes, self.system.gpu_memory_mode())
     }
 
     pub(super) fn launch_reconciled_plan(&self, launch: ReconcileLaunch) -> Option<JoinHandle<()>> {
@@ -203,7 +214,14 @@ impl ServingDaemonModule {
         // the value changes at relaunch boundaries, never mid-serve, so there
         // is zero flap surface (Law 2 — capacity follows measurement, structure
         // does not).
-        let prompt_cache = self.launch_prompt_cache(&model, served_ctx, lanes);
+        let Some(prompt_cache) = self.launch_prompt_cache(&model, served_ctx, lanes) else {
+            continuum_base::probe!(
+                target: "continuum_core::modules::serving_daemon", class = "serving.launch.no_footprint",
+                model = desired.as_str(),
+                "the model has no footprint (no GGUF geometry on its row or disk), so its prompt cache cannot be sized: not launched"
+            );
+            return None;
+        };
         // Kept beside the grant for the divergence receipt below: the predicate that
         // separates "a bit small" from "structurally cannot cache anything".
         let one_conversation_mib = prompt_cache.one_conversation_mib;

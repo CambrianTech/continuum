@@ -185,12 +185,12 @@ impl ServingDaemonModule {
             live.lanes,
             physical,
             system_commit_charge_bytes(),
-            // The running engine's grant; an adopted lane (unknown, 0) accounts the
-            // declared prior, as the cold-start derivation does.
+            // The running engine's grant; an adopted lane (0: launched by someone else)
+            // accounts what a launch here would grant it now, the one derivation.
             if live.host_prompt_cache_mib > 0 {
                 live.host_prompt_cache_mib
             } else {
-                crate::inference::lane_args::CACHE_RAM_MIB
+                self.prompt_cache_for(&model, &fp, live.served_context_window, live.lanes).mib
             },
         ) else {
             return;

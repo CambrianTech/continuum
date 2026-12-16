@@ -55,9 +55,9 @@ pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, Co
     //    the per-request `lora` field decides per turn whether it actually pages in,
     //    which is exactly the base-vs-gene A/B below).
     let target = ServingTarget {
-        // Single-purpose lane: no citizen population to derive from — the
-        // declared cold-start prior is the honest value (restore-economy 1.b).
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // A single-purpose one-slot lane has no second conversation to restore: its
+        // measured need for a host prompt cache is none (`--cache-ram 0`).
+        host_prompt_cache_mib: 0,
         model: base.clone(),
         context_window: lane_ctx,
         lanes: 1,
@@ -217,9 +217,9 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
     let (placement_evidence, vram_lease) =
         crate::inference::single_purpose_lane::decide_lane_placement(&base, lane_ctx, &format!("eval-lane base:{base_id}"), EVAL_LANE_TERMS);
     let target = ServingTarget {
-        // Single-purpose lane: no citizen population to derive from — the
-        // declared cold-start prior is the honest value (restore-economy 1.b).
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // A single-purpose one-slot lane has no second conversation to restore: its
+        // measured need for a host prompt cache is none (`--cache-ram 0`).
+        host_prompt_cache_mib: 0,
         model: base.clone(),
         context_window: lane_ctx,
         lanes: 1,
@@ -320,7 +320,7 @@ impl PrivateTeacherLane {
         };
         let placement = crate::inference::llama_server::LanePlacement::Gpu;
         let target = ServingTarget {
-            host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+            host_prompt_cache_mib: 0, // one slot: nothing to restore
             context_window: crate::inference::single_purpose_lane::plan_lane_ctx(base),
             model: base.clone(),
             lanes: 1,

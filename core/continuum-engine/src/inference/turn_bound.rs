@@ -25,15 +25,66 @@
 //! The constants keep their names and their job (releasing ETERNAL holds); they become
 //! FLOORS. Nothing here shortens a wait.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Headroom over the expected occupancy. The expectation is a MEDIAN-shaped estimate —
-/// an EMA of measured rates applied to last turn's shape — so half of all turns run
-/// longer than it, and a co-tenant's prefill queued ahead of ours adds its own. Twice
-/// the expectation covers one turn-sized co-tenant ahead in the queue plus the EMA's
-/// variance; a turn past twice its own expectation on a lane showing no progress is the
-/// eternal-hold class the floors exist for.
-pub const TURN_BOUND_HEADROOM: u32 = 2;
+/// What made an expectation. Each predictor's overrun is measured against its own
+/// predictions: a mind's turn (her last shape at this box's rates) and a remote seat's
+/// beacon (its median wait plus decode) miss by different amounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Predictor {
+    /// `LlmDeliberationFaculty::expected_occupancy`: a mind's next turn on this box.
+    Turn,
+    /// `airc_remote::seat_deadline::seat_service_estimate`: a remote seat's service time.
+    Seat,
+}
+
+/// The worst measured overrun per predictor: actual / expected, as f64 bits. Positive
+/// f64s order the same as their bits, so `fetch_max` keeps the running maximum without a
+/// lock; zero bits = nothing measured yet. The expectation is a median-shaped estimate,
+/// so turns run past it (a co-tenant's prefill queued ahead, the EMA's variance); the
+/// bound covers the worst this box has actually seen, never an assumed multiple.
+static WORST_OVERRUN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+fn slot(predictor: Predictor) -> &'static AtomicU64 {
+    match predictor {
+        Predictor::Turn => &WORST_OVERRUN[0],
+        Predictor::Seat => &WORST_OVERRUN[1],
+    }
+}
+
+/// Record one finished piece of work against what its predictor expected. A zero
+/// expectation predicted nothing and is not a ratio.
+pub fn record_overrun(predictor: Predictor, expected: Duration, actual: Duration) {
+    if expected.is_zero() {
+        return;
+    }
+    let ratio = actual.as_secs_f64() / expected.as_secs_f64();
+    if ratio.is_finite() && ratio > 0.0 {
+        slot(predictor).fetch_max(ratio.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The worst overrun measured for `predictor`; `None` before its first record.
+pub fn worst_overrun(predictor: Predictor) -> Option<f64> {
+    let bits = slot(predictor).load(Ordering::Relaxed);
+    (bits != 0).then(|| f64::from_bits(bits))
+}
+
+/// PURE: the bound for `expected` given the worst overrun measured. Never below the
+/// expectation itself, never past [`ACT_CEILING`] unless the expectation is. Before any
+/// overrun is measured the bound is the ceiling: the bound only releases an eternal hold,
+/// so a high one costs nothing and a guessed low one kills a live turn (card ba82d0a0).
+pub fn bound_with(expected: Option<Duration>, worst: Option<f64>) -> Option<Duration> {
+    let expected = expected.filter(|e| !e.is_zero())?;
+    let ceiling = ACT_CEILING.max(expected);
+    let bound = match worst {
+        // past Duration's range is past any ceiling
+        Some(worst) => Duration::try_from_secs_f64(expected.as_secs_f64() * worst).map_or(ceiling, |b| b.min(ceiling)),
+        None => ceiling,
+    };
+    Some(bound.max(expected))
+}
 
 /// The cap on a stalled HTTP stream's wait (`sse_stream`) and on how far a seat's measured service time may RAISE a
 /// remote request's deadline: 75 minutes, the old act floor's 25 minutes times its three checkpoints (card 6f3218ed).
@@ -63,20 +114,11 @@ impl BoundSource {
     }
 }
 
-/// A turn's bound from its expected occupancy: expectation × [`TURN_BOUND_HEADROOM`].
-/// `None` in = `None` out — an absence is not a number, and the floor then governs
-/// alone. A zero expectation is an absence too (nothing was measured).
+/// A turn's bound from its expected occupancy and the worst turn overrun this box has
+/// measured ([`bound_with`]). `None` in = `None` out — an absence is not a number, and
+/// the floor then governs alone. A zero expectation is an absence too.
 pub fn from_expectation(expected: Option<Duration>) -> Option<Duration> {
-    expected
-        .filter(|e| !e.is_zero())
-        .map(|e| e.saturating_mul(TURN_BOUND_HEADROOM))
-}
-
-/// The expectation a turn bound was derived from — the inverse of [`from_expectation`],
-/// so a tripped-bound receipt can say what the mind expected without a second field
-/// riding the wire.
-pub fn expectation_behind(turn_bound: Duration) -> Duration {
-    turn_bound / TURN_BOUND_HEADROOM
+    bound_with(expected, worst_overrun(Predictor::Turn))
 }
 
 /// PURE: the bound in force at a waiting seam. The floor is a FLOOR: a turn bound below
@@ -118,7 +160,9 @@ pub fn probe_tripped(
         bound_secs = bound.as_secs(),
         source = source.as_str(),
         turn_bound_secs = turn_bound.map(|b| b.as_secs()).unwrap_or(0), // unwrap_or: 0 = the request carried no bound; the floor governed alone
-        expected_secs = turn_bound.map(|b| expectation_behind(b).as_secs()).unwrap_or(0), // unwrap_or: 0 = no expectation (her first turn, or an unmeasured box)
+        // the worst overruns the bounds were stretched by; absent = unmeasured, so the ceiling governed
+        turn_overrun = ?worst_overrun(Predictor::Turn),
+        seat_overrun = ?worst_overrun(Predictor::Seat),
         "a wait bound tripped — the turn reads as dead from here; if the lane was busy, the bound was undersized"
     );
 }
@@ -146,18 +190,35 @@ mod tests {
     }
 
 
-    // what this catches: the bound is the expectation WITH headroom (an expectation is a
-    // median, not a ceiling), an absence stays an absence (never a fabricated bound), and
-    // the receipt can recover the expectation from the bound alone.
+    // what this catches: the bound is the expectation stretched by the worst overrun
+    // MEASURED, never an assumed multiple; before any measurement it is the eternal-hold
+    // ceiling, never a guessed low bound (ba82d0a0: a 30k prompt at 25 tok/s killed at
+    // 300 s); it never falls below the expectation, and an absence stays an absence.
     #[test]
-    fn a_turn_bound_is_the_expectation_with_headroom_and_an_absence_stays_absent() {
-        assert_eq!(from_expectation(None), None);
-        assert_eq!(from_expectation(Some(Duration::ZERO)), None);
+    fn a_turn_bound_is_the_expectation_times_its_worst_measured_overrun() {
+        assert_eq!(bound_with(None, Some(3.0)), None);
+        assert_eq!(bound_with(Some(Duration::ZERO), None), None);
         let expected = Duration::from_secs(1_280); // 30k uncached at 25 tok/s + 800 out at 10 tok/s
-        let bound = from_expectation(Some(expected)).expect("an expectation yields a bound");
-        assert_eq!(bound, expected * TURN_BOUND_HEADROOM);
-        assert_eq!(expectation_behind(bound), expected);
-        assert!(bound > FLOOR, "the IntelMac's 30k prompt outgrows the 300 s floor");
-        assert!(bound > Duration::from_secs(600), "…and the 600 s remote floor");
+        assert_eq!(bound_with(Some(expected), None), Some(ACT_CEILING), "unmeasured: the ceiling");
+        assert_eq!(bound_with(Some(expected), Some(1.5)), Some(Duration::from_secs(1_920)));
+        assert_eq!(bound_with(Some(expected), Some(0.5)), Some(expected), "never below the expectation");
+        assert_eq!(bound_with(Some(expected), Some(1e300)), Some(ACT_CEILING), "past range is the ceiling");
+        let huge = ACT_CEILING * 2;
+        assert_eq!(bound_with(Some(huge), None), Some(huge), "an expectation past the ceiling is its own bound");
+    }
+
+    // what this catches: the recorded overrun is the running MAXIMUM per predictor (a turn
+    // and a seat miss by different amounts), and a zero expectation records nothing.
+    // Uses the Seat slot only; no other test in this binary records against it.
+    #[test]
+    fn the_worst_overrun_is_a_running_maximum_per_predictor() {
+        let s = Duration::from_secs;
+        record_overrun(Predictor::Seat, Duration::ZERO, s(9));
+        assert_eq!(worst_overrun(Predictor::Seat), None);
+        record_overrun(Predictor::Seat, s(100), s(130));
+        record_overrun(Predictor::Seat, s(100), s(110));
+        assert_eq!(worst_overrun(Predictor::Seat), Some(1.3));
+        record_overrun(Predictor::Seat, s(10), s(25));
+        assert_eq!(worst_overrun(Predictor::Seat), Some(2.5));
     }
 }

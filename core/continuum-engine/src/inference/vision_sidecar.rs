@@ -278,9 +278,9 @@ pub async fn ensure_sidecar(
     }
 
     let target = ServingTarget {
-        // Single-purpose lane: no citizen population to derive from — the
-        // declared cold-start prior is the honest value (restore-economy 1.b).
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // A single-purpose one-slot lane has no second conversation to restore: its
+        // measured need for a host prompt cache is none (`--cache-ram 0`).
+        host_prompt_cache_mib: 0,
         model: cand.model.clone(),
         context_window: cand.window.get(),
         lanes: 1,

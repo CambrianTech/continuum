@@ -160,25 +160,6 @@ impl LaneInvocation {
 
 /// The flags EVERY generation lane carries, regardless of model or placement.
 ///
-/// The GOVERNED size of llama-server's host-RAM prompt cache (`--cache-ram`),
-/// in MiB. llama.cpp defaults this to 8192 — 8 GiB of host RAM the substrate
-/// never passed, never budgeted, and never told the governor about
-/// (KV-CACHE-ECONOMY §4: "own it or turn it off"; the 2026-07-13 rule — no
-/// cache class without an owner). Measured 2026-08-26: a saved 20k-token
-/// conversation restores from this cache in ~0.1s vs ~32.9s re-prefill (~330×),
-/// so the cache is load-bearing for slot eviction — kept at HALF the default:
-/// 4 GiB comfortably holds every slot's conversation once on the current
-/// geometry, and the governor accounts this exact number as a term of the
-/// host-cache lease (`serving_daemon::moe_host_cache_lease_inputs`), so the
-/// expert cache can never be sized as if this RAM were free.
-/// COLD-START PRIOR only (restore-economy 1.b): the value a lane gets when no
-/// citizen demand has ever been measured (fresh install, or a single-purpose
-/// eval/vision lane). Every steady-state serve derives the real number via
-/// [`host_prompt_cache_mib`] from per-citizen measured demand — this constant
-/// is a declared prior with provenance, the same pattern as
-/// `ServingDemand`'s bootstrap ("cold start is a real state, not a missing
-/// measurement"), never the sizing decision itself.
-pub const CACHE_RAM_MIB: u32 = 4096;
 
 /// The ONE-CONVERSATION floor in BYTES — the largest single conversation this cache
 /// must be able to hold without thrashing, from this model's own geometry. Below it
@@ -207,7 +188,7 @@ pub fn one_conversation_bytes(citizen_demand_tokens: &[u32], kv_per_token: u64) 
 ///
 /// ## Why a constant was wrong
 ///
-/// `CACHE_RAM_MIB` was reasoned as "4 GiB comfortably holds every SLOT's
+/// The deleted `CACHE_RAM_MIB` was reasoned as "4 GiB comfortably holds every SLOT's
 /// conversation once". True, and irrelevant: we serve `--parallel 1`, and the
 /// citizens time-share that one slot. The cache must hold one conversation per
 /// LIVE CITIZEN, not per slot. Measured 2026-08-28 with four citizens on one
@@ -334,7 +315,7 @@ pub fn base_invocation(
             // turns from 0). The count is the engine's own (`n_ctx_checkpoints`).
             arg("--checkpoint-min-step"),
             arg("auto"),
-            // The governed host-RAM prompt cache — see [`CACHE_RAM_MIB`]. Explicit
+            // The governed host-RAM prompt cache — see [`host_prompt_cache_mib`]. Explicit
             // so llama.cpp's 8 GiB default can never run un-owned again (§4).
             arg("--cache-ram"),
             cache_ram_mib.to_string(),

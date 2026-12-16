@@ -99,11 +99,13 @@ pub(crate) struct InFlight {
     persona: String,
     /// The adapter request this generation was submitted as: the id the engine's transitions carry.
     request: crate::ai::RequestId,
-    /// The bound this turn STATED for itself on the wire — her measured expectation with
-    /// headroom ([`crate::inference::turn_bound::from_expectation`]). A generation dropped
-    /// while still inside it was healthy work, and the bound that reaped it (an outer act
-    /// deadline, a caller that walked away) was the undersized one.
-    turn_bound: Option<Duration>,
+    /// What this turn was EXPECTED to occupy (`expected_occupancy`). Its bound is derived
+    /// from it ([`crate::inference::turn_bound::from_expectation`]); a generation dropped
+    /// while still inside that bound was healthy work, and the bound that reaped it (an
+    /// outer act deadline, a caller that walked away) was the undersized one. A landed
+    /// generation records what it actually took against it: the turn overrun the next
+    /// bound is stretched by.
+    expected: Option<Duration>,
     started: Instant,
     /// The stream, when this path owned one. `None` = the caller took the chunks (a live
     /// Speak), so this witness cannot see the output and says so rather than reporting 0.
@@ -117,7 +119,7 @@ impl InFlight {
     pub fn arm(
         persona: &str,
         request: crate::ai::RequestId,
-        turn_bound: Option<Duration>,
+        expected: Option<Duration>,
         chunks: Option<UnboundedReceiver<GenerationChunk>>,
     ) -> Self {
         // The step's deadline must know a generation is in flight: one it ends from here is
@@ -126,7 +128,7 @@ impl InFlight {
         Self {
             persona: persona.to_string(),
             request,
-            turn_bound,
+            expected,
             started: Instant::now(),
             chunks,
             armed: true,
@@ -138,6 +140,13 @@ impl InFlight {
     pub fn disarm(&mut self) {
         if std::mem::take(&mut self.armed) {
             crate::cognition::health_ledger::note_generation_outcome(false);
+            if let Some(expected) = self.expected {
+                crate::inference::turn_bound::record_overrun(
+                    crate::inference::turn_bound::Predictor::Turn,
+                    expected,
+                    self.started.elapsed(),
+                );
+            }
         }
     }
 }
@@ -163,7 +172,7 @@ impl Drop for InFlight {
         };
         let (bound, source) = crate::inference::turn_bound::effective_bound_with_source(
             Duration::ZERO,
-            self.turn_bound,
+            crate::inference::turn_bound::from_expectation(self.expected),
         );
         let lost_names = partial.tool_calls.join(",");
         // The act this generation belonged to, from the step's own scope; `None` when it ran
@@ -182,10 +191,7 @@ impl Drop for InFlight {
             // above her sized its wait from her work, which is its own defect.
             bound_secs = bound.as_secs(),
             bound_source = source.as_str(),
-            expected_secs = self
-                .turn_bound
-                .map(|b| crate::inference::turn_bound::expectation_behind(b).as_secs())
-                .unwrap_or(0), // unwrap_or: 0 = no measured expectation existed to derive from
+            expected_secs = self.expected.map(|e| e.as_secs()).unwrap_or(0), // unwrap_or: 0 = no measured expectation existed
             // What was thrown away. `observed = false` = this path handed the stream to
             // the caller, so the counts are unknown, NOT zero.
             observed = observed,
