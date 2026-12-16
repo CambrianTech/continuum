@@ -21,7 +21,7 @@
 //! Other wins from owning the inference call directly:
 //! - No HTTP hop (in-process call vs localhost roundtrip)
 //! - Full control of `n_gpu_layers`, batch sizes, sampling
-//! - Direct access to LoRA hot-swap via `LlamaCppBackend::ensure_adapter`
+//! - Direct access to LoRA hot-swap via `LlamaCppBackend::wear_gene`
 //! - Metal command-buffer timing available for real GPU-utilization
 //!   metrics (planned follow-up — addresses "we can't even see what
 //!   percent GPU was used" observability gap)

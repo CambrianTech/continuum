@@ -231,7 +231,7 @@ fn try_new_from_succeeds_with_at_least_one_resolved_path() {
     }
 }
 
-/// what this catches: that the OWNED in-process page-in (`ensure_adapter`
+/// what this catches: that the OWNED in-process page-in (`wear_gene`
 /// → scheduler `set_loras` before decode, committed d763da1b7) actually
 /// LOADS a GGUF-lora produced by our own conversion path
 /// (`forge::lora_convert::mlx_to_gguf_lora`) against the real dense base

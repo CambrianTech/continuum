@@ -503,9 +503,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     // Page in each requested gene (idempotent) before generation.
                     // A missing/unreadable adapter file is a hard error — never
                     // silently run the base model in its place (Rule 2).
-                    for gene in &genes_for_closure {
-                        backend_for_blocking.ensure_adapter(&gene.id, &gene.path)?;
-                    }
+                    let worn = genes_for_closure
+                        .iter()
+                        .map(|gene| backend_for_blocking.wear_gene(gene))
+                        .collect::<Result<Vec<_>, _>>()?;
                     continuum_base::probe!(
                         class = "inference.generate.genes_ready",
                         request = %request_for_blocking,
@@ -525,7 +526,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         max_tokens,
                         sampler,
                         &stop_refs,
-                        &genes_for_closure,
+                        worn,
                     )
                     }).await.map_err(|e| format!("generate task panicked: {e}"))??;
                     answer.collect().await

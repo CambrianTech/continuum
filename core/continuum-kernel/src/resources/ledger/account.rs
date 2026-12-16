@@ -98,8 +98,8 @@ impl ResourceLeaseLedger {
         PlaceAccount { place, observed, physical, ours, mapped, placed, external, unowned, holders: self.holders_on(&kinds) }
     }
 
-    /// The physical place `kind` draws on: its backing, or itself.
-    fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+    /// The kind whose physical bytes `kind` draws on: its backing (unified memory: VRAM on RAM), else itself.
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
         self.backing.get(&kind).copied().unwrap_or(kind) // unwrap_or: a kind with no backing is its own place
     }
 

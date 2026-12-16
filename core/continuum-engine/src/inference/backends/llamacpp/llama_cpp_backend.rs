@@ -492,8 +492,8 @@ impl LlamaCppBackend {
 
     /// Gene `id` is loaded from `path` with its memory leased, once per engine: a gene already loaded charges nothing.
     /// Held across the load, the lock makes a second request for the same gene find it rather than load it again.
-    pub fn ensure_adapter(&self, id: &str, path: &Path) -> Result<(), super::GeneLoadRefused> {
-        self.genes.lock().adapter(&self.model, id, path).map(|_| ())
+    pub fn wear_gene(&self, gene: &crate::inference::backends::persona_scheduler::Gene) -> Result<crate::inference::backends::persona_scheduler::WornGene, super::GeneLoadRefused> {
+        self.genes.lock().wear(&self.model, gene)
     }
 
     /// Lazily spawn (or get) the persona scheduler. Single instance per backend: it owns the context
@@ -551,41 +551,13 @@ impl LlamaCppBackend {
         max_tokens: usize,
         sampler: llama::TurnSampler,
         stop_sequences: &[&str],
-        active_loras: &[crate::inference::backends::persona_scheduler::Gene],
+        worn: Vec<crate::inference::backends::persona_scheduler::WornGene>,
     ) -> Result<TurnAnswer, InferenceError> {
         let gen_start = Instant::now();
         let prompt_len_chars = turn.text.chars();
 
         // Channel for streaming tokens back from the scheduler.
         let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
-
-        // Resolve requested genes to live adapter handles from
-        // the cache BEFORE crossing to the scheduler thread (which can't lock
-        // our cache). A requested id that was never paged in via
-        // `ensure_adapter` is a hard error — never a silent base-model run
-        // (Rule 2: fail loud, name the cause). Empty in the common no-gene
-        // case, so the base path pays nothing.
-        let resolved_loras: Vec<(crate::inference::backends::persona_scheduler::Gene, Arc<LoraAdapter>)> = if active_loras.is_empty() {
-            Vec::new()
-        } else {
-            let genes = self.genes.lock();
-            active_loras
-                .iter()
-                .map(|gene| {
-                    genes
-                        .get(&gene.id)
-                        .map(|loaded| (gene.clone(), Arc::clone(&loaded.adapter)))
-                        .ok_or_else(|| {
-                            format!(
-                                "LoRA gene '{}' requested but not loaded — call \
-                                 ensure_adapter(id, path) before generate (Rule 2: \
-                                 refuse to silently run the base model in its place)",
-                                gene.id
-                            )
-                        })
-                })
-                .collect::<Result<Vec<_>, String>>()?
-        };
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
         let prompt = match turn.text {
@@ -616,7 +588,7 @@ impl LlamaCppBackend {
             max_tokens,
             sampler,
             stop_sequences: stop_sequences.iter().map(|s| s.to_string()).collect(),
-            active_loras: resolved_loras,
+            active_loras: worn,
             response_tx,
             persona_id,
             stream,

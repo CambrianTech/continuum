@@ -341,6 +341,12 @@ impl ResourceDaemon {
         Ok(LeaseGuard { daemon: std::sync::Arc::clone(self), lease_id: lease.lease_id, released: false })
     }
 
+    /// The kind whose physical bytes `kind` draws on: two leases on kinds with one pool compete for the same bytes
+    /// (unified memory: VRAM on RAM), so a holder sizing what it waits for sums them.
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+        self.governor.lock().pool_of(kind)
+    }
+
     /// The holder of `lease_id` declares its bytes resident (see [`LeaseGuard::landed`]).
     pub fn landed(&self, lease_id: &str) -> Result<(), LeaseError> {
         // only a reading observed from here on was taken after the declaration and can show the bytes

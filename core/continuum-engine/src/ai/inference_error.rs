@@ -140,7 +140,25 @@ pub enum InferenceError {
     /// A gene the request wears would not load against the served model (its file is missing, or was made
     /// for another base): permanent for the unchanged request, so it is refused, never resent (the M5,
     /// 2026-12-16: qwen35moe genes asked of a Qwen4 engine).
-    GeneUnloadable(llama::LoraLoadRefused),
+    GeneUnloadable(GeneRefusal),
+}
+
+/// Why a gene a request wears cannot be loaded as asked: permanent until the request names another file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GeneRefusal {
+    /// The served model's loader refused the file.
+    Load(llama::LoraLoadRefused),
+    /// Its file could not be read.
+    Unread { path: String, kind: std::io::ErrorKind },
+}
+
+impl std::fmt::Display for GeneRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Load(refused) => write!(f, "{refused}"),
+            Self::Unread { path, kind } => write!(f, "the gene file {path} could not be read: {kind}"),
+        }
+    }
 }
 
 impl InferenceError {

@@ -141,6 +141,11 @@ impl ResourceGovernor {
         self.ledger.landed(lease_id, from)
     }
 
+    /// The kind whose physical bytes `kind` draws on (see [`ResourceLeaseLedger::pool_of`]).
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+        self.ledger.pool_of(kind)
+    }
+
     /// Daemon feeds which kind a kind draws on (unified memory: VRAM on RAM), each tick.
     pub fn set_backing(&mut self, kind: ResourceKind, backing: Option<ResourceKind>) {
         self.ledger.set_backing(kind, backing);

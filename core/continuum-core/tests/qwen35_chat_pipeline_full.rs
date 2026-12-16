@@ -95,7 +95,7 @@ async fn qwen35_persona_style_chat_produces_coherent_short_reply() {
             GenerationAllocation::new(std::num::NonZeroU32::new(context_length).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
             None,
-            TurnPrompt { text: PromptText::Whole { text: &prompt, stable_prefix: None, settled_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() }, 2500, backend.turn_sampler(None, &sampling, None).expect("plain sampler"), &stop, &[])
+            TurnPrompt { text: PromptText::Whole { text: &prompt, stable_prefix: None, settled_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() }, 2500, backend.turn_sampler(None, &sampling, None).expect("plain sampler"), &stop, Vec::new())
         .expect("submit test turn")
         .collect()
         .await
@@ -172,7 +172,7 @@ async fn qwen35_scheduler_json_grammar_returns_object() {
             128,
             backend.turn_sampler(None, &sampling, None).expect("plain sampler"),
             &["<|im_end|>", "<|endoftext|>"],
-            &[],
+            Vec::new(),
         )
         .expect("submit test turn")
         .collect()

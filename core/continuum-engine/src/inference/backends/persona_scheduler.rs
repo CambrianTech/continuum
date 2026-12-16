@@ -23,7 +23,7 @@ mod driver;
 pub mod lane_capture;
 mod emit;
 mod gene;
-pub use gene::Gene;
+pub use gene::{Artifact, Gene, WornGene};
 mod held_view;
 mod preserve;
 mod record;
@@ -266,7 +266,7 @@ pub struct TurnRequest {
     pub stop_sequences: Vec<String>,
     /// Genes for this turn, each with its handle, resolved by the backend before enqueue. Empty is
     /// the base model.
-    pub active_loras: Vec<(Gene, Arc<LoraAdapter>)>,
+    pub active_loras: Vec<WornGene>,
     /// Tokens stream back through this.
     pub response_tx: tokio::sync::mpsc::UnboundedSender<TokenEvent>,
     /// How much her mind needs this turn: the lane ranks by it (driver/lane.rs).

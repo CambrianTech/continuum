@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use continuum_persona_llama::Genes;
-use llama::{LoraAdapter, Model};
+use llama::Model;
 
-use crate::inference::backends::persona_scheduler::gene::{signature, Gene};
+use crate::inference::backends::persona_scheduler::gene::{signature, Gene, WornGene};
 
 /// What her blocks were computed under beside the token ids. The model is this context's own, and no
 /// native media reaches this path (the prompt is text), so her gene set is the rest: its identity (ids
@@ -36,9 +36,13 @@ impl std::fmt::Debug for Basis {
 
 impl Basis {
     /// The basis a turn runs under, and its adapters as the engine applies them.
-    pub(super) fn of(turn: &[(Gene, Arc<LoraAdapter>)]) -> (Self, Genes) {
-        let adapters: Genes = turn.iter().map(|(gene, adapter)| (Arc::clone(adapter), gene.scale)).collect::<Vec<_>>().into();
-        let basis = Self { genes: signature(turn.iter().map(|(gene, _)| gene)), sources: turn.iter().map(|(gene, _)| gene.clone()).collect(), adapters: Some(Arc::clone(&adapters)) };
+    pub(super) fn of(turn: &[WornGene]) -> (Self, Genes) {
+        let adapters: Genes = turn.iter().map(|worn| (Arc::clone(&worn.adapter), worn.gene.scale)).collect::<Vec<_>>().into();
+        let basis = Self {
+            genes: signature(turn.iter().map(|worn| (&worn.gene, &worn.artifact))),
+            sources: turn.iter().map(|worn| worn.gene.clone()).collect(),
+            adapters: Some(Arc::clone(&adapters)),
+        };
         (basis, adapters)
     }
 
@@ -65,14 +69,16 @@ impl Basis {
         if let Some(genes) = self.served_genes() {
             return Ok(genes);
         }
-        if signature(self.sources.iter()) != self.genes {
-            return Err(format!("her genes ({}) were not served, and the files kept with her blocks do not name them", self.genes));
+        let refused = |gene: &Gene, why: crate::inference::backends::llamacpp::GeneLoadRefused| {
+            format!("her gene {} could not be loaded again from {}: {why}", gene.id, gene.path.display())
+        };
+        // what her blocks were computed under is what those files hold now, or nothing is loaded or prefilled under them
+        let held = self.sources.iter().map(|gene| table.lock().identify(&gene.path).map_err(|why| refused(gene, why))).collect::<Result<Vec<_>, String>>()?;
+        if signature(self.sources.iter().zip(held.iter())) != self.genes {
+            return Err(format!("her genes ({}) were not served, and the files kept with her blocks no longer hold them", self.genes));
         }
-        let mut adapters = Vec::with_capacity(self.sources.len());
-        for gene in self.sources.iter() {
-            let adapter = table.lock().adapter(model, &gene.id, &gene.path).map_err(|why| format!("her gene {} could not be loaded again from {}: {why}", gene.id, gene.path.display()))?;
-            adapters.push((adapter, gene.scale));
-        }
+        let worn = self.sources.iter().map(|gene| table.lock().wear(model, gene).map_err(|why| refused(gene, why))).collect::<Result<Vec<_>, String>>()?;
+        let adapters: Vec<_> = worn.into_iter().map(|worn| (worn.adapter, worn.gene.scale)).collect();
         let genes: Genes = adapters.into();
         self.adapters = Some(Arc::clone(&genes));
         continuum_base::probe!(class = "persona.engine.genes_loaded", genes = %self.genes, count = self.sources.len() as u64,
