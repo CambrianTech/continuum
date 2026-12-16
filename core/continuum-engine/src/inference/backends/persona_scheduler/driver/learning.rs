@@ -704,6 +704,8 @@ mod tests {
         })
     }
 
+    // what this catches: a release waiting behind six unrelated lessons (404 s on the 5090),
+    // or overtaking its own lesson or another control command.
     #[test]
     fn release_passes_only_trailing_lessons_of_other_seats() {
         let a = SeatId(uuid::Uuid::from_u128(1));
