@@ -553,7 +553,7 @@ pub async fn apply_act(
                 if let Some(published) =
                     crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, said_text).await
                 {
-                    receipt_probe(body.persona_id, receipt_room, "said", act_lines.len() as u64, &published);
+                    receipt_probe(ReceiptProbe { persona_id: body.persona_id, room: receipt_room, kind: "said", acts: act_lines.len() as u64, published: &published });
                 }
             }
             // Act lines are telemetry on the Event plane: they must not wake agents.
@@ -562,7 +562,7 @@ pub async fn apply_act(
                 if let Some(published) =
                     crate::cognition::extensions::publish_as_event(body.persona_id, receipt_room, &act_text).await
                 {
-                    receipt_probe(body.persona_id, receipt_room, "act", act_lines.len() as u64, &published);
+                    receipt_probe(ReceiptProbe { persona_id: body.persona_id, room: receipt_room, kind: "act", acts: act_lines.len() as u64, published: &published });
                 }
             }
         }
@@ -811,24 +811,33 @@ mod tests {
 
 /// One probe per receipt outcome; the plane is named by `kind`, and `acts` counts the batch's act
 /// lines on both planes (a said-only receipt still reports the batch it rode). Fable's #6383 review:
-/// the two match blocks differed only by kind and acts — one site now says it once.
-fn receipt_probe(persona_id: Uuid, room: Uuid, kind: &'static str, acts: u64, published: &Result<(), impl std::fmt::Display>) {
-    match published {
+/// the two match blocks differed only by kind and acts — one site now says it once. The five values
+/// travel together, so they travel together in a struct — the very rule this helper was added under.
+struct ReceiptProbe<'a> {
+    persona_id: Uuid,
+    room: Uuid,
+    kind: &'static str,
+    acts: u64,
+    published: &'a Result<(), crate::cognition::extensions::InRoomError>,
+}
+
+fn receipt_probe(p: ReceiptProbe<'_>) {
+    match p.published {
         Ok(()) => continuum_base::probe!(
             class = "room.work_receipt.published",
-            room = %room,
-            actor = %persona_id,
-            acts = acts,
-            kind = kind,
+            room = %p.room,
+            actor = %p.persona_id,
+            acts = p.acts,
+            kind = p.kind,
             "act receipt radiated on its plane — words as conversation, act lines as telemetry no agent is woken by"
         ),
         Err(e) => continuum_base::probe!(
             class = "room.work_receipt.failed",
-            room = %room,
-            actor = %persona_id,
+            room = %p.room,
+            actor = %p.persona_id,
             error = %e,
-            acts = acts,
-            kind = kind,
+            acts = p.acts,
+            kind = p.kind,
             "act receipt did not reach the room transcript"
         ),
     }
