@@ -1,10 +1,20 @@
 //! Platform-specific installer adapters for continuum-host.
 //!
 //! This module provides the unified interface that install.rs calls without any #[cfg]:
-//! each platform's implementation lives in its own file, and mod.rs dispatches to the
-//! right one via cfg. Ratchet rule: "OS differences belong inside the capability's
-//! adapter within continuum-host (mod.rs holds logic once; unix.rs/windows.rs hold only
-//! the differing calls), never interleaved here."
+//! each platform's implementation lives in its own file, and mod.rs chooses one at the
+//! module boundary. Ratchet rule: "OS differences belong inside the capability's adapter
+//! within continuum-host (mod.rs holds logic once; unix.rs/windows.rs hold only the
+//! differing calls), never interleaved here."
+//!
+//! Card 77ec829d (Fable's review of #6381): the install ARMS live here now — one set of
+//! function names, every adapter implementing all of them (the real calls where this
+//! platform has the capability; its own fact or refusal elsewhere). The bin branches on
+//! no OS: it calls these names, and each adapter states its own compile-time facts
+//! ([SERVICE_HANDOFF]) rather than comparing OS strings at runtime. The pure judgment
+//! half of the Windows task registration stays in continuum-cli-lifecycle with the
+//! installed-release record it reads — that record has consumers across engine and bin
+//! and this crate depends on nothing in Continuum — and is injected into
+//! [install_supervisor_arm] as a closure by the caller.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -62,11 +72,6 @@ impl std::fmt::Display for InstallError {
 
 impl std::error::Error for InstallError {}
 
-/// Whether the reboot path uses Windows service handoff.
-pub fn is_windows_service_handoff() -> bool {
-    std::env::consts::OS == "windows"
-}
-
 // ---------------------------------------------------------------------------
 // Drift / prebuilt adapters — stubs on platforms where the real machinery lives
 // behind core's types (host cannot import them: circular dependency). install.rs
@@ -90,3 +95,287 @@ pub async fn get_prebuilt_core(_repo: &std::path::Path, _head: &str) -> Result<O
     // Stub — host cannot access PreparedCoreService/PrebuiltCore (core's types). install.rs uses runtime dispatch.
     Ok(None)
 }
+
+// ---------------------------------------------------------------------------
+// The platform facts the arms answer with, stated once per adapter.
+// ---------------------------------------------------------------------------
+
+/// Whether this machine's core is owned by a registered system service across a reboot.
+/// Each adapter states its own fact at compile time (Fable, review of #6381: "a platform
+/// fact is known at compile time and belongs to the adapter … never a string compare").
+/// Windows: true — the ContinuumCore scheduled task owns the core. macOS: false — launchd
+/// ownership is expressed by the supervisor arms themselves, and the reboot handoff waits
+/// on the job rather than on a service handoff. Other platforms: false until an arm says
+/// otherwise.
+#[cfg(target_os = "macos")]
+pub use macos::SERVICE_HANDOFF;
+#[cfg(windows)]
+pub use windows::SERVICE_HANDOFF;
+#[cfg(not(any(target_os = "macos", windows)))]
+pub use unix_generic::SERVICE_HANDOFF;
+
+// ---------------------------------------------------------------------------
+// The arm contracts: what every platform's install arms speak, held once.
+// ---------------------------------------------------------------------------
+
+/// What one arm of `install` found and did. The orchestrator sums these: a bare
+/// `install` exits non-zero only when drift remains after every arm has run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArmReport {
+    /// Ways the arm's subject differed from the contract when read.
+    pub drift_before: usize,
+    /// Ways still differing after the arm ran (equal to `drift_before` under --check).
+    pub drift_after: usize,
+}
+
+impl ArmReport {
+    pub fn converged() -> Self {
+        Self::default()
+    }
+    pub fn read_only(drift: usize) -> Self {
+        Self {
+            drift_before: drift,
+            drift_after: drift,
+        }
+    }
+}
+
+/// Why an arm call failed. `OtherPlatform` is this platform's static refusal (the arm exists
+/// on one OS only); `Failed` names what failed (`kind`, so a caller can match) and carries
+/// the diagnosis words for Display and the operator.
+///
+/// The words are plain text, honestly: the scheduler boundary upstream (the PowerShell
+/// runner and task reads in `windows.rs`) still answers with its own flattened strings, and
+/// typing those is a change of its own — until it lands, wrapping the same text in a newtype
+/// whose only job would be to satisfy a lint is the dishonest option (Fable, review of
+/// #6381). The card that types the boundary's errors is named on this branch.
+#[derive(Debug)]
+pub enum ArmError {
+    /// The arm exists on one platform only; this is that platform's own refusal, stated statically.
+    OtherPlatform { refusal: &'static str },
+    /// A dynamic failure: `kind` names what failed so a caller can match; `detail` carries the
+    /// diagnosis words for Display and the operator.
+    Failed { kind: ArmFailureKind, detail: String },
+}
+
+/// What an arm call's [`ArmError::Failed`] was — the matchable half of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmFailureKind {
+    /// An upstream call (task report, powershell runner, launchd registration) failed with its own words.
+    UpstreamCall,
+    /// The job was registered but the core never came under it.
+    NotSupervised,
+    /// A crash-test precondition refused the test.
+    CrashTestRefused,
+    /// kill -9 itself failed.
+    KillFailed,
+    /// The core healed, but slower than the receipt allows.
+    HealedTooSlow,
+    /// The bounded wait for ownership ended without an owner.
+    WaitOwned,
+    /// The supervision verdict is not healthy (and no crash test was asked for).
+    UnsupervisedVerdict,
+}
+
+impl ArmError {
+    /// Wrap an already-flattened upstream failure — a base runner's own words — as this arm's
+    /// typed error. The flattening happened below this layer; wrapping it here is what keeps the
+    /// seam matchable instead of adding another format site.
+    pub fn upstream(why: String) -> Self {
+        Self::Failed { kind: ArmFailureKind::UpstreamCall, detail: why }
+    }
+}
+
+impl std::fmt::Display for ArmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherPlatform { refusal } => write!(f, "{refusal}"),
+            Self::Failed { detail, .. } => write!(f, "{detail}"),
+        }
+    }
+}
+
+impl std::error::Error for ArmError {}
+
+/// The scheduler's task names — the vocabulary of the Windows boundary. continuum-cli-lifecycle's
+/// plan-and-drift judgment half re-exports these; they live here because the adapters' reads name them.
+pub const CORE_TASK: &str = "ContinuumCore";
+pub const DEPLOY_TASK: &str = "ContinuumDeploy";
+/// How often the supervisor's sibling asks whether a deploy is owed.
+pub const DEPLOY_EVERY_MIN: u32 = 10;
+
+/// A task as the scheduler reports it, through one query — enough to judge drift
+/// from the contract. `present: false` is the whole report for an absent task.
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskReport {
+    pub present: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub arguments: String,
+    #[serde(default)]
+    pub working_directory: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub state: String,
+    /// `S4U`, `Interactive`, `Password`, `ServiceAccount`, …
+    #[serde(default)]
+    pub logon_type: String,
+    /// `Limited` (= LeastPrivilege) or `Highest`.
+    #[serde(default)]
+    pub run_level: String,
+    /// The principal resolved to a SID (empty when it could not be).
+    #[serde(default)]
+    pub user_sid: String,
+    /// CIM class names: `MSFT_TaskBootTrigger`, `MSFT_TaskLogonTrigger`, `MSFT_TaskTimeTrigger`, …
+    #[serde(default, deserialize_with = "string_or_seq")]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub actions: u32,
+    /// The task's security descriptor, SDDL.
+    #[serde(default)]
+    pub sddl: String,
+}
+
+/// PowerShell 5.1 serializes a one-element array property as a bare string; the
+/// report must read either.
+fn string_or_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
+}
+
+/// One way a registered task differs from the contract. Each names WHAT, so the
+/// receipt can say what the elevation changed — or what it failed to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drift {
+    Absent,
+    /// The principal outlives no session: anything but S4U dies with a logon.
+    LogonType(String),
+    /// Unprivileged, always.
+    RunLevel(String),
+    /// The wrong trigger class (a logon trigger needs a logon).
+    Triggers(Vec<String>),
+    /// Not the release/arguments the plan names, or not one action.
+    Action,
+    Disabled,
+    /// Another principal's task.
+    Principal(String),
+    /// The caller cannot `schtasks /Run` it (`continuum start`'s handoff needs RX).
+    CallerAccess,
+}
+
+/// What PowerShell said, as a human line. Under `-NonInteractive -EncodedCommand`
+/// its stderr is CLIXML (`#< CLIXML <Objs …><S S="Error">…</S>`) with CR/LF
+/// spelled `_x000D__x000A_`; a consent refusal reads as a 600-byte XML blob
+/// unless it is unwrapped. Plain stderr passes through untouched.
+///
+/// A pure text operation, held at the contract layer: both Windows boundary runners use
+/// it and its tests run on every machine, so gating it to one adapter would move the
+/// test surface with it for no gain.
+pub fn plain_stderr(raw: &str) -> String {
+    if !raw.trim_start().starts_with("#< CLIXML") {
+        return raw.trim().to_string();
+    }
+    let mut lines = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("<S S=\"Error\">") {
+        let body = &rest[start + "<S S=\"Error\">".len()..];
+        let Some(end) = body.find("</S>") else { break };
+        let text = body[..end]
+            .replace("_x000D__x000A_", "")
+            .replace("&gt;", ">")
+            .replace("&lt;", "<")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        let text = text.trim();
+        // Keep the message lines; drop PowerShell's position/category trailer.
+        if !text.is_empty()
+            && !text.starts_with('+')
+            && !text.starts_with("At line:")
+            && !text.contains("CategoryInfo")
+            && !text.contains("FullyQualifiedErrorId")
+        {
+            lines.push(text.to_string());
+        }
+        rest = &body[end..];
+    }
+    if lines.is_empty() {
+        raw.trim().to_string()
+    } else {
+        lines.join(" ")
+    }
+}
+
+/// What the macOS supervisor arm does about drift it reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ArmMode {
+    /// Read the registered supervision against the contract and report; write nothing.
+    CheckOnly,
+    /// Report, then on drift write: stop through the save rail, register, hand over the launch.
+    Converge,
+}
+
+/// Which launchd domain the registration targets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorDomain {
+    /// The system LaunchDaemon (the default; one sudo).
+    System,
+    /// The user's agent (`--user`).
+    UserAgent,
+}
+
+/// Everything the macOS supervisor arm needs, grouped so the call site says what travels
+/// together. The bin injects its own pieces (socket, home, slot path, artifact/command/
+/// library-path computations); every other platform answers with this arm's refusal.
+pub struct MacosSupervisorArm {
+    pub mode: ArmMode,
+    pub domain: SupervisorDomain,
+    pub socket: String,
+    pub home: String,
+    pub slot: std::path::PathBuf,
+    /// Resolves the core artifact to register (the bin's own computation).
+    pub resolve_artifact: fn() -> Result<std::path::PathBuf, ArmError>,
+    /// Builds the direct-launch Command for an artifact.
+    pub command_of: fn(&std::path::Path, &str) -> std::process::Command,
+    /// Applies the runtime library path to a launch Command.
+    pub library_path_on: fn(&mut std::process::Command) -> Result<(), ArmError>,
+}
+
+// ---------------------------------------------------------------------------
+// The arm surface: one set of names on every platform, chosen once at this
+// module boundary. Each adapter implements all of them — the real calls where
+// this platform has the capability, its own fact (None) or refusal elsewhere.
+// The bin (`continuum install`) imports these and branches on no OS.
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+pub use macos::{
+    add_dir_to_user_path, core_task_description, install_supervisor_arm,
+    install_supervisor_macos_arm, register_elevated_lines, register_elevated_plan,
+    supervisor_status_arm, uninstall_macos_arm, user_path,
+};
+#[cfg(windows)]
+pub use windows::{
+    add_dir_to_user_path, caller_sid, core_task_description, install_supervisor_arm,
+    install_supervisor_macos_arm, powershell, register_elevated_lines, register_elevated_plan,
+    run_installer_script, supervisor_status_arm, task_report, uninstall_macos_arm, user_path,
+};
+#[cfg(not(any(target_os = "macos", windows)))]
+pub use unix_generic::{
+    add_dir_to_user_path, core_task_description, install_supervisor_arm,
+    install_supervisor_macos_arm, register_elevated_lines, register_elevated_plan,
+    supervisor_status_arm, uninstall_macos_arm, user_path,
+};
