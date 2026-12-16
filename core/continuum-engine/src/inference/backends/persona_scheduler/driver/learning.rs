@@ -13,7 +13,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
-use continuum_persona_engine::residency::LessonRows;
+use continuum_persona_engine::residency::{LessonRows, WalkMeasure};
+use std::num::NonZeroUsize;
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
 use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
@@ -24,7 +25,7 @@ use super::Driver;
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
-    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
+    say, ElasticTile, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
 };
 
 /// What reaches the driver: every verb as told, except a lesson, which arrives rendered.
@@ -54,7 +55,7 @@ pub(crate) struct Lesson {
     pub(crate) seat: SeatId,
     pub(crate) step: StepId,
     pub(crate) rendered: Rendered,
-    pub(crate) tile: std::num::NonZeroU32,
+    pub(crate) tile: ElasticTile,
     pub(crate) admission: Box<dyn ReplyAdmission>,
 }
 
@@ -151,9 +152,9 @@ struct Entry {
 
 enum Phase {
     Measured { source: ShadowSource },
-    Loaded { shadow: Arc<Shadow> },
+    Loaded { shadow: Arc<Shadow>, walk_bytes: NonZeroUsize },
     /// Her prefill rows learn into it as she serves (`learns_for`), and the tier holds it while it trains.
-    Seated { shadow: Arc<Shadow> },
+    Seated { shadow: Arc<Shadow>, walk_bytes: NonZeroUsize },
     /// Held until a release proves it gone: a detach, a reply's restoration or a release was not
     /// confirmed, so the shadow may still be attached and, when `retained`, holds an optimizer.
     Quarantined { shadow: Arc<Shadow>, retained: bool },
@@ -281,7 +282,7 @@ impl Driver<'_, '_> {
             Phase::Measured { source } => source,
             // loaded already, told a smaller fit (what it measured no longer leases beside what others took since):
             // its shadow is measured again within it, a smaller tile of her reply, never reloaded
-            Phase::Loaded { shadow } => return self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit),
+            Phase::Loaded { shadow, .. } => return self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit),
             phase => return self.keep(seat, Entry { phase, ..entry }, "load of a seat past measuring"),
         };
         let loaded = match &source {
@@ -331,16 +332,19 @@ impl Driver<'_, '_> {
             return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
         }
         match measured {
-            Ok((optimizer, workspace, rows)) => {
+            Ok((optimizer, mut workspace, tile)) => {
+                let Some(walk_bytes) = take_walk_quote(&mut workspace) else {
+                    return say(Said::Seat { seat, state: SeatState::Refused { why: "missing native walk host measurement".into() } });
+                };
                 let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
-                continuum_base::probe!(class = "learning.seat.measured", persona = %persona.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
+                continuum_base::probe!(class = "learning.seat.measured", persona = %persona.0, reply_rows = entry_rows.reply().get(), tile_rows = tile.get(), walk_bytes = walk_bytes.get(), lesson_rows = entry_rows.whole().get(),
                     optimizer_device = bytes(llama::MemoryRole::OptimizerStatic), workspace_required = bytes(llama::MemoryRole::SharedComputeRequired),
                     workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
                     host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
                     "what one learning step was measured to need, by role: where its memory goes");
                 // her whole reply kept: a refit measures from it again, and it bounds what an elastic workspace wants
-                self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Loaded { shadow } });
-                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole(), reply: entry_rows.reply() } });
+                self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Loaded { shadow, walk_bytes } });
+                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: tile, lesson_rows: entry_rows.whole(), reply: entry_rows.reply() } });
             }
             Err(refusal) => {
                 // Detached: the last reference goes before the trainer hears nothing remains.
@@ -356,14 +360,18 @@ impl Driver<'_, '_> {
     /// the measured overshoot and is at most half the last, so they end at a one-row tile, at most log2(reply) + 1 of
     /// them, each a dry run that allocates nothing. (The 5090 12-08: Kimi's 3,059-row correction measured as one graph
     /// asked 12.90 GB of workspace growth with 30 MB grantable.)
-    fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<(Vec<llama::MemoryRow>, Vec<llama::MemoryRow>, LessonRows), continuum_persona_engine::residency::TierRefusal> {
-        let mut rows = rows;
+    fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<(Vec<llama::MemoryRow>, Vec<llama::MemoryRow>, std::num::NonZeroU32), continuum_persona_engine::residency::TierRefusal> {
+        // Zero means unlimited to the native planner. At zero free RAM ask for its
+        // minimum footprint and let the existing lease owner refuse the quote.
+        let host_bytes = NonZeroUsize::MIN.saturating_add((fit.ram as usize).saturating_sub(1));
+        let tile = self.engine.tier().learning_tile(mind, rows.reply())?;
+        let mut walk = WalkMeasure { lesson: rows, tile, host_bytes };
         loop {
-            let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, rows)?;
-            let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| LessonRows::new(smaller_tile(rows.reply(), over)?, rows.whole()));
+            let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, walk)?;
+            let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| smaller_walk(walk, over));
             match smaller {
-                Some(next) => rows = next,
-                None => return Ok((optimizer, workspace, rows)),
+                Some(next) => walk = next,
+                None => return Ok((optimizer, workspace, walk.tile)),
             }
         }
     }
@@ -373,22 +381,22 @@ impl Driver<'_, '_> {
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return say(Said::Seat { seat, state: SeatState::Refused { why: "seat of a seat never loaded".into() } });
         };
-        let shadow = match entry.phase {
-            Phase::Loaded { shadow } => shadow,
+        let (shadow, walk_bytes) = match entry.phase {
+            Phase::Loaded { shadow, walk_bytes } => (shadow, walk_bytes),
             phase => return self.keep(seat, Entry { phase, ..entry }, "seat of a seat not loaded"),
         };
         match self.engine.retain_shadow(&shadow, lease) {
             Ok(()) => {
-                self.learning.seats.insert(seat, Entry { phase: Phase::Seated { shadow }, ..entry });
+                self.learning.seats.insert(seat, Entry { phase: Phase::Seated { shadow, walk_bytes }, ..entry });
                 say(Said::Seat { seat, state: SeatState::Seated { optimizer: OptimizerStart::Cold } });
             }
-            Err(_lease) => self.keep(seat, Entry { phase: Phase::Loaded { shadow }, ..entry }, "native code refused to retain the shadow"),
+            Err(_lease) => self.keep(seat, Entry { phase: Phase::Loaded { shadow, walk_bytes }, ..entry }, "native code refused to retain the shadow"),
         }
     }
 
     fn checkpoint(&mut self, seat: SeatId, into: &std::path::Path, binding: &str) {
         let outcome = match self.learning.seats.get(&seat) {
-            Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
+            Some(Entry { mind, phase: Phase::Seated { shadow, .. }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
                 Ok(steps) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
                 Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() },
             },
@@ -401,7 +409,7 @@ impl Driver<'_, '_> {
     /// ours, until the staging ring carries it) keeps it, said as Kept, so the trainer's lease stays whole.
     fn demote(&mut self, seat: SeatId) {
         let state = match self.learning.seats.get(&seat) {
-            Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.demote_shadow(mind_of(*mind), shadow) {
+            Some(Entry { mind, phase: Phase::Seated { shadow, .. }, .. }) => match self.engine.demote_shadow(mind_of(*mind), shadow) {
                 Ok(llama::Demoted::Paged { resident }) => SeatState::Demoted { resident },
                 Ok(llama::Demoted::NotGiven) => SeatState::Kept { why: "her optimizer is native memory on this device: nothing of ours to page".into() },
                 Err(refusal) => SeatState::Kept { why: refusal.to_string().into() },
@@ -421,8 +429,8 @@ impl Driver<'_, '_> {
         let (shadow, retained) = match entry.phase {
             Phase::Measured { .. } => (None, false),
             // Detached since its measure: dropping it frees its weights.
-            Phase::Loaded { shadow } => (Some(shadow), false),
-            Phase::Seated { shadow } => (Some(shadow), true),
+            Phase::Loaded { shadow, .. } => (Some(shadow), false),
+            Phase::Seated { shadow, .. } => (Some(shadow), true),
             Phase::Quarantined { shadow, retained } => {
                 if let Err(attached) = self.engine.detach_shadow(mind) {
                     self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained }, ..entry });
@@ -464,16 +472,16 @@ impl Driver<'_, '_> {
             return refused("a lesson for a seat never seated".into());
         };
         let Entry { mind, optimizer, rows, phase } = entry;
-        let shadow = match phase {
-            Phase::Seated { shadow } => shadow,
+        let (shadow, walk_bytes) = match phase {
+            Phase::Seated { shadow, walk_bytes } => (shadow, walk_bytes),
             other => {
                 self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other });
                 return refused("a lesson for a seat not seated".into());
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        let (outcome, quarantined) = self.learn_seated(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
-        let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
+        let (outcome, quarantined) = self.learn_seated(Seated { seat, mind, rows, tile, walk_bytes, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
+        let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow, walk_bytes } };
         self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
         if let Some(why) = quarantined {
             say(Said::Seat { seat, state: SeatState::Quarantined { why } });
@@ -496,6 +504,17 @@ impl Driver<'_, '_> {
 
     fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
+        // A retained optimizer must finish through its owner before native recovery.
+        // Refuse the step now so that owner can checkpoint and release without a doomed prefill.
+        if let Some(why) = self.engine.tier().learning_blocker() {
+            continuum_base::probe!(class = "learning.workspace.skipped", seat = %seated.seat.0, why = %why,
+                "native learning cannot begin, skip prefill and finish through the shadow owner");
+            return refused(format!("learning cannot begin: {why}"));
+        }
+        let tile = match self.engine.tier().learning_tile(mind_of(seated.mind), seated.tile.requested.min(seated.rows.reply())) {
+            Ok(tile) => tile,
+            Err(why) => return refused(why.to_string()),
+        };
         if let Err(unbound) = self.switch_to(seated.mind, false) {
             return refused(format!("she could not be bound to learn: {unbound}"));
         }
@@ -535,37 +554,24 @@ impl Driver<'_, '_> {
             Err(Unbrought::Yielded) => return (StepOutcome::Unchanged, None),
             Err(Unbrought::Refused(why)) => return refused(format!("the lesson's context could not be reached: {why}")),
         };
-        // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
-        // end at the lesson's context, so the reply is the reply rows alone
-        let reply = match self.engine.active_mut() {
-            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, seated.tile),
-            None => return refused("nothing was bound after reaching the lesson's context".into()),
-        };
-        let Some(reply) = reply else {
-            return refused("the lesson has no reply past its context".into());
-        };
-        // her workspace was sized for a tile of her reply over a lesson of these rows: a reply of any length learns in
-        // those tiles; a longer lesson is measured again
         let Some(lesson) = seated.rendered.rows() else {
             return refused("the lesson renders to no rows a seat can hold".into());
         };
         if lesson.whole() > seated.rows.whole() {
             return (StepOutcome::TooLong { need: lesson.whole() }, None);
         }
-        let stepping = std::time::Instant::now();
+        let consumer = format!("learning:{}:walk", seated.seat.0);
+        // Price the walk against the same consumer as admission. Global free includes other owners' floors.
+        let free = self.on_board.walk_room(&consumer);
+        let Some(limit) = WalkLimit::within(tile.min(lesson.reply()), seated.walk_bytes, free) else {
+            continuum_base::probe!(class = "learning.walk.deferred", free = ?free, "no host capacity at the reply boundary");
+            return (StepOutcome::Unchanged, None);
+        };
+        // Every exit after attach, including a declined quote, must pass through detach.
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
-            Ok(()) => match self.engine.learn_active(seated.shadow, &reply, admission, go_on) {
-                Ok(Finished::Learned { steps, loss, .. }) => (StepOutcome::Learned { steps, loss }, None),
-                Ok(Finished::Unchanged { .. }) => (StepOutcome::Unchanged, None),
-                Ok(Finished::Uncertain { steps, .. }) => (StepOutcome::Uncertain { steps }, None),
-                Ok(Finished::Failed { refusal, .. }) => {
-                    (StepOutcome::Refused { why: "her restoration was not confirmed: the seat is quarantined".into() }, Some(refusal.to_string().into()))
-                }
-                Err((refusal, _admission)) => refused(refusal.to_string()),
-            },
+            Ok(()) => self.walk_attached(walk::AttachedWalk { mind, lesson, limit, consumer }, &seated, admission, go_on),
             Err(refusal) => refused(refusal.to_string()),
         };
-        self.learning.optimized = Some(stepping.elapsed());
         match self.engine.detach_shadow(mind) {
             Ok(()) => learned,
             Err(attached) => (learned.0, Some(attached.to_string().into())),
@@ -598,14 +604,16 @@ struct Seated<'a> {
     mind: PersonaId,
     rows: LessonRows,
     /// The reply rows a tile learns at once, as the trainer sized it from what her lease holds now.
-    tile: std::num::NonZeroU32,
+    tile: ElasticTile,
+    walk_bytes: NonZeroUsize,
     shadow: &'a Shadow,
     rendered: &'a Rendered,
 }
 
-/// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
-/// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
-/// on every one whose next token is hers, and the tail she held past that prefix, restored after.
+fn smaller_walk(walk: WalkMeasure, over: f64) -> Option<WalkMeasure> {
+    Some(WalkMeasure { tile: smaller_tile(walk.tile, over)?, ..walk })
+}
+
 /// The next tile to probe for a reply measured `over` times past its fit: scaled down by the overshoot, at most half
 /// the last and at least one row; `None` at one row, where a smaller fit cannot shrink it.
 fn smaller_tile(tile: std::num::NonZeroU32, over: f64) -> Option<std::num::NonZeroU32> {
@@ -614,7 +622,40 @@ fn smaller_tile(tile: std::num::NonZeroU32, over: f64) -> Option<std::num::NonZe
     std::num::NonZeroU32::new(scaled.clamp(1, half.get()))
 }
 
-fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::NonZeroU32) -> Option<LearnReply> {
+/// A walk is scratch space for the active backward pass. Only its price survives
+/// prefill. The other rows remain with the workspace owner.
+fn take_walk_quote(workspace: &mut Vec<llama::MemoryRow>) -> Option<NonZeroUsize> {
+    let mut quotes = workspace.iter().filter(|row| row.role == llama::MemoryRole::WalkHost);
+    let quote = quotes.next()?;
+    if !quote.host || quotes.next().is_some() {
+        return None;
+    }
+    let bytes = NonZeroUsize::new(usize::try_from(quote.bytes).ok()?)?;
+    workspace.retain(|row| row.role != llama::MemoryRole::WalkHost);
+    Some(bytes)
+}
+
+#[test]
+fn prefill_keeps_the_walk_quote_without_holding_its_ram() {
+    let walk = llama::MemoryRow {
+        device: "CPU".into(), buffer_type: "CPU".into(), role: llama::MemoryRole::WalkHost, bytes: 29_962_741_280, host: true,
+    };
+    let other = llama::MemoryRow { role: llama::MemoryRole::SharedComputeGrowth, bytes: 32, ..walk.clone() };
+    let mut rows = vec![other.clone(), walk.clone()];
+    assert_eq!(take_walk_quote(&mut rows).map(|n| n.get() as u64), Some(walk.bytes));
+    assert_eq!(rows, [other]);
+    assert!(take_walk_quote(&mut rows).is_none());
+    assert!(take_walk_quote(&mut vec![walk.clone(), walk]).is_none());
+}
+
+mod walk;
+use walk::WalkLimit;
+
+/// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
+/// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
+/// on every one whose next token is hers, and the tail she held past that prefix, restored after.
+fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, limit: WalkLimit) -> Option<LearnReply> {
+    let WalkLimit { tile, walk_bytes } = limit;
     let last_context = rendered.reply_from.checked_sub(1)?;
     let n_cached = common_prefix(held, &rendered.tokens).min(last_context);
     let tokens = rendered.tokens[n_cached..].to_vec();
@@ -625,12 +666,25 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
         })
         .collect();
     let restore = held[n_cached..].to_vec();
-    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile })
+    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile, walk_bytes })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_one_row_tile_still_prices_the_full_reply() {
+        let n = |rows| std::num::NonZeroU32::new(rows).expect("test: rows");
+        let lesson = LessonRows::new(n(26527), n(26673)).expect("test: lesson");
+        let host_bytes = NonZeroUsize::new(313917472).expect("test: host");
+        let walk = WalkMeasure { lesson, tile: lesson.reply(), host_bytes };
+        let shrunk = smaller_walk(walk, f64::INFINITY).expect("test: smaller");
+        assert_eq!(shrunk.tile, n(1));
+        assert_eq!(shrunk.lesson, lesson);
+        assert_eq!(shrunk.host_bytes, host_bytes);
+        assert!(smaller_walk(shrunk, 2.0).is_none());
+    }
 
     // what this catches (Codex on 5e4c8c1429, 2026-12-08): an overshoot past the tile (a zero fit is infinite) floored
     // the probe to 0 rows, and the measure kept the whole 3,059-row tile instead of probing one row
@@ -650,7 +704,7 @@ mod tests {
     fn her_reply_learns_from_the_prefix_she_holds_and_restores_her_tail() {
         let rendered = Rendered { tokens: vec![1, 2, 3, 4, 50, 51], reply_from: 4 };
         let held = [1, 2, 9, 9];
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered, std::num::NonZeroU32::MIN).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered, WalkLimit { tile: std::num::NonZeroU32::MIN, walk_bytes: NonZeroUsize::MIN }).expect("test: a reply");
         assert_eq!(reply.n_cached, 2, "learned from the prefix she holds");
         assert_eq!(reply.tokens, vec![3, 4, 50, 51]);
         assert_eq!(reply.labels, vec![Label::Unlabelled, Label::Target(50), Label::Target(51), Label::Unlabelled], "only her reply is a target");
@@ -662,7 +716,7 @@ mod tests {
     #[test]
     fn a_lesson_she_holds_whole_still_learns_her_reply_from_its_first_token() {
         let rendered = Rendered { tokens: vec![1, 2, 3, 50], reply_from: 3 };
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered, std::num::NonZeroU32::MIN).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered, WalkLimit { tile: std::num::NonZeroU32::MIN, walk_bytes: NonZeroUsize::MIN }).expect("test: a reply");
         assert_eq!(reply.n_cached, 2);
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);
         assert_eq!(reply.restore, vec![3, 50, 7]);

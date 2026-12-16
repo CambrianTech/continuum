@@ -186,6 +186,7 @@
 
         struct Open;
         impl llama::ReplyAdmission for Open {
+
             fn workspace(&self, _: llama::BufferType, _: u64, _: u64) -> bool {
                 true
             }
@@ -262,7 +263,7 @@
             let mut losses = Vec::new();
             for _ in 0..4 {
                 let step = StepId(uuid::Uuid::new_v4());
-                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
+                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile: crate::inference::learning::ElasticTile { measured: tile, requested: tile, device_bytes: ROOM.vram }, admission: Box::new(Open) })).is_ok());
                 match next(&mut heard).await {
                     Said::Step { step: said, outcome: StepOutcome::Learned { loss, .. }, .. } if said == step => losses.push(loss.expect("test: a learned step reports its loss")),
                     other => panic!("expected Learned, heard {other:?}"),
@@ -420,7 +421,7 @@
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }));
             for _ in 0..steps {
                 let step = StepId(uuid::Uuid::new_v4());
-                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
+                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile: crate::inference::learning::ElasticTile { measured: tile, requested: tile, device_bytes: ROOM.vram }, admission: Box::new(Open) })).is_ok());
                 match next(heard).await {
                     Said::Step { outcome: StepOutcome::Learned { .. }, .. } => {}
                     other => panic!("expected Learned, heard {other:?}"),

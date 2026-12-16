@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::durable::Position;
 use crate::inference::learning::{
-    Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, ReplyAdmission, Said,
+    ElasticTile, Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, ReplyAdmission, Said,
     Seat, SeatId, SeatState, StepId, StepOutcome, Unavailable,
 };
 
@@ -157,6 +157,12 @@ impl<G: Send> SeatRun<G> {
         self.phase == Phase::Seated && self.in_flight.is_none()
     }
 
+    /// After a yield, save earlier updates before retrying a lesson that may yield again.
+    /// A generation already in flight owns its answer and will advance this seat.
+    pub(crate) fn save_before_retry(&self) -> bool {
+        self.ready() && !self.progress.is_empty() && self.checkpoints.is_empty()
+    }
+
     /// The workspace lease each lesson's admission is a view over, once seated.
     pub(crate) fn workspace(&self) -> Option<&G> {
         self.workspace.as_ref()
@@ -226,7 +232,7 @@ impl<G: Send> SeatRun<G> {
         }
         let step = StepId(Uuid::new_v4());
         let (Some(within), Some(measured)) = (self.within, self.tile) else { return Err(NotTold::OutOfOrder("a lesson before the seat was loaded")) };
-        let tile = tile_within(measured, self.tile_bytes, held);
+        let tile = ElasticTile { measured, requested: tile_within(measured, self.tile_bytes, held), device_bytes: held };
         port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, tile, admission }))?;
         self.in_flight = Some((step, position));
         Ok(step)

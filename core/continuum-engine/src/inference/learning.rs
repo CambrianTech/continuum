@@ -174,6 +174,15 @@ pub enum ShadowSource {
     Generation(PathBuf),
 }
 
+/// The trainer proposes rows from the elastic grant. The engine prices the real
+/// graph against that same grant before allocating it.
+#[derive(Clone, Copy, Debug)]
+pub struct ElasticTile {
+    pub measured: std::num::NonZeroU32,
+    pub requested: std::num::NonZeroU32,
+    pub device_bytes: u64,
+}
+
 /// One lesson for a seated shadow, admitted by its workspace admission.
 pub struct Learn {
     pub seat: SeatId,
@@ -184,7 +193,7 @@ pub struct Learn {
     pub within: std::num::NonZeroU32,
     /// The reply rows one tile learns at once: sized by the trainer from the bytes her elastic workspace lease holds
     /// now, so it grows when the governor offers room and shrinks when it asks some back.
-    pub tile: std::num::NonZeroU32,
+    pub tile: ElasticTile,
     /// A non-owning view of this step's workspace lease: native code asks it before the workspace grows.
     pub admission: Box<dyn ReplyAdmission>,
 }

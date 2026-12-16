@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 
 use uuid::Uuid;
 
-use super::durable::{Counted, Generation, Position};
+use super::durable::{Counted, Position};
 use super::in_place::{bucket_stem, decide, start, Decided, Decision, Pending};
 use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
@@ -27,11 +27,11 @@ use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, Memory
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
-use continuum_kernel::system_resources::disk_reporters::ClassWriter;
+use checkpoint::checkpoint;
+
+mod checkpoint;
 mod elastic;
 mod lost;
-
-use super::ENGINE_TRAIN;
 
 /// Why the trainer could not take a seat's next act.
 #[derive(Debug, thiserror::Error)]
@@ -408,17 +408,6 @@ async fn lesson_at(store: &super::durable::DurableStore, position: Position) -> 
     example.map(learn_messages).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))
 }
 
-/// Tell `held` to save what it learned as a new generation in the engine train dir.
-fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngineError> {
-    let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-    let name = format!("{}-{}.gguf", bucket_stem(&held.key), Uuid::new_v4().simple());
-    let into = train.dir().join(format!("{name}.checkpoint"));
-    held.run.checkpoint(port, into, Arc::clone(&held.binding))?;
-    held.checkpoint_told_at = Some(tokio::time::Instant::now());
-    held.names.push_back(name);
-    Ok(())
-}
-
 /// The model the node's in-process engine serves now: `None` with no engine or nothing loaded. Asked
 /// of the engine itself (the 5090, 2026-11-24: the trainer read the serving snapshot's model, said
 /// no learning engine, and never seated).
@@ -677,7 +666,18 @@ impl TrainingTriggerState {
                 });
                 self.advance(port, seat, key).await
             }
-            Heard::Again { .. } => self.advance(port, seat, key).await,
+            Heard::Again { .. } => {
+                // A busy stream can keep the same lesson pending through every pass.
+                // Publish the completed prefix once. Saved resumes this same shadow.
+                {
+                    let mut seats = self.on_engine.seats.lock();
+                    let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
+                    if held.run.save_before_retry() {
+                        return checkpoint(port.as_ref(), held);
+                    }
+                }
+                self.advance(port, seat, key).await
+            }
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
                 self.with_seat(seat, |held| {
                     held.finishing = true;
@@ -791,20 +791,6 @@ impl TrainingTriggerState {
         checkpoint(port.as_ref(), held)
     }
 
-    /// At save: checkpoint every ready seat that holds progress (its Saved commits it, as any other).
-    /// A seat with a lesson in flight is left to it: its progress is learned again from the journal
-    /// if the core stops before the next checkpoint. The count told.
-    pub(crate) fn checkpoint_seats(&self) -> Result<u32, OnEngineError> {
-        let Some(port) = port() else { return Ok(0) };
-        let mut told = 0u32;
-        for held in self.on_engine.seats.lock().values_mut() {
-            if held.run.ready() && !held.run.progress().is_empty() {
-                checkpoint(port.as_ref(), held)?;
-                told = told.saturating_add(1);
-            }
-        }
-        Ok(told)
-    }
 
     /// At shutdown: let every seat go. The in-process engine stops with the core; what a seat learned
     /// since its newest committed generation is learned again from the journal. The count.
@@ -820,52 +806,6 @@ impl TrainingTriggerState {
     /// Whether a seat on the node engine holds bucket `key`: rekey refuses to move a seated source.
     pub(crate) fn seated_on_engine(&self, key: &BucketKey) -> bool {
         self.on_engine.seated(key)
-    }
-
-    /// Commit a saved generation: its manifest, then the durable checkpoint that moves the journal's
-    /// cursor to its positions.
-    async fn commit(self: &Arc<Self>, seat: SeatId, key: &BucketKey, saved: Saved) -> Result<(), OnEngineError> {
-        let Saved { into, steps, positions } = saved;
-        let (name, binding, persona_name, signature, mut consumed) = {
-            let mut seats = self.on_engine.seats.lock();
-            let held = seats.get_mut(&seat).ok_or(OnEngineError::Unanswered("the seat left before its generation was committed"))?;
-            let name = held.names.pop_front().ok_or(OnEngineError::Unanswered("a Saved answers no Checkpoint told"))?;
-            (name, Arc::clone(&held.binding), held.persona_name.clone(), held.signature.clone(), held.checkpointed.clone())
-        };
-        // the manifest records what the generation consumed (ONE-RESIDENT 9.2): each submission and how
-        // many of its examples, merged over the generations before it
-        for position in &positions {
-            let held = consumed.entry(position.submission).or_default();
-            *held = (*held).max(position.learned);
-        }
-        let consumed: Vec<Position> = consumed.into_iter().map(|(submission, learned)| Position { submission, learned }).collect();
-        let provenance = serde_json::json!({
-            "personaId": key.persona_id, "traitKind": key.trait_kind, "baseModel": key.base_model,
-            "consumed": consumed, "signature": signature.as_ref().map(|sig| sig.corpus.content_hash.clone()),
-        });
-        let manifest = serde_json::json!({ "binding": &*binding, "steps": steps, "provenance": provenance });
-        let bytes = serde_json::to_vec_pretty(&manifest).map_err(OnEngineError::Manifest)?;
-        let relative = PathBuf::from(format!("{name}.checkpoint")).join("manifest.json");
-        let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-        tokio::task::spawn_blocking(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
-        let generation = Generation {
-            name,
-            path: into.to_string_lossy().into_owned(), // a path the trainer built under the continuum home
-            binding: binding.to_string(),
-            steps: i64::try_from(steps).map_err(|_| OnEngineError::Unanswered("a generation's step count past i64"))?,
-            provenance,
-            persona_name,
-            signature,
-        };
-        let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        store.commit_checkpoint(key, generation, &positions).await.map_err(OnEngineError::Journal)?;
-        if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
-            for position in &positions {
-                let floor = held.checkpointed.entry(position.submission).or_default();
-                *floor = (*floor).max(position.learned);
-            }
-        }
-        Ok(())
     }
 
     /// Lease `rows` for `consumer`, carved from `key`'s reserve where it holds one. A refusal for memory

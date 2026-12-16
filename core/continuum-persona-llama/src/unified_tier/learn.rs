@@ -29,10 +29,38 @@ pub struct LearnReply {
     pub restore: Vec<i32>,
     /// The rows one tile of the reply learns at once: its workspace is one tile's (`LearnRun::tile`).
     pub tile: std::num::NonZeroU32,
+    /// The walk portion of the host bytes already charged to this shadow.
+    pub walk_bytes: std::num::NonZeroUsize,
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
     TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) }
+}
+
+fn bounded_tile(requested: std::num::NonZeroU32, ubatch: u32) -> Option<std::num::NonZeroU32> {
+    std::num::NonZeroU32::new(ubatch).map(|limit| limit.min(requested))
+}
+
+#[test]
+fn elastic_walk_never_exceeds_the_native_tile() {
+    let rows = |n: u32| std::num::NonZeroU32::MIN.saturating_add(n - 1);
+    assert_eq!(bounded_tile(rows(511), 256), Some(rows(256)));
+    assert_eq!(bounded_tile(rows(255), 256), Some(rows(255)));
+    assert_eq!(bounded_tile(rows(511), 0), None);
+    assert_eq!(bounded_tile(rows(511), 512), Some(rows(511)));
+}
+
+impl UnifiedTier<'_, '_> {
+    /// One native graph per tile. Use the same bound when pricing and when the
+    /// elastic grant changes. An explicit tile replaces the fork's ubatch.
+    pub fn learning_tile(&self, mind: MindId, requested: std::num::NonZeroU32) -> Result<std::num::NonZeroU32, TierRefusal> {
+        bounded_tile(requested, self.ctx.n_ubatch()).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))
+    }
+
+    /// Read the same restoration and accounting errors that begin checks, before switching minds or prefilling.
+    pub fn learning_blocker(&self) -> Option<&llama::LearnRefusal> {
+        self.ctx.learning_blocker()
+    }
 }
 
 impl Learns for UnifiedTier<'_, '_> {
@@ -62,12 +90,15 @@ impl Learns for UnifiedTier<'_, '_> {
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
-    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
+    fn measure(&mut self, mind: MindId, shadow: &Shadow, walk: continuum_persona_engine::residency::WalkMeasure) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
         self.settle()?;
-        // the walk's tile is one ubatch (the fork's opt_tiles_past_ubatch), or the reply when it is shorter
-        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
+        let rows = walk.lesson;
+        let tile = walk.tile;
+        if self.learning_tile(mind, tile)? != tile || tile > rows.reply() {
+            return Err(refused(mind, "the requested tile exceeds the reply or the context ubatch"));
+        }
         let mut learner = Learner::new(self.ctx);
-        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
+        let measured = learner.cost(shadow, llama::WalkGeometry { tile, reply: rows.reply(), lesson: rows.whole(), host_bytes: walk.host_bytes }).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
         Ok((measured.optimizer, measured.workspace))
     }
 
@@ -93,7 +124,13 @@ impl Learns for UnifiedTier<'_, '_> {
     }
 
     fn retain(&mut self, shadow: &Shadow, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {
-        Learner::new(self.ctx).retain_shadow(&shadow.adapter, lease)
+        let mut learner = Learner::new(self.ctx);
+        // A new optimizer would keep the failed workspace alive. Retry native recovery
+        // here too, in case the previous release could not restore the scheduler.
+        if !recover_workspace(&mut learner) {
+            return Err(lease);
+        }
+        learner.retain_shadow(&shadow.adapter, lease)
     }
 
     fn release(&mut self, mind: MindId, shadow: &Shadow) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
@@ -102,7 +139,12 @@ impl Learns for UnifiedTier<'_, '_> {
             self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take her shadow off", message))?;
             self.training = None;
         }
-        Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
+        let mut learner = Learner::new(self.ctx);
+        let lease = learner.release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))?;
+        // The optimizer is already gone. A pending workspace recovery must never make
+        // the driver retry this shadow's release or charge its lease a second time.
+        recover_workspace(&mut learner);
+        Ok(lease)
     }
 
     fn learn(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> Result<Finished, (TierRefusal, Box<dyn ReplyAdmission>)> {
@@ -117,7 +159,7 @@ impl Learns for UnifiedTier<'_, '_> {
         let mut learner = Learner::new(self.ctx);
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
-        if let Err(untiled) = run.tile(reply.tile) {
+        if let Err(untiled) = run.tile(reply.tile, reply.walk_bytes) {
             continuum_base::probe!(class = "learning.reply.untiled", mind = ?mind, tile = reply.tile.get(), refusal = %untiled,
                 "native code refused the reply's tiles: it drains and restores, nothing learned");
             run.drain();
@@ -133,5 +175,23 @@ impl Learns for UnifiedTier<'_, '_> {
             }
         }
         Ok(run.finish())
+    }
+}
+
+/// Only the learner can prove all optimizer references gone and restore serving's
+/// scheduler. The stream owner still retires the failed lesson. No step is credited.
+fn recover_workspace(learner: &mut Learner<'_, '_>) -> bool {
+    match learner.recover() {
+        Ok(None) => true,
+        Ok(Some(recovered)) => {
+            let seq = recovered.seq;
+            drop(recovered.admission);
+            continuum_base::probe!(class = "learning.workspace.recovered", seq, "native workspace released after quarantine");
+            true
+        }
+        Err(reason) => {
+            continuum_base::probe!(class = "learning.workspace.recovery_pending", why = %reason, "keeping the failed workspace under admission");
+            false
+        }
     }
 }

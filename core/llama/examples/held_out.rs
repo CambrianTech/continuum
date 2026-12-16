@@ -41,6 +41,7 @@ impl OptimizerLease for Admits {
     fn release(&self, _: Slot, _: u64) {}
 }
 impl ReplyAdmission for Admits {
+
     fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool { true }
 }
 

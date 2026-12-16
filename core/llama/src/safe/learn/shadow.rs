@@ -84,6 +84,15 @@ impl Native {
     }
 }
 
+/// Full reply geometry and the per-walk ceilings used by native checkpoint planning.
+#[derive(Clone, Copy, Debug)]
+pub struct WalkGeometry {
+    pub tile: NonZeroU32,
+    pub reply: NonZeroU32,
+    pub lesson: NonZeroU32,
+    pub host_bytes: std::num::NonZeroUsize,
+}
+
 /// What a shadow learning a reply would hold, by owner: the optimizer's own state (static for the
 /// shadow's life, leased with her seat) and the shared workspace the reply needs while it learns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,10 +252,11 @@ impl Learner<'_, '_> {
     /// inside one scheduler with nothing kept between units: the whole-reply graph beside a second serving arena it
     /// replaced asked 5,772,129,664 bytes for Kimi's 169-row lesson on the 5090 (2026-12-07) and credited none of the
     /// 3,275,841,792 the context held.
-    pub fn cost(&mut self, shadow: &Shadow, tile: NonZeroU32, reply: NonZeroU32, lesson: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
+    pub fn cost(&mut self, shadow: &Shadow, geometry: WalkGeometry) -> Result<ShadowMeasure, LearnRefusal> {
+        let WalkGeometry { tile, reply, lesson, host_bytes } = geometry;
         let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
         let ctx = self.ctx.as_ptr();
-        let rows = Measured::through("learn_cost", |sink| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink) }, || self.refusal("learn_cost"))?;
+        let rows = self.with_walk_limit(host_bytes, |learner| Measured::through("learn_cost", |sink| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink) }, || learner.refusal("learn_cost")))?;
         let growths = MemoryRow::growths(&rows);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);

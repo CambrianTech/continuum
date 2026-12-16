@@ -67,17 +67,14 @@ impl LearningMemory {
 }
 
 impl ReplyAdmission for LearningMemory {
-    /// `held` is what the shared buffer already holds and `required` what the reply's graph needs in it. Learning is
-    /// never walled here: the device's allocator is the physical bound (ggml_backend_sched_alloc_graph_admitted). Growth
-    /// past what the seat leased is said, so the governor sees it and rebalances by priority (Joel 12-08: "Memory is
-    /// dynamic as is readjustment by priority. Rigid is failure"; the lease wall refused a 7-row correction's 138 MB on
-    /// the M5 at 14:46Z).
+    /// Compare against the original per-buffer measurement. The current elastic grant
+    /// spans the device and is reported with the walk, never inferred from this row.
     fn workspace(&self, buffer: BufferType, required: u64, held: u64) -> bool {
-        let leased = self.row(buffer, MemoryRole::SharedComputeGrowth).map(|(growth, _)| growth.bytes);
+        let measured = self.row(buffer, MemoryRole::SharedComputeGrowth).map(|(growth, _)| growth.bytes);
         let growth = required.saturating_sub(held);
-        if leased.is_none_or(|leased| growth > leased) {
-            continuum_base::probe!(class = "learning.workspace.grew", buffer = ?buffer.name(), required, held, leased = ?leased,
-                "a reply's workspace grew past what its seat leased: the governor rebalances");
+        if measured.is_none_or(|bytes| growth > bytes) {
+            continuum_base::probe!(class = "learning.workspace.grew", buffer = ?buffer.name(), required, held, measured = ?measured,
+                "workspace growth exceeded its original measurement");
         }
         true
     }
