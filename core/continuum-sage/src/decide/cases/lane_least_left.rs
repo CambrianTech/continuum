@@ -62,7 +62,11 @@ mod tests {
     use crate::decide::cases::lane::Phase;
     use crate::decide::{Basis, Known, Measured};
 
-    fn mind(id: u8, left: u64, step_ms: u64, switch_ms: u64) -> Mind<u8> {
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn mind(id: u8, left: u64, step: Duration, switch: Duration) -> Mind<u8> {
         Mind {
             mind: id,
             urgency: Urgency::Want,
@@ -72,8 +76,8 @@ mod tests {
             kv_bytes: Measured::Unmeasured,
             cold_bytes: Measured::Unmeasured,
             remaining: Known::new(left, Basis::Hers),
-            step: Known::new(Duration::from_millis(step_ms), Basis::Hers),
-            switch_in: Known::new(Duration::from_millis(switch_ms), Basis::Hers),
+            step: Known::new(step, Basis::Hers),
+            switch_in: Known::new(switch, Basis::Hers),
             on_core: Known::new(Duration::ZERO, Basis::Hers),
             overhead: Known::new(Duration::ZERO, Basis::Hers),
             depth: Known::new(0.0, Basis::Hers),
@@ -84,7 +88,7 @@ mod tests {
     }
 
     fn situation(running: Mind<u8>, ready: Vec<Mind<u8>>) -> Situation<u8> {
-        Situation { running: Some(running), ready, batch_width: 1, background_owed: false }
+        Situation { running: Some(running), ready, batch_width: 1, batch_tokens: 2_048, background_owed: false }
     }
 
     // what this catches: a short waiter left behind a long running turn (the mean turn time SRPT exists to cut), and a
@@ -92,9 +96,9 @@ mod tests {
     #[test]
     fn the_least_left_finishes_first_and_a_costly_bind_never_beats_a_mind_about_to_finish() {
         let admissible = [Action::Continue, Action::Switch(0)];
-        let long_running = situation(mind(1, 500, 35, 0), vec![mind(2, 20, 35, 117)]);
+        let long_running = situation(mind(1, 500, ms(35), ms(0)), vec![mind(2, 20, ms(35), ms(117))]);
         assert_eq!(LeastLeft.choose(&long_running, &admissible).index, 1, "20 tokens and a 117 ms bind beat 500 tokens");
-        let nearly_done = situation(mind(1, 2, 35, 0), vec![mind(2, 1, 35, 117)]);
+        let nearly_done = situation(mind(1, 2, ms(35), ms(0)), vec![mind(2, 1, ms(35), ms(117))]);
         assert_eq!(LeastLeft.choose(&nearly_done, &admissible).index, 0, "70 ms left beats a 117 ms bind and 35 ms");
     }
 
@@ -102,7 +106,7 @@ mod tests {
     #[test]
     fn it_chooses_only_what_the_envelope_offers() {
         let only_continue = [Action::Continue];
-        let s = situation(mind(1, 500, 35, 0), vec![mind(2, 1, 35, 1)]);
+        let s = situation(mind(1, 500, ms(35), ms(0)), vec![mind(2, 1, ms(35), ms(1))]);
         assert_eq!(LeastLeft.choose(&s, &only_continue).index, 0);
     }
 }

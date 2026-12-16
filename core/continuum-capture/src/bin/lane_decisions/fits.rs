@@ -42,7 +42,11 @@ fn steps(windows: &[&Window]) -> Vec<Step> {
             if tokens == 0 || !(took > 0.0) {
                 continue;
             }
-            let live = lane::chunk_cost(mind).map(|cost| cost.cost(tokens));
+            // the lane's cost model as recorded with her (fixed part, time a token, depth part), when measured
+            let live = match (mind.step.measured(), mind.overhead.measured()) {
+                (Some(per_unit), Some(fixed)) => Some(continuum_sage::decide::Rising { fixed, per_unit, depth: mind.depth.value() }.cost(tokens)),
+                _ => None,
+            };
             let switched = matches!(&issue.verdict, continuum_capture::decision_frames::RecordedVerdict::Chosen { action: lane::Action::Switch(_), .. } | continuum_capture::decision_frames::RecordedVerdict::Forced(lane::Action::Switch(_)));
             out.push(Step { mind: mind.mind, tokens, at, took, live, switched, remaining });
         }
