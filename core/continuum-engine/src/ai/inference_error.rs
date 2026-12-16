@@ -81,6 +81,11 @@ pub enum InferenceError {
     /// reasonable and bounded.
     Transient(String),
 
+    /// The stream from `provider` closed before the server said it was done (neither a finish
+    /// reason nor `[DONE]`): a stop or a crash cut the generation. Never a served answer; the
+    /// identical request can succeed once the engine is back (card 55d69e9c).
+    StreamCut { provider: String },
+
     /// The backend answered, but not in a shape we can use (bad JSON, missing
     /// field, unexpected schema). Retrying verbatim is unlikely to help; this
     /// is a bug on one side of the wire, so it must stay loud.
@@ -150,7 +155,7 @@ impl InferenceError {
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
             Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
-            Self::Unavailable(_) | Self::Transient(_) => true,
+            Self::Unavailable(_) | Self::Transient(_) | Self::StreamCut { .. } => true,
         }
     }
 
@@ -222,6 +227,10 @@ impl fmt::Display for InferenceError {
             ),
             Self::Unavailable(detail) => write!(f, "backend unavailable: {detail}"),
             Self::Transient(detail) => write!(f, "{detail}"),
+            Self::StreamCut { provider } => write!(
+                f,
+                "{provider}: the stream closed with neither a finish reason nor [DONE]: the generation was interrupted, not finished"
+            ),
             Self::Protocol(detail) => write!(f, "protocol error: {detail}"),
             Self::TailToolsUnreachable { model } => write!(
                 f,

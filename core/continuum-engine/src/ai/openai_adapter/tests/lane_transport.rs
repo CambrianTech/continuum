@@ -679,13 +679,9 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
             )
             .await
             .expect("bounded interrupted generation");
-            if mode == 3 {
-                assert!(result.is_err(), "stream read failure must remain an error");
-            } else {
-                // Existing response compatibility accepts EOF; the cache
-                // ledger must still require an actual successful terminal.
-                assert_eq!(result.expect("existing EOF response").text, "partial");
-            }
+            // A read failure (3) and a clean EOF before the server's word (2, card 55d69e9c)
+            // are both an interrupted generation: an error, never "partial" served as an answer.
+            assert!(result.is_err(), "mode {mode}: an interrupted stream is an error, never served: {result:?}");
         }
         assert!(!observed_service().contains(&4444), "partial usage before EOF/error/cancellation cannot certify service");
         generation_mode.store(0, Ordering::SeqCst);
