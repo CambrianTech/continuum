@@ -135,6 +135,11 @@ pub enum InferenceError {
     /// board's next release, never resends into the same refusal (the 5090, 2026-12-14: 1,238 refusals read
     /// as deliberation faults while the drive was full).
     NoPlace { bytes: usize, tier: TierKind },
+
+    /// A gene the request wears would not load against the served model (its file is missing, or was made
+    /// for another base): permanent for the unchanged request, so it is refused, never resent (the M5,
+    /// 2026-12-16: qwen35moe genes asked of a Qwen4 engine).
+    GeneUnloadable(llama::LoraLoadRefused),
 }
 
 impl InferenceError {
@@ -155,6 +160,7 @@ impl InferenceError {
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
             Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
+            Self::GeneUnloadable(_) => false,
             Self::Unavailable(_) | Self::Transient(_) | Self::StreamCut { .. } => true,
         }
     }
@@ -253,6 +259,7 @@ impl fmt::Display for InferenceError {
                 "the adapter serving {model} cannot enforce this request's JSON schema: refused rather than answered unconstrained"
             ),
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
+            Self::GeneUnloadable(refused) => write!(f, "a gene she wears would not load: {refused}"),
             Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
             Self::NoPlace { bytes, tier } => write!(f, "the board has no room for {bytes} bytes of her prompt's forms on {tier:?}"),
         }

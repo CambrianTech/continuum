@@ -88,8 +88,15 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
     fn from(refused: GeneLoadRefused) -> Self {
         match refused {
             GeneLoadRefused::NoBoard => Self::Unavailable(refused.to_string()),
-            // memory may come back, and the file may be written yet: the turn can be asked again
-            GeneLoadRefused::Unleased { .. } | GeneLoadRefused::Load(_) => Self::Transient(refused.to_string()),
+            // the unchanged turn loads once the board has room: parked on its release, never resent
+            GeneLoadRefused::Unleased { kind, bytes, .. } => Self::NoPlace {
+                bytes: usize::try_from(bytes).map_or(usize::MAX, |b| b), // a buffer past usize::MAX saturates; none reaches it
+                tier: match kind {
+                    ResourceKind::Vram => crate::ai::inference_error::TierKind::Vram,
+                    _ => crate::ai::inference_error::TierKind::Ram,
+                },
+            },
+            GeneLoadRefused::Load(load) => Self::GeneUnloadable(load),
         }
     }
 }
