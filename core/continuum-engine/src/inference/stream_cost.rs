@@ -74,7 +74,7 @@ pub struct Geometry {
     pub window: u32,
 }
 
-/// One model's measured stream cost.
+/// One model's measured stream cost, keyed by its model file (the scheduler's `SchedulerConfig::model`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StreamCost {
     pub geometry: Geometry,
