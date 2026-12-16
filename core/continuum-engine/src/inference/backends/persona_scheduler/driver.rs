@@ -487,10 +487,11 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         if driver.streams > 1 {
             // every bound mind mid-generation decodes in one step; a prefilling active mind's chunk leads it
             let outcomes = match turns[index].phase {
-                Phase::Decoding { .. } => {
-                    let members = driver.bound_decoding(&turns);
-                    (members.len() > 1).then(|| driver.decode_batch(&mut turns, &members))
-                }
+                // the lane's pick leads; unbound, she is stepped (bound) below, never decoded around
+                Phase::Decoding { .. } => match driver.decode_members(&turns, index) {
+                    Some(members) if members.len() > 1 => Some(driver.decode_batch(&mut turns, &members)),
+                    Some(_) | None => None,
+                },
                 Phase::Prefilling { pos } if driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).iter().any(|&at| at != index) => {
                     Some(driver.prefill_beside(&mut turns, index, pos))
                 }

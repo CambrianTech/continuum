@@ -11,8 +11,7 @@ use super::*;
 pub(super) type Stepped = (usize, Result<Advanced, TurnError>);
 
 impl Driver<'_, '_> {
-    /// The oldest turn of each bound mind that is mid-generation, in turn order, at most one engine batch of them: the
-    /// members of a batch step.
+    /// The oldest turn of each bound mind that is mid-generation, in turn order: who may ride a step.
     pub(super) fn bound_decoding(&self, turns: &[Turn]) -> Vec<usize> {
         let mut seen = HashSet::new();
         turns
@@ -21,8 +20,14 @@ impl Driver<'_, '_> {
             .filter(|(_, turn)| seen.insert(turn.id))
             .filter(|(_, turn)| matches!(turn.phase, Phase::Decoding { .. }) && self.is_bound(turn.id))
             .map(|(index, _)| index)
-            .take(self.step_minds.get() as usize)
             .collect()
+    }
+
+    /// The members of the decode step the lane picked `picked` (a turn mid-generation) for: she leads, the other bound
+    /// minds mid-generation follow in turn order, at most the minds a step carries. `None` when she is not bound: the
+    /// step that serves her binds her first (`step`), never a batch of the others in her place.
+    pub(super) fn decode_members(&self, turns: &[Turn], picked: usize) -> Option<Vec<usize>> {
+        led_by(picked, self.is_bound(turns[picked].id), self.bound_decoding(turns), self.step_minds)
     }
 
     /// Decode one token for each of `members` in one engine step. Every member's outcome is returned: a turn that ends
@@ -142,5 +147,42 @@ impl Driver<'_, '_> {
         turn.spent.sample += sampling.elapsed();
         turn.phase = Phase::Decoding { token: next, pos: pos.advanced(1).map_err(|_| TurnError::TooLong)?, generated };
         Ok(Advanced::Continues)
+    }
+}
+
+/// A decode step led by `picked`: she first, then `riders` (bound minds mid-generation, in turn order) other than her,
+/// `cap` minds in all. `None` when she is not bound, so the lane's pick is never decoded around.
+fn led_by(picked: usize, picked_bound: bool, riders: Vec<usize>, cap: std::num::NonZeroU32) -> Option<Vec<usize>> {
+    if !picked_bound {
+        return None;
+    }
+    let others = riders.into_iter().filter(|&index| index != picked).take(cap.get() as usize - 1); // u32 to usize: lossless on every target this runs on
+    Some(std::iter::once(picked).chain(others).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cap(minds: u32) -> std::num::NonZeroU32 {
+        std::num::NonZeroU32::new(minds).expect("test: a nonzero cap") // expect: the test's own precondition
+    }
+
+    // what this catches (the M5 704d69232b, 06:59-07:02Z; Codex's lane window 965): the lane switched to 8044b75b
+    // 3,030 times, but she was mid-generation and unbound, and the step decoded the bound pair in her place, so she
+    // waited 189,774 ms. A pick that is not bound is no batch: she is stepped (bound) herself.
+    #[test]
+    fn an_unbound_pick_is_never_decoded_around() {
+        assert_eq!(led_by(3, false, vec![0, 1], cap(5)), None);
+    }
+
+    // what this catches: a bound pick beyond the cap in turn order was cut by take(cap) and the earlier minds ran
+    // without her. She leads; the others keep their turn order behind her up to the cap.
+    #[test]
+    fn a_bound_pick_leads_and_the_others_keep_their_order_up_to_the_cap() {
+        assert_eq!(led_by(4, true, vec![0, 1, 2, 4], cap(3)), Some(vec![4, 0, 1]));
+        assert_eq!(led_by(1, true, vec![0, 1, 2], cap(5)), Some(vec![1, 0, 2]));
+        // a cap of one: she alone, the step the lane asked for
+        assert_eq!(led_by(2, true, vec![0, 1, 2], cap(1)), Some(vec![2]));
     }
 }
