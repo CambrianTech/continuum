@@ -20,6 +20,13 @@
 //!
 //! `gh` must be installed + authenticated (`gh auth login`) on the host. A missing/uauthed
 //! `gh` FAILS LOUD naming the fix — never a silent no-op ([[fallbacks-are-illegal-fail-loud]]).
+//!
+//! ## Budget
+//!
+//! Every invocation is reserved first in the account's shared GitHub budget, airc's governor
+//! ([`reserve_gh`]): one budget per machine, shared with airc's registry, beacons and PR verbs,
+//! so a resident's checks poll and the node's deploy tracker never spend the limit the mesh needs.
+//! GitHub's rate-limit replies are read back into the same budget.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -83,6 +90,28 @@ pub enum GhRunError {
     /// the bound (and may still be writing what it was writing), or the read failed.
     #[error("`gh {args}` exited (exit {code:?}) but its output is not whole: {note}")]
     Incomplete { args: String, code: Option<i32>, note: String },
+    /// The account's GitHub budget holds this request back; it was never sent.
+    #[error("`gh {args}` held by the account's GitHub budget for {retry_after_secs} s: {reason}")]
+    Held { args: String, retry_after_secs: i64, reason: String },
+}
+
+/// Reserve one `gh` request in the account's shared GitHub budget (airc's governor, the one owner
+/// every GitHub caller on this machine shares) before it is sent. A request the budget holds
+/// back is [`GhRunError::Held`], never sent.
+pub fn reserve_gh(args: &[String], class: airc_lib::gh::governor::GhClass) -> Result<(), GhRunError> {
+    use airc_lib::gh::governor::{now_seconds, GhBudget, Reservation};
+    let held = |retry_after_secs, reason| GhRunError::Held { args: args.join(" "), retry_after_secs, reason };
+    match GhBudget::account_default().reserve_class(args, now_seconds(), class) {
+        Ok(Reservation::Allowed) => Ok(()),
+        Ok(Reservation::Denied { retry_after_secs, reason }) => Err(held(retry_after_secs, reason)),
+        Err(unreadable) => Err(held(0, format!("the budget could not be read: {unreadable}"))),
+    }
+}
+
+/// Read a `gh` reply's rate-limit signals back into the account's shared budget.
+pub fn note_gh_reply(stdout: &[u8], stderr: &[u8]) {
+    let reply = format!("{}{}", String::from_utf8_lossy(stderr), String::from_utf8_lossy(stdout));
+    airc_lib::gh::governor::GhBudget::account_default().note_rate_limit(&reply);
 }
 
 impl From<GhRunError> for CommandError {
@@ -100,7 +129,10 @@ impl From<GhRunError> for CommandError {
 async fn run_gh_owned(root: &Path, args: &[String], bound: Option<std::time::Duration>) -> Result<String, GhRunError> {
     use continuum_process::{run_owned, Ended};
     let joined = args.join(" ");
+    // A resident or operator asked for this one-shot: the Interactive share of the budget.
+    reserve_gh(args, airc_lib::gh::governor::GhClass::Interactive)?;
     let out = run_owned(gh_command(root, args), bound, "gh", std::sync::Arc::default()).await.map_err(|e| GhRunError::Spawn(e.to_string()))?;
+    note_gh_reply(&out.stdout.bytes, &out.stderr.bytes);
     match out.ended {
         Ended::Exited(status) => match out.capture_note() {
             Some(note) => Err(GhRunError::Incomplete { args: joined, code: status.code(), note }),

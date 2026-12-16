@@ -204,22 +204,39 @@ fn origin_repo(repo_dir: &std::path::Path) -> Option<String> {
     Some(after_host.trim_end_matches(".git").trim_matches('/').to_string())
 }
 
+/// One bounded `gh` read for the tracker, reserved first in the account's GitHub budget as
+/// deferrable Beacon work; `None` when the budget holds it back (never sent). GitHub's rate-limit
+/// replies are read back into the same budget.
+fn governed_gh(args: &[&str]) -> Option<crate::system_resources::bounded_command::Probed> {
+    use crate::commands::code::github::{note_gh_reply, reserve_gh};
+    use crate::system_resources::bounded_command::{probe, Probed};
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    if let Err(held) = reserve_gh(&owned, airc_lib::gh::governor::GhClass::Beacon) {
+        continuum_base::probe!(class = "deploy.tip.gh_held", reason = %held, "the account's GitHub budget held a tip read; the tracker waits a tick");
+        return None;
+    }
+    let out = probe("gh", args, GH_TIMEOUT);
+    if let Probed::Exited { stdout, .. } = &out {
+        note_gh_reply(stdout.as_bytes(), &[]);
+    }
+    Some(out)
+}
+
 /// Read one exact revision with the same bounded source and suite policy used by tracking.
 /// Call from a blocking task; a missing origin or source answer never authorizes a build.
 pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
-    use crate::system_resources::bounded_command::probe;
     let repo = origin_repo(repo_dir).ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
-    // Check-state via gh (gh manages its own rate-limiting). gh unreachable → Unknown → wait.
+    // Check-state via gh, each read reserved in the account's GitHub budget as deferrable Beacon
+    // work: a held read is Unknown, so the node waits a tick rather than deploying on a guess.
     // Both reads ask gh for ONLY the fields `parse_tip_checks` uses: the raw bodies
     // (31 KB and 90 KB on a canary tip, growing with every check) overran the 64 KB
     // probe capture, the runs body arrived cut in half, and #4706's exclusion never
     // applied: every node waited on the 44-73 min core-binaries legs.
     let path = format!("repos/{repo}/commits/{tip}/check-runs?per_page=100");
-    let gh_out = probe(
-        "gh",
-        &["api", &path, "--jq", "{check_runs: [.check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}]}"],
-        GH_TIMEOUT,
-    );
+    let gh_out = governed_gh(&["api", &path, "--jq", "{check_runs: [.check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}]}"]);
+    let Some(gh_out) = gh_out else {
+        return Ok(Checks::Unknown);
+    };
     let Some(check_runs) = gh_out.stdout_if_ok() else {
         return Ok(Checks::Unknown); // gh unreachable = Unknown = wait, never a deploy on a guess
     };
@@ -227,12 +244,8 @@ pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, 
     // without them a scheduled audit's failure reads as the tip's own (#4243). A
     // failed read here degrades to the all-checks rule inside `parse_tip_checks`.
     let runs_path = format!("repos/{repo}/actions/runs?head_sha={tip}&per_page=100");
-    let runs_out = probe(
-        "gh",
-        &["api", &runs_path, "--jq", "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}"],
-        GH_TIMEOUT,
-    );
-    let read = parse_tip_checks(check_runs, runs_out.stdout_if_ok());
+    let runs_out = governed_gh(&["api", &runs_path, "--jq", "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}"]);
+    let read = parse_tip_checks(check_runs, runs_out.as_ref().and_then(|out| out.stdout_if_ok()));
     if read.excluded > 0 || !read.filtered {
         continuum_base::probe!(
             class = "deploy.tip.checks",
@@ -241,7 +254,7 @@ pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, 
             total = read.total,
             excluded = read.excluded,
             filtered = read.filtered,
-            runs_read = runs_out.outcome(),
+            runs_read = runs_out.as_ref().map_or("held", |out| out.outcome()),
             "the tip's verdict is judged over its own push's suites; excluded = another event's check-runs on the same sha, filtered=false = the runs read failed and every check counted"
         );
     }
