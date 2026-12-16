@@ -2,23 +2,20 @@
 //! The durable sink is `continuum-capture`'s, which depends on this crate, so the engine cannot build it: the engine's
 //! owner passes it in at construction (`InProcessEngine::new`), and it travels with the launch, the backend's config and
 //! the scheduler's to the lane, which captures through it (Codex on c79ed4ffaf: explicit, never a node-wide global).
-//! Two decisions are captured: which mind steps (the lane) and how her prefill chunk is sized (the chunk race), each to
-//! its own sink. `LaneCapture::none()` captures nothing and costs nothing.
+//! One decision is captured: which mind steps (the lane). `LaneCapture::none()` captures nothing and costs nothing.
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::Sink;
-use continuum_sage::decide::cases::chunk::Chunk;
 use continuum_sage::decide::cases::lane::Lane;
 
 /// A lane's decision captures, attached or not.
 #[derive(Clone, Default)]
 pub struct LaneCapture(Option<Sinks>);
 
-/// The lane's two decisions' sinks.
+/// The lane's decision sink.
 #[derive(Clone)]
 pub struct Sinks {
     pub lane: Sink<Lane<PersonaId>>,
-    pub chunk: Sink<Chunk>,
 }
 
 impl LaneCapture {
@@ -48,7 +45,7 @@ impl std::fmt::Debug for LaneCapture {
 impl PartialEq for LaneCapture {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Some(ours), Some(theirs)) => std::sync::Arc::ptr_eq(&ours.lane, &theirs.lane) && std::sync::Arc::ptr_eq(&ours.chunk, &theirs.chunk),
+            (Some(ours), Some(theirs)) => std::sync::Arc::ptr_eq(&ours.lane, &theirs.lane),
             (None, None) => true,
             _ => false,
         }

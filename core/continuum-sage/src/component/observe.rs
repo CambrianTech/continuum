@@ -15,10 +15,35 @@ pub enum Observe {
     Off,
     /// Also a probe line per handled input.
     Timing,
+    /// Timing, and for a part whose work runs on a device (the engine's steps), each kernel's device time for the
+    /// work it measures: that work runs one kernel at a time, slower than production, so it is switched on only to
+    /// explain a step and switched off after.
+    Kernels,
+}
+
+impl Observe {
+    /// Whether a probe line is said per handled input.
+    pub fn timing(self) -> bool {
+        matches!(self, Observe::Timing | Observe::Kernels)
+    }
 }
 
 /// The switch, keyed by the component's name: publish `Timing` to watch one part.
 pub const OBSERVE: TopicName = TopicName("sage/observe");
+
+/// Sets how closely the node's part `part` is watched. Each part's switch has one writer on the node's bus, held here
+/// once claimed, so any caller sets it (`sage/observe`); `Taken` where something else claimed that writer first.
+pub fn observe_node_part(part: &str, level: Observe) -> Result<(), super::Taken> {
+    use std::collections::hash_map::Entry;
+    static SWITCHES: std::sync::OnceLock<parking_lot::Mutex<HashMap<String, super::Source<Observe>>>> = std::sync::OnceLock::new();
+    let mut switches = SWITCHES.get_or_init(Default::default).lock();
+    let switch = match switches.entry(part.to_owned()) {
+        Entry::Occupied(held) => held.into_mut(),
+        Entry::Vacant(free) => free.insert(super::Source::on(super::node(), OBSERVE, super::presence_key(part), "sage.observe")?),
+    };
+    switch.say(level);
+    Ok(())
+}
 
 /// What the engine measured, keyed by the component's name.
 pub const TELEMETRY: TopicName = TopicName("sage/telemetry");

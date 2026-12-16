@@ -34,13 +34,12 @@ pub(super) fn register_serving_daemon(
     // The node's ONE engine, in this process: serving drives it through the same control seam it
     // drove llama-server through, and publishes it once so every resident (and the re-home
     // reconciler) binds to this handle. Nothing is launched for residents; the weights load once.
-    // Its lane captures every decision (which mind steps, and how her chunk is sized), issue and outcome, through the
+    // Its lane captures every decision (which mind steps), issue and outcome, through the
     // node's capture writer into each decision's own log
     // (under the captures retention), in exact windows of the plan's 15 minutes (SELECTION.md; Codex, 2026-11-29).
     let lane_capture = crate::inference::backends::persona_scheduler::lane_capture::LaneCapture::to(crate::inference::backends::persona_scheduler::lane_capture::Sinks {
-        // both decisions are plain data in their own fixed layouts (decide::packed): nothing encoded field by field
+        // plain data in its own fixed layout (decide::packed): nothing encoded field by field
         lane: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::LANE_OWNER, continuum_capture::decision_frames::WINDOW))),
-        chunk: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::CHUNK_OWNER, continuum_capture::decision_frames::WINDOW))),
     });
     // Every mind's prefill learns into her own shadow as she serves (MIND-PARTS §8c), its shape and rate from the one
     // owner of the learner's policy: a default it cannot learn with is a defect at boot, never learning turned off.

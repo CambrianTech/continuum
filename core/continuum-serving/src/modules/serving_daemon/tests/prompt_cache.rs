@@ -451,11 +451,7 @@ fn a_discrete_gpu_does_not_charge_vram_residency_against_host_ram() {
         Some(0),
         "unified: honestly nothing left"
     );
-    assert_eq!(
-        on_unified.desired_mib,
-        crate::inference::lane_args::CACHE_RAM_HARD_FLOOR_MIB,
-        "the 256 MiB the 5090 actually launched with"
-    );
+    assert_eq!(on_unified.desired_mib, 0, "unified with nothing affordable: no cache, never an invented 256 MiB");
     let want_bytes = demands
         .iter()
         .map(|t| fp.kv_per_token * *t as u64)
@@ -610,13 +606,10 @@ fn the_cache_never_promises_past_what_is_available_now() {
     );
     assert!(bound.desired_mib < unknown.desired_mib);
     assert_eq!(bound.available_bytes, available);
-    // Less available than the floor → nothing to promise → the hard floor, no wrap.
+    // Less available than the floor → nothing to promise → no cache, no wrap.
     let starved = prompt_cache_decision(Some(&fp), &demands, 2, 144_640, 1, physical, 0, 1);
     assert_eq!(starved.affordable_bytes, Some(0));
-    assert_eq!(
-        starved.desired_mib,
-        crate::inference::lane_args::CACHE_RAM_HARD_FLOOR_MIB
-    );
+    assert_eq!(starved.desired_mib, 0);
 }
 
 // what this catches (the M5, 2026-09-20 02:4xZ): the board attributing 22.8 GB to a

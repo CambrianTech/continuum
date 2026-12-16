@@ -41,7 +41,7 @@ pub use ctx::{Ctx, Inbox, Panicked};
 pub use delivered::Delivered;
 pub use known::{Known, LastSeen, Novelty, Seen};
 pub use need::{need_key, Need, Urgency, NEED};
-pub use observe::{Observe, Telemetry, OBSERVE, TELEMETRY};
+pub use observe::{observe_node_part, Observe, Telemetry, OBSERVE, TELEMETRY};
 pub use owner::Owner;
 pub use profile::{node_profile, Profiler};
 pub use running::{Running, Teller};
@@ -92,7 +92,7 @@ pub enum Presence {
 pub const PRESENCE: TopicName = TopicName("sage/presence");
 
 /// The key a component's presence is published under: its name.
-pub fn presence_key(name: &'static str) -> Key {
+pub fn presence_key(name: &str) -> Key {
     Key::of(StageId::named(name).as_uuid())
 }
 

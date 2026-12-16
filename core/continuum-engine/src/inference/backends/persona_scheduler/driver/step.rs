@@ -88,6 +88,7 @@ impl Driver<'_, '_> {
         if let Ok(Advanced::Done { tokens_generated, .. }) = advanced {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
             if let Some(account) = self.engine.tier().device_account() {
+                self.cost.reported(&self.model_id, account.context, account.compute);
                 continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", allocated = account.allocated,
                     working_set = account.working_set, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
                     "the device at a turn's end: what it holds beyond this engine's own model, context and compute");
@@ -188,9 +189,9 @@ impl Driver<'_, '_> {
     pub(super) fn plan_chunk(&mut self, turn: &Turn, pos: usize, room: usize) -> Result<Chunk, TurnError> {
         // A chunk never runs past her view's end, so she can be checkpointed exactly there.
         let limit = turn.boundaries.next_end(pos, turn.prompt.len());
-        // As many tokens as the lane allows (`lane::step_tokens`): within every other mind's slack and the act bound,
-        // and within what the batch leaves beside the rows riding with her
-        let most = self.lane.step_tokens().min(self.batch.get().saturating_sub(room)).max(1);
+        // The whole batch less the rows riding with her: a waiter's bound never shrinks her chunk (the M5, 2026-12-16:
+        // chunks sized to the waiters' slack ran 64 tokens, half of each step off the GPU, prefill at 75 tok/s)
+        let most = self.batch.get().saturating_sub(room).max(1);
         let end = pos.saturating_add(most).min(limit);
         // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
         // only row is the one she samples from has nothing to learn.

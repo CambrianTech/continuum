@@ -83,7 +83,7 @@ one owner:
 | Where her K/V lives | the block layer (UNIFIED-PAGING) on the memory authority's continuous reading | her pages, allocated on touch, placed in VRAM, RAM or flash by the live reading; a mind at 40k holds 40k of K/V, never her whole window reserved |
 | Who is on the Core | the lane (`decide` case `lane`) | one mind at a time; every other mind's state stays in her own storage, a switch is a pointer |
 | How many minds stay resident | MindMemory and the block layer (UNIFIED-PAGING.md) | what their saved state fits across the tiers; never a planner lane count |
-| How long a step runs | the lane's chunk sizing (`decide` case `chunk`) | measured, within the act bound; an unmeasured mind's first step measures her, never the whole batch (IntelMac's Radeon, 2026-12-05: one 2048-token step was `Caused GPU Timeout Error`, 256 ran clean) |
+| How long a step runs | the engine's batch: a prefill step is the whole batch less the rows of the decoders riding it, never shrunk for a waiter (the M5, 2026-12-16: chunks sized to the waiters' slack ran 64 tokens a step, about half of each step off the GPU, two minds' rebuild at 75 tok/s; Joel: "Large or go home") | how long one GPU submission may run is the device's micro-batch, a device fact (IntelMac's Radeon, 2026-12-05: one 2048-token step was `Caused GPU Timeout Error`, 256 ran clean) |
 | An external driver's server | the driver gateway into the Core (DRIVER-GATEWAY.md) | `--parallel 1` until it routes into the Core; never a second engine with slots |
 | A run's measurement | the node's account (`vitals/window`, `vitals/compare`) | every before and after is this call, never a script over probe text |
 
@@ -128,8 +128,10 @@ At every step boundary the lane chooses one action from an extensible set: `Cont
   under decode. So a deep cold mind is worth keeping longer once in, and a shallow warm one is cheap to rotate.
 - **Shares are an output.** How much of the Core each class gets is what the choices add up to, from feedback
   (slack against the bound for bounded classes, queue growth for content classes), never a constant weight.
-- **The unit is chosen with the step.** A prefill chunk or a learner's tile is sized to the slack it is given
-  (STAGE-CONTRACT.md, "Units"); a 2,048-token chunk is about 3.2 s cold on the 35B, so at depth a chunk is smaller.
+- **A prefill step is the whole batch.** Decoders ride it (`prefill_beside`), so a waiter's bound never shrinks a
+  chunk: chunks sized to the slack paid a whole step's fixed cost for a few tokens and rebuilt the graph each time
+  (the M5, 2026-12-16: 64-token steps, `graph_reused=false` on every one). A learner's tile is still sized to the slack
+  it is given (STAGE-CONTRACT.md, "Units").
 
 The XNU Clutch/Edge scheduler separates mechanism from policy the same way, but its quantum is a fixed table per
 class; ours can be the decision itself, because we know what a kernel cannot: each switch's exact cost, each mind's
@@ -267,7 +269,7 @@ p50 (the rotating learner above) is worse. Each change carries the 15-minute liv
 |---|---|
 | `persona-lane-bench`: the real Core with N minds at 2k, 30k and 130k, mixed turns | reproduces the live shape; switch time by depth |
 | Delete `slice::{Slicer, Lane, Control, Tuner}`; the lane's envelope is the only one | the lane's tests and the simulator unchanged |
-| Steps and units sized to the slack; `Roles` overlap in the driver | worst wait within the bound at four minds; turns at least the baseline's |
+| Prefill steps the whole batch with decoders riding; learning units sized to the slack; `Roles` overlap in the driver | worst wait within the bound at four minds; turns at least the baseline's |
 | `Readiness`, the parent, with two leaves of opposite shape (the genes stager on its own worker, the graph warmer in the Core's wait); the lane's switch-in from readiness | no switch to an unready mind while a ready one waits; switch time unchanged or lower at four minds |
 | `Batch` executed where the cost model chooses it | aggregate need-weighted tok/s above switching on the same trace |
 | The discrete GPU: pinned memory and DMA overlapped with decode | the 5090: step time unchanged with a switch in flight |

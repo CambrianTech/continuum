@@ -138,7 +138,7 @@ pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceK
     let host = match kind {
         ResourceKind::Vram => false,
         ResourceKind::Ram => true,
-        ResourceKind::Disk => return Some(0),
+        ResourceKind::Disk(_) => return Some(0),
     };
     rows.into_iter()
         .filter(|row| row.host == host && row.role.leases())

@@ -716,6 +716,34 @@ pub async fn register_cargo_target(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Build trees agents named for themselves under the cache (`CARGO_TARGET_DIR` per session), found by
+/// what cargo wrote, never by name, and registered with the same owner so pressure can evict them. Run
+/// at boot AND on every scanner tick: a tree made after boot was never registered, so on the M5
+/// (2026-12-15) an 85 GB `cache/cargo-target-flash-volumes` filled the disk while relief asked only the
+/// trees boot had found, and the core's logs, saves and a resident's board cache failed for 2.5 h.
+/// Only trees the registry does not hold are resolved (a resolution per known root per tick was 78% of
+/// the core's log lines on 2026-11-10).
+pub async fn adopt_discovered_cargo_trees(cache: std::path::PathBuf) {
+    let Some(registry) = TRACKED_DIRS.get() else {
+        return;
+    };
+    let found = match tokio::task::spawn_blocking(move || super::super::cargo_discovery::cargo_targets_under(&cache)).await {
+        Ok(found) => found,
+        Err(error) => {
+            continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "build-tree discovery did not finish; the registered trees stand");
+            return;
+        }
+    };
+    let known: std::collections::HashSet<std::path::PathBuf> =
+        registry.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect();
+    for tree in found.into_iter().filter(|tree| !known.contains(tree)) {
+        match registry.register(&tree).await {
+            Ok(_) => continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), "a build tree cargo wrote joined the eviction owner"),
+            Err(error) => continuum_base::probe!(class = "disk.cargo.adopt_refused", path = %tree.display(), %error, "a discovered build tree could not be registered; the next scan tries again"),
+        }
+    }
+}
+
 pub(super) async fn observe_citizen_target(path: &Path, peer: uuid::Uuid) -> Result<Arc<TrackedDir>, String> {
     writer_registry()?.observe_citizen_target(path, peer).await
 }

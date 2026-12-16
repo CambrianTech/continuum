@@ -28,6 +28,8 @@ pub use persona::{BindRefusal, DeviceMemory, IoFailure, IoStep, MoveDirection, M
 mod decode_refusal;
 mod device_account;
 pub use device_account::DeviceAccount;
+mod graph_gpu;
+pub use graph_gpu::{GraphGpu, OpTime};
 mod recover;
 pub use recover::Recovery;
 pub use decode_refusal::DecodeRefusal;
