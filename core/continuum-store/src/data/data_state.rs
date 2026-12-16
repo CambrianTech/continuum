@@ -92,13 +92,9 @@ impl DataState {
     pub(super) async fn handle_query(&self, params: QueryParams) -> Result<CommandResult, String> {
         require_public_collection(&params.collection)?;
         require_query_fields(&params.filter, &params.sort, &params.select)?;
-        // Limit concurrent queries to cap peak heap from 15 personas querying simultaneously.
-        // Excess callers wait (not rejected) — bounded concurrency, not dropped work.
-        let _permit = self
-            .query_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "query semaphore closed")?;
+        // ONE-BUDGET claim pattern: reserve an estimated result size before materializing and reconcile to the measured bytes after (the gate bounds in-flight result BYTES across every handle on this state). Excess callers wait — bounded concurrency, not dropped work.
+        let declared = params.limit.map(u64::from);
+        let mut claim = self.query_gate.claim(&params.db_path, declared).await;
 
         use std::time::Instant;
         let start = Instant::now();
@@ -131,10 +127,12 @@ impl DataState {
         // Log slow queries to module log file
         self.log_slow_query("query", &params.collection, total_ms);
 
-        CommandResult::json(&result)
+        let out = CommandResult::json(&result)?;
+        // Reconcile the claim: learn this handle's row size from what materialized and release any over-claim (the delta) now.
+        let rows = match &result.data { Some(records) => records.len(), None => 0 };
+        self.query_gate.settle(&mut claim, &params.db_path, InFlightBytes::value_bytes(&out), rows);
+        Ok(out)
     }
-
-    /// Persona/UI-facing list: read a collection by an intuitive plain-JSON
     /// filter + optional ordering/paging, returning the matching records and an
     /// accurate `total` (SQL COUNT, not `items.len()`). The storage handle
     /// defaults to "main" (the shared DB) — callers never name a `db_path`;
@@ -145,15 +143,11 @@ impl DataState {
     /// shape its internal Rust callers (chat, channel, self-task) still use.
     pub(crate) async fn list(&self, params: DataListParams) -> Result<DataListResult, String> {
         require_public_collection(&params.collection)?;
-        // Bound peak heap when many personas list concurrently (same gate as
-        // handle_query). Excess callers wait — bounded, not dropped.
-        let _permit = self
-            .query_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "query semaphore closed")?;
-
         let handle = params.handle.as_deref().unwrap_or("main");
+
+        // Same gate as handle_query, byte-weighted: reserve an estimated result size before materializing. Excess callers wait — bounded, not dropped.
+        let declared = params.limit.map(u64::from);
+        let mut claim = self.query_gate.claim(handle, declared).await;
 
         // Plain-JSON filter → typed FieldFilter map. FieldFilter is untagged, so
         // `{"roomId": "general"}` becomes an equality match and
@@ -227,7 +221,10 @@ impl DataState {
             );
         }
 
-        Ok(DataListResult { items, total })
+        // Reconcile the claim to what actually materialized (payload bytes + row count).
+        let result = DataListResult { items, total };
+        self.query_gate.settle(&mut claim, handle, InFlightBytes::value_bytes(&result.items), result.items.len());
+        Ok(result)
     }
 
     pub(super) async fn handle_query_with_join(
@@ -243,11 +240,9 @@ impl DataState {
             require_field_name(&join.foreign_field)?;
             require_query_fields(&None, &None, &join.select)?;
         }
-        let _permit = self
-            .query_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "query semaphore closed")?;
+        // Same gate as handle_query, byte-weighted (this path materializes join rows the same way). Excess callers wait — bounded, not dropped.
+        let declared = params.limit.map(u64::from);
+        let mut claim = self.query_gate.claim(&params.db_path, declared).await;
 
         let query = StorageQuery {
             collection: params.collection,
@@ -263,7 +258,11 @@ impl DataState {
         let adapter = self.get_adapter(&params.db_path).await?;
         let result = adapter.query_with_join(query).await;
 
-        CommandResult::json(&result)
+        let out = CommandResult::json(&result)?;
+        // Reconcile the claim (same shape as handle_query): learn row size, release the delta.
+        let rows = match &result.data { Some(records) => records.len(), None => 0 };
+        self.query_gate.settle(&mut claim, &params.db_path, InFlightBytes::value_bytes(&out), rows);
+        Ok(out)
     }
 
     /// Count records in a collection (optionally filtered). Drives the typed
