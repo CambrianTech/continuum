@@ -481,7 +481,7 @@ fn an_incoming_copy_cannot_pay_for_a_forced_return_before_the_bound() {
     for (served, price, waited) in [(61_000, 474_963, 519_358), (34_000, 469_160, 510_780)] {
         let running = lane::Mind { on_core: hers(Duration::from_micros(served)), step: hers(Duration::from_millis(31)), ..mind(1, 0) };
         let waiter = lane::Mind { switch_in: hers(Duration::from_micros(price)), waited: Duration::from_micros(waited), ..mind(2, 0) };
-        let at = |peer| lane::Situation { running: Some(running), ready: vec![peer], batch_width: 1, background_owed: false };
+        let at = |peer| lane::Situation { running: Some(running), ready: vec![peer], batch_width: 1, batch_tokens: 2_048, background_owed: false };
         assert_eq!(envelope::<Lane<u8>>(&at(waiter)).0, Gate::Forced(lane::Action::Continue));
         let due = lane::Mind { waited: Duration::from_secs(1), ..waiter };
         assert_eq!(envelope::<Lane<u8>>(&at(due)).0, Gate::Forced(lane::Action::Switch(0)));

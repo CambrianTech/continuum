@@ -178,25 +178,6 @@ impl LaneInvocation {
 /// measurement"), never the sizing decision itself.
 pub const CACHE_RAM_MIB: u32 = 4096;
 
-// context-budget-exempt: a COUNT of saved recurrent-state checkpoints (each a fixed
-// slice of host memory), not a context or prompt size; the token spacing that does scale
-// with the served window is derived from it in `checkpoint_min_step`.
-/// Context checkpoints each slot keeps (llama.cpp `--ctx-checkpoints`). Their count
-/// is their memory: the spacing, not the count, is what scales with the window.
-pub const CTX_CHECKPOINTS: u32 = 32;
-
-/// The finest checkpoint spacing: within a kilotoken below any divergence on a
-/// window short enough for CTX_CHECKPOINTS to cover at that spacing.
-pub const MIN_CHECKPOINT_STEP: u32 = 1024;
-
-/// Checkpoint spacing for a slot whose window is `per_slot_ctx` tokens: as fine as
-/// MIN_CHECKPOINT_STEP, and never so fine that CTX_CHECKPOINTS stop short of the
-/// window's end. Past the last one llama.cpp erases the OLDEST checkpoint, which is
-/// the one a turn's shared prefix needs, so a long prompt would re-prefill from 0.
-pub fn checkpoint_min_step(per_slot_ctx: u32) -> u32 {
-    per_slot_ctx.div_ceil(CTX_CHECKPOINTS).max(MIN_CHECKPOINT_STEP)
-}
-
 /// The ONE-CONVERSATION floor in BYTES — the largest single conversation this cache
 /// must be able to hold without thrashing, from this model's own geometry. Below it
 /// every context switch is a guaranteed full re-prefill: the 330x cliff. A
@@ -344,16 +325,13 @@ pub fn base_invocation(
             // (~5k tokens, the results ledger) and diverge where working memory is
             // re-rendered; with the first checkpoint at ~350 tokens and the next
             // only after 8192, the rollback landed at the head → cache_n 0 on every
-            // pinned turn. The spacing is derived so the slot's CTX_CHECKPOINTS
-            // cover its WHOLE window (`checkpoint_min_step`): a fixed 1024 x 32
-            // covered 32k, and on a 55k prompt llama.cpp erased its oldest
-            // checkpoint, the one at the end of the stable head, so the next turn
-            // re-prefilled from 0 (the 5090, 2026-10-05: cached 15064 or 0 on
-            // every turn of Kimi's).
-            arg("--ctx-checkpoints"),
-            CTX_CHECKPOINTS.to_string(),
+            // pinned turn. `auto` (our fork's `server_context::checkpoint_step`) spaces each
+            // sequence's checkpoints over its OWN prompt, so the engine's count covers it
+            // whole: a slot window was the wrong ruler (under --kv-unified it is the pool, and
+            // a fixed 1024 x 32 covered only 32k; the 5090 2026-10-05 re-prefilled Kimi's 55k
+            // turns from 0). The count is the engine's own (`n_ctx_checkpoints`).
             arg("--checkpoint-min-step"),
-            checkpoint_min_step(total_ctx / lanes.max(1)).to_string(),
+            arg("auto"),
             // The governed host-RAM prompt cache — see [`CACHE_RAM_MIB`]. Explicit
             // so llama.cpp's 8 GiB default can never run un-owned again (§4).
             arg("--cache-ram"),
