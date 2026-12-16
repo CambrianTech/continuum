@@ -293,7 +293,8 @@ pub struct LlamaCppBackend {
     /// drops first), upholding the "adapter must not outlive model"
     /// invariant — and the scheduler holds its own `Arc<Model>` clone, so
     /// the model outlives every handed-out adapter handle regardless.
-    pub(super) loras: Mutex<HashMap<String, Arc<LoraAdapter>>>,
+    /// The genes this engine serves, each loaded once with its memory leased (`gene_load`).
+    pub(super) genes: parking_lot::Mutex<super::gene_load::Genes>,
 }
 
 // SAFETY: Model is Send+Sync (llama.cpp models are immutable after load).

@@ -9,7 +9,6 @@
 //! blocks do not hold. A switch is the persona engine's native bind. Measured on the M5: four minds
 //! decoding at once ran 2 tok/s each; one at a time runs at the full rate.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -30,6 +29,8 @@ mod learn_port;
 mod model_encoder;
 pub use model_encoder::ModelEncoder;
 mod turn_blocks;
+mod gene_load;
+pub use gene_load::{GeneLoadRefused, GENES_CONSUMER_ID};
 pub use turn_blocks::{TurnBlockRefused, TurnBlocks};
 pub(crate) use turn_blocks::place_refused;
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};

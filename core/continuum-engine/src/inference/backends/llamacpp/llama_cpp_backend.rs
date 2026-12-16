@@ -111,7 +111,7 @@ impl LlamaCppBackend {
             caps,
             scheduler: OnceLock::new(),
             mtmd: Mutex::new(None),
-            loras: Mutex::new(HashMap::new()),
+            genes: parking_lot::Mutex::default(),
         })
     }
 
@@ -490,18 +490,10 @@ impl LlamaCppBackend {
         }
     }
 
-    /// Ensure a LoRA adapter is loaded (idempotent). Used by genome paging.
-    pub fn ensure_adapter(&self, id: &str, path: &Path) -> Result<(), String> {
-        let mut guard = self
-            .loras
-            .lock()
-            .map_err(|e| format!("LoRA lock poisoned: {e}"))?;
-        if guard.contains_key(id) {
-            return Ok(());
-        }
-        let adapter = Arc::new(self.model.load_lora(path)?);
-        guard.insert(id.to_string(), adapter);
-        Ok(())
+    /// Gene `id` is loaded from `path` with its memory leased, once per engine: a gene already loaded charges nothing.
+    /// Held across the load, the lock makes a second request for the same gene find it rather than load it again.
+    pub fn ensure_adapter(&self, id: &str, path: &Path) -> Result<(), super::GeneLoadRefused> {
+        self.genes.lock().ensure_loaded(&self.model, id, path)
     }
 
     /// Lazily spawn (or get) the persona scheduler. Single instance per backend: it owns the context
@@ -575,16 +567,13 @@ impl LlamaCppBackend {
         let resolved_loras: Vec<(crate::inference::backends::persona_scheduler::Gene, Arc<LoraAdapter>)> = if active_loras.is_empty() {
             Vec::new()
         } else {
-            let guard = self
-                .loras
-                .lock()
-                .map_err(|e| format!("LoRA cache lock poisoned: {e}"))?;
+            let genes = self.genes.lock();
             active_loras
                 .iter()
                 .map(|gene| {
-                    guard
+                    genes
                         .get(&gene.id)
-                        .map(|h| (gene.clone(), Arc::clone(h)))
+                        .map(|loaded| (gene.clone(), Arc::clone(&loaded.adapter)))
                         .ok_or_else(|| {
                             format!(
                                 "LoRA gene '{}' requested but not loaded — call \
