@@ -39,8 +39,10 @@ fn untimed(text: &str) -> &str {
 
 /// Whether `token` is an RFC 3339 UTC time as the runner writes it.
 fn is_timestamp(token: &str) -> bool {
-    let bytes = token.as_bytes();
-    bytes.len() > 20 && bytes[4] == b'-' && bytes[10] == b'T' && bytes.last() == Some(&b'Z') && bytes[..4].iter().all(u8::is_ascii_digit)
+    let digits = |field: &str| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+    let Some((date, clock)) = token.split_once('T') else { return false };
+    let Some(clock) = clock.strip_suffix('Z') else { return false };
+    date.split('-').count() == 3 && date.split('-').all(digits) && clock.split([':', '.']).all(digits)
 }
 
 /// Append `text` without its terminal colour codes: `ESC [ ... final` as the runner sends them, or `^[[ ... final` as
