@@ -199,6 +199,8 @@ struct Driver<'c, 'm> {
     live: std::path::PathBuf,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
+    /// What its streams cost, said to the record the next launch prices from (`stream_cost`).
+    cost: crate::inference::stream_cost::Engine,
     /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
     lane: lane::Lanes,
     /// What the trainer told, worked between her turns.
@@ -362,11 +364,19 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let live = instance.dir().to_path_buf();
     // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
     // `allocated` past this context's own model, context and compute
+    let cost = crate::inference::stream_cost::Engine {
+        geometry: crate::inference::stream_cost::Geometry { n_ubatch: geometry.n_ubatch, window: geometry.n_ctx_seq },
+        holding: geometry.holding(),
+        streams: geometry.n_seq_max,
+    };
     match ctx.device_account() {
-        Some(account) => continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
+        Some(account) => {
+            cost.reported(&config.model, account.context, account.compute);
+            continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
             working_set = account.working_set, allocated = account.allocated, model = account.model, context = account.context,
             compute = account.compute, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
-            "the device at this engine's launch: its own model, context and compute against everything the device holds"),
+            "the device at this engine's launch: its own model, context and compute against everything the device holds");
+        }
         None => continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
             "this device says nothing of its allocations"),
     }
@@ -391,6 +401,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         store: Some(store),
         live,
         model_id: config.model.clone(),
+        cost,
         stopping: false,
         learning: learning::Learning::default(),
         in_work: config.in_work.clone().map(Arc::new),

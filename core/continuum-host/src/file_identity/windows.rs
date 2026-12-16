@@ -17,3 +17,13 @@ pub(super) fn identity(file: &File) -> io::Result<FileIdentity> {
         index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     })
 }
+
+pub(super) fn volume_of(path: &std::path::Path) -> io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // a directory opens only with backup semantics; no access is asked, only its information read
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    Ok(identity(&handle)?.volume)
+}

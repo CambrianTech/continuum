@@ -34,9 +34,6 @@ use crate::frame::{FrameError, FrameKind};
 /// The lane's decision log's owner: one fixed id, so its log is found across restarts.
 pub const LANE_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0001); // "lane-decisions" + 1, fixed
 
-/// The lane's chunk-sizing decision log's owner: fixed, as the lane's.
-pub const CHUNK_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0002); // "lane-decisions" + 2, fixed
-
 /// A decider's log's horizon: the history its retention keeps whatever the pressure, two records (an issue and an
 /// outcome) for each of the `decisions` the decider is judged over (its own declared count: a replay's and a race's window),
 /// the window seals among them counted too (Joel, 2026-11-29: a log takes care of its own disk, so it fits any hardware).
@@ -684,21 +681,25 @@ mod tests {
 
     // what this catches (Joel, 2026-11-29: no costly encoding): a packed decision log that does not read back as the
     // decisions written, that loses the window it was sealed in, or that a reader of another layout misreads instead of
-    // refusing. A chunk decider writes two decisions through PackedFrames, closes one, seals; read back: the issue and
-    // the outcome as they were, in one window, each record the declared fixed size.
+    // refusing. The lane's decider writes two decisions through PackedFrames, closes one, seals; read back: the issue and
+    // the outcome as they were, in one window, each record within its declared size.
     #[test]
     fn a_packed_decision_log_reads_back_as_written_and_refuses_another_layout() {
-        use continuum_sage::decide::cases::chunk::{self, Chunk};
+        use continuum_sage::component::Urgency;
+        use continuum_sage::decide::cases::lane::{self, Lane, Phase};
+        type Chunk = Lane<continuum_persona_engine::persona::PersonaId>;
         use continuum_sage::decide::packed::{issue_bytes, terminal_bytes};
         let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
         let class = crate::capture::fixture_class(dir.path());
         let owner = Uuid::new_v4();
         let frames = Arc::new(PackedFrames(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour())));
         let sink: Sink<Chunk> = Arc::clone(&frames) as Sink<Chunk>;
-        let mut decider = Decider::new(chunk::algorithms().and_then(|a| a.create(chunk::CALIBRATED)).expect("test: registered"), chunk::DECISIONS).capturing(&sink); // expect: the registry's own name
-        let warm = chunk::Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), depth: 0.0, most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.6) };
-        let (Decided::Act(a, action), Decided::Act(_, _)) = (decider.decide(&warm, &[]), decider.decide(&warm, &[])) else { panic!("warm chunks decide") };
-        let outcome = chunk::Outcome { room: warm.room, took: Duration::from_millis(612), moved: warm.tokens(action) };
+        let mut decider = Decider::new(lane::algorithms::<continuum_persona_engine::persona::PersonaId>().and_then(|a| a.create(lane::SERVING)).expect("test: registered"), lane::DECISIONS).capturing(&sink); // expect: the registry's own name
+        let history = continuum_sage::decide::cases::lane_history::LaneHistory::<continuum_persona_engine::persona::PersonaId>::new(continuum_sage::decide::cases::lane_history::Views::default());
+        let mind = |n: u8| history.mind(lane::Seen { mind: continuum_persona_engine::persona::PersonaId(Uuid::from_u128(u128::from(n))), urgency: Urgency::Urgent, waited: Duration::from_millis(100 * u64::from(n)), deadline: Some(Urgency::act_bound()), phase: Phase::Decode, held: Duration::ZERO }, continuum_sage::decide::Fraction::HALF);
+        let warm = lane::Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, batch_tokens: 2_048, background_owed: false };
+        let (Decided::Act(a, _), Decided::Act(_, _)) = (decider.decide(&warm, &[]), decider.decide(&warm, &[])) else { panic!("the lane decides") };
+        let outcome = lane::Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
         assert!(decider.outcome(a, outcome).is_some());
         frames.0.seal(Instant::now());
 
@@ -707,11 +708,12 @@ mod tests {
         let [window] = session.windows.as_slice() else { panic!("one window") };
         assert!(window.replayable());
         let standings = at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff());
-        assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome && issue.policy.name == chunk::CALIBRATED), "{standings:?}");
+        assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome && issue.policy.name == lane::SERVING), "{standings:?}");
         let mut sizes = Vec::new();
         crate::capture_log::scan(&class.owned_by(owner), |_, frame| if let Some(run) = frame.runs.first() { sizes.push((frame.kind, run.len())) }).expect("test: the log scans"); // expect: written above
-        assert_eq!(sizes, vec![(FrameKind::PackedIssued, issue_bytes::<Chunk>()), (FrameKind::PackedIssued, issue_bytes::<Chunk>()), (FrameKind::PackedTerminal, terminal_bytes::<Chunk>())], "each record its declared fixed size");
-        assert!(matches!(read::<chunk::Situation, chunk::Action, chunk::Outcome>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
+        // an issue carries the minds present (at most its declared size), an outcome its fixed size
+        assert!(matches!(sizes.as_slice(), [(FrameKind::PackedIssued, a), (FrameKind::PackedIssued, b), (FrameKind::PackedTerminal, t)] if a == b && *a <= issue_bytes::<Chunk>() && *t == terminal_bytes::<Chunk>()), "{sizes:?}");
+        assert!(matches!(read::<lane::Situation<continuum_persona_engine::persona::PersonaId>, lane::Action, lane::Outcome>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
     }
 
     // what this catches (Codex on c79ed4ffaf): a process restart (a new sink) or a rebuilt decider whose ids start again

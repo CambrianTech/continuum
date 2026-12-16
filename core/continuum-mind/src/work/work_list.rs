@@ -89,11 +89,11 @@ pub struct WorkListParams {
     #[serde(default)]
     #[ts(optional)]
     pub group: Option<BoardGroup>,
-    /// One priority of what the other selectors chose (`p0`..`p3`), as an opened group's fold names it.
+    /// One priority, as a fold names it.
     #[serde(default)]
     #[ts(optional)]
     pub priority: Option<CardPriority>,
-    /// Only cards last changed before this time (epoch ms): the cursor an older-cards fold names.
+    /// Cards changed before this (epoch ms), as a fold names it.
     #[serde(default)]
     #[ts(optional, type = "number")]
     pub before: Option<u64>,

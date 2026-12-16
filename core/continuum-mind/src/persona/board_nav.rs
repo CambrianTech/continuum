@@ -60,9 +60,10 @@ impl BoardGroup {
 
 }
 
-/// A card's priority, as `work/list priority=` takes it: the board's own levels inside an opened
-/// group, so a group of hundreds opens as its priorities, never as every card (Aris, the M5,
-/// 2026-12-13: `work/list claimable=true` returned 686 cards, 166,248 chars, three times).
+// A card's priority, as `work/create` and `work/list priority=` take it: the board's own levels inside an opened
+// group, so a group of hundreds opens as its priorities, never as every card (Aris, the M5, 2026-12-13: `work/list
+// claimable=true` returned 686 cards, 166,248 chars, three times). `//`, not `///`: a doc comment ships in her tool
+// schema on every act (this note measured +60 tokens of her surface, 2026-12-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CardPriority {

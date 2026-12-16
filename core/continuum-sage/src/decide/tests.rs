@@ -7,8 +7,6 @@ use super::cases::lane::{self, Lane, Mind, Phase};
 use super::cases::{placement, volume};
 use super::*;
 
-/// The engine's batch the step-sizing tests hold a step to: 4,096 tokens.
-const BATCH: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(4_095);
 use crate::component::Urgency;
 use continuum_flow::dataflow::{InputRevision, TopicName};
 
@@ -172,17 +170,17 @@ fn envelope<U: UseCase>(situation: &U::Situation) -> (Gate<U::Action>, Vec<U::Ac
 // (actions are slots and masks, so the record ring and the buffer are reused).
 #[test]
 fn the_lane_forces_an_overdue_mind_and_offers_batches_only_as_wide_as_the_core() {
-    let overdue = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 400), mind(3, 1_200)], batch_width: 1, background_owed: false };
+    let overdue = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 400), mind(3, 1_200)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&overdue).0, Gate::Forced(lane::Action::Switch(1)));
 
-    let open = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 10), mind(3, 20)], batch_width: 2, background_owed: false };
+    let open = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 10), mind(3, 20)], batch_width: 2, batch_tokens: 2_048, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&open);
     assert_eq!(gate, Gate::Choose);
     // the batch (the running mind and slot 0, as wide as the Core) replaces continuing her and switching to slot 0;
     // a switch to slot 1, which the batch cannot hold, stays offered
     assert_eq!(offered, vec![lane::Action::Switch(1), lane::Action::Batch(0b1)]);
 
-    let alone = lane::Situation::<u8> { running: None, ready: vec![], batch_width: 1, background_owed: false };
+    let alone = lane::Situation::<u8> { running: None, ready: vec![], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Idle));
 
     // the record ring, on one stream (where continuing is offered): what it keeps is the point, not the batch
@@ -266,11 +264,11 @@ fn need_first_switches_to_a_more_urgent_mind_and_otherwise_continues() {
         assert_eq!(gate, Gate::Choose, "nobody is overdue");
         admissible[Policy::<Lane<u8>>::choose(&mut policy, situation, &admissible).index]
     };
-    let addressed = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 300), urgent(3, 10)], batch_width: 1, background_owed: false };
+    let addressed = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 300), urgent(3, 10)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(decide(&addressed), lane::Action::Switch(1), "the addressed mind takes the next step");
-    let equal = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 300)], batch_width: 1, background_owed: false };
+    let equal = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 300)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(decide(&equal), lane::Action::Continue, "at equal need the running mind continues until a bound forces otherwise");
-    let idle = lane::Situation { running: None, ready: vec![mind(2, 100), urgent(3, 10), mind(4, 900)], batch_width: 1, background_owed: false };
+    let idle = lane::Situation { running: None, ready: vec![mind(2, 100), urgent(3, 10), mind(4, 900)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(decide(&idle), lane::Action::Switch(1), "with nobody running, the most urgent starts");
 }
 
@@ -280,7 +278,7 @@ fn need_first_switches_to_a_more_urgent_mind_and_otherwise_continues() {
 #[test]
 fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
     let registry = lane::algorithms::<u8>().expect("test: distinct names register"); // expect: the test's own precondition
-    assert_eq!(registry.names().collect::<Vec<_>>(), vec!["baseline", "need-first", "cost-model", "linear-ucb"]);
+    assert_eq!(registry.names().collect::<Vec<_>>(), vec!["baseline", "need-first", "cost-model", "least-left", "linear-ucb"]);
     assert!(matches!(registry.create("no-such-algorithm"), Err(Unknown { use_case: "lane", name: "no-such-algorithm" })));
     assert!(lane::algorithms::<u8>().and_then(|r| r.register("cost-model", || Box::new(Baseline))).is_err(), "a name means one algorithm");
 
@@ -434,12 +432,12 @@ fn the_cost_model_continues_while_steps_fit_and_brings_in_the_tightest_waiter() 
         }
     };
     let running = mind(1, 0); // 26 ms a step
-    let fresh = lane::Situation { running: Some(running), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
+    let fresh = lane::Situation { running: Some(running), ready: vec![mind(2, 100)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(decide(&fresh), lane::Action::Continue, "900 ms of slack: her next 26 ms step fits");
-    let near = lane::Situation { running: Some(running), ready: vec![mind(2, 100), mind(3, 960)], batch_width: 1, background_owed: false };
+    let near = lane::Situation { running: Some(running), ready: vec![mind(2, 100), mind(3, 960)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(decide(&near), lane::Action::Switch(1), "40 ms of slack, half kept: the tightest is brought in");
     let cold = lane::Mind { switch_in: hers(Duration::from_millis(880)), ..mind(4, 100) };
-    let costly = lane::Situation { running: Some(running), ready: vec![mind(2, 100), cold], batch_width: 1, background_owed: false };
+    let costly = lane::Situation { running: Some(running), ready: vec![mind(2, 100), cold], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(decide(&costly), lane::Action::Switch(1), "her 880 ms switch leaves 20 ms of slack: she is brought in now (the envelope, before the policy is asked)");
 }
 
@@ -452,11 +450,11 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     let on_core = |ms| hers(Duration::from_millis(ms));
     let kimi = |held| lane::Mind { switch_in: hers(Duration::from_millis(241)), on_core: on_core(held), ..mind(1, 0) };
     let sahar = lane::Mind { switch_in: hers(Duration::from_millis(820)), on_core: on_core(0), ..mind(2, 280) };
-    let at = |running| lane::Situation { running: Some(running), ready: vec![sahar], batch_width: 1, background_owed: false };
+    let at = |running| lane::Situation { running: Some(running), ready: vec![sahar], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&at(kimi(100))).0, Gate::Forced(lane::Action::Continue), "100 ms served against an 820 ms switch: the switch would buy only transitions");
     assert_eq!(envelope::<Lane<u8>>(&at(kimi(830))).0, Gate::Forced(lane::Action::Switch(0)), "served longer than the switch costs: she is brought in");
     let cheap = lane::Mind { switch_in: hers(Duration::from_micros(10)), ..sahar };
-    let unified = lane::Situation { running: Some(kimi(26)), ready: vec![lane::Mind { waited: Duration::from_millis(990), ..cheap }], batch_width: 1, background_owed: false };
+    let unified = lane::Situation { running: Some(kimi(26)), ready: vec![lane::Mind { waited: Duration::from_millis(990), ..cheap }], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&unified).0, Gate::Forced(lane::Action::Switch(0)), "a pointer switch is paid for by one step: the bound decides as before");
     let dream = lane::Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..kimi(100) };
     assert!(matches!(envelope::<Lane<u8>>(&at(dream)).0, Gate::Forced(lane::Action::Switch(0) | lane::Action::Batch(_))), "a dream yields to an act whatever she cost");
@@ -465,11 +463,11 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     // what this catches (the M5 on 27e7375b71, 2026-12-10 14:44:45Z): a hold that restarts at every bind never pays for
     // a mind priced in seconds, so two residents trading the Core starved her; her own wait pays for her switch
     let cold = lane::Mind { switch_in: hers(Duration::from_secs(14)), on_core: on_core(0), ..mind(2, 13_000) };
-    let trading = |waited| lane::Situation { running: Some(kimi(40)), ready: vec![lane::Mind { waited: Duration::from_millis(waited), ..cold }], batch_width: 1, background_owed: false };
+    let trading = |waited| lane::Situation { running: Some(kimi(40)), ready: vec![lane::Mind { waited: Duration::from_millis(waited), ..cold }], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&trading(13_000)).0, Gate::Forced(lane::Action::Continue), "13 s of service against a 14 s switch: not yet");
     assert_eq!(envelope::<Lane<u8>>(&trading(14_000)).0, Gate::Forced(lane::Action::Switch(0)), "the Core served as long as her switch costs while she waited: she comes in, however short the running mind's own hold");
     // never offered a switch the running mind's service has not yet paid for, only a forced one was held to it
-    let calm = |running| lane::Situation { running: Some(running), ready: vec![lane::Mind { waited: Duration::ZERO, ..sahar }], batch_width: 1, background_owed: false };
+    let calm = |running| lane::Situation { running: Some(running), ready: vec![lane::Mind { waited: Duration::ZERO, ..sahar }], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(100)));
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue]), "unpaid: the policy may only continue her");
     let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(830)));
@@ -500,12 +498,12 @@ fn an_incoming_copy_cannot_pay_for_a_forced_return_before_the_bound() {
 #[test]
 fn an_unpriced_mind_keeps_the_core_one_step_so_her_switch_can_be_priced() {
     let overdue = lane::Mind { waited: Duration::from_millis(990), ..mind(2, 0) };
-    let at = |running| lane::Situation { running: Some(running), ready: vec![overdue], batch_width: 1, background_owed: false };
+    let at = |running| lane::Situation { running: Some(running), ready: vec![overdue], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let unpriced = lane::Mind { switch_unpriced: true, ..mind(1, 0) };
     assert_eq!(envelope::<Lane<u8>>(&at(unpriced)).0, Gate::Forced(lane::Action::Continue), "one plain step of hers prices every switch after it");
     assert_eq!(envelope::<Lane<u8>>(&at(mind(1, 0))).0, Gate::Forced(lane::Action::Switch(0)), "priced: the bound decides as before");
     let call = lane::Mind { urgency: Urgency::Urgent, ..overdue };
-    let urgent = lane::Situation { running: Some(unpriced), ready: vec![call], batch_width: 1, background_owed: false };
+    let urgent = lane::Situation { running: Some(unpriced), ready: vec![call], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&urgent);
     assert!(matches!(gate, Gate::Forced(lane::Action::Switch(0)) | Gate::Choose), "a more urgent mind is not held behind the test: {gate:?} {offered:?}");
     if let (Gate::Choose, offered) = envelope::<Lane<u8>>(&urgent) {
@@ -528,7 +526,7 @@ fn the_cost_models_margin_is_a_control_loop_both_ways_and_survives_a_restart() {
         Some(Param::Real(margin)) => margin,
         other => panic!("test: a seeded margin, found {other:?}"),
     };
-    let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
+    let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 100)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let read = |decider: &mut Decider<Lane<u8>>, situation: &lane::Situation<u8>, waited_ms: u64| {
         let Decided::Act(id, _) = decider.decide(situation, &[]) else { panic!("test: the lane acts") };
         let outcome = lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(waited_ms), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
@@ -545,7 +543,7 @@ fn the_cost_models_margin_is_a_control_loop_both_ways_and_survives_a_restart() {
     let calm = margin(&decider);
     assert!(calm > twice, "every waiter inside her bound: the margin rises ({twice} -> {calm})");
     let breached = calm;
-    let alone = lane::Situation { running: Some(mind(1, 0)), ready: vec![], batch_width: 1, background_owed: false };
+    let alone = lane::Situation { running: Some(mind(1, 0)), ready: vec![], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     read(&mut decider, &alone, 0);
     assert_eq!(margin(&decider), breached, "no one waiting is no reading");
 
@@ -567,11 +565,11 @@ fn the_cost_models_margin_is_a_control_loop_both_ways_and_survives_a_restart() {
 fn the_cost_models_margin_is_seeded_from_the_first_measurements_it_needs() {
     let registry = lane::algorithms::<u8>().expect("test: distinct names register"); // expect: the test's own precondition
     let mut cost = registry.create("cost-model").expect("test: registered"); // expect: the test's own precondition
-    let unmeasured = lane::Situation { running: Some(lane::Mind { step: initial(Duration::ZERO), ..mind(1, 0) }), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
+    let unmeasured = lane::Situation { running: Some(lane::Mind { step: initial(Duration::ZERO), ..mind(1, 0) }), ready: vec![mind(2, 100)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (_, admissible) = envelope::<Lane<u8>>(&unmeasured);
     assert_eq!(admissible[cost.choose(&unmeasured, &admissible).index], lane::Action::Switch(0), "no measured step: nothing to seed from, the waiter comes in");
     assert_eq!(cost.param("margin"), None);
-    let measured = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
+    let measured = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 100)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (_, admissible) = envelope::<Lane<u8>>(&measured);
     assert_eq!(admissible[cost.choose(&measured, &admissible).index], lane::Action::Continue, "seeded: her 26 ms step fits");
     let waiter = mind(2, 100);
@@ -587,7 +585,6 @@ fn the_cost_models_margin_is_seeded_from_the_first_measurements_it_needs() {
 /// bound, the median turn latency in ms, and turns finished.
 fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Option<u128>, usize, Decider<Lane<u8>>) {
     const CHUNK: u64 = 256;
-    const CHUNK_MOST: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(CHUNK - 1);
     let prefill_token = Duration::from_micros(200);
     // what every prefill chunk pays whatever its tokens (the 35B: ~6 ms submit plus a pass over her context)
     let chunk_fixed = Duration::from_millis(12);
@@ -638,18 +635,13 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             }
         }
         let mut slots = Vec::new();
-        let mut situation = lane::Situation { running: None, ready: Vec::new(), batch_width: 1, background_owed: false };
+        let mut situation = lane::Situation { running: None, ready: Vec::new(), batch_width: 1, batch_tokens: CHUNK as u32, background_owed: false };
         for (id, state) in minds.iter().enumerate() {
             let Some(mind) = as_mind(id, state, now) else { continue };
             if running == Some(id) { situation.running = Some(Mind { waited: Duration::ZERO, ..mind }) } else { situation.ready.push(mind); slots.push(id) }
         }
         let Decided::Act(id, action) = decider.decide(&situation, &[]) else { panic!("test: the lane acts") };
-        let stepped_mind = match action {
-            lane::Action::Continue => situation.running,
-            lane::Action::Switch(slot) => situation.ready.get(usize::from(slot)).copied(),
-            lane::Action::Batch(_) | lane::Action::Idle => None,
-        };
-        let allowed = stepped_mind.map_or(CHUNK, |mind| lane::step_tokens(&situation, &mind, CHUNK_MOST, super::Margin::None)); // map_or: no one stepped, nothing sized
+        let allowed = CHUNK; // a prefill step is the whole batch
         let stepped = match action {
             lane::Action::Continue => running,
             lane::Action::Switch(slot) => slots.get(usize::from(slot)).copied(),
@@ -725,39 +717,11 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
     assert!(restarted.load(&saved[1..]).is_err(), "a truncated state is refused whole");
     let mut learned = registry.create("linear-ucb").expect("test: registered"); // expect: the test's own precondition
     learned.load(&saved).expect("test: its own state loads"); // expect: the test's own precondition
-    let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 400), mind(3, 700)], batch_width: 1, background_owed: false };
+    let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 400), mind(3, 700)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (_, admissible) = envelope::<Lane<u8>>(&contended);
     let fresh = registry.create("linear-ucb").expect("test: registered").choose(&contended, &admissible); // expect: the test's own precondition
     assert_eq!(restarted.choose(&contended, &admissible), learned.choose(&contended, &admissible));
     assert_ne!(learned.choose(&contended, &admissible).expected, fresh.expected, "what was learned differs from the unlearned start");
-}
-
-// what this catches (the M5, 2026-11-25 19:40 to 19:50Z: other minds 7 to 9 s without a step under a
-// 1 s bound): a step that cannot be preempted sized to the engine's batch instead of every other
-// mind's slack; and (IntelMac, 2026-12-05) an unmeasured Core given the whole batch for its first step.
-#[test]
-fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
-    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: hers(Duration::from_micros(200)), ..mind(1, 0) };
-    let waiter = mind(2, 900); // 100 ms of bound left, less her 10 us switch
-    let contended = lane::Situation { running: Some(prefilling), ready: vec![waiter], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH, super::Margin::None), 499, "her slack at 0.2 ms a token");
-    let alone = lane::Situation { running: Some(prefilling), ready: vec![], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH, super::Margin::None), 4_096, "no one else waits: the whole batch, inside the act bound");
-    let overdue = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH, super::Margin::None), 1, "no slack left: one token, so she still advances");
-    // regression for the M5 on 9d2d4c883f, 2026-12-12 00:58-01:19Z (4,700 copies, 10.3 TB in 21 min): an overdue waiter
-    // whose switch is a copy is not served by one-token steps each paying that copy; the step carries the copy's worth
-    let copied = lane::Situation { running: Some(prefilling), ready: vec![Mind { switch_in: hers(Duration::from_millis(300)), ..mind(2, 1_500) }], batch_width: 1, background_owed: false };
-    let paid = lane::within(&prefilling, Duration::from_millis(300), BATCH, super::Margin::None);
-    assert!(paid > 1_000, "300 ms of her prefill at 0.2 ms a token: {paid}");
-    assert_eq!(lane::step_tokens(&copied, &prefilling, BATCH, super::Margin::None), paid, "the step before a copy carries that copy's worth of her work");
-    let unmeasured = Mind { step: initial(Duration::ZERO), ..prefilling };
-    assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH, super::Margin::None), 1, "the Core's first step moves one token, which measures it");
-    // regression for the M5 2026-12-13: every waiter overdue, a deep prefill stepped one token at a time, each step paying
-    // its whole ~195 ms fixed part (1,305 steps at 5 tok/s). With her fixed part measured, a step carries its worth.
-    let deep = Mind { overhead: hers(Duration::from_millis(195)), step: hers(Duration::from_micros(1_270)), ..prefilling };
-    let crowded = lane::Situation { running: Some(deep), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&crowded, &deep, BATCH, super::Margin::None), 153, "195 ms of fixed part at 1.27 ms a token: 153 tokens");
 }
 
 // what this catches (the M5, 2026-11-25 20:54 to 21:04Z: 929 violations at p50 1.02 of the bound,
@@ -769,9 +733,9 @@ fn a_crowd_nearing_the_bound_is_served_before_anyone_passes_it() {
     let running = mind(1, 0); // 26 ms a step
     // three waiters with 50, 55 and 60 ms of bound left: each alone fits one more step, but the third
     // is reached only after three (78 ms)
-    let crowd = lane::Situation { running: Some(running), ready: vec![mind(2, 950), mind(3, 945), mind(4, 940)], batch_width: 1, background_owed: false };
+    let crowd = lane::Situation { running: Some(running), ready: vec![mind(2, 950), mind(3, 945), mind(4, 940)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&crowd).0, Gate::Forced(lane::Action::Switch(0)), "the most pressed goes now");
-    let spread = lane::Situation { running: Some(running), ready: vec![mind(2, 900), mind(3, 600), mind(4, 300)], batch_width: 1, background_owed: false };
+    let spread = lane::Situation { running: Some(running), ready: vec![mind(2, 900), mind(3, 600), mind(4, 300)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&spread).0, Gate::Choose, "waiters far apart leave the choice to the policy");
 }
 
@@ -783,12 +747,12 @@ fn a_crowd_nearing_the_bound_is_served_before_anyone_passes_it() {
 fn a_less_urgent_mind_steps_only_when_no_more_urgent_one_is_ready_or_her_bound_forces_her() {
     let dream = |id: u8, waited_ms: u64| Mind { urgency: Urgency::Content, ..mind(id, waited_ms) };
     let resident = mind(2, 100); // Want
-    let outranked = lane::Situation { running: Some(dream(1, 0)), ready: vec![dream(3, 100), resident], batch_width: 1, background_owed: false };
+    let outranked = lane::Situation { running: Some(dream(1, 0)), ready: vec![dream(3, 100), resident], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&outranked);
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Switch(1)]), "a running dream yields to her act; another dream is not offered");
-    let serving = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream(3, 500)], batch_width: 1, background_owed: false };
+    let serving = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream(3, 500)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&serving).0, Gate::Forced(lane::Action::Continue), "her act keeps the Core over a dream");
-    let aged = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream(3, 990)], batch_width: 1, background_owed: false };
+    let aged = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream(3, 990)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&aged).0, Gate::Forced(lane::Action::Switch(0)), "a dream at her bound still steps: no mind starves");
 }
 
@@ -804,7 +768,7 @@ fn background_work_keeps_its_queue_in_check_instead_of_a_wait_bound() {
     let mut steady = LaneHistory::<u8>::new(Views::default());
     assert!(!steady.background(Duration::ZERO, Duration::ZERO), "nothing waiting: nothing owed");
     let dream = Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..mind(3, 30_000) };
-    let quiet = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream], batch_width: 1, background_owed: false };
+    let quiet = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&quiet).0, Gate::Forced(lane::Action::Continue), "a dream waits as long as its queue keeps up: no per-item bound");
     // what this catches (the M5 on 5ebf95e665, 08:08-08:14Z: a boot's 13 dreams took 160 s of 201 s decoding and the
     // residents' first turns took 292 s and 393 s): a dream in an act's way. Owed, it rides her decoding step as a
@@ -813,32 +777,12 @@ fn background_work_keeps_its_queue_in_check_instead_of_a_wait_bound() {
     assert_ne!(envelope::<Lane<u8>>(&owed).0, Gate::Forced(lane::Action::Switch(0)), "owed, it never takes her step from her");
     let batched = lane::Situation { batch_width: 2, ..owed.clone() };
     assert_eq!(envelope::<Lane<u8>>(&batched).0, Gate::Forced(lane::Action::Batch(1)), "owed, it rides her decoding step: both advance");
-    let alone = lane::Situation { running: None, ready: vec![dream], batch_width: 1, background_owed: true };
+    let alone = lane::Situation { running: None, ready: vec![dream], batch_width: 1, batch_tokens: 2_048, background_owed: true };
     assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Switch(0)), "with no act waiting it takes the Core");
-    let dreaming = lane::Situation { running: Some(dream), ready: vec![mind(2, 10)], batch_width: 1, background_owed: false };
+    let dreaming = lane::Situation { running: Some(dream), ready: vec![mind(2, 10)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&dreaming).0, Gate::Forced(lane::Action::Switch(0)), "a running dream yields at once to a ready act");
     let pressed = lane::Situation { ready: vec![dream, mind(2, 990)], background_owed: true, ..quiet };
     assert_eq!(envelope::<Lane<u8>>(&pressed).0, Gate::Forced(lane::Action::Switch(1)), "an act at her bound still comes first");
-}
-
-// what this catches (the M5, 2026-11-26: under a crowd, chunks sized by a per-token rate shrank toward
-// one token, each paying a full step: Benchy prefilled 3,197 tokens in 57.6 s): a step's fixed part
-// ignored. The line recovers a step's fixed part and its part a token; a chunk is sized by what its room
-// buys after the fixed part; and the queue is served before the room is too small for a chunk worth its
-// fixed part.
-#[test]
-fn a_prefill_chunk_pays_its_fixed_part_and_is_never_too_small_to_be_worth_it() {
-    let mut fit = ChunkFit::new(Fraction::QUARTER);
-    for tokens in [256, 1_024, 64, 2_048, 512] {
-        fit.observe(Chunk { tokens, at: 0, took: Duration::from_secs_f64(0.012 + 0.0002 * tokens as f64) });
-    }
-    let Measured::Value(cost) = fit.fit() else { panic!("test: five chunks of different sizes fit") };
-    assert!((cost.fixed - 0.012).abs() < 1e-9 && (cost.per_token - 0.0002).abs() < 1e-12 && cost.depth.abs() < 1e-12, "{cost:?}");
-    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: hers(Duration::from_micros(200)), overhead: hers(Duration::from_millis(12)), ..mind(1, 0) };
-    let roomy = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 900)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&roomy, &prefilling, BATCH, super::Margin::None), 439, "(100 ms of room less 12 ms fixed) at 0.2 ms a token");
-    let tight = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 980)], batch_width: 1, background_owed: false };
-    assert_eq!(envelope::<Lane<u8>>(&tight).0, Gate::Forced(lane::Action::Switch(0)), "20 ms of room cannot buy a chunk worth its 12 ms: the waiter goes first");
 }
 
 // what this catches (Codex, 2026-11-28): an exploring learner whose choices depend on the units its value is measured
@@ -885,38 +829,6 @@ fn the_exploring_learner_chooses_the_same_under_a_rescaled_value_unit() {
     assert!(plain[100..].iter().filter(|&&arm| arm == 1).count() >= 95, "and the better arm is found");
 }
 
-// what this catches (the M5, 2026-11-28 02:30 to 02:45Z: 678 waits past the 1 s bound, max 1.645 s, while a
-// 158,871-token prompt prefilled at 3.62 ms a fresh token against 1.08 under 40k): a chunk's cost read as a line
-// through size alone, so a rate learned from her shallow chunks sized a deep one several times too long. The fit
-// recovers the depth part from chunks at varying depths, and a chunk at 158k is sized to the room it is given.
-#[test]
-fn a_deep_prefill_chunk_is_sized_by_what_its_depth_costs() {
-    let (fixed, per_token, depth) = (0.012, 0.0008, 2.0e-8); // ~1 ms a token at 10k, ~4 ms at 158k: the M5's shape
-    let took = |n: f64, p: f64| fixed + n * (per_token + depth * (p + n / 2.0));
-    let mut fit = ChunkFit::new(Fraction::QUARTER);
-    for (n, p) in [(512_u64, 0_u64), (2_048, 4_096), (256, 40_000), (1_024, 90_000), (128, 150_000), (768, 20_000)] {
-        fit.observe(Chunk { tokens: n, at: p, took: Duration::from_secs_f64(took(n as f64, p as f64)) });
-    }
-    let Measured::Value(cost) = fit.fit() else { panic!("test: chunks of varying size and depth fit") };
-    assert!((cost.depth - depth).abs() < depth * 1e-6 && (cost.per_token - per_token).abs() < 1e-9 && (cost.fixed - fixed).abs() < 1e-7, "{cost:?}");
-    let at = 158_000;
-    let deep = Mind {
-        phase: Phase::Prefill { remaining: 6_000, at },
-        step: hers(Duration::from_secs_f64(cost.per_token_at(at))),
-        overhead: hers(Duration::from_secs_f64(cost.fixed)),
-        depth: hers(cost.depth),
-        ..mind(1, 0)
-    };
-    let situation = lane::Situation { running: Some(deep), ready: vec![mind(2, 500)], batch_width: 1, background_owed: false };
-    let Some(room) = lane::room(&situation, Some(&1)).map(|room| room.as_secs_f64()) else { panic!("test: the waiter has a bound") };
-    let chunk = lane::step_tokens(&situation, &deep, BATCH, Margin::None);
-    assert!(took(chunk as f64, at as f64) <= room, "the chunk fits her room at her depth: {chunk} tokens, {:.3} s of {room:.3}", took(chunk as f64, at as f64));
-    assert!(took(chunk as f64 + 1.0, at as f64) > room, "and is the most that does");
-    let shallow = took(chunk as f64, 0.0) / chunk as f64; // the rate a line through her shallow chunks would read
-    let by_line = ((room - fixed) / shallow) as u64;
-    assert!(took(by_line as f64, at as f64) > room * 2.0, "sized by a shallow rate, the same chunk would overrun the room twice over");
-}
-
 // what this catches (the M5, 2026-11-28 05:33Z: four streams bound and not one batched token, because a waiter at her
 // bound was served by a switch that left the running mind waiting, and an untried batch looked unsafe to the learned
 // policy): with streams beside the running mind, the crowd's most pressed mind is served by a batch with her and the
@@ -925,12 +837,12 @@ fn a_deep_prefill_chunk_is_sized_by_what_its_depth_costs() {
 #[test]
 fn a_crowd_at_the_bound_is_served_by_one_batch_when_the_streams_hold_it() {
     let running = mind(1, 0);
-    let crowd = |batch_width| lane::Situation { running: Some(running), ready: vec![mind(2, 950), mind(3, 945), mind(4, 940)], batch_width, background_owed: false };
+    let crowd = |batch_width| lane::Situation { running: Some(running), ready: vec![mind(2, 950), mind(3, 945), mind(4, 940)], batch_width, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&crowd(4)).0, Gate::Forced(lane::Action::Batch(0b111)), "the three waiters and the running mind in one step");
     assert_eq!(envelope::<Lane<u8>>(&crowd(3)).0, Gate::Forced(lane::Action::Batch(0b011)), "as many as the streams hold, the most pressed first");
     assert_eq!(envelope::<Lane<u8>>(&crowd(1)).0, Gate::Forced(lane::Action::Switch(0)), "one stream: a switch, as before");
     let prefilling = Mind { phase: Phase::Prefill { remaining: 4_000, at: 0 }, ..mind(2, 950) };
-    let with_prefill = lane::Situation { running: Some(running), ready: vec![prefilling, mind(3, 945), mind(4, 940)], batch_width: 4, background_owed: false };
+    let with_prefill = lane::Situation { running: Some(running), ready: vec![prefilling, mind(3, 945), mind(4, 940)], batch_width: 4, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&with_prefill).0, Gate::Forced(lane::Action::Switch(0)), "a waiter still prefilling is switched to, never batched");
 }
 
@@ -942,7 +854,7 @@ fn a_crowd_at_the_bound_is_served_by_one_batch_when_the_streams_hold_it() {
 fn a_batch_replaces_the_continue_and_switches_it_dominates() {
     let running = mind(1, 0);
     let prefilling = Mind { phase: Phase::Prefill { remaining: 4_000, at: 0 }, ..mind(4, 300) };
-    let calm = lane::Situation { running: Some(running), ready: vec![mind(2, 300), mind(3, 200), prefilling], batch_width: 4, background_owed: false };
+    let calm = lane::Situation { running: Some(running), ready: vec![mind(2, 300), mind(3, 200), prefilling], batch_width: 4, batch_tokens: 2_048, background_owed: false };
     let (gate, admissible) = envelope::<Lane<u8>>(&calm);
     assert_eq!(gate, Gate::Choose);
     assert_eq!(admissible, vec![lane::Action::Switch(2), lane::Action::Batch(0b011)], "the batch, and a switch to the mind it cannot hold");
@@ -954,14 +866,16 @@ fn a_batch_replaces_the_continue_and_switches_it_dominates() {
 // challenger part is refused must leave the incumbent's learned state as it was, not the saved one.
 #[test]
 fn a_refused_challenger_leaves_the_incumbent_as_it_was() {
-    use super::cases::chunk::{Action, Chunk, Situation};
+    use super::cases::lane::{Action, Lane, Situation};
+    use super::cases::lane_features::{FEATURES, TARGETS};
     use super::{Choice, Policy, PolicyId, Refused, Selection};
+    type Chunk = Lane<u8>;
     struct Held(&'static str, u8);
     impl Policy<Chunk> for Held {
         fn id(&self) -> PolicyId {
             PolicyId { name: self.0, parameters: 0 }
         }
-        fn choose(&mut self, _: &Situation, _: &[Action]) -> Choice {
+        fn choose(&mut self, _: &Situation<u8>, _: &[Action]) -> Choice {
             Choice { index: 0, expected: None }
         }
         fn save(&self, into: &mut Vec<u8>) {
@@ -978,7 +892,7 @@ fn a_refused_challenger_leaves_the_incumbent_as_it_was() {
         }
     }
     let rule = continuum_contest::differentiator::Sequential::new(0.05, 8, 64).expect("test: a rule"); // expect: the test's own precondition
-    let mut race = Selection::<Chunk, { super::cases::chunk::FEATURES }, { super::cases::chunk::TARGETS }>::new(Box::new(Held("a", 5)), Box::new(Held("b", 0)), rule, continuum_contest::assign::Seed::new(1)).expect("test: two names"); // expect: the test's own precondition
+    let mut race = Selection::<Chunk, FEATURES, TARGETS>::new(Box::new(Held("a", 5)), Box::new(Held("b", 0)), rule, continuum_contest::assign::Seed::new(1)).expect("test: two names"); // expect: the test's own precondition
     let mut before = Vec::new();
     race.save(&mut before);
     // serving "a" with state 9, "b" racing with a state its load refuses (two bytes)

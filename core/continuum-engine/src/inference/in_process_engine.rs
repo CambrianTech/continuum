@@ -61,6 +61,12 @@ struct Loaded {
     state: continuum_sage::component::StateReader<EngineState>,
 }
 
+/// The Core's micro-batch for `model`: the launched server's `--ubatch-size`, lowered (never raised) by the model's own
+/// catalog ceiling. Zero allows no batch, and the launch refuses it.
+pub fn micro_batch(model: &crate::model_registry::types::Model) -> u32 {
+    model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS)) // map_or: no catalog ceiling lowers nothing
+}
+
 impl Loaded {
     /// Whether this engine is or will be serving. One whose context was refused, whose driver exited
     /// or whose device failed is held by nothing but this slot: serving replaces it.
@@ -164,10 +170,7 @@ impl InProcessEngine {
         // memory decides is residency: which of her K/V pages sit in which tier, paged on touch through the block
         // layer (UNIFIED-PAGING, "A mind's memory"). A device that cannot back the stream is the engine's typed refusal.
         let context = NonZeroU32::new(target.model.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
-        // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
-        // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
-        let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
-        let n_ubatch = NonZeroU32::new(ceiling).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
+        let n_ubatch = NonZeroU32::new(micro_batch(&target.model)).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let streams = NonZeroU32::new(target.lanes).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
@@ -293,8 +296,7 @@ impl LlamaServerControl for InProcessEngine {
             allocated_tokens: u64::from(geometry.n_ctx),
             max_tokens_per_sequence: u64::from(geometry.n_ctx_seq),
             sequence_capacity: u64::from(geometry.n_seq_max),
-            // per-mind only where her block is a host-mapped file the device views (unified memory)
-            holding: if geometry.blocks_mapped { crate::inference::weight_residency::KvHolding::PerMind } else { crate::inference::weight_residency::KvHolding::Shared },
+            holding: geometry.holding(),
         })
     }
 
