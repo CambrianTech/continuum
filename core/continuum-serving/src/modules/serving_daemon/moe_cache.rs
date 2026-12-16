@@ -2,15 +2,26 @@
 
 use super::*;
 
-/// Sticky-lease hysteresis band for the host-cache budget: 1/8 of the published
-/// value (move only on >12.5% change). Same band shape as the plan hysteresis —
-/// KV-sample flutter must not churn the plan file's mtime under her per-token poll.
-pub(super) const HOST_CACHE_LEASE_BAND_DIVISOR: u64 = 8;
-/// Recency-window tokens carried on the published plan document. Inert while
-/// `pin_list` is empty (v1 publishes budget-only); matches the golden v1 wire
-/// fixture so the C++ consumer's parse sees the shape it was validated against.
-// context-budget-exempt: the EXPERT PAGER's recency window (thousands of tokens of routing history for the pin list), part of the published plan wire format the C++ consumer validates against — not the prompt
-pub(super) const MOE_PLAN_WINDOW_K: u32 = 8;
+/// The pins' recency window in tokens, measured from the routed-expert trace: an
+/// expert that recurs into the next token with probability `r` stays in use for
+/// 1/(1-r) tokens on average (geometric run length), so that is the window the
+/// pager should keep a pin biased for. Never longer than the trace observed: a
+/// window of every observed token (`r` = 100%) is all the evidence supports.
+/// `None` before two decode tokens are scored — the plan omits the key and the
+/// mechanism keeps its own pin bias.
+pub(super) fn measured_recency_window(
+    repeat_recall_x100: Option<u32>,
+    tokens_observed: u64,
+) -> Option<u32> {
+    let recall = repeat_recall_x100?;
+    // Saturate: a run past u32 tokens is still "every observed token"; `min` first,
+    // so the cast never truncates.
+    let observed = tokens_observed.min(u64::from(u32::MAX)) as u32;
+    Some(match 100u32.checked_sub(recall) {
+        Some(miss) if miss > 0 => 100u32.div_ceil(miss).min(observed),
+        _ => observed,
+    })
+}
 
 /// What the serve's working set costs HOST RAM, by memory topology.
 ///
@@ -143,6 +154,19 @@ impl ServingDaemonModule {
                 _ => return, // dense model (or stale context) — no governed cache to lease
             }
         };
+        // The consumers' quanta — the smallest lease change each can act on, so the
+        // sticky leases hold anything smaller: the host cache retains whole tokens'
+        // expert sets, a device slot holds one expert record (one expert, one layer).
+        let per_token_ws = crate::capacity::host_cache_lease::per_token_expert_working_set_bytes(
+            expert_bytes_total,
+            n_experts_per_layer,
+            top_k,
+        );
+        let Some(record_bytes) =
+            expert_bytes_total.checked_div(u64::from(n_layers) * u64::from(n_experts_per_layer))
+        else {
+            return; // no expert geometry: nothing to lease
+        };
         let Some(model) = (self.model_resolver)(&active) else {
             return;
         };
@@ -182,7 +206,7 @@ impl ServingDaemonModule {
             let Ok(mut sticky) = self.host_cache_lease.lock() else {
                 return;
             };
-            match sticky.observe(derived) {
+            match sticky.observe(derived, per_token_ws) {
                 Some(published) => (published, true),
                 None => (sticky.published_bytes(), false),
             }
@@ -204,7 +228,7 @@ impl ServingDaemonModule {
             let Ok(mut sticky) = self.device_budget_lease.lock() else {
                 return;
             };
-            match sticky.observe(device_derived) {
+            match sticky.observe(device_derived, record_bytes) {
                 Some(published) => (published, true),
                 None => (sticky.published_bytes(), false),
             }
@@ -273,7 +297,7 @@ impl ServingDaemonModule {
         let pins_count = pins.len();
         let mut doc = crate::capacity::plan_file::PlanFileDocument::new(
             budget_bytes,
-            MOE_PLAN_WINDOW_K,
+            measured_recency_window(repeat_recall, tokens_observed),
             pins,
         );
         if device_budget_bytes > 0 {
@@ -287,11 +311,6 @@ impl ServingDaemonModule {
         // buys NOTHING — every token evicts the previous token's experts (the
         // resident=0 thrash) — and the lease is honest about it instead of
         // looking healthy while thrashing silently.
-        let per_token_ws = crate::capacity::host_cache_lease::per_token_expert_working_set_bytes(
-            expert_bytes_total,
-            n_experts_per_layer,
-            top_k,
-        );
         let retention_x100 =
             crate::capacity::host_cache_lease::retention_tokens_x100(budget_bytes, per_token_ws);
         if retention_x100 < 100 {

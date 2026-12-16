@@ -583,10 +583,10 @@ impl ServingDaemonModule {
             division: Arc::new(std::sync::Mutex::new(None)),
             served_resident: Arc::new(std::sync::Mutex::new(None)),
             host_cache_lease: std::sync::Mutex::new(
-                crate::capacity::host_cache_lease::StickyLease::new(HOST_CACHE_LEASE_BAND_DIVISOR),
+                crate::capacity::host_cache_lease::StickyLease::default(),
             ),
             device_budget_lease: std::sync::Mutex::new(
-                crate::capacity::host_cache_lease::StickyLease::new(HOST_CACHE_LEASE_BAND_DIVISOR),
+                crate::capacity::host_cache_lease::StickyLease::default(),
             ),
             // Read ONCE here (single config entry point, no per-tick I/O). Off by default.
             measure_force_expert_budget_bytes: continuum_base::config_env::read(
@@ -623,9 +623,9 @@ use placement::{
 };
 mod moe_cache;
 #[cfg(test)]
-use moe_cache::moe_host_cache_lease_inputs;
+use moe_cache::{measured_recency_window, moe_host_cache_lease_inputs};
 use moe_cache::{
-    everyday_drive_mode, host_os_floor_bytes, serve_host_bytes, HOST_CACHE_LEASE_BAND_DIVISOR,
+    everyday_drive_mode, host_os_floor_bytes, serve_host_bytes,
 };
 mod intent;
 use intent::ServingPlanSnapshot;
