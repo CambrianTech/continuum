@@ -353,6 +353,12 @@ fn a_binding_without_a_model_name_carries_the_adapters_served_model() {
 /// Asha with tools assigned. Her surface is built from the live native registry
 /// (`rebuild_tool_surface`), not these specs, whose role is only to give her a tool set.
 fn asha_with_hands() -> LlmDeliberationFaculty {
+    asha_with_hands_on(HeuristicInferenceAdapter::new().with_tail_tools())
+}
+
+/// Asha with her hands, served by `adapter` (whether its server takes `tail_tools` decides how a
+/// changed move reaches her mid-epoch).
+fn asha_with_hands_on(adapter: HeuristicInferenceAdapter) -> LlmDeliberationFaculty {
     let raw: Vec<NativeToolSpec> = ["code/read", "work/state", "chat/send", "commands/list", "room/join", "code/git/status", "work/submit", "web/fetch"]
         .iter()
         .map(|n| NativeToolSpec {
@@ -366,7 +372,7 @@ fn asha_with_hands() -> LlmDeliberationFaculty {
             },
         })
         .collect();
-    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
+    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
     LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter).with_tools(raw)
 }
 
@@ -647,6 +653,37 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert!(surface.names_of(&adopted).iter().any(|name| name == verb), "the start adopts the set her moves select");
     let next = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(wire(&next.tools), wire(&adopted), "and holds it");
+}
+
+// what this catches (the M5, 2026-12-15 02:34Z on 0e6f524bf2): a rebuild that registered one verb (`sage/observe`)
+// rewrote the resumed head of every resident whose menu expanded its category: her menu was re-rendered from the
+// registry each act while her epoch held only which categories were expanded, and 181k, 276k and 365k tokens of
+// three residents re-prefilled. Her menu lists what her epoch listed; the verb joins it at her head's next epoch.
+#[test]
+fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
+    use crate::cognition::working_memory::WorkingMemory;
+    let memory = Arc::new(WorkingMemory::new(8));
+    let ws = Workspace::new("what changed on the board?");
+    let before = asha_with_hands().with_working_memory(memory.clone());
+    served_tools_view(&before, &ws, 200_000);
+    let held = memory.held_tools().expect("her first act held a head");
+    let head = before.compose_system_split(&held.menu, None).stable;
+    // the rebuild: the same mind, her registry one verb larger, resumed from her checkpointed working memory
+    let mut raw = before.tools.clone();
+    let mut added = raw[0].clone();
+    added.name = "sage/observe".to_string();
+    raw.push(added);
+    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
+    let rebuilt = || LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter.clone()).with_tools(raw.clone());
+    let after = rebuilt().with_working_memory(memory.clone());
+    served_tools_view(&after, &ws, 200_000);
+    let resumed = memory.held_tools().expect("her head is still held");
+    assert_eq!(resumed.listed, held.listed, "her menu lists what her epoch listed");
+    assert_eq!(after.compose_system_split(&resumed.menu, None).stable, head, "the head she holds renders byte for byte");
+    // a head that begins an epoch lists every verb she is authorized for
+    let fresh = rebuilt();
+    let begun = fresh.compose_system_split(&held.menu, None).stable;
+    assert!(begun.contains("\nsage: observe") && !head.contains("\nsage"), "a new epoch lists the verb registered since: {begun}");
 }
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone

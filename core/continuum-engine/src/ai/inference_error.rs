@@ -54,6 +54,10 @@ pub(crate) fn transport_diagnostic(error: &reqwest::Error) -> String {
     )
 }
 
+/// The memory tier a [`InferenceError::NoPlace`] found no room on: part of the error's type, so its readers need no
+/// dependency of their own.
+pub use continuum_blocks::TierKind;
+
 /// A generation failure, classified at the adapter seam.
 ///
 /// `Display` deliberately reproduces the operator-facing prose the untyped
@@ -120,6 +124,12 @@ pub enum InferenceError {
     /// Her turn's sampler refused: the render's grammar or thinking tags could not become a sampler,
     /// or a step its grammar could not accept. PERMANENT for the same render: resending meets it again.
     Sampler(llama::ChatRefusal),
+
+    /// The node's board had no room for her prompt's forms (`bytes` on `tier`) when her turn was held as blocks:
+    /// nothing was sent. The unchanged request succeeds once the board has room, so the caller parks on the
+    /// board's next release, never resends into the same refusal (the 5090, 2026-12-14: 1,238 refusals read
+    /// as deliberation faults while the drive was full).
+    NoPlace { bytes: usize, tier: TierKind },
 }
 
 impl InferenceError {
@@ -139,6 +149,7 @@ impl InferenceError {
             Self::FormatUnenforceable { .. } => false,
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
+            Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
             Self::Unavailable(_) | Self::Transient(_) => true,
         }
     }
@@ -234,6 +245,7 @@ impl fmt::Display for InferenceError {
             ),
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
             Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
+            Self::NoPlace { bytes, tier } => write!(f, "the board has no room for {bytes} bytes of her prompt's forms on {tier:?}"),
         }
     }
 }

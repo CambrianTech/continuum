@@ -121,6 +121,9 @@ pub struct HeuristicInferenceAdapter {
     /// reasoned pass; this makes the deterministic adapter able to produce any
     /// decision the parser recognizes.
     canned_response: Option<String>,
+    /// Whether the server it stands for takes `tail_tools` (our fork's gateway does, a stock
+    /// server does not): the cognition tests choose which server her tool epochs run against.
+    takes_tail_tools: bool,
 }
 
 impl HeuristicInferenceAdapter {
@@ -175,6 +178,12 @@ impl HeuristicInferenceAdapter {
     /// decision (e.g. `"PASS: done"` for the held-work completion edge).
     pub fn with_canned_response(mut self, text: impl Into<String>) -> Self {
         self.canned_response = Some(text.into());
+        self
+    }
+
+    /// Stand for a server that takes `tail_tools` after the messages (our fork's gateway).
+    pub fn with_tail_tools(mut self) -> Self {
+        self.takes_tail_tools = true;
         self
     }
 
@@ -346,6 +355,10 @@ impl HeuristicInferenceAdapter {
 
 #[async_trait]
 impl AIProviderAdapter for HeuristicInferenceAdapter {
+    fn accepts_tail_tools(&self, _model: &str) -> bool {
+        self.takes_tail_tools
+    }
+
     fn provider_id(&self) -> &str {
         HEURISTIC_PROVIDER_ID
     }

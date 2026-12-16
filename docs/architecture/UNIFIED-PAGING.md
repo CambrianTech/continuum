@@ -53,7 +53,8 @@ Built (`core/continuum-blocks`, the fork's persona storage):
 | An OS-locked lease per running core | `continuum-blocks/src/instances.rs` |
 | The OS calls for a writable file mapping, per OS | `continuum-host` (`mod.rs` logic, `unix.rs`/`windows.rs` calls) |
 
-Proposed: `Topology`, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, a mind's
+Built 2026-12-14 (F1): the board's disk axis per volume (`ResourceKind::Disk(Volume)`), the flash tier's scratch on
+each volume in placement order. Proposed: rate-ranked volumes, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, a mind's
 storage as one object with an adapter per memory, the compute workspace as a block, and the remaining consumers
 (weights, experts, genes). Each is marked where it is described.
 
@@ -871,8 +872,9 @@ A file whose layout does not match today's makes only that mind's blocks `Stale`
 refusal, and the file stays until her manifest is published.
 
 **Where the bytes live: a kept class, never under `cache/`.**
-- *Today:* the flash tier's scratch is `cache/blocks` (`resources/topology.rs` `flash_dir`), which is in no
-  `TrackedDir` row, and `kv-pages` is `cached`.
+- *Today:* the flash tier's scratch is one directory per volume (`resources/topology/scratch.rs`: the home's
+  `cache/blocks`, then the cold drive's `continuum/blocks`), each its own `Disk(volume)` axis on the board. Its files
+  are nameless (unlinked at creation), so it needs no `TrackedDir` row; `kv-pages` is `cached`.
 - *The risk:* that repeats the engine-train defect the moment a block becomes durable. A `cached` class is
   CACHEDIR-tagged and skipped by backups, and the next sweep can take it as derived.
 - *The fix:* her manifested blocks and manifests live in a kept class (`persona-blocks`, already kept), and the flash

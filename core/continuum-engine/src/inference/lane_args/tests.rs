@@ -105,15 +105,7 @@
         // The floor is ONE conversation, DERIVED — never a model-specific
         // constant. Below it every switch is a guaranteed full re-prefill.
         let floor_only = super::host_prompt_cache_mib(&[63_000], kv, 1);
-        assert_eq!(
-            floor_only,
-            super::CACHE_RAM_HARD_FLOOR_MIB,
-            "fully starved we still pass a real number, never a zero"
-        );
-        assert!(
-            super::host_prompt_cache_mib(&[], kv, plenty) >= super::CACHE_RAM_HARD_FLOOR_MIB,
-            "no citizens yet is a cold start, not a zero-size cache"
-        );
+        assert_eq!(floor_only, 0, "fully starved: no cache (--cache-ram 0), never memory the lease says is not there");
     }
 
 

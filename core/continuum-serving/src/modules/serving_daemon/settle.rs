@@ -105,7 +105,8 @@ impl PoolGrowth {
                 super::host_fit::PoolFit::Bounded { by: super::host_fit::Bound::Host(_), .. } => Self::WithTheHost,
                 super::host_fit::PoolFit::Bounded { by: super::host_fit::Bound::Device { .. }, .. }
                 | super::host_fit::PoolFit::Fits { .. }
-                | super::host_fit::PoolFit::Unmeasured { .. } => Self::Fixed,
+                | super::host_fit::PoolFit::Unmeasured { .. }
+                | super::host_fit::PoolFit::PerMind { .. } => Self::Fixed,
             },
         }
     }

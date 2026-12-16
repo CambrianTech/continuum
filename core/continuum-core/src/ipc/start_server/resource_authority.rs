@@ -176,10 +176,15 @@ pub(super) fn build_model_catalog_and_resource_daemon(
             }
         }
 
-        // the drive blocks' forms are backed on: every region holds its backing there for its life
-        capacity_sources.push(Arc::new(continuum_kernel::resources::disk_capacity::DiskCapacitySource::new(
-            continuum_kernel::resources::topology::flash_dir(),
-        )));
+        // the drives blocks' forms are backed on, one axis each: every region holds its backing on one for its life
+        match continuum_kernel::resources::topology::scratches() {
+            Ok(scratches) => capacity_sources.extend(scratches.iter().map(|scratch| {
+                Arc::new(continuum_kernel::resources::disk_capacity::DiskCapacitySource::new(scratch))
+                    as Arc<dyn crate::resources::CapacitySource>
+            })),
+            Err(refused) => continuum_base::probe!(class = "blocks.scratch.none", refused = %refused,
+                "no flash scratch on the home's volume: the board has no disk axis and every region is refused"),
+        }
         crate::resources::ResourceDaemon::start(
             capacity_sources,
             Vec::new(),
