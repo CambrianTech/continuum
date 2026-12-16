@@ -269,7 +269,7 @@ impl Driver<'_, '_> {
 
     /// The most rows a step of hers labels: one ubatch, the engine's own step. Never memory: her pace sets the share.
     fn ceiling(&self) -> Result<NonZeroU32, Ungrowable> {
-        u32::try_from(self.batch.get()).ok().and_then(NonZeroU32::new).ok_or(Ungrowable::Unaddressable)
+        Ok(self.batch)
     }
 }
 

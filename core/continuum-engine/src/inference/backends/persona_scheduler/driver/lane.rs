@@ -239,6 +239,11 @@ fn on_core(active: Option<PersonaId>, turns: impl Iterator<Item = (PersonaId, bo
 }
 
 impl Driver<'_, '_> {
+    /// The engine's batch as a count of token positions, for slicing a prompt or a lesson.
+    pub(super) fn batch_tokens(&self) -> usize {
+        self.batch.get() as usize // u32 to usize: lossless on every target this runs on
+    }
+
     /// The turn whose generation is running on the Core, if one is: offered to the lane as running at every step.
     pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
         on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))
@@ -255,7 +260,7 @@ impl Driver<'_, '_> {
         let holding = self.engine.holding();
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it
-        lanes.core.batch_carries(std::num::NonZeroU32::try_from(self.batch).unwrap_or(std::num::NonZeroU32::MAX)); // unwrap_or: a batch past u32 tokens carries at least u32::MAX
+        lanes.core.batch_carries(self.batch);
         lanes.core.begin();
         lanes.slots.clear();
         for (index, turn) in turns.iter().enumerate() {

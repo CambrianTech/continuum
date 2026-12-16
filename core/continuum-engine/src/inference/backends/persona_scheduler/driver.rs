@@ -4,7 +4,6 @@
 //! alternate, and no step decodes two minds.
 
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
 use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 use std::sync::Arc;
 use std::time::Instant;
@@ -168,10 +167,10 @@ fn resident(her: &Mind) -> bool {
 /// The driver's state: the model, the one engine over the one context, and every mind not active.
 struct Driver<'c, 'm> {
     model: &'m Model,
-    /// Token capacity, including every row carried by one mind.
-    batch: NonZeroUsize,
+    /// Token capacity, including every row carried by one mind: the engine's own batch, as it reports it.
+    batch: std::num::NonZeroU32,
     /// Distinct sequences allowed by the compute reserve and the token capacity.
-    step_minds: NonZeroUsize,
+    step_minds: std::num::NonZeroU32,
     /// How many minds are bound at once, each on a stream of her own (the context's `n_seq_max`).
     streams: usize,
     /// The most one mind holds, her window (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
@@ -336,9 +335,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             return;
         }
     };
-    let tokens = usize::try_from(ctx.n_batch()).ok().and_then(NonZeroUsize::new);
-    let streams = usize::try_from(config.streams.get()).ok().and_then(NonZeroUsize::new);
-    let Some((batch, streams)) = tokens.zip(streams) else {
+    let Some(batch) = std::num::NonZeroU32::new(ctx.n_batch()) else {
         refuse(&StartError::ZeroBatch);
         refuse_all(StartError::ZeroBatch.to_string());
         return;
@@ -388,7 +385,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut driver = Driver {
         model,
         batch,
-        step_minds: batch.min(streams),
+        step_minds: batch.min(config.streams),
         streams: config.streams.get() as usize, // u32 to usize: lossless on every target this runs on
         capacity,
         engine: PersonaEngine::new(tier),

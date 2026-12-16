@@ -39,7 +39,7 @@ impl Driver<'_, '_> {
             }
         };
         while pos < prefix.len() {
-            let end = prefix.len().min(pos + self.batch.get());
+            let end = prefix.len().min(pos + self.batch_tokens());
             let at = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
             self.engine.submit(Step { tokens: Tokens::Span { of: std::sync::Arc::clone(&prefix), from: pos, to: end }, from: at, logits_at_end: false, genes: std::sync::Arc::clone(&genes), learns: None })?;
             self.engine.settle()?;

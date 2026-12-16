@@ -116,7 +116,7 @@ impl Driver<'_, '_> {
                 self.learning.prefilled(Prefilled { rows: (pos - shared) as u64, remaining: (last_context - pos) as u64, took: started.elapsed() });
                 return Err(Unbrought::Yielded);
             }
-            let end = slice_end(pos, last_context, self.batch.get(), turns_wait.then_some(rows));
+            let end = slice_end(pos, last_context, self.batch_tokens(), turns_wait.then_some(rows));
             let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
             self.engine
                 .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(genes), learns: None })
