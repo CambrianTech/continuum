@@ -65,6 +65,7 @@ pub mod llama_server;
 pub mod llamacpp_adapter;
 pub mod in_process_engine;
 pub mod measured_hold;
+pub mod micro_batch_sizing;
 pub mod page_ref;
 pub mod slots;
 pub mod speed_pulse;
@@ -99,7 +100,7 @@ pub mod vendored;
 pub mod vision_sidecar;
 pub mod wedge;
 pub mod workload;
-pub mod micro_batch_sizing;
+
 // Re-export commonly used types
 pub use backends::read_gguf_metadata;
 pub use llamacpp_adapter::{LlamaCppAdapter, LLAMACPP_PROVIDER_ID};

@@ -20,13 +20,10 @@
 //!
 //! - Device classes as data — the node's hardware probe classifies them at the call site;
 //!   this module holds no OS branches and invents no default micro-batch of its own
-//! - Per-class watchdog bounds (`B`) — conservative defaults from bench data
+//! - The one MEASURED watchdog bound (`B`) — the Intel Mac's bench data; every other class
+//!   imposes no bound until it is measured, because an invented number is worse than none
 //! - `max_ubatch_from_prefill_tps` applying the formula: `Some(bound)`, or `None` when no
-//!   usable bound exists (unmeasured rate, or a class with no command-buffer watchdog)
-//! - A runtime measurement tracker so each model+device pair can refine its own bound
-
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
+//!   usable bound exists (unmeasured rate, or a class with no measured command-buffer watchdog)
 
 // ─── Device classification ────────────────────────────────────────────────
 
@@ -36,50 +33,51 @@ use std::sync::LazyLock;
 pub enum DeviceClass {
     /// Metal on an Intel Mac (integrated Radeon). Command buffer watchdog fires at ~44 s.
     MetalIntelMac,
-    /// Metal on Apple Silicon (M1/M2/M3/M4/M5). No practical watchdog limit for serving shapes.
+    /// Metal on Apple Silicon (M1/M2/M3/M4/M5). No command-buffer timeout measured for serving
+    /// shapes, so this class imposes no bound.
     MetalAppleSilicon,
-    /// CUDA on NVIDIA (any class). Watchdog is configurable; default to a generous bound.
+    /// CUDA on NVIDIA (any class). The Windows WDDM watchdog is typically 2–5 s; nothing has been
+    /// measured here and a guessed "generous" bound would not even protect it — so no bound.
     Cuda,
-    /// CPU-only — no command buffer, no timeout concern. Returns u32::MAX.
+    /// CPU-only — no command buffer, no timeout concern, no bound.
     Cpu,
 }
 
 // ─── Watchdog bounds ──────────────────────────────────────────────────────
 
-/// The longest buffer time (in seconds) measured to PASS on this device class.
+/// The longest buffer time (in seconds) MEASURED to pass on this device class, or `None` when
+/// nothing has been measured here — a class with no measurement imposes no bound, exactly as CPU does.
 ///
 /// Source: card 42b8c483, Cormac's IntelMac bench data. At -ub 512 the buffer ran ~39 s and
 /// passed; at -ub 2048 it ran ~175 s and hit status 5 (kIOAccelCommandBufferCallbackErrorTimeout).
-/// We use a conservative bound of 44 s to leave headroom.
+/// 44 s sits between those two measurements with headroom.
 ///
-/// Apple Silicon: no practical timeout observed in serving workloads — set very high.
-/// CUDA: the Windows WDDM watchdog is typically 2–5 s, but llama.cpp's CUDA backend uses
-/// a different submission path; we use a generous bound and rely on the formula to keep
-/// buffers well within limits.
-pub fn watchdog_bound_secs(device_class: DeviceClass) -> f64 {
+/// Apple Silicon and CUDA carry no bound: no timeout has been measured for serving shapes, and
+/// the Windows WDDM watchdog is typically 2–5 s — a guessed "generous" bound would not even
+/// protect it. An invented number is worse than none; when a class gets measured, it gets a row.
+pub fn watchdog_bound_secs(device_class: DeviceClass) -> Option<f64> {
     match device_class {
-        DeviceClass::MetalIntelMac => 44.0,   // IntelMac Radeon Pro: measured pass at ~39 s
-        DeviceClass::MetalAppleSilicon => 120.0, // M-series: no timeout seen in serving
-        DeviceClass::Cuda => 60.0,              // Conservative for CUDA devices
-        DeviceClass::Cpu => f64::MAX,           // No command buffer on CPU
+        DeviceClass::MetalIntelMac => Some(44.0), // IntelMac Radeon Pro: measured pass at ~39 s, timeout at ~175 s
+        DeviceClass::MetalAppleSilicon => None,   // no command-buffer timeout measured for serving shapes
+        DeviceClass::Cuda => None,                // WDDM watchdog is 2–5 s; an invented bound would be fiction
+        DeviceClass::Cpu => None,                 // no command buffer on CPU
     }
 }
 
 // ─── The sizing formula ───────────────────────────────────────────────────
 
-/// `None` when no usable bound exists: an unmeasured or non-positive rate, or a device class
-/// with no command-buffer watchdog (CPU). Absence stays absent — the caller's own ceiling governs
+/// `None` when no usable bound exists: an unmeasured or non-positive rate, or a device class with
+/// no MEASURED command-buffer watchdog. Absence stays absent — the caller's own ceiling governs
 /// then; this module invents no default micro-batch of its own.
 pub fn max_ubatch_from_prefill_tps(prefill_tps: f64, device_class: DeviceClass) -> Option<u32> {
     if prefill_tps <= 0.0 || !prefill_tps.is_finite() {
         return None;
     }
 
-    let b = watchdog_bound_secs(device_class);
-    if b >= f64::MAX {
-        // No command buffer on CPU: no bound to impose; the caller's ceiling governs.
+    let Some(b) = watchdog_bound_secs(device_class) else {
+        // No measured bound for this class: nothing to impose; the caller's ceiling governs.
         return None;
-    }
+    };
 
     // r = seconds per token (row)
     let r = 1.0 / prefill_tps;
@@ -94,53 +92,6 @@ pub fn max_ubatch_from_prefill_tps(prefill_tps: f64, device_class: DeviceClass) 
     // exceeds the bound still runs, one row at a time — never zero (a zero-row batch stalls).
     let floored = raw.floor();
     Some(if floored < 1.0 { 1 } else { floored as u32 })
-}
-
-// ─── Runtime measurement tracking ─────────────────────────────────────────
-
-/// Per-device-class max_ubatch measured from actual buffer timing.
-///
-/// When the engine observes a command buffer timeout or measures the actual buffer time,
-/// it can update this bound to refine future sizing decisions. Stored per device class
-/// (not per-model) since the bound is a property of the GPU hardware and driver, not
-/// the model.
-static MEASURED_BOUNDS: LazyLock<parking_lot::Mutex<BTreeMap<String, f64>>> =
-    LazyLock::new(|| parking_lot::Mutex::new(BTreeMap::new()));
-
-/// Record a measured buffer time (in seconds) for `device_class`.
-/// If this measurement is lower than the current bound, update it.
-pub fn record_buffer_time(device_class: DeviceClass, buffer_secs: f64) {
-    let key = match device_class {
-        DeviceClass::MetalIntelMac => "metal_intel_mac".to_string(),
-        DeviceClass::MetalAppleSilicon => "metal_apple_silicon".to_string(),
-        DeviceClass::Cuda => "cuda".to_string(),
-        DeviceClass::Cpu => return, // No bound for CPU
-    };
-
-    let mut bounds = MEASURED_BOUNDS.lock();
-    match bounds.get(&key) {
-        // Only a tighter measurement replaces the recorded bound; the first one always lands.
-        Some(&current) if buffer_secs >= current => {}
-        _ => {
-            bounds.insert(key, buffer_secs);
-        }
-    }
-}
-
-/// Get the measured bound for a device class, falling back to the default.
-pub fn measured_bound(device_class: DeviceClass) -> f64 {
-    let key = match device_class {
-        DeviceClass::MetalIntelMac => "metal_intel_mac",
-        DeviceClass::MetalAppleSilicon => "metal_apple_silicon",
-        DeviceClass::Cuda => "cuda",
-        DeviceClass::Cpu => return f64::MAX,
-    };
-
-    MEASURED_BOUNDS
-        .lock()
-        .get(key)
-        .copied()
-        .unwrap_or(watchdog_bound_secs(device_class)) // unwrap_or: no recorded measurement reads as the bench-derived default bound — card 42b8c483's data IS the claim, never an invented number.
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────
@@ -170,10 +121,10 @@ mod tests {
     }
 
     #[test]
-    fn apple_silicon_allows_full_ubatch() {
-        // Apple Silicon has a very high bound; even slow models should pass
-        let ub = max_ubatch_from_prefill_tps(20.0, DeviceClass::MetalAppleSilicon).expect("a measured rate bounds");
-        assert!(ub >= 2048);
+    fn unmeasured_classes_impose_no_bound() {
+        // No measured watchdog on these classes: absence stays absent, the caller's ceiling governs.
+        assert_eq!(max_ubatch_from_prefill_tps(20.0, DeviceClass::MetalAppleSilicon), None);
+        assert_eq!(max_ubatch_from_prefill_tps(20.0, DeviceClass::Cuda), None);
     }
 
     #[test]
@@ -184,18 +135,6 @@ mod tests {
     #[test]
     fn zero_tps_reads_as_absence() {
         assert_eq!(max_ubatch_from_prefill_tps(0.0, DeviceClass::MetalIntelMac), None, "an unmeasured rate reads as absence; the caller's ceiling governs");
-    }
-
-    #[test]
-    fn bound_refinement_works() {
-        // Start with default 44 s for IntelMac
-        assert_eq!(measured_bound(DeviceClass::MetalIntelMac), 44.0);
-        // Record a tighter measurement of 39 s (the -ub 512 pass)
-        record_buffer_time(DeviceClass::MetalIntelMac, 39.0);
-        assert_eq!(measured_bound(DeviceClass::MetalIntelMac), 39.0);
-        // Try to set a higher value — should be rejected
-        record_buffer_time(DeviceClass::MetalIntelMac, 50.0);
-        assert_eq!(measured_bound(DeviceClass::MetalIntelMac), 39.0);
     }
 
     #[test]
