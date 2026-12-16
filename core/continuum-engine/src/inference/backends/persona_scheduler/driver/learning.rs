@@ -108,6 +108,20 @@ impl Learning {
     }
 
     pub(super) fn queue(&mut self, job: Job) {
+        // A release returns optimizer memory that other lessons may need. On the 5090
+        // it waited 404 s behind six lessons. Pass only the uninterrupted tail of
+        // other seats' lessons. Same-seat work and every control verb remain barriers.
+        if let Job::Told(Told::Release { seat }) = &job {
+            let passed = self.waiting.iter().rev().take_while(|prior| {
+                matches!(prior, Job::Learn(lesson) if lesson.seat != *seat)
+            }).count();
+            if passed > 0 {
+                continuum_base::probe!(class = "learning.release.advanced", passed = passed as u64, seat = %seat.0,
+                    "return the optimizer before unrelated lessons use the same budget");
+                self.waiting.insert(self.waiting.len() - passed, job);
+                return;
+            }
+        }
         self.waiting.push_back(job);
     }
 
@@ -672,6 +686,49 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, limit: WalkLimit) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queued_lesson(seat: SeatId, id: u128) -> Job {
+        struct Guard;
+        impl ReplyAdmission for Guard {
+            fn workspace(&self, _: llama::BufferType, _: u64, _: u64) -> bool {
+                panic!("intake must not start a lesson");
+            }
+        }
+        let one = std::num::NonZeroU32::MIN;
+        Job::Learn(Lesson {
+            seat,
+            step: StepId(uuid::Uuid::from_u128(id)),
+            rendered: Rendered { tokens: vec![1, 2], reply_from: 1 },
+            tile: ElasticTile { measured: one, requested: one, device_bytes: 0 },
+            admission: Box::new(Guard),
+        })
+    }
+
+    #[test]
+    fn release_passes_only_trailing_lessons_of_other_seats() {
+        let a = SeatId(uuid::Uuid::from_u128(1));
+        let b = SeatId(uuid::Uuid::from_u128(2));
+        let c = SeatId(uuid::Uuid::from_u128(3));
+        let mut q = Learning::default();
+        q.queue(queued_lesson(b, 1));
+        q.queue(queued_lesson(a, 2));
+        for id in 3..=8 {
+            q.queue(queued_lesson(b, id));
+        }
+        q.queue(Job::Told(Told::Release { seat: a }));
+        q.queue(Job::Told(Told::Release { seat: c }));
+        assert!(matches!(q.waiting.get(2), Some(Job::Told(Told::Release { seat })) if *seat == a));
+        assert!(matches!(q.waiting.get(3), Some(Job::Told(Told::Release { seat })) if *seat == c));
+        let steps: Vec<_> = q.waiting.iter().filter_map(|job| match job {
+            Job::Learn(l) => Some(l.step.0.as_u128()),
+            _ => None,
+        }).collect();
+        assert_eq!(steps, (1..=8).collect::<Vec<_>>());
+        let mut q = Learning::default();
+        q.queue(queued_lesson(b, 1));
+        q.queue(Job::Told(Told::Release { seat: a }));
+        assert!(matches!(q.waiting.front(), Some(Job::Told(Told::Release { .. }))));
+    }
 
     #[test]
     fn a_one_row_tile_still_prices_the_full_reply() {
