@@ -189,6 +189,20 @@ impl LlmDeliberationFaculty {
                     );
                 }
                 let mut sent = self.surface.retained(&held.names, held.reason, 0);
+                let resent = self.surface.names_of(&sent);
+                let unheld: Vec<&str> = held.names.iter().filter(|name| !resent.contains(name)).map(String::as_str).collect();
+                if !unheld.is_empty() {
+                    // A held verb her surface no longer authorizes leaves her head shorter than the
+                    // bytes her engine holds: every token after it re-prefills (the M5, 2026-12-16
+                    // 02:56Z: Aiko diverged at 6,977 of 294,344, her engine holding `code_git_merge`).
+                    continuum_base::probe!(
+                        class = "delib.tools.held_verb_unauthorized",
+                        persona = %self.persona_name,
+                        unheld = %unheld.join(","),
+                        held = held.names.len(),
+                        "her held head names verbs her surface does not authorize: the head she resumes is not the one her engine holds"
+                    );
+                }
                 sent.tail = fresh.tail.clone(); // the verbs she loaded ride the tail, outside the prefix
                 let mut adopt = None;
                 if changed {
