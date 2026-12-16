@@ -29,6 +29,16 @@ pub(super) enum StoreError {
     /// The disk class that owns minds' files is not registered in this process (boot registers it).
     #[error("disk class persona-blocks has no directory in this process: boot registers the classes first")]
     Unregistered,
+    #[error("cannot move the node manifest: {0}")]
+    UnreadableManifest(continuum_saved_state::Loaded<()>),
+    #[error("model directory already holds another generation")]
+    DifferentGeneration,
+    #[error("cannot verify the model manifest: {0}")]
+    UnreadableDestination(continuum_saved_state::Loaded<()>),
+    #[error("invalid preserved block name {}", .0.display())]
+    InvalidBlock(PathBuf),
+    #[error("preserved block already exists at {}", .0.display())]
+    DuplicateBlock(PathBuf),
     #[error("persona-blocks {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: std::io::Error },
     #[error(transparent)]
@@ -136,7 +146,7 @@ pub(super) struct PreservedMinds;
 impl SavedState for PreservedMinds {
     const KIND: &'static str = "preserved-minds";
     const FORMAT: u32 = 10;
-    const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
+    const RETENTION: Retention = Retention::PerKey { bound: "one per served model: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
     type Contract = ServedModel;
     type Value = Positional<Vec<PreservedMind>>;
@@ -201,6 +211,10 @@ pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], writ
     written.iter().cloned().chain(kept).collect()
 }
 
+fn block_file(name: &str) -> bool {
+    [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".iwa", ".iwo"].iter().any(|suffix| name.ends_with(suffix))
+}
+
 /// The files in `dir` that `manifest` does not name: removable once it is published. Records, KV files
 /// and token histories (and a record's own staging), never a custody lock or the live directory.
 fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<PathBuf>> {
@@ -210,8 +224,7 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
         let path = entry?.path();
         // every file of ours is named in UTF-8: any other name is not ours to sweep
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
-        let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".iwa", ".iwo"].iter().any(|suffix| name.ends_with(suffix));
-        if ours && !named.contains(name) {
+        if block_file(name) && !named.contains(name) {
             out.push(path);
         }
     }
@@ -231,6 +244,7 @@ impl PreservedMind {
 /// generation's minds (what a mind whose write fails keeps).
 pub(super) struct Preserved {
     pub store: Store<PreservedMinds>,
+    root: PathBuf,
     dir: PathBuf,
     last: Vec<PreservedMind>,
     /// The minds this core holds custody of, from her restore (or her first stop) to the end of the
@@ -243,19 +257,69 @@ pub(super) struct Preserved {
     held: Vec<PreservedMind>,
 }
 
+/// The same contract keys the lane's history and the directory of her preserved blocks.
+pub(super) fn model_key(model: &str) -> uuid::Uuid {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes())
+}
+
 impl Preserved {
     /// The node's preserved minds, in the directory the disk class `persona-blocks` names (its one owner, so what the
     /// disk reporter weighs is where they are: the class named `cache/persona-blocks` while this wrote beside it).
-    pub(super) fn at_home() -> Result<Self, StoreError> {
+    pub(super) fn at_home(model: &str) -> Result<Self, StoreError> {
         let class = continuum_kernel::system_resources::disk_reporters::tracked_dir("persona-blocks").ok_or(StoreError::Unregistered)?;
-        Self::at(class.path().to_path_buf())
+        Self::for_model(class.path(), model)
+    }
+
+    // Scope publication AND reclamation together. A different GGUF has no entries for this
+    // model, but that does not make its blocks, adapter or optimizer garbage.
+    fn for_model(root: &Path, model: &str) -> Result<Self, StoreError> {
+        use continuum_saved_state::Loaded;
+        let mut home = Self::at(root.join(model_key(model).to_string()))?;
+        home.root = root.to_owned();
+        let old = Store::<PreservedMinds>::at(root.to_owned());
+        let served = ServedModel { model: model.to_owned() };
+        let io = |source| StoreError::Dir { dir: root.to_owned(), source };
+        let _migration = continuum_host::durable::lock_path(&root.join("preserved-minds.migrate"), false).map_err(io)?;
+        let minds = match old.load(&Singleton, &served) {
+            Loaded::Absent | Loaded::Diverged { .. } => return Ok(home),
+            Loaded::Matched(minds) => minds,
+            other => return Err(StoreError::UnreadableManifest(other.map(|_| ()))),
+        };
+        for mind in &minds.0 {
+            home.take_custody(mind.persona).map_err(io)?;
+        }
+        // The old manifest is the move list until publication commits. A retry skips files
+        // already moved. Missing history is handled by history_gone on normal resume.
+        match home.store.load(&Singleton, &served) {
+            Loaded::Absent => {
+                for name in minds.0.iter().flat_map(PreservedMind::files) {
+                    if Path::new(name).file_name() != Some(name.as_ref()) || name.contains([':', '/', '\\']) || !block_file(name) {
+                        return Err(StoreError::InvalidBlock(PathBuf::from(name)));
+                    }
+                    let from = root.join(name);
+                    let to = home.path(name);
+                    if from.try_exists().map_err(io)? {
+                        if to.try_exists().map_err(io)? {
+                            return Err(StoreError::DuplicateBlock(to));
+                        }
+                        std::fs::rename(from, to).map_err(io)?;
+                    }
+                }
+                home.store.save_over(&Singleton, &served, &minds, 0)?;
+            }
+            Loaded::Matched(current) if current.0 == minds.0 => {}
+            Loaded::Matched(_) => return Err(StoreError::DifferentGeneration),
+            other => return Err(StoreError::UnreadableDestination(other.map(|_| ()))),
+        }
+        old.remove(&Singleton)?;
+        Ok(home)
     }
 
     fn at(dir: PathBuf) -> Result<Self, StoreError> {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
+        Ok(Self { store: Store::at(dir.to_path_buf()), root: dir.clone(), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
     }
 
     /// The last complete generation, as loaded at start.
@@ -286,7 +350,7 @@ impl Preserved {
     /// `live/`, held under a lease for as long as it runs, so a copy of us beside it never maps there. A
     /// directory whose lease no live core holds belonged to a copy that is gone, and is reclaimed here.
     pub(super) fn live_kv(&self) -> Result<continuum_blocks::Instance, StoreError> {
-        let root = self.dir.join("live");
+        let root = self.root.join("live");
         let (instance, reclaimed) = continuum_blocks::Instance::join(&root, &uuid::Uuid::new_v4().simple().to_string())
             .map_err(|source| StoreError::Dir { dir: root, source })?;
         if reclaimed.instances > 0 {
@@ -295,7 +359,12 @@ impl Preserved {
         Ok(instance)
     }
 
-    /// This node's directory for what outlives its engine: minds' files and the lane's learned state.
+    /// Custody, live leases and the lane's already model-keyed state stay node-wide.
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Only the served model's preserved files.
     pub(super) fn dir(&self) -> &Path {
         &self.dir
     }
@@ -358,6 +427,57 @@ mod tests {
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
         PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), shadow: None, answered: None }
+    }
+
+    #[test]
+    fn another_models_stop_cannot_sweep_her_pair_or_take_her_custody() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let a = ServedModel { model: "a".into() };
+        let b = ServedModel { model: "b".into() };
+        let pair = PreservedShadow { adapter: "a.iwa".into(), optimizer: "a.iwo".into() };
+        let entry = PreservedMind { shadow: Some(pair), ..mind(1, "a.cpb") };
+        let mut flat = Preserved::at(root.path().to_owned())?;
+        for name in entry.files() {
+            std::fs::write(flat.path(name), name)?;
+        }
+        flat.publish(&a, std::slice::from_ref(&entry))?;
+        drop(flat);
+        let mut other = Preserved::for_model(root.path(), &b.model)?;
+        other.publish(&b, &[mind(2, "b.cpb")])?;
+        let first = Preserved::for_model(root.path(), &a.model)?;
+        assert!(other.take_custody(entry.persona).is_err());
+        drop(first);
+        other.publish(&b, &[])?;
+        drop(other);
+        let again = Preserved::for_model(root.path(), &a.model)?;
+        assert!(matches!(again.store.load(&Singleton, &a), Loaded::Matched(saved) if saved.0 == [entry.clone()]));
+        for name in entry.files() {
+            assert_eq!(std::fs::read_to_string(again.path(name))?, name);
+            assert!(!root.path().join(name).exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_move_is_retryable_without_overwriting_a_collision() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let served = ServedModel { model: "a".into() };
+        let mut flat = Preserved::at(root.path().to_owned())?;
+        let dir = root.path().join(model_key(&served.model).to_string());
+        std::fs::create_dir(&dir)?;
+        std::fs::write(flat.path("a.cpb"), "record")?;
+        std::fs::write(flat.path("1.tok"), "tokens")?;
+        flat.publish(&served, &[mind(1, "a.cpb")])?;
+        drop(flat);
+        std::fs::write(dir.join("1.tok"), "collision")?;
+        assert!(matches!(Preserved::for_model(root.path(), &served.model), Err(StoreError::DuplicateBlock(path)) if path == dir.join("1.tok")));
+        assert_eq!(std::fs::read_to_string(dir.join("1.tok"))?, "collision");
+        assert_eq!(std::fs::read_to_string(dir.join("a.cpb"))?, "record");
+        std::fs::remove_file(dir.join("1.tok"))?;
+        let again = Preserved::for_model(root.path(), &served.model)?;
+        assert_eq!(std::fs::read_to_string(again.path("1.tok"))?, "tokens");
+        assert!(matches!(again.store.load(&Singleton, &served), Loaded::Matched(_)));
+        Ok(())
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest

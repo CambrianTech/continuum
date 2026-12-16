@@ -356,7 +356,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     // Each mind's KV is a block over her own mapped file in this node's home. With no home, or no
     // instance in it, the engine refuses to start: never the fork's row-copy memory (a 3 ms CPU copy
     // per switch on the 35B) and never minds that a stop cannot preserve.
-    let (mut store, instance) = match preserve::Preserved::at_home().and_then(|store| store.live_kv().map(|kv| (store, kv))) {
+    let (mut store, instance) = match preserve::Preserved::at_home(&config.model).and_then(|store| store.live_kv().map(|kv| (store, kv))) {
         Ok(found) => found,
         Err(why) => {
             let refused = StartError::Home(why);
@@ -366,7 +366,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
     };
     let mut lane = lane;
-    lane.resume(store.dir(), &config.model);
+    lane.resume(store.root(), &config.model);
     let live = instance.dir().to_path_buf();
     // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
     // `allocated` past this context's own model, context and compute

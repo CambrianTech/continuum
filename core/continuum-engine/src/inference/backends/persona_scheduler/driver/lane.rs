@@ -125,7 +125,7 @@ impl Lanes {
     /// found); bytes the algorithm refuses are probed and it starts there too.
     pub(super) fn resume(&mut self, home: &Path, model: &str) {
         let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
-        let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
+        let class = super::super::preserve::model_key(model);
         let contract = LaneContract { algorithm: self.algorithm.to_owned(), model: model.to_owned(), streams: ONE_STREAM }; // cold: once, at start
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
