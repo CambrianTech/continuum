@@ -73,11 +73,20 @@ impl Basis {
             format!("her gene {} could not be loaded again from {}: {why}", gene.id, gene.path.display())
         };
         // what her blocks were computed under is what those files hold now, or nothing is loaded or prefilled under them
-        let held = self.sources.iter().map(|gene| table.lock().identify(&gene.path).map_err(|why| refused(gene, why))).collect::<Result<Vec<_>, String>>()?;
+        let unheld = || format!("her genes ({}) were not served, and the files kept with her blocks no longer hold them", self.genes);
+        let held = self
+            .sources
+            .iter()
+            .map(|gene| crate::inference::backends::llamacpp::GeneTable::identify(&gene.path).map_err(|why| refused(gene, why)))
+            .collect::<Result<Vec<_>, String>>()?;
         if signature(self.sources.iter().zip(held.iter())) != self.genes {
-            return Err(format!("her genes ({}) were not served, and the files kept with her blocks no longer hold them", self.genes));
+            return Err(unheld());
         }
         let worn = self.sources.iter().map(|gene| table.lock().wear(model, gene).map_err(|why| refused(gene, why))).collect::<Result<Vec<_>, String>>()?;
+        // a gene published between reading it and wearing it: what she would wear is checked, never what was read
+        if signature(worn.iter().map(|worn| (&worn.gene, &worn.artifact))) != self.genes {
+            return Err(unheld());
+        }
         let adapters: Vec<_> = worn.into_iter().map(|worn| (worn.adapter, worn.gene.scale)).collect();
         let genes: Genes = adapters.into();
         self.adapters = Some(Arc::clone(&genes));

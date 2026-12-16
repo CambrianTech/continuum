@@ -10,7 +10,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use std::sync::Arc;
 
 use llama::{AdapterBuffer, LoraAdapter, LoraLoadRefused, Model};
@@ -35,7 +34,7 @@ pub enum GeneLoadRefused {
     /// The board would not take its loaded bytes as resident.
     #[error("the board refused gene {gene}'s loaded bytes as resident: {refused:?}")]
     Unlanded { gene: String, refused: LeaseError },
-    /// Its file changed between being read for its identity and being loaded: what loaded may not be what was read.
+    /// Its file's bytes changed between being read for its identity and being loaded: what loaded may not be them.
     #[error("the gene file {} changed while it loaded", path.display())]
     Changed { path: PathBuf },
 }
@@ -142,24 +141,6 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
 /// The engine's genes, each loaded once: the one table every request resolves its genes in.
 pub(crate) struct GeneTable<G = LoadedGene> {
     loaded: HashMap<Artifact, G>,
-    /// Each file's identity as last read, kept while its size and modified time hold, so a request re-reads a gene's
-    /// bytes only when its file changed.
-    read: HashMap<PathBuf, (Stamp, Artifact)>,
-}
-
-/// What says a file is unchanged since it was read: a rewrite changes its modified time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: SystemTime,
-}
-
-impl Stamp {
-    fn of(path: &Path) -> Result<Self, GeneLoadRefused> {
-        let unread = |error: std::io::Error| GeneLoadRefused::Unread { path: path.to_owned(), kind: error.kind() };
-        let meta = std::fs::metadata(path).map_err(unread)?;
-        Ok(Self { len: meta.len(), modified: meta.modified().map_err(unread)? })
-    }
 }
 
 impl<G> std::fmt::Debug for GeneTable<G> {
@@ -171,7 +152,7 @@ impl<G> std::fmt::Debug for GeneTable<G> {
 
 impl<G> Default for GeneTable<G> {
     fn default() -> Self {
-        Self { loaded: HashMap::new(), read: HashMap::new() }
+        Self { loaded: HashMap::new() }
     }
 }
 
@@ -184,34 +165,31 @@ impl<G> GeneTable<G> {
         }
     }
 
-    /// What the file at `path` is: read once, again only when it changed.
-    fn artifact(&mut self, path: &Path) -> Result<(Stamp, Artifact), GeneLoadRefused> {
-        let stamp = Stamp::of(path)?;
-        if let Some((read, artifact)) = self.read.get(path).filter(|(read, _)| *read == stamp) {
-            return Ok((*read, *artifact));
-        }
-        let artifact = Artifact::of_file(path).map_err(|error| GeneLoadRefused::Unread { path: path.to_owned(), kind: error.kind() })?;
-        self.read.insert(path.to_owned(), (stamp, artifact));
-        Ok((stamp, artifact))
-    }
+}
+
+/// What the file at `path` holds now, read whole every time: neither its path, its size nor its modified time says
+/// what it is (Codex on #6420: two of Kimi's trials, both 12,063,104 bytes with one preserved modified time, b227a8 and
+/// a039ef). A read is the cost of a few milliseconds beside a turn of seconds.
+fn artifact(path: &Path) -> Result<Artifact, GeneLoadRefused> {
+    Artifact::of_file(path).map_err(|error| GeneLoadRefused::Unread { path: path.to_owned(), kind: error.kind() })
 }
 
 impl GeneTable {
     /// What the file at `path` holds, without loading it.
-    pub(crate) fn identify(&mut self, path: &Path) -> Result<Artifact, GeneLoadRefused> {
-        self.artifact(path).map(|(_, artifact)| artifact)
+    pub(crate) fn identify(path: &Path) -> Result<Artifact, GeneLoadRefused> {
+        artifact(path)
     }
 
     /// `gene` as a turn wears it: the adapter this engine holds for what its file is, else loaded against `model` with
     /// its memory leased on the node's board. Serving requests and a resumed mind's reload both come here, so a gene
     /// has one copy, and its identity is its bytes.
     pub(crate) fn wear(&mut self, model: &Model, gene: &Gene) -> Result<WornGene, GeneLoadRefused> {
-        let (stamp, artifact) = self.artifact(&gene.path)?;
+        let artifact = artifact(&gene.path)?;
         let loaded = self.ensure(artifact, || {
             let daemon = ResourceDaemon::global().ok_or(GeneLoadRefused::NoBoard)?;
             let loaded = LoadedGene::load(model, &gene.id, &gene.path, &daemon)?;
-            // the loader read the file again: what it loaded is what was hashed only if the file did not change between
-            match Stamp::of(&gene.path)? == stamp {
+            // the loader read the file again: what it loaded is what was hashed only if the bytes are those still
+            match self::artifact(&gene.path)? == artifact {
                 true => Ok(loaded),
                 false => Err(GeneLoadRefused::Changed { path: gene.path.clone() }),
             }
@@ -277,15 +255,14 @@ mod tests {
         let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
         let (first, copy) = (dir.path().join("code.gguf"), dir.path().join("elsewhere.gguf"));
         let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes).expect("test: the gene file is written");
-        let mut genes: GeneTable<u32> = GeneTable::default();
         write(&first, b"trial one");
         write(&copy, b"trial one");
-        let (_, one) = genes.artifact(&first).expect("test: read");
-        let (_, same) = genes.artifact(&copy).expect("test: read");
-        assert_eq!(one, same, "one file's bytes under two paths are one gene");
-        // a new training written over the old one, a different size: its stamp changed, so it is read again
-        write(&first, b"trial two, longer");
-        let (_, two) = genes.artifact(&first).expect("test: read");
-        assert_ne!(one, two, "a new training under the old name is a new gene");
+        let one = artifact(&first).expect("test: read");
+        assert_eq!(one, artifact(&copy).expect("test: read"), "one file's bytes under two paths are one gene");
+        // a new training written over the old one, the same size and the old modified time kept (Codex's two trials)
+        let modified = std::fs::metadata(&first).and_then(|meta| meta.modified()).expect("test: its modified time");
+        write(&first, b"trial two");
+        std::fs::File::options().write(true).open(&first).and_then(|file| file.set_modified(modified)).expect("test: the old time kept");
+        assert_ne!(one, artifact(&first).expect("test: read"), "a new training under the old name, size and time is a new gene");
     }
 }
