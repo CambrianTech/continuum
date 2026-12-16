@@ -355,7 +355,10 @@ pub(super) fn git_outcome(
     use continuum_core::system_resources::bounded_command::Captured;
     match outcome {
         Captured::Exited { code: Some(0), stdout, .. } => Ok(stdout.trim().to_string()),
-        other => Err(capture_failure(other).unwrap_or_else(|| "git ended without a reportable cause".into())),
+        other => Err(match capture_failure(other) {
+            Some(why) => why,
+            None => "git ended without a reportable cause".into(),
+        }),
     }
 }
 
