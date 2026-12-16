@@ -69,8 +69,11 @@ impl ServingDaemonModule {
         let rooms = host_fit::Rooms { host: self.host_room(released), device };
         // The Core holds a whole window per mind it binds at once, as many as fit (`WholeWindows::that_fit`);
         // a roster's other layouts hold a sequence per mind.
+        // what the Core's own engines measured its streams to cost, at the geometry this launch serves
+        let window = footprint.as_ref().map_or(model.context_window, |footprint| model.context_window.min(footprint.context_window)); // map_or: as that_fit's window
+        let cost = crate::inference::stream_cost::measured(&model.id, crate::inference::stream_cost::Geometry { n_ubatch: crate::inference::in_process_engine::micro_batch(model), window });
         let whole = match layout {
-            StreamLayout::PersonaScheduler => host_fit::WholeWindows::that_fit(footprint.as_ref(), model.context_window, rooms, host_cache_bytes, roster),
+            StreamLayout::PersonaScheduler => host_fit::WholeWindows::that_fit(footprint.as_ref(), model.context_window, rooms, host_cache_bytes, roster, cost.as_ref()),
             StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
         };
         let sequences = whole.streams;
@@ -83,7 +86,11 @@ impl ServingDaemonModule {
                 None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
             },
         };
-        let fit = host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, whole.window);
+        let per_mind = matches!(layout, StreamLayout::PersonaScheduler) && cost.as_ref().is_some_and(|cost| cost.holding == crate::inference::weight_residency::KvHolding::PerMind);
+        let fit = match per_mind {
+            true => host_fit::PoolFit::PerMind { demand },
+            false => host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, whole.window),
+        };
         let pool = fit.pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         // `-c` is the CLI's `slots x per-slot`: the pool carried in that shape, not anyone's window.
         let per_sequence = layout.window(pool, sequences, whole.window);
