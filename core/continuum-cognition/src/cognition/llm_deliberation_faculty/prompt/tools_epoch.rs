@@ -29,6 +29,8 @@
 //!   window now holds them at more detail (the allocation's rise: both ways, no collapse is
 //!   permanent), at the next start of her view that funds what the new head adds, never mid-epoch:
 //!   a card's transition is a new epoch of her hands, one cached prefix (STATE-DRIVEN-SURFACE.md);
+//!   on a server that takes no `tail_tools`, at once (`delib.tools.epoch_turned_for_moves`): with
+//!   no tail to carry the verbs her new moves add, waiting leaves her unable to make them;
 //! - when her surface is rebuilt (`rebuild_tool_surface` clears it).
 //!
 //! # The template puts her hands at the head
@@ -142,7 +144,24 @@ impl LlmDeliberationFaculty {
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
+        let binding = self.binding.load();
+        let tail_rides = binding.adapter.accepts_tail_tools(binding.requested_model());
         let (surface, kept, adopt) = match held.as_ref() {
+            // Her moves changed and the server takes no tail: the verbs they add would reach her
+            // only at her head's next epoch, hours away on a long context (Atlas on the M5,
+            // 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
+            // no way to give her verdict). A move she cannot make costs more than one cold prefill,
+            // so her head turns over now.
+            Some(held) if changed && !tail_rides => {
+                continuum_base::probe!(
+                    class = "delib.tools.epoch_turned_for_moves",
+                    persona = %self.persona_name,
+                    held_moves = %held.moves.join(","),
+                    moves = %moves.join(","),
+                    "her held card's moves changed on a server that takes no tail tools: her head adopts the set they select now"
+                );
+                (fresh, false, None)
+            }
             Some(held) => {
                 if changed && held.waiting != moves {
                     continuum_base::probe!(

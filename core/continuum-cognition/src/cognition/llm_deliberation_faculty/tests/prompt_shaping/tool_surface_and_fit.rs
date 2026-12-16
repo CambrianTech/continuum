@@ -353,6 +353,12 @@ fn a_binding_without_a_model_name_carries_the_adapters_served_model() {
 /// Asha with tools assigned. Her surface is built from the live native registry
 /// (`rebuild_tool_surface`), not these specs, whose role is only to give her a tool set.
 fn asha_with_hands() -> LlmDeliberationFaculty {
+    asha_with_hands_on(HeuristicInferenceAdapter::new().with_tail_tools())
+}
+
+/// Asha with her hands, served by `adapter` (whether its server takes `tail_tools` decides how a
+/// changed move reaches her mid-epoch).
+fn asha_with_hands_on(adapter: HeuristicInferenceAdapter) -> LlmDeliberationFaculty {
     let raw: Vec<NativeToolSpec> = ["code/read", "work/state", "chat/send", "commands/list", "room/join", "code/git/status", "work/submit", "web/fetch"]
         .iter()
         .map(|n| NativeToolSpec {
@@ -366,7 +372,7 @@ fn asha_with_hands() -> LlmDeliberationFaculty {
             },
         })
         .collect();
-    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
+    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
     LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter).with_tools(raw)
 }
 
@@ -678,6 +684,40 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
     let fresh = rebuilt();
     let begun = fresh.compose_system_split(&held.menu, None).stable;
     assert!(begun.contains("\nsage: observe") && !head.contains("\nsage"), "a new epoch lists the verb registered since: {begun}");
+}
+
+// what this catches (card ff072ca1, Atlas on the M5 2026-12-16): a held card's new verb waiting
+// for her head's next epoch on a server that takes no tail, so she holds a review card with no
+// `work/review` and can only call the verbs she sees. With no tail, her head adopts the set her
+// moves select on the very next act.
+#[test]
+fn without_a_tail_a_moves_change_reaches_her_head_on_the_next_act() {
+    use crate::cognition::work_preconditions::{fixture_card, Held, FIXTURE_NOW_MS};
+    let faculty = asha_with_hands_on(HeuristicInferenceAdapter::new());
+    let ws = declaring_one_hand(&faculty);
+    let first = faculty.prompt_view_within(&ws, 200_000);
+    assert!(first.capacity_error.is_none(), "{:?}", first.capacity_error);
+    let surface = faculty.tool_surface();
+    let head = surface.names_of(&first.tools);
+    let verb: &'static str = surface
+        .names()
+        .iter()
+        .zip(surface.registry())
+        .find(|(name, spec)| {
+            surface.hands().iter().any(|hand| hand.name == spec.name)
+                && !head.contains(name)
+                && surface.names_of(&surface.select(&ws.room_affordances, std::slice::from_ref(*name))).contains(name)
+        })
+        .map(|(name, _)| &*Box::leak(name.clone().into_boxed_str())) // a held card's moves are static names
+        .expect("precondition: a verb of her hands outside her head that a move selects");
+    let her = airc_core::PeerId::from_uuid(Uuid::from_u128(1));
+    let mut held = Held::of(fixture_card(airc_work::CardState::InProgress, Some(her), None, "review the thing"), her, FIXTURE_NOW_MS, 1).expect("test: she holds it");
+    held.in_hand = vec![verb];
+    let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork { holds: vec![held], ..Default::default() });
+
+    let second = faculty.prompt_view_within(&moved, 200_000);
+    assert!(surface.names_of(&second.tools).iter().any(|name| name == verb), "the move's verb is in her head at once: {:?}", surface.names_of(&second.tools));
+    assert!(second.tools.tail.is_empty(), "nothing rides a tail the server does not take: {:?}", second.tools.tail);
 }
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone
