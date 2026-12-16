@@ -175,6 +175,10 @@ pub enum ArmFailureKind {
     WaitOwned,
     /// The supervision verdict is not healthy (and no crash test was asked for).
     UnsupervisedVerdict,
+    /// The arm's own refusal after reading: the fact that stopped convergence — no installed
+    /// release to converge, drift only the shared installer may provision. Distinct from an
+    /// upstream call failing.
+    Refused,
 }
 
 impl ArmError {
