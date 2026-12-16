@@ -123,9 +123,9 @@ impl Costs {
     }
 
     /// `fixed` bytes reported by an engine of `streams` streams; `true` when the record changed.
-    fn observe(&mut self, model: &str, contract: CostContract, geometry: Geometry, holding: KvHolding, streams: u32, fixed: u64) -> bool {
-        if self.contract != contract {
-            *self = Costs { contract, models: BTreeMap::new() };
+    fn observe(&mut self, model: &str, contract: &CostContract, geometry: Geometry, holding: KvHolding, streams: u32, fixed: u64) -> bool {
+        if self.contract != *contract {
+            *self = Costs { contract: contract.clone(), models: BTreeMap::new() };
         }
         let fresh = || StreamCost { geometry, holding, fixed: BTreeMap::new() };
         let cost = self.models.entry(model.to_string()).or_insert_with(fresh);
@@ -185,7 +185,7 @@ pub fn measured(model: &str, geometry: Geometry) -> Option<StreamCost> {
 pub fn observe(model: &str, geometry: Geometry, holding: KvHolding, streams: u32, fixed: u64) {
     let saved = {
         let mut costs = COSTS.lock();
-        costs.observe(model, CostContract::live(), geometry, holding, streams, fixed).then(|| costs.clone())
+        costs.observe(model, &CostContract::live(), geometry, holding, streams, fixed).then(|| Costs::clone(&costs))
     };
     if let Some(costs) = saved {
         // Written outside the lock; a failed save is the trunk's to probe and retry on the next change.
@@ -229,19 +229,19 @@ mod tests {
     fn the_price_is_the_measurement_its_steepest_marginal_and_only_under_its_geometry() {
         let mut costs = Costs { contract: contract(PAGED_LAYOUT), models: BTreeMap::new() };
         let live = contract(PAGED_LAYOUT);
-        assert!(costs.observe("m", live.clone(), geometry(), KvHolding::PerMind, 1, 2_229 * MIB));
+        assert!(costs.observe("m", &live, geometry(), KvHolding::PerMind, 1, 2_229 * MIB));
         let one = costs.of("m", &live, geometry()).cloned();
         assert_eq!(one.as_ref().and_then(|c| c.bytes_for(1)), Some(2_229 * MIB));
         assert_eq!(one.as_ref().and_then(|c| c.bytes_for(4)), Some(4 * 2_229 * MIB), "one count: its bytes per stream");
         // the M5, sage b42af9ac9: 1 / 2 / 4 streams = 2,229 / 2,293 / 2,549 MiB of context plus compute
-        costs.observe("m", live.clone(), geometry(), KvHolding::PerMind, 2, 2_293 * MIB);
-        costs.observe("m", live.clone(), geometry(), KvHolding::PerMind, 4, 2_549 * MIB);
-        assert!(!costs.observe("m", live.clone(), geometry(), KvHolding::PerMind, 2, 2_200 * MIB), "a smaller reading never lowers it");
+        costs.observe("m", &live, geometry(), KvHolding::PerMind, 2, 2_293 * MIB);
+        costs.observe("m", &live, geometry(), KvHolding::PerMind, 4, 2_549 * MIB);
+        assert!(!costs.observe("m", &live, geometry(), KvHolding::PerMind, 2, 2_200 * MIB), "a smaller reading never lowers it");
         let three = costs.of("m", &live, geometry()).cloned();
         assert_eq!(three.as_ref().and_then(|c| c.bytes_for(4)), Some(2_549 * MIB));
         assert_eq!(three.as_ref().and_then(|c| c.bytes_for(6)), Some(2_549 * MIB + 2 * 128 * MIB), "past the counts: the steepest marginal");
         assert_eq!(costs.of("m", &live, Geometry { n_ubatch: 512, ..geometry() }), None, "another geometry inherits nothing");
-        assert!(costs.observe("m", live.clone(), geometry(), KvHolding::Shared, 1, 9_000 * MIB));
+        assert!(costs.observe("m", &live, geometry(), KvHolding::Shared, 1, 9_000 * MIB));
         assert_eq!(costs.of("m", &live, geometry()).map(|c| (c.holding, c.fixed.len())), Some((KvHolding::Shared, 1)), "a changed holding replaces the record");
         assert_eq!(costs.of("m", &contract(PAGED_LAYOUT + 1), geometry()), None, "another layout inherits nothing");
     }

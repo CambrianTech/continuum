@@ -445,7 +445,7 @@ fn interrupted_first_offer_preserves_the_wire_schemas_for_the_next_restart() {
     use crate::cognition::working_memory::WorkingMemory;
 
     let memory = Arc::new(WorkingMemory::new(8));
-    let first = asha_with_hands().with_working_memory(memory.clone());
+    let first = asha_with_hands().with_working_memory(Arc::clone(&memory));
     let workspace = Workspace::new("what changed on the board?");
     let mut view = first.prompt_view_within(&workspace, 200_000);
     first.commit_tools(view.pending_tools.take().expect("seed tool epoch"));
@@ -462,7 +462,7 @@ fn interrupted_first_offer_preserves_the_wire_schemas_for_the_next_restart() {
         next
     };
     let interrupted = restart(&memory);
-    let faculty = asha_with_hands().with_working_memory(interrupted.clone());
+    let faculty = asha_with_hands().with_working_memory(Arc::clone(&interrupted));
     let refused = faculty.prompt_view_within(&declared, 1);
     assert!(refused.capacity_error.is_some(), "the first act must be refused");
     assert_eq!(interrupted.held_tools(), memory.held_tools(), "a refused act must preserve the durable tool selection");
@@ -664,7 +664,7 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
     use crate::cognition::working_memory::WorkingMemory;
     let memory = Arc::new(WorkingMemory::new(8));
     let ws = Workspace::new("what changed on the board?");
-    let before = asha_with_hands().with_working_memory(memory.clone());
+    let before = asha_with_hands().with_working_memory(Arc::clone(&memory));
     served_tools_view(&before, &ws, 200_000);
     let held = memory.held_tools().expect("her first act held a head");
     let head = before.compose_system_split(&held.menu, None).stable;
@@ -675,7 +675,7 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
     raw.push(added);
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let rebuilt = || LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter.clone()).with_tools(raw.clone());
-    let after = rebuilt().with_working_memory(memory.clone());
+    let after = rebuilt().with_working_memory(Arc::clone(&memory));
     served_tools_view(&after, &ws, 200_000);
     let resumed = memory.held_tools().expect("her head is still held");
     assert_eq!(resumed.listed, held.listed, "her menu lists what her epoch listed");
@@ -725,7 +725,7 @@ fn a_restart_follows_her_generated_turn_with_its_span() {
     use crate::ai::RequestId;
 
     let memory = Arc::new(WorkingMemory::new(8));
-    let first = asha_with_hands().with_working_memory(memory.clone());
+    let first = asha_with_hands().with_working_memory(Arc::clone(&memory));
     let ws = Workspace::new("what changed on the board?");
     let mut view = first.prompt_view_within(&ws, 200_000);
     first.view_served(view.activity, &mut view);

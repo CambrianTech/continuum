@@ -61,10 +61,11 @@ struct Loaded {
     state: continuum_sage::component::StateReader<EngineState>,
 }
 
-/// The Core's micro-batch for `model`: the launched server's `--ubatch-size`, lowered (never raised) by the model's own
+/// The Core's micro-batch for `model`: the engine's own batch ([`crate::inference::lane_args::micro_batch`]), lowered (never raised) by the model's own
 /// catalog ceiling. Zero allows no batch, and the launch refuses it.
 pub fn micro_batch(model: &crate::model_registry::types::Model) -> u32 {
-    model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS)) // map_or: no catalog ceiling lowers nothing
+    let batch = crate::inference::lane_args::micro_batch();
+    model.serving.max_ubatch.map_or(batch, |cap| cap.min(batch)) // map_or: no catalog ceiling lowers nothing
 }
 
 impl Loaded {
