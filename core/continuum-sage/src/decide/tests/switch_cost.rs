@@ -7,7 +7,7 @@ fn a_dream_pays_for_another_dream_but_never_delays_an_urgent_act() {
     let dream = |id| lane::Mind {
         urgency: Urgency::Content, deadline: None, switch_in: hers(ms(162)), on_core: hers(ms(32)), ..mind(id, 194)
     };
-    let peers = lane::Situation { running: Some(dream(1)), ready: vec![dream(2)], batch_width: 1, background_owed: false };
+    let peers = lane::Situation { running: Some(dream(1)), ready: vec![dream(2)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&peers), (Gate::Choose, vec![lane::Action::Continue]));
     let urgent = lane::Mind { urgency: Urgency::Urgent, switch_in: hers(ms(4000)), ..mind(2, 1010) };
     let working = lane::Mind { on_core: hers(ms(32)), ..mind(1, 0) };
@@ -23,10 +23,28 @@ fn a_copy_does_not_buy_the_next_voluntary_switch() {
     let offers = |held, waited, price| {
         let running = lane::Mind { switch_in: hers(price), on_core: hers(ms(held)), ..mind(1, 0) };
         let waiter = lane::Mind { switch_in: hers(price), ..mind(2, waited) };
-        envelope::<Lane<u8>>(&lane::Situation { running: Some(running), ready: vec![waiter], batch_width: 1, background_owed: false })
+        envelope::<Lane<u8>>(&lane::Situation { running: Some(running), ready: vec![waiter], batch_width: 1, batch_tokens: 2_048, background_owed: false })
     };
     assert_eq!(offers(24, 104, ms(80)), (Gate::Choose, vec![lane::Action::Continue]));
     assert!(offers(96, 176, ms(80)).1.contains(&lane::Action::Switch(0)));
     assert!(offers(24, 24, Duration::from_micros(10)).1.contains(&lane::Action::Switch(0)));
     assert_eq!(offers(24, 990, ms(80)).0, Gate::Forced(lane::Action::Switch(0)));
+}
+
+// what this catches: treating a deadline-free dream as a peer of a bounded act before the bound,
+// or continuing the dream past the act's bound once her wait has covered the switch.
+#[test]
+fn a_want_dream_yields_to_a_want_act_before_and_at_the_bound() {
+    let ms = Duration::from_millis;
+    let offers = |waited| {
+        let dream = lane::Mind {
+            urgency: Urgency::Want, deadline: None, switch_in: hers(ms(80)), on_core: hers(ms(24)), ..mind(1, 0)
+        };
+        let act = lane::Mind {
+            urgency: Urgency::Want, deadline: Some(ms(1000)), switch_in: hers(ms(80)), ..mind(2, waited)
+        };
+        envelope::<Lane<u8>>(&lane::Situation { running: Some(dream), ready: vec![act], batch_width: 1, batch_tokens: 2_048, background_owed: false })
+    };
+    assert_eq!(offers(104).0, Gate::Forced(lane::Action::Switch(0)));
+    assert_eq!(offers(990).0, Gate::Forced(lane::Action::Switch(0)));
 }
