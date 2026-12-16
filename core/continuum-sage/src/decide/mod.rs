@@ -36,9 +36,9 @@ mod ridge;
 mod surprise;
 mod use_case;
 
-pub use calibration::{Amount, Calibration, CalibrationParams, Fits, Linear, Margin, Rising, Unusable};
+pub use calibration::{Amount, Fits, Linear, Rising};
 pub use capacity::{Capacity, Lease, Price, Rate};
-pub use chunk_curve::{ChunkAsk, ChunkCurve};
+pub use chunk_curve::ChunkCurve;
 pub use open::Open;
 pub use measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};

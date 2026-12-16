@@ -177,6 +177,8 @@ pub struct UnifiedTier<'c, 'm> {
     /// mind the context can bind at once (its sequences: the fork's move needs a stream per bound mind).
     streams: Vec<Option<MindId>>,
     last_rebind: Option<Rebind>,
+    /// The mind bound last and how many of her steps since were timed (the first two are: `InFlight::timed`).
+    after_bind: Option<(MindId, u8)>,
     /// The last submitted decode, until the device is known to have finished it.
     in_flight: Option<InFlight>,
     /// The genes each stream's sequence wears, as the tier named them (fork #172): named when the mind bound there
@@ -196,6 +198,8 @@ pub struct UnifiedTier<'c, 'm> {
     order: batch::RowOrder,
     /// A decode graph kept for each mind it serves, and whom its stream serves now (fork #170).
     graphs: KeptGraphs,
+    /// How closely the engine part is observed (`ENGINE_PART` on the node's bus): `Kernels` profiles its timed steps.
+    observe: continuum_flow::dataflow::Reader<continuum_sage::component::Observe>,
     /// The shadow the context trains (the fork selects one): the last lesson.s, kept selected across steps.
     training: Option<Arc<llama::Shadow>>,
 }
@@ -204,6 +208,57 @@ pub struct UnifiedTier<'c, 'm> {
 struct InFlight {
     landed: Rc<Cell<bool>>,
     mind: MindId,
+    /// Timed when it is one of the first two steps after her bind: where a switch's cost lands, split into the
+    /// CPU's submit (graph build, allocation, encode) and the device's run (submit to landed).
+    timed: Option<Timed>,
+}
+
+/// One timed step, said once it lands (`persona.engine.step_split`).
+struct Timed {
+    submitted: std::time::Instant,
+    submit: std::time::Duration,
+    nth_after_bind: u8,
+    tokens: usize,
+    from: u32,
+    graph_reused: bool,
+    /// Run one kernel at a time for its per-op device times (the engine part observed at `Observe::Kernels`).
+    profiled: bool,
+}
+
+/// The engine's part name for SAGE's observe switch (`sage/observe`): `Kernels` profiles its timed steps per op.
+pub const ENGINE_PART: &str = "persona.engine";
+
+impl InFlight {
+    /// It landed: said once, with its device time, when it was timed. `synced` is the context after a synchronize (so
+    /// its last graph is this step's), or `None` where the step failed. Its device's own account splits a slow first
+    /// step into slower work or a longer wait; a profiled step says its device time per op instead.
+    fn land(&self, synced: Option<&Context<'_>>) {
+        if self.landed.replace(true) {
+            return;
+        }
+        if let Some(t) = &self.timed {
+            let device_us = t.submitted.elapsed().saturating_sub(t.submit).as_micros() as u64;
+            if t.profiled {
+                for op in synced.map(Context::last_graph_ops).unwrap_or_default() { // a failed step measured no ops
+                    continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+                        tokens = t.tokens as u64, from = t.from as u64, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = op.kernels as u64,
+                        "a profiled step's device time for one kind of op");
+                }
+                return;
+            }
+            match synced.and_then(Context::last_graph_gpu) {
+                Some(g) => continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+                    tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
+                    submit_us = t.submit.as_micros() as u64, device_us = device_us,
+                    gpu_busy_us = g.busy.as_micros() as u64, gpu_span_us = g.span.as_micros() as u64, gpu_gap_us = g.gap.as_micros() as u64,
+                    "a step just after her bind, split: the CPU's submit and the device's run"),
+                None => continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+                    tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
+                    submit_us = t.submit.as_micros() as u64, device_us = device_us,
+                    "a step just after her bind, split: the CPU's submit and the device's run"),
+            }
+        }
+    }
 }
 
 impl<'c, 'm> UnifiedTier<'c, 'm> {
@@ -220,7 +275,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let stream_genes = vec![None; streams.len()];
         let stream_steps = vec![0; streams.len()];
         let views = PersonaBlocks::storage_viewable(ctx);
-        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, stream_steps, home, views, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), training: None }
+        Self { ctx, streams, last_rebind: None, after_bind: None, in_flight: None, stream_genes, stream_steps, home, views, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -260,7 +315,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     pub fn logits_ith(&self, i: i32) -> &[f32] {
         let logits = self.ctx.logits_ith(self.order.engine_index(i));
         if let Some(step) = &self.in_flight {
-            step.landed.set(true);
+            step.land(Some(self.ctx));
         }
         logits
     }
@@ -282,7 +337,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     pub fn sample(&self, sampler: &mut TurnSampler, i: i32) -> Result<i32, ChatRefusal> {
         let token = sampler.sample(self.ctx, self.order.engine_index(i))?;
         if let Some(step) = &self.in_flight {
-            step.landed.set(true);
+            step.land(Some(self.ctx));
         }
         Ok(token)
     }
@@ -376,6 +431,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         }
         self.graphs.bind(self.ctx, stream.seq(), owner_of(mind).persona);
         self.streams[slot] = Some(mind);
+        self.after_bind = Some((mind, 0));
         Ok(())
     }
 
@@ -518,7 +574,7 @@ impl Execute for UnifiedTier<'_, '_> {
     fn settle(&mut self) -> Result<(), TierRefusal> {
         self.ctx.synchronize();
         let Some(step) = self.in_flight.take() else { return Ok(()) }; // nothing submitted since the last report
-        step.landed.set(true);
+        step.land(Some(self.ctx));
         match self.ctx.failed() {
             false => Ok(()),
             true => Err(TierRefusal { tier: TIER, mind: step.mind, reason: "the device failed her step", native: Native::DeviceFailed(llama::DecodeRefusal::ComputeFailed.to_string()) }),
@@ -529,7 +585,7 @@ impl Execute for UnifiedTier<'_, '_> {
     /// caller's to rewind.
     fn recover(&mut self) -> Recovered {
         if let Some(step) = self.in_flight.take() {
-            step.landed.set(true);
+            step.land(None); // its graph failed: nothing it measured is hers to read
         }
         match self.ctx.recover() {
             llama::Recovery::Computes => Recovered::Computes,

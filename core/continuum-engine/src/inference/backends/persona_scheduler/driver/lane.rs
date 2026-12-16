@@ -16,7 +16,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
-use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::cases::lane::{self, Seen, SLOTS};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
 use continuum_sage::decide::cases::lane_history::Observation;
@@ -71,9 +70,10 @@ const ONE_STREAM: u32 = 1;
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
-    /// 2: the lane's whole learned state (its algorithm's, the chunk race's, this Core's measured fits: `LaneCore::save`)
-    /// under a contract that names the stream count. 1 held the algorithm's bytes only.
-    const FORMAT: u32 = 2;
+    /// 3: the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a contract
+    /// that names the stream count; the chunk race and its calibration are gone (a prefill step is the whole batch).
+    /// 2 held those two parts too, 1 the algorithm's bytes only: both refused, and the lane learns again.
+    const FORMAT: u32 = 3;
     const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
@@ -90,8 +90,6 @@ pub(super) struct Lanes {
     core: LaneCore<PersonaId>,
     /// Ready slot `i` is turn `slots[i]`.
     slots: Vec<usize>,
-    /// How many tokens the step just picked may move. Never more than the engine's batch, a `usize`.
-    tokens: usize,
     /// The lane's clock: every time it reads is a `Duration` since this.
     origin: Instant,
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
@@ -111,14 +109,9 @@ impl Lanes {
             Some(sinks) => Decider::new(policy, lane::DECISIONS).capturing(&sinks.lane),
             None => Decider::new(policy, lane::DECISIONS),
         }; // cold: the lane is built once, with the driver
-        let sizing = match capture.sinks() {
-            Some(sinks) => Decider::new(chunk::algorithms()?.create(chunk::RACE)?, chunk::DECISIONS).capturing(&sinks.chunk),
-            None => Decider::new(chunk::algorithms()?.create(chunk::RACE)?, chunk::DECISIONS),
-        }; // cold: the lane is built once, with the driver
         Ok(Self {
-            core: LaneCore::new(decider, sizing),
+            core: LaneCore::new(decider),
             slots: Vec::with_capacity(SLOTS), // cold: built once; refilled in place
-            tokens: 1,
             origin: Instant::now(),
             learned: None,
             kept_verdicts: 0,
@@ -137,7 +130,7 @@ impl Lanes {
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
-            let parts = [("algorithm", &loaded.decider), ("chunk sizing", &loaded.sizing), ("history", &loaded.history), ("chunk calibration", &loaded.calibration)];
+            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history)];
             for (part, refused) in parts.iter().filter_map(|(part, result)| result.as_ref().err().map(|refused| (part, refused))) {
                 continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, part = *part, refused = ?refused, "a part of the lane's saved state was refused; that part learns again from its start");
             }
@@ -198,11 +191,6 @@ impl Lanes {
         self.core.frame()
     }
 
-    /// How many tokens the step just picked may move.
-    pub(super) fn step_tokens(&self) -> usize {
-        self.tokens
-    }
-
     /// What the driver measured, as the lane's executor.
     pub(super) fn observe(&mut self, observation: Observation<PersonaId>) {
         let ended = matches!(observation, Observation::TurnEnded { .. });
@@ -258,21 +246,16 @@ impl Driver<'_, '_> {
 
     /// The turn the next step advances, or `None` with no turns. A mind is one serial queue, so only
     /// her oldest turn is offered. The lane decides every step, whatever the streams: every ready mind is offered
-    /// under her wait bound and a prefill chunk is sized within the others' slack. When it picks a bound mind
-    /// mid-generation, every bound mind mid-generation steps with her (driver.rs, `decode_batch`).
-    ///
-    /// A second rule beside it (`interleave`, 1614f5009a) chose between bound minds alone with two streams: it sized
-    /// each prefill chunk as if no one waited (the whole batch, ~10 s at 200k) and never offered an unbound mind, so
-    /// two long prefills traded the Core while every other ready mind waited (the M5, 2026-12-09 17:48Z: 285 s
-    /// against a 1 s bound).
+    /// under her wait bound. When it picks a bound mind mid-generation, every bound mind mid-generation steps with her
+    /// (driver.rs, `decode_batch`); a prefill step is the whole batch, its decoders riding (`prefill_beside`).
     pub(super) fn pick(&mut self, turns: &[Turn]) -> Option<usize> {
-        let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
         // The mind on the Core mid-generation is offered as running: continuing her is a choice the lane makes and records.
         let running = self.generating(turns);
         let learning_waiting = self.learning.waiting_jobs();
         let holding = self.engine.holding();
         let lanes = &mut self.lane;
-        lanes.tokens = self.batch.get();
+        // the engine's batch: what a prefill step moves, as the lane prices it
+        lanes.core.batch_carries(std::num::NonZeroU32::try_from(self.batch).unwrap_or(std::num::NonZeroU32::MAX)); // unwrap_or: a batch past u32 tokens carries at least u32::MAX
         lanes.core.begin();
         lanes.slots.clear();
         for (index, turn) in turns.iter().enumerate() {
@@ -288,7 +271,7 @@ impl Driver<'_, '_> {
                 lanes.slots.push(index);
             }
         }
-        let closed = lanes.core.decide(lanes.origin.elapsed(), most, learning_waiting);
+        let closed = lanes.core.decide(lanes.origin.elapsed(), learning_waiting);
         // a verdict since the last save: the winner (or a retirement) is kept now, never only at a stop a crash skips.
         // cold: a verdict comes after many settled trials, a handful in an hour
         if lanes.core.verdicts() != lanes.kept_verdicts && !lanes.retrying {
@@ -300,7 +283,6 @@ impl Driver<'_, '_> {
             Closed::Decided(step) => step,
             Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
         };
-        lanes.tokens = step.tokens as usize; // lossless: at most `most`, the batch, itself a usize
         match step.action {
             lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied(),
             lane::Action::Continue => running,

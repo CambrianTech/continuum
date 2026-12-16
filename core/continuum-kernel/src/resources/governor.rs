@@ -101,6 +101,11 @@ impl ResourceGovernor {
     /// SystemResourceMonitor / DiskPressureMonitor). Capacity can *shrink* under
     /// live grants when something outside a lease grabs memory — that overage is
     /// exactly what `reconcile` then has to claw back.
+    /// Every axis the ledger accounts ([`ResourceLeaseLedger::kinds`]).
+    pub fn kinds(&self) -> Vec<ResourceKind> {
+        self.ledger.kinds()
+    }
+
     pub fn set_capacity(&mut self, kind: ResourceKind, bytes: u64) {
         self.ledger.set_capacity(kind, bytes);
     }
@@ -208,7 +213,7 @@ impl ResourceGovernor {
 
     pub(super) fn adjust_residency(&mut self, consumer: &str, pools: &[super::daemon::ResidentFloor], change: fn(u64, u64) -> u64, at: super::observed::Observed) {
         let mut footprints = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.ledger.kinds() {
             let mut resident = self.ledger.measured_by(consumer, kind);
             let mut floor = self.ledger.reservation(consumer, kind);
             let mut fixed = self.ledger.fixed_by(consumer, kind);
@@ -296,7 +301,7 @@ impl ResourceGovernor {
         demand: impl Fn(ResourceKind) -> u64,
     ) -> Vec<PlannedReclaim> {
         let mut plans = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.ledger.kinds() {
             let capacity = self.ledger.capacity(kind);
             // Oversubscription against the FIXED ceiling: the larger of what we
             // granted and what is physically resident (external grabs + our

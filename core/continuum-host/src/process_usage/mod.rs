@@ -101,16 +101,19 @@ mod tests {
     #[test]
     fn a_mapped_file_it_touches_is_held_under_its_identity() {
         assert_eq!(mapped(u32::MAX - 1), None, "no such pid: no reading");
-        let Some(before) = mapped(std::process::id()) else {
-            return; // no adapter on this OS yet (Windows): unknown is the contract
-        };
         const LEN: usize = 32 << 20;
         let dir = tempfile::tempdir().expect("test: a scratch dir");
         let path = dir.path().join("mapped");
+        // its identity is taken while the file holds its inode, before `before` is read: a file another test in this
+        // process unmapped and deleted after the read could hand its inode on (CI, Linux, 2026-12-14 run 49254830325)
+        let opened = std::fs::File::create(&path).expect("test: the file");
+        let file = crate::file_identity::of(&opened).expect("test: its identity");
+        let Some(before) = mapped(std::process::id()) else {
+            return; // no adapter on this OS yet (Windows): unknown is the contract
+        };
+        assert!(before.iter().all(|row| row.file != file), "not mapped before");
         let mut region = crate::mapped_region::MappedRegion::create(&path, LEN).expect("test: a mapped file");
         region.as_mut_slice().iter_mut().step_by(4096).for_each(|byte| *byte = 1);
-        let file = crate::file_identity::of(&std::fs::File::open(&path).expect("test: reopen")).expect("test: its identity");
-        assert!(before.iter().all(|row| row.file != file), "not mapped before");
 
         let rows = mapped(std::process::id()).expect("test: read once, readable again");
         let row = rows.iter().find(|row| row.file == file).expect("the mapped file is a row under its opener's identity");

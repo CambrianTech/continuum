@@ -292,7 +292,7 @@ pub use class_writer::ClassWriter;
 /// `CargoAdmission::kept` hands it out and this kernel module cannot name the engine.
 pub type Kept = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
-pub use registry::{admit_cargo_target, bind_cargo_owners, register_cargo_target, restore_cargo_roots};
+pub use registry::{adopt_discovered_cargo_trees, admit_cargo_target, bind_cargo_owners, register_cargo_target, restore_cargo_roots};
 pub use registry::resolve_existing_storage_path;
 pub(crate) use registry::citizen_has_cargo_owner;
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -515,6 +515,11 @@ impl Daemon for DiskUsageScanner {
             if ready.changed().await.is_err() {
                 return; // IPC thread gone — the process is exiting
             }
+        }
+        // Trees cargo wrote since the last tick join their owner before this tick measures.
+        match crate::paths::continuum_home() {
+            Ok(home) => registry::adopt_discovered_cargo_trees(home.join("cache")).await,
+            Err(error) => continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "no continuum home to discover build trees under"),
         }
         // the registry once boot installed it (it holds the Cargo roots found since); the boot set before that
         let dirs = match TRACKED_DIRS.get() {

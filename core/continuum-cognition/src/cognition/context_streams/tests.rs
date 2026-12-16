@@ -82,6 +82,7 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
         moves: vec!["work/submit".into()],
         waiting: Vec::new(),
         menu: ["code".to_owned()].into_iter().collect(),
+        listed: vec!["code/edit".into(), "code/read".into(), "work/list".into()],
     };
     memory.keep_tools(Some(held.clone()));
     let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
@@ -91,11 +92,20 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     // read, never removed: a checkpoint before her first act's keep still carries it
     assert_eq!(after.snapshot().held_tools, Some(held), "kept until replaced");
     // a checkpoint written before the head was kept still loads, her head chosen afresh
-    let older = encoded.replace(&encoded[encoded.find(",\"held_tools\":").expect("kept")..encoded.find("\"menu\":[\"code\"]}").expect("its end") + "\"menu\":[\"code\"]}".len()], "");
+    let listed = ",\"listed\":[\"code/edit\",\"code/read\",\"work/list\"]}";
+    let older = encoded.replace(&encoded[encoded.find(",\"held_tools\":").expect("kept")..encoded.find(listed).expect("its end") + listed.len()], "");
     assert!(!older.contains("held_tools"), "the fixture is the older shape");
     let before_head = WorkingMemory::new(8);
     before_head.restore(serde_json::from_str(&older).expect("an older checkpoint never refuses her"));
     assert_eq!(before_head.held_tools(), None);
+    // what this catches: a held head written before its menu's verbs were held failing the whole checkpoint (her
+    // views, receipts and private part with it). It is derived: dropped, her head chosen afresh, her memory kept.
+    let unlisted = encoded.replace(listed, "}");
+    assert!(!unlisted.contains("\"listed\""), "the fixture is the head's older shape");
+    let before_listed = WorkingMemory::new(8);
+    before_listed.restore(serde_json::from_str(&unlisted).expect("a held head that no longer decodes never refuses her"));
+    assert_eq!(before_listed.held_tools(), None);
+    assert!(before_listed.snapshot().held_tools.is_none());
 }
 
 // what this catches: the 2026-10-31 M5 outage. #5639 added `level` to the view's events, so every

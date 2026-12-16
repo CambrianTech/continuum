@@ -73,7 +73,7 @@ All four exist or are specified; this chapter adds no fifth.
 
 | Consumer | Its entries (time) | Its pages (space) | Its levels (quality ladder) | On and off |
 |---|---|---|---|---|
-| A mind serving | decode rows; prefill chunks sized to the slack | her K/V and recurrent state (`MindStorage`), her token history | her context codec's levels (CONTINUUM-ENGINE.md §6) | bind or park: a pointer, a fenced DMA, the OS's paging |
+| A mind serving | decode rows; prefill chunks the whole batch | her K/V and recurrent state (`MindStorage`), her token history | her context codec's levels (CONTINUUM-ENGINE.md §6) | bind or park: a pointer, a fenced DMA, the OS's paging |
 | Base weights | none (they are read by entries) | archetype pages, `Whole { dependents }`, shared by every mind on the base | a smaller base, never a missing one | promoted by demand, demoted only when no dependent runs |
 | Experts (MoE) | none | expert pages, placed by measured routing (S8) | fewer resident experts, more faults priced | the Streamer, on routing forecasts |
 | Genes | none (applied by entries at their weights) | gene pages, archetypes shared by every wearer | fewer genes at full weight | the Streamer, on the importance of the phenotypes that wear them |
@@ -443,9 +443,8 @@ leaves and `Rows<R>` (`leaves.rs`), `fit` (`fit.rs`), `Placed` and its `Arbiter`
 second owner the wiring deletes:
 - `driver/in_work/pace.rs` `LearnPace` (244 lines): rows per learning step, the source of today's in-work stalls;
   becomes `Rows<LabelledRow>` under `fit` at step 4.
-- `lane_core.rs` chunk sizing through `history.chunk(ChunkAsk)` and `lane::within`: a prefill chunk's size;
-  becomes `PrefillChunk` (a `Span`) under `fit`, the lane giving only the frame's time grant (`lane::alone` stays as
-  that grant when no one else waits).
+- (deleted 2026-12-16) `lane_core.rs` chunk sizing (`history.chunk(ChunkAsk)`, `lane::within`): a prefill step is
+  now the engine's whole batch, decoders riding it.
 - `driver/prefill_rate.rs`: its rows become the frame's `landed` receipts.
 - `driver/batch_step.rs` `decode_batch`: becomes `Rows<DecodeRow>` composed by the frame.
 Order: the driver's step goes through the frame with `PrefillChunk` and `DecodeRow` first (the trace above in

@@ -456,8 +456,9 @@ pub struct VolatileSnapshot {
     /// decode are dropped (`derived::or_empty`) and never fail the checkpoint they ride in.
     #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty", deserialize_with = "derived::or_empty")]
     pub act_times: act_times::ActTimes,
-    /// Her head's held tool set ([`held_tools`]). Absent on snapshots written before it: her head is chosen afresh.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Her head's held tool set ([`held_tools`]). Derived (her head is chosen afresh without it): one that no longer
+    /// decodes (written before its menu's verbs were held) is dropped and never fails the checkpoint it rides in.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
     pub held_tools: Option<held_tools::HeldTools>,
     /// Her private part (what she did and thought in her mind room), sealed under her key, in this
     /// same file. `None` when she held nothing private.
