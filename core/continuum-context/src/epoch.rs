@@ -226,6 +226,20 @@ impl<T: Block> Epoch<T> {
         self.events.iter().any(|event| !event.retired && event.element == Some(element) && event.level == crate::level::Level::Full)
     }
 
+    /// The latest whole `source` showed, when it ended after showing it: those bytes still stand in this epoch's prompt
+    /// under its retire notice, so a state that returns with the same bytes need not send them again (2f50b223, the M5,
+    /// 2026-12-16: one 28,533-char wall post appended whole on each of six returns to its room).
+    pub(crate) fn whole_before_ended(&self, source: &SourceId) -> Option<&T> {
+        let mut ended = false;
+        for event in self.events.iter().rev().filter(|event| &event.source == source) {
+            ended |= event.retired;
+            if !event.retired && event.level == crate::level::Level::Full {
+                return ended.then_some(&event.text);
+            }
+        }
+        None
+    }
+
     /// Whether `source` has a version in this epoch.
     pub(crate) fn holds(&self, source: &SourceId) -> bool {
         self.events.iter().any(|e| &e.source == source)
