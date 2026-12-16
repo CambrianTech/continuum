@@ -197,12 +197,6 @@ pub fn checkpoint_min_step(per_slot_ctx: u32) -> u32 {
     per_slot_ctx.div_ceil(CTX_CHECKPOINTS).max(MIN_CHECKPOINT_STEP)
 }
 
-/// The absolute floor in MiB — not a sizing decision, just a refusal to pass
-/// llama-server a zero. The REAL floor is one conversation's worth, derived per
-/// model in [`host_prompt_cache_mib`]; hardcoding a byte count here would be the
-/// same mistake this function exists to delete.
-pub const CACHE_RAM_HARD_FLOOR_MIB: u32 = 256;
-
 /// The ONE-CONVERSATION floor in BYTES — the largest single conversation this cache
 /// must be able to hold without thrashing, from this model's own geometry. Below it
 /// every context switch is a guaranteed full re-prefill: the 330x cliff. A
@@ -276,8 +270,10 @@ pub fn host_prompt_cache_mib(
         .fold(0u64, |a, b| a.saturating_add(b));
     let floor = one_conversation_bytes(citizen_demand_tokens, kv_per_token);
     let granted = want.max(floor).min(affordable_bytes.max(1));
-    let mib = (granted / (1024 * 1024)) as u32;
-    mib.max(CACHE_RAM_HARD_FLOOR_MIB)
+    // Under a MiB affordable is no cache: `--cache-ram 0` disables it (server-context.cpp), the
+    // measured answer. A floor here would promise memory the lease says is not there (the
+    // 5090 launched 256 MiB at affordable 0 until 2026-12-16).
+    u32::try_from(granted / (1024 * 1024)).unwrap_or(u32::MAX) // unwrap_or: a grant past u32 MiB is clamped by --cache-ram's own type
 }
 
 /// Conditional flags (KV quant, flash-attn, mmproj, MTP draft, resident override,
