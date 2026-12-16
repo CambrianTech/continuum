@@ -598,9 +598,13 @@ impl PreparedCoreService {
 
     #[cfg(windows)]
     pub(super) async fn powershell(script: &str) -> Result<String, String> {
-        supervisor_install::powershell(script)
-            .await
-            .map_err(|e| format!("ContinuumCore: {e}"))
+        // The timer belongs to the caller (review item 4): this service's reads get thirty
+        // seconds — the wall the shared runner used to carry for them, stated here instead.
+        let run = tokio::time::timeout(std::time::Duration::from_secs(30), supervisor_install::powershell(script));
+        match run.await {
+            Ok(inner) => inner.map_err(|e| format!("ContinuumCore: {e}")),
+            Err(_) => Err("ContinuumCore: Task Scheduler operation timed out".to_string()),
+        }
     }
 
     #[cfg(windows)]

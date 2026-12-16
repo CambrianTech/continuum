@@ -1,6 +1,8 @@
 use super::*;
 
-// Reuse the existing scheduler probe deadline; this is not a drain timeout.
+// The probe's own wall, owned here (review item 4): thirty seconds per read — the shared
+// runner carries no timer of its own. This is not a drain timeout.
+pub(super) const PROBE: std::time::Duration = std::time::Duration::from_secs(30);
 pub(super) const JOURNAL: &str = "supervisor-maintenance.json";
 pub(super) const READ: &str = r#"
 $ErrorActionPreference='Stop'
@@ -24,7 +26,11 @@ function Read-TaskSnapshot([string]$name) {
 
 pub(super) async fn read_tasks() -> Result<Vec<TaskSnapshot>, String> {
     let script=format!("{READ}\n@((Read-TaskSnapshot 'ContinuumCore'),(Read-TaskSnapshot 'ContinuumDeploy')) | ConvertTo-Json -Depth 4 -Compress");
-    let raw = super::super::super::super::powershell(&script).await?;
+    let run = tokio::time::timeout(PROBE, super::super::super::super::powershell(&script));
+    let raw = match run.await {
+        Ok(inner) => inner?,
+        Err(_) => return Err("Task Scheduler operation timed out".to_string()),
+    };
     serde_json::from_str(&raw).map_err(|e| format!("scheduler maintenance snapshot: {e}"))
 }
 
@@ -185,7 +191,12 @@ pub(super) async fn pin_verified_bootstrap(root: &Path, cooperative: bool) -> Re
         "$protocol -notin @('3','4')"
     };
     script.push_str(&format!("\nAssert-CoreSupervisorBootstrap -Path '{executable}' -UserSid '{sid}'\n$protocol = (& '{executable}' installed-service --protocol | Out-String).Trim()\nif ($LASTEXITCODE -ne 0 -or {accepted}) {{ throw 'Maintenance requires a verified supported supervisor protocol; finish the supported installer transition before disabling tasks.' }}\n'cooperating'"));
-    if super::super::super::super::powershell(&script).await? != "cooperating" {
+    let run = tokio::time::timeout(PROBE, super::super::super::super::powershell(&script));
+    let cooperating = match run.await {
+        Ok(inner) => inner?,
+        Err(_) => return Err("Task Scheduler operation timed out".to_string()),
+    };
+    if cooperating != "cooperating" {
         return Err("protected supervisor capability was not established".into());
     }
     // Recheck actual registrations after the capability probe. The caller's
