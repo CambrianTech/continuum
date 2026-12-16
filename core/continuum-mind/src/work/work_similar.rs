@@ -174,6 +174,7 @@ pub struct WorkSimilar {
 
 #[async_trait]
 impl ActionCommand for WorkSimilar {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/similar";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -293,6 +294,7 @@ pub struct WorkDuplicates {
 
 #[async_trait]
 impl ActionCommand for WorkDuplicates {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/duplicates";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -514,6 +516,7 @@ impl WorkGet {
 
 #[async_trait]
 impl ActionCommand for WorkGet {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "work/get";
     const NATIVE: bool = true; // core room workflow — re-reading a card's spec mid-task must not require asking the room
     const ACCESS: AccessLevel = AccessLevel::AiSafe;

@@ -200,6 +200,7 @@ macro_rules! register_stateless_command {
 ///     pub struct Ping;
 ///     name: "ping",
 ///     access: AiSafe,
+///     effect: Observes,
 ///     params: PingParams,
 ///     output: PingResult,
 ///     run(_ctx, _p) => { Ok(PingResult { ok: true }) }
@@ -215,6 +216,7 @@ macro_rules! register_stateless_command {
 ///     pub struct CodeGitStatus { state: Arc<CodeState> }
 ///     name: "code/git/status",
 ///     access: AiSafe,
+///     effect: Observes,
 ///     params: GitStatusParams,
 ///     output: GitStatusResult,
 ///     run(this, ctx, p) => { /* uses this.state, ctx, p */ }
@@ -241,6 +243,7 @@ macro_rules! register_stateless_command {
 ///     name: "doc/tool",
 ///     access: AiSafe,
 ///     native: true,
+///     effect: Observes,
 ///     params: P,
 ///     output: R,
 ///     run(_this, _ctx, _p) => { Ok(R { success: true }) }
@@ -261,6 +264,7 @@ macro_rules! register_stateless_command {
 ///     name: "doc/tool",
 ///     access: AiSafe,
 ///     native: true,
+///     effect: Observes,
 ///     params: P,
 ///     output: R,
 ///     run(_this, _ctx, _p) => { Ok(R { success: true }) }
@@ -276,7 +280,7 @@ macro_rules! action_command {
         access: $access:ident,
         $(native: $native:tt,)?
         $(aliases: $aliases:expr,)?
-        $(effect: $effect:ident,)?
+        effect: $effect:ident,
         $(disclosure: $disclosure:ident,)?
         $(withheld: $why:expr => $instead:expr,)?
         params: $params:ty,
@@ -286,7 +290,7 @@ macro_rules! action_command {
         $(#[doc = $doc])*
         #[derive(::std::default::Default)]
         $vis struct $cmd;
-        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$($effect)?], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
+        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$effect], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
         $($crate::action_command!(@outcome $cmd, $native);)?
         $crate::register_stateless_command!($cmd);
     };
@@ -300,7 +304,7 @@ macro_rules! action_command {
         access: $access:ident,
         $(native: $native:tt,)?
         $(aliases: $aliases:expr,)?
-        $(effect: $effect:ident,)?
+        effect: $effect:ident,
         $(disclosure: $disclosure:ident,)?
         $(withheld: $why:expr => $instead:expr,)?
         params: $params:ty,
@@ -309,7 +313,7 @@ macro_rules! action_command {
     ) => {
         $(#[doc = $doc])*
         $vis struct $cmd { $($(#[$field_meta])* pub $field: $fty),+ }
-        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$($effect)?], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
+        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$effect], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
         $($crate::action_command!(@outcome $cmd, $native);)?
         // Register the DESCRIPTOR (type-only — no instance needed) so the command
         // appears in `command_registry()`, the persona tool surface, the ACL, and
@@ -326,7 +330,7 @@ macro_rules! action_command {
     (@outcome $cmd:ident, false) => {};
 
     // ── Internal: the shared `ActionCommand` impl both forms expand to. ──
-    (@impl $cmd:ident, $name:expr, $access:ident, [$($doc:literal)*], [$($native:tt)?], [$($aliases:expr)?], [$($effect:ident)?], [$($disclosure:ident)?], [$($why:expr => $instead:expr)?], $params:ty, $output:ty, $this:ident, $ctx:ident, $p:ident, $body:block) => {
+    (@impl $cmd:ident, $name:expr, $access:ident, [$($doc:literal)*], [$($native:tt)?], [$($aliases:expr)?], [$effect:ident], [$($disclosure:ident)?], [$($why:expr => $instead:expr)?], $params:ty, $output:ty, $this:ident, $ctx:ident, $p:ident, $body:block) => {
         #[::async_trait::async_trait]
         impl $crate::sdk_codegen::ActionCommand for $cmd {
             const NAME: &'static str = $name;
@@ -342,10 +346,11 @@ macro_rules! action_command {
             // is `wire_name(NAME)`). Absent ⇒ the trait
             // default (empty). Emitted only when present, so the default stands otherwise.
             $(const ALIASES: &'static [&'static str] = $aliases;)?
-            // Optional `effect: <ToolEffect variant>,` clause ⟹ EFFECT (CONTINUUM-ENGINE section 5 invariant 4:
-            // only a command that declares it `Observes` can have an unchanged result render as a
-            // repeat). Absent ⇒ the trait default, `Undeclared`, which authorizes nothing.
-            $(const EFFECT: $crate::sdk_codegen::ToolEffect = $crate::sdk_codegen::ToolEffect::$effect;)?
+            // Required `effect: <ToolEffect variant>,` clause ⟹ EFFECT (CONTINUUM-ENGINE section 5 invariant 4):
+            // what every call does to the world, declared by the command itself. An undeclared default kept
+            // 350 of 362 verbs from ever reading as a repeat: e5f4141d held one 100,156-char submission
+            // read three times whole (the M5, 2026-12-16).
+            const EFFECT: $crate::sdk_codegen::ToolEffect = $crate::sdk_codegen::ToolEffect::$effect;
             // Optional `disclosure: <Disclosure variant>,` clause ⟹ DISCLOSURE (where the verb sits
             // in her hands: `Core`, `OnDemand` or `Withheld`). Absent ⇒ the trait default, `Core`.
             $(const DISCLOSURE: $crate::sdk_codegen::Disclosure = $crate::sdk_codegen::Disclosure::$disclosure;)?

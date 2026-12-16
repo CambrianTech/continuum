@@ -41,6 +41,7 @@ crate::action_command! {
     pub struct PersonaPlacementReserve;
     name: "persona/placement/reserve",
     access: Privileged,
+    effect: Changes,
     params: PlacementReserveParams,
     output: PlacementReservationReport,
     run(_this, _ctx, p) => {

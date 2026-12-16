@@ -54,6 +54,7 @@ crate::action_command! {
     pub struct SyncAdapters { state: Arc<CognitionState> }
     name: "cognition/sync-adapters",
     access: Internal,
+    effect: Changes,
     params: SyncAdaptersRequest,
     output: SyncAdaptersResult,
     run(this, _ctx, p) => {

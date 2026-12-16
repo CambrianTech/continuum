@@ -81,6 +81,7 @@ pub struct KeysList;
 
 #[async_trait::async_trait]
 impl ActionCommand for KeysList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "keys/list";
     const ACCESS: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -155,6 +156,7 @@ pub struct KeysSet;
 
 #[async_trait::async_trait]
 impl ActionCommand for KeysSet {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "keys/set";
     const ACCESS: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

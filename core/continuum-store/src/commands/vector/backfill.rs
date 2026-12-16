@@ -54,6 +54,7 @@ crate::action_command! {
     pub struct VectorBackfill { state: Arc<DataState> }
     name: "vector/backfill",
     access: Privileged,
+    effect: Changes,
     params: VectorBackfillParams,
     output: VectorBackfillStats,
     run(this, _ctx, p) => {

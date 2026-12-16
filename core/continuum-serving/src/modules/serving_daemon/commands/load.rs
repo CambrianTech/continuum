@@ -77,6 +77,7 @@ crate::action_command! {
     }
     name: "serving/load",
     access: Privileged,
+    effect: Changes,
     params: ServingLoadParams,
     output: LoadReport,
     run(this, _ctx, p) => {

@@ -51,6 +51,7 @@ crate::action_command! {
     pub struct McpListTools { catalog: Arc<McpCatalog> }
     name: "mcp/list-tools",
     access: AiSafe,
+    effect: Changes,
     params: McpListToolsParams,
     output: McpListToolsResult,
     run(this, _ctx, _params) => {

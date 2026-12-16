@@ -96,6 +96,7 @@ pub struct CodeRun {
 
 #[async_trait]
 impl ActionCommand for CodeRun {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/run";
     const ALIASES: &'static [&'static str] = &["run_code"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)

@@ -19,6 +19,7 @@ crate::action_command! {
     pub struct AircRealtimePublish { event_transport: Arc<dyn AircEventTransport> }
     name: "airc/realtime-publish",
     access: Privileged,
+    effect: Changes,
     params: AircRealtimePublishParams,
     output: AircRealtimePublishResult,
     run(this, _ctx, p) => {

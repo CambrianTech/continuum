@@ -47,6 +47,7 @@ crate::action_command! {
     pub struct SemanticSearchTools;
     name: "cognition/semantic-search-tools",
     access: Internal,
+    effect: Changes,
     params: SemanticSearchToolsRequest,
     output: SemanticSearchToolsResult,
     run(_this, _ctx, req) => {

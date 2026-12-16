@@ -172,6 +172,7 @@ crate::action_command! {
     name: "code/github/pr-view",
     access: AiSafe,
     native: false, // found through help when her work needs it; the always-offered surface stays within its measured bound (goal 10)
+    effect: Observes,
     disclosure: OnDemand,
     params: GithubPrViewParams,
     output: GithubPrViewResult,

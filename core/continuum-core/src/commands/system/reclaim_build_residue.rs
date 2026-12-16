@@ -49,6 +49,7 @@ crate::action_command! {
     pub struct SystemReclaimBuildResidue;
     name: "system/reclaim-build-residue",
     access: Privileged,
+    effect: Changes,
     params: ReclaimBuildResidueParams,
     output: ReclaimBuildResidueResult,
     run(_this, _ctx, p) => {

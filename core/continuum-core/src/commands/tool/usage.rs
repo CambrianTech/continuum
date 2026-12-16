@@ -88,6 +88,7 @@ pub struct ToolUsage;
 
 #[async_trait]
 impl ActionCommand for ToolUsage {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "tool/usage";
     const DESCRIPTION: &'static str =
         "Report which tool names models actually called since the last deploy, and — crucially — \

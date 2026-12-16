@@ -21,6 +21,7 @@ crate::action_command! {
     pub struct EmbedTools;
     name: "cognition/embed-tools",
     access: Internal,
+    effect: Changes,
     params: EmbedToolsRequest,
     output: EmbedToolsResponse,
     run(_this, _ctx, req) => {

@@ -70,6 +70,7 @@ crate::action_command! {
     pub struct McpSearchTools { catalog: Arc<McpCatalog> }
     name: "mcp/search-tools",
     access: AiSafe,
+    effect: Changes,
     params: McpSearchToolsParams,
     output: McpSearchToolsResult,
     run(this, _ctx, params) => {

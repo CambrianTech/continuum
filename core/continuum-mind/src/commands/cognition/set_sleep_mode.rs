@@ -58,6 +58,7 @@ crate::action_command! {
     pub struct SetSleepMode { state: Arc<CognitionState> }
     name: "cognition/set-sleep-mode",
     access: Internal,
+    effect: Changes,
     params: SetSleepModeParams,
     output: SetSleepModeResult,
     run(this, _ctx, p) => {

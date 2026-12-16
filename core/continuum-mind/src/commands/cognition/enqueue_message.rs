@@ -45,6 +45,7 @@ crate::action_command! {
     pub struct EnqueueMessage { state: Arc<CognitionState> }
     name: "cognition/enqueue-message",
     access: Internal,
+    effect: Changes,
     params: EnqueueMessageParams,
     output: EnqueueMessageResult,
     run(this, _ctx, p) => {

@@ -121,10 +121,9 @@ pub trait CommandSpec {
     /// generated inverse index. Defaults to none.
     const ALIASES: &'static [&'static str] = &[];
     /// What this command's calls do to the world (CONTINUUM-ENGINE section 5 invariant 4): declared HERE,
-    /// by the command in its own file, never inferred from its name or output. Defaults to
-    /// `Undeclared`, which authorizes nothing: such a call is never a repeat and never taken as
-    /// observing, and the replay validator counts it.
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Undeclared;
+    /// by the command in its own file, never inferred from its name or output, and required: `Observes` (reads
+    /// only; an unchanged answer to the same call is a repeat), `Reopens` (reopens a saved output), or `Changes`.
+    const EFFECT: continuum_base::tool_effect::ToolEffect;
     /// Where this verb sits in a mind's hands: in her prompt every act (`Core`), one
     /// `commands/help` away (`OnDemand`), or never among her hands (`Withheld`). Declared HERE, by
     /// the command in its own file, like its access level, never a name list the surface keeps

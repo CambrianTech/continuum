@@ -121,6 +121,7 @@ crate::action_command! {
     pub struct AvatarSnapshot;
     name: "avatar/snapshot",
     access: Privileged,
+    effect: Changes,
     params: AvatarSnapshotParams,
     output: AvatarSnapshotResult,
     run(_this, _ctx, p) => {

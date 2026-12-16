@@ -104,6 +104,7 @@ crate::action_command! {
     pub struct GpuRegisterConsumer { manager: Arc<GpuMemoryManager> }
     name: "gpu/register-consumer",
     access: Internal,
+    effect: Changes,
     params: GpuRegisterConsumerParams,
     output: GpuRegisterConsumerResult,
     run(this, _ctx, p) => {
@@ -129,6 +130,7 @@ crate::action_command! {
     pub struct GpuUnregisterConsumer { manager: Arc<GpuMemoryManager> }
     name: "gpu/unregister-consumer",
     access: Internal,
+    effect: Changes,
     params: GpuUnregisterConsumerParams,
     output: GpuUnregisterConsumerResult,
     run(this, _ctx, p) => {

@@ -36,6 +36,7 @@ crate::action_command! {
     pub struct GenerateRecipe;
     name: "cognition/generate-recipe",
     access: Internal,
+    effect: Changes,
     params: GenerateRecipeOrchestratorParams,
     output: RecipeGenerationResponse,
     run(_this, _ctx, params) => {

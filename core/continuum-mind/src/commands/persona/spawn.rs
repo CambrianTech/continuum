@@ -115,6 +115,7 @@ crate::action_command! {
     }
     name: "persona/spawn",
     access: Privileged,
+    effect: Changes,
     params: PersonaSpawnParams,
     output: PersonaSpawnReceipt,
     run(this, _ctx, p) => {

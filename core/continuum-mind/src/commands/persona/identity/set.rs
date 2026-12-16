@@ -138,6 +138,7 @@ crate::action_command! {
     }
     name: "persona/identity/set",
     access: AiSafe,
+    effect: Changes,
     params: PersonaIdentitySetParams,
     output: PersonaCardView,
     run(this, ctx, p) => {

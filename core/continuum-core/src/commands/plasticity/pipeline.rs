@@ -46,6 +46,7 @@ crate::action_command! {
     pub struct PlasticityPipeline;
     name: "plasticity/pipeline",
     access: Privileged,
+    effect: Changes,
     params: PipelineParams,
     output: CompactionResult,
     run(_this, _ctx, p) => {

@@ -64,6 +64,7 @@ crate::action_command! {
     pub struct GetState { state: Arc<CognitionState> }
     name: "cognition/get-state",
     access: Internal,
+    effect: Observes,
     params: GetStateParams,
     output: GetStateResult,
     run(this, _ctx, p) => {

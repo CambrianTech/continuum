@@ -91,6 +91,7 @@ crate::action_command! {
     }
     name: "genome/training-trigger/submit",
     access: Privileged,
+    effect: Changes,
     params: SubmitParams,
     output: SubmitOutcome,
     run(this, _ctx, p) => {
