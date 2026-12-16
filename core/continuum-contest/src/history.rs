@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use super::measure::Observed;
 use super::trial::{Attempt, ContestantId, Trial, TrialId};
 
 /// One journaled change, in the order it happened.
@@ -19,7 +20,7 @@ use super::trial::{Attempt, ContestantId, Trial, TrialId};
 pub enum Entry<const N: usize> {
     Assigned(Trial),
     Attempted(Attempt),
-    Returned { attempt: Attempt, outcome: [f64; N] },
+    Returned { attempt: Attempt, outcome: Observed<N> },
 }
 
 /// Where a history's changes are kept, so they survive a crash.
@@ -56,7 +57,7 @@ pub enum Returned<const N: usize> {
     /// A later attempt's outcome, equal to the one that closed the trial.
     Agreed,
     /// A later attempt's outcome that differs: kept, and surfaced with the one that closed the trial.
-    Disagreed { closed: [f64; N], late: [f64; N] },
+    Disagreed { closed: Observed<N>, late: Observed<N> },
     /// This attempt returned already: the first stands.
     Duplicate,
     /// No such trial, or no such attempt of it.
@@ -76,14 +77,14 @@ pub struct Imported {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Run<const N: usize> {
     pub attempt: Attempt,
-    pub outcome: Option<[f64; N]>,
+    pub outcome: Option<Observed<N>>,
 }
 
 /// The attempt that closed a trial, and the outcome it closed it with: one state, never two flags.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Closing<const N: usize> {
     pub by: Attempt,
-    pub outcome: [f64; N],
+    pub outcome: Observed<N>,
 }
 
 /// A trial, its attempts, and the attempt that closed it with its outcome.
@@ -100,9 +101,9 @@ pub struct Record<const N: usize> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Disagreement<const N: usize> {
     pub closed_by: Attempt,
-    pub closed: [f64; N],
+    pub closed: Observed<N>,
     pub late: Attempt,
-    pub differed: [f64; N],
+    pub differed: Observed<N>,
 }
 
 /// A contest's trials, in the order they were assigned.
@@ -151,7 +152,7 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     }
 
     /// What `attempt` returned, however late: the trial's first outcome closes it; a later one is agreed or disagreed.
-    pub fn returned(&mut self, attempt: Attempt, outcome: [f64; N]) -> Returned<N> {
+    pub fn returned(&mut self, attempt: Attempt, outcome: Observed<N>) -> Returned<N> {
         let Some(record) = self.record(attempt.trial) else { return Returned::Unknown };
         match record.runs.iter().find(|run| run.attempt == attempt) {
             None => return Returned::Unknown,
@@ -217,7 +218,7 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
         Attempted::Accepted
     }
 
-    fn apply_returned(&mut self, attempt: Attempt, outcome: [f64; N]) -> Returned<N> {
+    fn apply_returned(&mut self, attempt: Attempt, outcome: Observed<N>) -> Returned<N> {
         let Some(record) = self.index.get(&attempt.trial).and_then(|at| self.records.get_mut(*at)) else { return Returned::Unknown };
         let Some(run) = record.runs.iter_mut().find(|run| run.attempt == attempt) else { return Returned::Unknown };
         if run.outcome.is_some() {
@@ -258,7 +259,7 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// all closed. What a differentiator compares: a late outcome of an early trial can never change a prefix already
     /// judged, so a look's data is fixed once it is taken (a prefix of whatever had closed would change under a late
     /// completion, an extra look in disguise).
-    pub fn settled(&self, contestant: ContestantId) -> impl Iterator<Item = [f64; N]> + '_ {
+    pub fn settled(&self, contestant: ContestantId) -> impl Iterator<Item = Observed<N>> + '_ {
         self.records.iter().filter(move |record| record.trial.contestant == contestant).map_while(|record| record.closed.map(|closed| closed.outcome))
     }
 
@@ -269,5 +270,20 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// Give the journal back (the tests' crash: the history is gone, its journal is not).
     pub fn into_journal(self) -> J {
         self.journal
+    }
+}
+
+/// A journal kept in memory only: a history over it survives no restart. For a contest whose trials are themselves
+/// recorded elsewhere (a decider's records), and for tests; a contest that must survive a crash journals through the
+/// ORM (the durable journal, not built yet).
+#[derive(Debug, Default)]
+pub struct Volatile<const N: usize>(Vec<Entry<N>>);
+
+impl<const N: usize> Journal<N> for Volatile<N> {
+    fn append(&mut self, entry: &Entry<N>) {
+        self.0.push(*entry);
+    }
+    fn entries(&self) -> &[Entry<N>] {
+        &self.0
     }
 }

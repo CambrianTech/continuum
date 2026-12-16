@@ -51,6 +51,7 @@ pub(crate) struct OpenAITimings {
 /// stuck, crashed, or the socket wedged — trips it, and then we fail loud naming
 /// the cause ([[fallbacks-are-illegal-fail-loud]]). Replaces the old wall-clock
 /// total-request timeout that killed legitimately-long generations.
+// derived-or-floor: a liveness floor, not a deadline: busy lanes wait on past it (`waits_on`)
 pub(crate) const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
 
 // Lane-send constants live in `crate::inference::lane_send` (S3b decompose).
@@ -245,7 +246,7 @@ pub(crate) struct StreamToolAccum {
 
 /// Fold one streamed tool-call fragment into the per-index accumulator.
 pub(crate) fn accumulate_stream_tool_call(acc: &mut Vec<StreamToolAccum>, tc: OpenAIStreamToolCall) {
-    let idx = tc.index.unwrap_or(0);
+    let idx = tc.index.unwrap_or(0); // unwrap_or: OpenAI's stream omits `index` only for a lone call, which is index 0
     if acc.len() <= idx {
         acc.resize_with(idx + 1, StreamToolAccum::default);
     }
@@ -308,13 +309,20 @@ fn waits_on(class: crate::inference::llama_server::NeverStartedClass, open: std:
     open < STARVED_WAIT_CEILING && class == crate::inference::llama_server::NeverStartedClass::Starved
 }
 
+/// PURE: whether a stream that reached EOF ended on the server's word. A finish reason or the
+/// `[DONE]` marker says it did (a server that sends `[DONE]` with no reason is `Unreported`,
+/// still its own end); neither is a cut connection (`InferenceError::StreamCut`), never served.
+fn ended_on_servers_word(finish: Option<&str>, saw_done: bool) -> bool {
+    finish.is_some() || saw_done
+}
+
 pub(crate) async fn consume_sse_stream(
     cfg: &OpenAICompatibleConfig,
     request: &crate::ai::types::TextGenerationRequest,
     local_lane: bool,
     response: reqwest::Response,
     sink: &tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
-) -> Result<StreamOutcome, String> {
+) -> Result<StreamOutcome, crate::ai::inference_error::InferenceError> {
     // Consume the SSE stream: every token reaches `sink` the INSTANT it arrives, and its
     // consumer gets the turn before the next is parsed (`stream_sinks::deliver`).
     // Liveness is the per-token idle watchdog ([`STREAM_IDLE_TIMEOUT_SECS`]) —
@@ -360,6 +368,8 @@ pub(crate) async fn consume_sse_stream(
     let mut acc_reasoning = String::new();
     let mut acc_tools: Vec<StreamToolAccum> = Vec::new();
     let mut finish_reason_str: Option<String> = None;
+    // The server's end-of-stream marker: with a finish reason, the only proof EOF was its word.
+    let mut saw_done = false;
     let mut stream_usage: Option<OpenAIUsage> = None;
     let mut stream_timings: Option<OpenAITimings> = None;
     let mut resp_model: Option<String> = None;
@@ -524,7 +534,7 @@ pub(crate) async fn consume_sse_stream(
                     }
                 )
                 };
-                return Err(msg);
+                return Err(msg.into());
             }
         };
         if last_progress.elapsed() >= idle {
@@ -619,11 +629,26 @@ pub(crate) async fn consume_sse_stream(
                 cfg.name,
                 idle.as_secs(),
                 phase
-            ));
+            )
+            .into());
             }
         }
         let Some(chunk) = next else {
-            break; // server closed the stream (EOF) — generation complete
+            // EOF. Complete only on the server's word; a cut stream (a stop, a crash) is an
+            // interrupted generation, never served (card 55d69e9c).
+            if !ended_on_servers_word(finish_reason_str.as_deref(), saw_done) {
+                continuum_base::probe!(
+                    class = "inference.stream.cut",
+                    name = %cfg.name,
+                    persona = probe_persona.as_str(),
+                    content_bytes = acc_content.len(),
+                    reasoning_bytes = acc_reasoning.len(),
+                    tool_calls = acc_tools.len(),
+                    "the stream closed before the server said it was done: an interrupted generation, never served"
+                );
+                return Err(crate::ai::inference_error::InferenceError::StreamCut { provider: cfg.name.clone() });
+            }
+            break;
         };
         let bytes = chunk.map_err(|e| {
             if local_lane {
@@ -657,7 +682,11 @@ pub(crate) async fn consume_sse_stream(
                     continue;
                 };
                 let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
+                if data == "[DONE]" {
+                    saw_done = true;
+                    continue;
+                }
+                if data.is_empty() {
                     continue;
                 }
                 let parsed: OpenAIStreamChunk = match serde_json::from_str(data) {
@@ -685,7 +714,8 @@ pub(crate) async fn consume_sse_stream(
                         error.code.map(|code| code.to_string()).unwrap_or_default(), // unwrap_or_default: no code renders as nothing
                         if error.kind.is_empty() { String::new() } else { format!(" ({})", error.kind) },
                         error.message
-                    ));
+                    )
+                    .into());
                 }
                 if resp_model.is_none() && !parsed.model.is_empty() {
                     resp_model = Some(parsed.model.clone());
@@ -910,6 +940,18 @@ mod tests {
         assert_eq!((last[0].name.as_str(), last[0].arguments.as_str()), ("work/note", "{\"note\":\"closed\"}"));
         let merged = replay(&wire.attempts.concat());
         assert_ne!(merged[0].arguments, last[0].arguments, "merging attempts invents arguments");
+    }
+
+    // what this catches (card 55d69e9c, found tracing 35183be3 on the M5, 2026-12-16): EOF was
+    // read as "generation complete", so a llama-server stream cut by a stop or crash, mid-prefill
+    // (nothing) or mid-decode (partial text), came back Ok, Unreported, with no generation error,
+    // and the deliberation committed her head as served. Only the server's word ends a stream.
+    #[test]
+    fn a_stream_cut_before_the_servers_word_is_interrupted_never_served() {
+        assert!(!ended_on_servers_word(None, false), "closed mid-prefill or mid-decode: interrupted");
+        assert!(ended_on_servers_word(Some("stop"), false), "a finish reason: finished");
+        assert!(ended_on_servers_word(Some("length"), true), "a reason and [DONE]: finished");
+        assert!(ended_on_servers_word(None, true), "[DONE] with no reason: the server's own end (Unreported)");
     }
 
     // what this catches (card 115f9a14; the IntelMac, 2026-09-28 05:07Z): a turn at 96% prefill
