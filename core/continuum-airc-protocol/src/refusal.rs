@@ -44,6 +44,9 @@ pub enum NoMove {
     /// The next step is another participant's (a reviewer's verdict, an author marking a pull
     /// request ready): no call of hers moves it.
     AwaitsAnother,
+    /// A shared budget holds the call back for the wait its cause names: the same call succeeds
+    /// once that has passed, and a sooner repeat is held again.
+    BudgetHeld,
 }
 
 impl std::fmt::Display for NoMove {
@@ -52,6 +55,7 @@ impl std::fmt::Display for NoMove {
             NoMove::NothingMoreExists => f.write_str("no call recovers it; what you were shown is all there is"),
             NoMove::NothingSaved => f.write_str("none of your acts has a saved output yet"),
             NoMove::AwaitsAnother => f.write_str("the next step is another participant's; no call of yours moves it"),
+            NoMove::BudgetHeld => f.write_str("the same call succeeds once that wait has passed; repeating it sooner is held again, so do other work meanwhile"),
         }
     }
 }

@@ -114,9 +114,32 @@ pub fn note_gh_reply(stdout: &[u8], stderr: &[u8]) {
     airc_lib::gh::governor::GhBudget::account_default().note_rate_limit(&reply);
 }
 
+/// A `gh` call the account's GitHub budget held back, as the refusal its caller reads: how long,
+/// and why, so she waits it out instead of repeating the call into the same hold.
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub is held for this account for {retry_after_secs} s ({reason}); `gh {args}` was not sent")]
+pub struct GithubBudgetHeld {
+    args: String,
+    retry_after_secs: i64,
+    reason: String,
+}
+
+impl crate::sdk_codegen::RefusalCause for GithubBudgetHeld {
+    fn category(&self) -> crate::sdk_codegen::Category {
+        crate::sdk_codegen::Category::Denied
+    }
+}
+
 impl From<GhRunError> for CommandError {
     fn from(e: GhRunError) -> Self {
-        CommandError::Internal(format!("code/github: {e}"))
+        use crate::sdk_codegen::{NextMoves, NoMove, Refusal};
+        match e {
+            GhRunError::Held { args, retry_after_secs, reason } => CommandError::Refused(std::sync::Arc::new(Refusal::new(
+                GithubBudgetHeld { args, retry_after_secs, reason },
+                NextMoves::None(NoMove::BudgetHeld),
+            ))),
+            other => CommandError::Internal(format!("code/github: {other}")),
+        }
     }
 }
 
@@ -157,7 +180,7 @@ pub async fn run_gh(root: PathBuf, args: Vec<String>) -> Result<String, CommandE
             "code/github: could not run `gh` — is the GitHub CLI installed and \
              authenticated? Install it, then `gh auth login`. ({e})"
         )),
-        other => CommandError::Internal(format!("code/github: {other}")),
+        other => other.into(),
     })
 }
 
@@ -198,6 +221,20 @@ pub fn command_objects(state: Arc<CodeState>) -> Vec<Arc<dyn DynCommand>> {
 
 #[cfg(test)]
 mod tests {
+    // what this catches: a gh call the account's budget held reaching the resident as an opaque
+    // internal error (she retries at once into the same hold, and loops) instead of a refusal
+    // that names the wait and says a sooner repeat is held again.
+    #[test]
+    fn a_held_gh_call_reaches_her_as_a_refusal_naming_the_wait() {
+        use crate::sdk_codegen::{Category, CommandError, NextMoves, NoMove};
+        let held = super::GhRunError::Held { args: "pr checks 7".into(), retry_after_secs: 42, reason: "budget exceeded".into() };
+        let CommandError::Refused(refusal) = CommandError::from(held) else { panic!("a hold is a refusal") };
+        assert_eq!(refusal.category(), Category::Denied);
+        assert_eq!(refusal.next(), &NextMoves::None(NoMove::BudgetHeld));
+        let said = refusal.to_string();
+        assert!(said.contains("42 s") && said.contains("pr checks 7") && said.contains("held again"), "{said}");
+    }
+
     use crate::sdk_codegen::ActionCommand;
 
     // what this catches: the wire names mirror the file paths (the routing keys), and
