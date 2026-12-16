@@ -270,3 +270,11 @@ fn kept(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
 fn cached(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
     TrackedDir::derived(name, continuum.join("cache").join(name))
 }
+
+/// Where build trees no writer announced are found: continuum's cache, and airc's own (an airc
+/// worktree's `CARGO_TARGET_DIR`: 38 GB in one tree no pool held on the M5, 2026-12-16).
+pub fn build_tree_roots() -> Result<Vec<std::path::PathBuf>, String> {
+    let continuum = crate::paths::continuum_home()?;
+    let home = crate::paths::home_dir().ok_or_else(|| "no user home to find airc's cache under".to_string())?;
+    Ok(vec![continuum.join("cache"), home.join(".airc").join("cache")])
+}

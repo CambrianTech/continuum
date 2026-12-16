@@ -502,9 +502,9 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         },
         Err(error) => eprintln!("Configured Cargo root could not be registered: {error}"),
     }
-    // Build trees agents named for themselves under the cache: the registry's one adopter, also run
+    // Build trees agents named for themselves under the caches: the registry's one adopter, also run
     // on every scanner tick so a tree made after boot is owned too.
-    continuum_core::system_resources::disk_reporters::adopt_discovered_cargo_trees(home.join("cache")).await;
+    continuum_core::system_resources::disk_reporters::adopt_discovered_cargo_trees().await;
     let _disk_usage_scanner =
         continuum_core::system_resources::DiskUsageScanner::start(tracked_dirs.clone());
     let disk_pressure_monitor = continuum_core::system_resources::DiskPressureMonitor::start(

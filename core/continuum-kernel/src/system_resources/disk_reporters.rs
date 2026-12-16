@@ -283,7 +283,7 @@ mod class_writer;
 mod change_feed;
 mod size_tree;
 mod standard;
-pub use standard::standard_tracked_dirs;
+pub use standard::{build_tree_roots, standard_tracked_dirs};
 mod relocate;
 pub use relocate::{moved_classes, relocate_class, relocate_classes, RelocateRefused, Relocated};
 pub use class_writer::ClassWriter;
@@ -517,10 +517,7 @@ impl Daemon for DiskUsageScanner {
             }
         }
         // Trees cargo wrote since the last tick join their owner before this tick measures.
-        match crate::paths::continuum_home() {
-            Ok(home) => registry::adopt_discovered_cargo_trees(home.join("cache")).await,
-            Err(error) => continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "no continuum home to discover build trees under"),
-        }
+        registry::adopt_discovered_cargo_trees().await;
         // the registry once boot installed it (it holds the Cargo roots found since); the boot set before that
         let dirs = match TRACKED_DIRS.get() {
             Some(registry) => registry.snapshot(),
@@ -594,6 +591,19 @@ impl Daemon for DiskUsageScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: the M5, 2026-12-16: airc's cache held a 38 GB build tree no pool knew,
+    // because discovery searched only continuum's cache. Both caches are searched, under the
+    // resolved homes, never the operator's from a test.
+    #[test]
+    fn build_trees_are_found_under_continuums_cache_and_aircs() {
+        let native = tempfile::tempdir().expect("native home"); // JUSTIFIED: test fixture
+        let _override = crate::paths::NativeHomeOverride::install(native.path());
+        assert_eq!(
+            build_tree_roots().expect("a native home resolves"), // JUSTIFIED: test asserts the owner
+            vec![native.path().join(".continuum").join("cache"), native.path().join(".airc").join("cache")]
+        );
+    }
 
     // what this catches (Fable on the partition, 2026-10-11): a job directory now holds PARKED
     // examples (partition.json beside request.json) that nobody has trained. No tracked class may
