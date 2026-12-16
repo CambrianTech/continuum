@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 
 // ============================================================================
 // Vector Search Types and Cache

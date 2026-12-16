@@ -89,11 +89,19 @@ impl DataState {
         Ok(result)
     }
 
+    /// Bytes of the JSON payload a command result carries — what in-flight accounting has to cover here (materialization + serialization). Non-Json cells never materialize result sets on these paths, so they count zero rather than guess.
+    fn json_payload_bytes(out: &CommandResult) -> u64 {
+        match out {
+            CommandResult::Json(payload) => InFlightBytes::value_bytes(payload),
+            _ => 0,
+        }
+    }
+
     pub(super) async fn handle_query(&self, params: QueryParams) -> Result<CommandResult, String> {
         require_public_collection(&params.collection)?;
         require_query_fields(&params.filter, &params.sort, &params.select)?;
         // ONE-BUDGET claim pattern: reserve an estimated result size before materializing and reconcile to the measured bytes after (the gate bounds in-flight result BYTES across every handle on this state). Excess callers wait — bounded concurrency, not dropped work.
-        let declared = params.limit.map(u64::from);
+        let declared = params.limit.map(|n| n as u64);
         let mut claim = self.query_gate.claim(&params.db_path, declared).await;
 
         use std::time::Instant;
@@ -130,9 +138,11 @@ impl DataState {
         let out = CommandResult::json(&result)?;
         // Reconcile the claim: learn this handle's row size from what materialized and release any over-claim (the delta) now.
         let rows = match &result.data { Some(records) => records.len(), None => 0 };
-        self.query_gate.settle(&mut claim, &params.db_path, InFlightBytes::value_bytes(&out), rows);
+        self.query_gate.settle(&mut claim, &params.db_path, Self::json_payload_bytes(&out), rows);
         Ok(out)
     }
+
+    /// Persona/UI-facing list: read a collection by an intuitive plain-JSON
     /// filter + optional ordering/paging, returning the matching records and an
     /// accurate `total` (SQL COUNT, not `items.len()`). The storage handle
     /// defaults to "main" (the shared DB) — callers never name a `db_path`;
@@ -241,7 +251,7 @@ impl DataState {
             require_query_fields(&None, &None, &join.select)?;
         }
         // Same gate as handle_query, byte-weighted (this path materializes join rows the same way). Excess callers wait — bounded, not dropped.
-        let declared = params.limit.map(u64::from);
+        let declared = params.limit.map(|n| n as u64);
         let mut claim = self.query_gate.claim(&params.db_path, declared).await;
 
         let query = StorageQuery {
@@ -261,7 +271,7 @@ impl DataState {
         let out = CommandResult::json(&result)?;
         // Reconcile the claim (same shape as handle_query): learn row size, release the delta.
         let rows = match &result.data { Some(records) => records.len(), None => 0 };
-        self.query_gate.settle(&mut claim, &params.db_path, InFlightBytes::value_bytes(&out), rows);
+        self.query_gate.settle(&mut claim, &params.db_path, Self::json_payload_bytes(&out), rows);
         Ok(out)
     }
 
