@@ -496,6 +496,10 @@ impl Model {
             KvLayout::Streams => (false, 0),
             KvLayout::Pool { step } => (true, step.get()),
         };
+        ffi.n_outputs_max = match params.outputs {
+            OutputsReserve::Batch => params.n_batch,
+            OutputsReserve::PerStep(outputs) => outputs.get(),
+        };
         ffi.flash_attn_type = match params.flash_attn {
             FlashAttn::Auto => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_AUTO,
             FlashAttn::Enabled => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED,

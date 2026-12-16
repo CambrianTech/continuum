@@ -330,6 +330,7 @@ impl LlamaCppBackend {
                 n_ubatch: self.config.n_ubatch,
                 n_seq_max: 1,
                 kv: llama::KvLayout::Streams,
+                outputs: llama::OutputsReserve::Batch,
                 flash_attn: self.config.flash_attn,
                 type_k: self.config.type_k,
                 type_v: self.config.type_v,

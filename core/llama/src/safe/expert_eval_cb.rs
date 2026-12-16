@@ -69,6 +69,8 @@ pub struct ContextParams {
     pub n_seq_max: u32,
     /// How the sequences hold their K/V: a stream each, or one pool they all draw cells from.
     pub kv: KvLayout,
+    /// How many output rows (a logits row each, ~0.93 MB at Qwen3.6's vocabulary) the compute reserve holds.
+    pub outputs: OutputsReserve,
     /// Flash attention setting. Default `Auto` — runtime picks per-backend.
     pub flash_attn: FlashAttn,
     /// KV cache element type for K. Default `F16` (lossless).
@@ -121,6 +123,18 @@ impl ContextParams {
     }
 }
 
+/// How many output rows a context's compute reserve holds (`llama_context_params.n_outputs_max`). A step with more
+/// outputs still runs: the device grows its buffer to that step and keeps it (ggml-alloc only grows), so the reserve
+/// is what the context's usual step carries, never every row it could.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputsReserve {
+    /// Every row of a batch may be an output (an embedding context, a single-sequence prompt read whole).
+    Batch,
+    /// The outputs a step carries: serving samples one row per mind it steps, so at 2,048 rows a batch reserved
+    /// ~1.9 GB of logits a five-mind step never reads (the M5, fork b42af9ac9, card fcf00f14).
+    PerStep(std::num::NonZeroU32),
+}
+
 /// How a context's sequences hold their K/V (`llama_context_params.kv_unified`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KvLayout {
@@ -147,6 +161,7 @@ impl Default for ContextParams {
             n_ubatch: 512,
             n_seq_max: 1,
             kv: KvLayout::Streams,
+            outputs: OutputsReserve::Batch,
             flash_attn: FlashAttn::Auto,
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,

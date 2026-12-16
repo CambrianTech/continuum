@@ -582,6 +582,9 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             n_ubatch: config.n_ubatch,
             n_seq_max: streams,
             kv: llama::KvLayout::Streams,
+            // a serving step samples one row per mind it carries, at most one per stream; an in-work lesson's labelled
+            // rows grow the buffer to its step when it runs (card fcf00f14)
+            outputs: llama::OutputsReserve::PerStep(config.streams),
             // Required: a mind's storage is her rows untransposed (the fork refuses to move a mind
             // out of a transposed V cache, "backend status 3: transposed_v", the M5 2026-11-18
             // 22:26Z), and attention reads her pages through the flash-attention kernels. A backend
