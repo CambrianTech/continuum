@@ -149,6 +149,17 @@ impl LlmDeliberationFaculty {
         self.working_memory.as_deref().map_or_else(Default::default, |memory| memory.act_time(&Self::served_by(binding))) // map_or_else: a faculty with no working memory has measured nothing
     }
 
+    /// What holding context costs her act on `binding`: her fit at the engine's cost pooled over every mind on the
+    /// node's registry; with no registry, the engine as her own acts measured it.
+    fn act_price_on(&self, binding: &ModelBinding) -> continuum_context::price::ContextPrice {
+        let fit = self.act_time_on(binding);
+        let engine = match self.working_set.as_ref() {
+            Some(registry) => registry.engine_cost(self.persona_id, &Self::served_by(binding), fit),
+            None => continuum_context::price::EngineCost::pooled([&fit]),
+        };
+        fit.price(&engine)
+    }
+
     /// Her measured density on `binding`: the ring her last feedback carried when it applies to
     /// this binding, else none (a new model, adapter or window measures afresh).
     pub(in super::super) fn density_on(&self, binding: &ModelBinding) -> Density {
@@ -337,9 +348,10 @@ impl LlmDeliberationFaculty {
                 reply,
                 view: view_claims,
                 view_held: self.view_held(all_messages.streams.activity, super::epoch::AllocationEstimate(calibration)),
-                // What holding context costs her act on this binding, measured from her own acts:
-                // the allocation holds the window where her value per second peaks.
-                price: self.act_time_on(&binding).price(),
+                // What holding context costs her act on this binding: the engine's cost per token from every
+                // mind it serves, her own acts' fresh tokens and seconds. The allocation holds the window where her
+                // value per second peaks.
+                price: self.act_price_on(&binding),
                 // The most her need can be: the window the price chooses never passes it.
                 trained,
             },

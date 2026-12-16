@@ -255,7 +255,7 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut node = ActTimeFit::default();
     residents.iter().flat_map(|(_, acts)| acts).for_each(|act| node.observe(&act.sample));
-    let ContextPrice::Measured(time) = node.price() else {
+    let ContextPrice::Measured(time) = node.price(&continuum_context::price::EngineCost::pooled([&node])) else {
         println!("allocate: the node's act time is unmeasured over {} acts: nothing to price", node.acts());
         return Ok(());
     };
@@ -268,7 +268,7 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         for (_, r, i) in order {
             let act = &residents[r].1[i];
             let fit = fits.entry(act.model.as_str()).or_default();
-            pooled.insert((r, i), fit.price());
+            pooled.insert((r, i), fit.price(&continuum_context::price::EngineCost::pooled([&*fit])));
             fit.observe(&act.sample);
         }
     }
@@ -303,7 +303,7 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             c.held.push(held);
             // LIVE: her own fit over her acts before this one on this model, whatever her window.
             let fit = live.entry(act.model.clone()).or_default();
-            let live_price = fit.price();
+            let live_price = fit.price(&continuum_context::price::EngineCost::pooled([&*fit]));
             c.live_priced += usize::from(matches!(live_price, ContextPrice::Measured(_)));
             c.live_kept.push(f64::from(kept(&allocate(act.window, claims(act, need, live_price))).min(sent)));
             // EPOCH: her view's basis is what her epoch sent; the plan's grants are the next basis.

@@ -7,7 +7,7 @@
 use continuum_context::price::{ActSample, ActTimeFit};
 
 /// Which engine and model served an act: the key her act time is measured under.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ServedBy {
     /// The adapter's provider (`AIProviderAdapter::provider_id`): the engine on this node, or
     /// a remote seat's.

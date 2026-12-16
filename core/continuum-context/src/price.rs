@@ -144,6 +144,30 @@ impl Moments {
         (self.syy - slope * self.sxy).max(0.0) / self.weight * self.effective / (self.effective - 2.0)
     }
 
+    /// `self` and `other` as one fit (Chan's combination of weighted co-moments): two minds' acts on one engine read as
+    /// the engine's. A fit that cannot say where it was measured (no edges: saved before it kept them) adds nothing.
+    /// The pool is read, never observed into, so it carries no memory of its own.
+    fn pooled(&self, other: &Self) -> Self {
+        let (Some(low), Some(high)) = (other.low, other.high) else { return *self };
+        let (Some(own_low), Some(own_high)) = (self.low, self.high) else { return Self { memory: None, ..*other } };
+        let weight = self.weight + other.weight;
+        let (dx, dy) = (other.mean_x - self.mean_x, other.mean_y - self.mean_y);
+        let cross = self.weight * other.weight / weight;
+        Self {
+            acts: self.acts + other.acts,
+            effective: self.effective + other.effective,
+            weight,
+            mean_x: self.mean_x + dx * other.weight / weight,
+            mean_y: self.mean_y + dy * other.weight / weight,
+            sxx: self.sxx + other.sxx + dx * dx * cross,
+            sxy: self.sxy + other.sxy + dx * dy * cross,
+            syy: self.syy + other.syy + dy * dy * cross,
+            memory: None,
+            low: Some(own_low.min(low)),
+            high: Some(own_high.max(high)),
+        }
+    }
+
     /// The fitted line; `None` while it remembers fewer than three acts or has no spread in context (the slope and
     /// its error are then undetermined). The error counts each ACT as one observation: an act's tokens share one
     /// engine state, never independent draws. Its context is where the acts it remembers lie (its aged
@@ -188,6 +212,27 @@ impl Line {
 
     pub fn at(&self, context: f64) -> f64 {
         self.intercept + self.slope * context
+    }
+}
+
+/// What the engine charges an act for each token it holds, on one model: decode and prefill seconds per token by
+/// context, pooled over every mind it served. They are the engine's, never one mind's: a mind measures only the
+/// contexts she held, and over a narrow one contention leaves her slopes noise. Aiko on the M5, 2026-12-16: 322 acts
+/// on Qwen4, all between 276k and 386k tokens, every slope negative, so she was never priced, her view never
+/// collapsed, and a 318k-char CI log stayed whole in it 76 acts after she read it, while Benchy and Atlas on the same
+/// engine were priced and collapsed every act.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EngineCost {
+    decode: Moments,
+    prefill: Moments,
+}
+
+impl EngineCost {
+    /// The engine's cost as every fit in `fits` measured it: the minds it served on one model.
+    pub fn pooled<'a>(fits: impl IntoIterator<Item = &'a ActTimeFit>) -> Self {
+        fits.into_iter()
+            .filter(|fit| fit.forgets)
+            .fold(Self::default(), |pool, fit| Self { decode: pool.decode.pooled(&fit.decode), prefill: pool.prefill.pooled(&fit.prefill) })
     }
 }
 
@@ -246,14 +291,15 @@ impl ActTimeFit {
         self.acts
     }
 
-    /// What holding context costs her act, or `Unmeasured` while any line is undetermined or the
-    /// marginal seconds at her mean context are within one standard error of none (a few acts'
-    /// noise is never a price: it would collapse her on a slope nobody measured).
-    pub fn price(&self) -> ContextPrice {
+    /// What holding context costs her act at the `engine`'s cost per token (pooled over the minds it serves, her own
+    /// acts among them), or `Unmeasured` while any line is undetermined or the marginal seconds at her mean context are
+    /// within one standard error of none (a few acts' noise is never a price: it would collapse her on a slope nobody
+    /// measured). Her fresh tokens, output and whole-act seconds per act are her own.
+    pub fn price(&self, engine: &EngineCost) -> ContextPrice {
         if !self.forgets {
             return ContextPrice::Unmeasured;
         }
-        let (Some(decode), Some(prefill), Some(observed)) = (self.decode.line(), self.prefill.line(), self.observed.line()) else {
+        let (Some(decode), Some(prefill), Some(observed)) = (engine.decode.line(), engine.prefill.line(), self.observed.line()) else {
             return ContextPrice::Unmeasured;
         };
         // Her fresh tokens per act when that line is measured and significant, else every held

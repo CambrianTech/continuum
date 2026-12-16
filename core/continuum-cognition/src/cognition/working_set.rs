@@ -235,6 +235,8 @@ pub use need::{ActRoom, ChannelSample, OutputNeed, NEED_SAMPLES};
 mod emission;
 pub use emission::{answer_payload_bytes, reasoning_answer_split, EmissionStop, ResponseEmission};
 mod output_need;
+
+mod engine_cost;
 pub use output_need::{distillations, Activity, MeasuredEmission, PersonaEmission};
 
 /// Per-persona observed turn demand for ONE core.
@@ -246,6 +248,9 @@ pub use output_need::{distillations, Activity, MeasuredEmission, PersonaEmission
 pub struct WorkingSetRegistry {
     observed: Arc<DashMap<Uuid, PersonaDemand>>,
     emitted: Arc<DashMap<Uuid, PersonaEmission>>,
+    /// Each mind's act-time fit on each engine and model, as she last priced herself: together they are what the
+    /// engine charges a held token ([`Self::engine_cost`]).
+    act_times: Arc<DashMap<(Uuid, crate::cognition::working_memory::act_times::ServedBy), continuum_context::price::ActTimeFit>>,
     /// The class it persists through when one is given ([`Self::with_store`], a test's own root);
     /// otherwise `ClassWriter::of(PERSONAS_CLASS)`, resolved at each use, so a global built before
     /// boot resolves at its first write and a write before boot is a loud refusal, never a guess.
@@ -259,6 +264,7 @@ impl std::fmt::Debug for WorkingSetRegistry {
         f.debug_struct("WorkingSetRegistry")
             .field("observed", &self.observed.len())
             .field("emitted", &self.emitted.len())
+            .field("act_times", &self.act_times.len())
             .field("store", &self.store.as_ref().map(ClassWriter::class))
             .field("activity", &self.activity)
             .finish()

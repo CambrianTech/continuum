@@ -85,7 +85,7 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut fit = ActTimeFit::default();
         acts.iter().for_each(|act| fit.observe(act));
         println!("\n{model}: {} completed acts, {:.0} output tokens per act", fit.acts(), acts.iter().map(|a| f64::from(a.output)).sum::<f64>() / f64::from(fit.acts().max(1)));
-        let ContextPrice::Measured(time) = fit.price() else {
+        let ContextPrice::Measured(time) = fit.price(&continuum_context::price::EngineCost::pooled([&fit])) else {
             println!("  unmeasured: too few acts, or no spread in context, to fit every line");
             continue;
         };

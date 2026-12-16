@@ -75,6 +75,8 @@ mod paged;
 mod price;
 #[path = "replay/allocate.rs"]
 mod allocate;
+#[path = "replay/engine_cost.rs"]
+mod engine_cost;
 #[path = "replay/epoch.rs"]
 mod epoch;
 #[path = "replay/sediment.rs"]
@@ -580,6 +582,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.iter().any(|arg| arg == "--perceived") {
         return perceived::main(args.into_iter().filter(|arg| arg != "--perceived").collect());
+    }
+    if args.iter().any(|arg| arg == "--engine-cost") {
+        return engine_cost::main(args.into_iter().filter(|arg| arg != "--engine-cost").collect());
     }
     if args.iter().any(|arg| arg == "--allocate") {
         return allocate::main(args.into_iter().filter(|arg| arg != "--allocate").collect());
