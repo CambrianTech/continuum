@@ -510,7 +510,7 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     let catalog = test_catalog();
     let id = "footprint-probe";
     catalog.register(
-        fake_model(id),
+        Model { weights_bytes: None, ..fake_model(id) }, // not downloaded: no weights stamped on its row
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,

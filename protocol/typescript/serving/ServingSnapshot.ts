@@ -89,9 +89,8 @@ lanes: number,
  * the engine's own argv (`--cache-ram N`). `0` = unknown (no spawn fact, no flag
  * on the line, an older snapshot): the footprint measurement is WITHHELD and the
  * board credits nothing. Two zeros, not one: a literal `--cache-ram 0` launch (no
- * host cache — a value) also lands here as unknown and stays unmeasured; harmless
- * while our launches floor the grant at `CACHE_RAM_HARD_FLOOR_MIB`, named so the
- * two are never mistaken for each other. `serde(default)` keeps older persisted
+ * host cache — a value) also lands here as unknown and stays unmeasured, which credits
+ * the same zero bytes a disabled cache holds. `serde(default)` keeps older persisted
  * snapshots readable.
  */
 host_prompt_cache_mib: number, 

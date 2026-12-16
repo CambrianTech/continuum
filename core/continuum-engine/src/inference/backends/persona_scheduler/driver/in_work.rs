@@ -57,8 +57,6 @@ impl Default for Growth {
 enum Ungrowable {
     Write(llama::LearnRefusal),
     Load(llama::LearnRefusal),
-    /// The engine's batch is empty or holds more positions than a lesson's rows count.
-    Unaddressable,
     /// The context already holds a shadow under her adapter's key.
     Retained,
 }
@@ -79,7 +77,6 @@ impl std::fmt::Display for Ungrowable {
         match self {
             Self::Write(refusal) => write!(f, "her fresh shadow could not be written: {refusal}"),
             Self::Load(why) => write!(f, "her fresh shadow could not be loaded: {why}"),
-            Self::Unaddressable => f.write_str("the engine's batch is empty or holds more positions than a lesson's rows count"),
             Self::Retained => f.write_str("the context already holds a shadow under her adapter's key"),
         }
     }
@@ -105,7 +102,7 @@ impl Driver<'_, '_> {
         let kept = her.parts().learning.kept.clone();
         if let Growth::Ungrown { shrink } = her.parts().learning.now {
             let rank = halved(policy.rank, shrink);
-            let grown = self.grow(&policy, rank, mind, kept).and_then(|shadow| Ok((shadow, self.ceiling()?)));
+            let grown = self.grow(&policy, rank, mind, kept).map(|shadow| (shadow, self.ceiling()));
             let her = self.engine.active_mut()?;
             her.parts_mut().learning.now = match grown {
                 Ok((shadow, ceiling)) => {
@@ -268,8 +265,8 @@ impl Driver<'_, '_> {
     }
 
     /// The most rows a step of hers labels: one ubatch, the engine's own step. Never memory: her pace sets the share.
-    fn ceiling(&self) -> Result<NonZeroU32, Ungrowable> {
-        Ok(self.batch)
+    fn ceiling(&self) -> NonZeroU32 {
+        self.batch
     }
 }
 
