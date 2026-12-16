@@ -43,7 +43,8 @@ pub mod maintenance;
 // tree, tests, bin plumbing) keeps one spelling; the arms themselves are called from
 // continuum_host::install directly, with no cfg at the call site.
 pub use continuum_host::install::{
-    ArmReport, CORE_TASK, DEPLOY_EVERY_MIN, DEPLOY_TASK, Drift, TaskReport, plain_stderr,
+    ArmMode, ArmReport, CORE_TASK, DEPLOY_EVERY_MIN, DEPLOY_TASK, Drift, MacosSupervisorArm,
+    SupervisorDomain, TaskReport, plain_stderr,
 };
 #[cfg(windows)]
 pub use continuum_host::install::{caller_sid, powershell, run_installer_script, task_report};
