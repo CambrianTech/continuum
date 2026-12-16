@@ -116,8 +116,15 @@ jobs:
     name: core binaries (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     # Run 38995887152: Windows core 85m17 + engine 58m32 + package 2m28
-    # exhausted 150m during upload. Allow 30m for publication and runner variation.
-    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 180 || 150 }}
+    # exhausted 150m during upload. The core build has since grown: run 49189714529
+    # (canary b4633f14, 12-14) took core 112m53 + engine 51m24 and finished at ~171m;
+    # run 49782199952 (12-16) took core 121m14 and was cut 56m into the engine build.
+    # An engine-cache MISS (a new runner image changes the key) must finish, because the
+    # engine is saved only after it is built: a miss that times out never publishes, so
+    # every later run misses too (all 15 runs on 12-16 cancelled, canary included).
+    # 240 = core ~121m + engine ~52m + package/upload, with ~60m for growth and variation.
+    # A cache hit restores the engine in seconds, so a hit run takes no longer than before.
+    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 150 }}
     strategy:
       # Every leg runs even when one fails: a broken Intel leg must not hide a good arm64 one.
       fail-fast: false
