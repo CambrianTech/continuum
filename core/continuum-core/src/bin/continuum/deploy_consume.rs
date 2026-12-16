@@ -311,6 +311,20 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // THE CWD, and a scheduled task starts in System32 — the same wall the
                 // Macs' launchd tracker hit ("under launchd the cwd is /; continuum reboot
                 // then finds no source"). The consumer knows the worktree.
+                //
+                // WHERE THIS BUILD'S ARTIFACTS GO (review of #6365, item 7): start-server.sh owns
+                // CARGO_TARGET_DIR and defaults it to the SHARED cache — its single-start-path
+                // contract, one binary for every `continuum start` (the 2026-06-22 ghost-target
+                // incident) — so this worktree builds warm against that one directory. The
+                // stale-build hazard CLAUDE.md's phase-2 rule guards is answered here by what the
+                // script already stamps: CONTINUUM_BUILD_SOURCE="$REPO_ROOT@<HEAD>" names THIS
+                // checkout and commit (a canary build after a worktree build kept the wrong SHA and
+                // #194 refused three 5090 deploys, 2026-10-04), plus cargo's own fingerprinting.
+                // CLAUDE.md phase 2 (COW-seeded private target dirs) is for AGENT worktrees — many
+                // short-lived trees; the deploy checkout is ONE durable fixed-path tree refreshed in
+                // place, so a private unseeded dir would mean cold-rebuilding every sidecar at every
+                // tip change. Stated per the review's offer; if the shared dir is still judged wrong
+                // here, that is follow-up work, not this patch.
                 std::env::set_current_dir(&worktree)
                     .map_err(|e| format!("deploy-consume: cannot enter {}: {e}", worktree.display()))?;
                 let service = consumer_uses_service(std::env::consts::OS);
