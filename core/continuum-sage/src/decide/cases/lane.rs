@@ -173,6 +173,24 @@ fn remaining_tenure<K>(running: &Mind<K>, waiter: &Mind<K>, wait_credit: Duratio
     }
 }
 
+/// When a deadline brings a decoder back beside an already decoding urgent
+/// peer, use only slack left after the return copy. Recheck after every token.
+/// A new arrival, a batch opportunity or a second bounded peer rules this out.
+fn fits_before_return<K>(running: &Mind<K>, ready: &[Mind<K>]) -> bool {
+    if running.deadline.is_none() || !matches!(running.phase, Phase::Decode) {
+        return false;
+    }
+    let mut bounded = ready.iter().filter(|mind| mind.deadline.is_some());
+    let (Some(peer), None) = (bounded.next(), bounded.next()) else { return false };
+    if peer.urgency <= running.urgency || !matches!(peer.phase, Phase::Decode) {
+        return false;
+    }
+    let (Some(held), Some(step), Some(price), Some(left)) =
+        (running.on_core.measured(), running.step.measured(), peer.switch_in.measured(), peer.slack().bounded())
+    else { return false };
+    held < price && peer.waited >= held && step < left
+}
+
 /// The longest wait of a ready mind under a bound in a decision's window, or that no such mind waited.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Waited {
@@ -365,6 +383,9 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let finishing = matches!((running.remaining.measured(), running.step.measured(), cheapest_switch), (Some(left), Some(step), Some(switch)) if step.mul_f64(left as f64) < switch);
         let outranked = !in_class(running);
         if (finishing && !outranked) || ready.is_empty() || !ready.iter().any(in_class) {
+            return Gate::Forced(Action::Continue);
+        }
+        if outranked && situation.batch_width == 1 && fits_before_return(running, ready) {
             return Gate::Forced(Action::Continue);
         }
         if !outranked {
