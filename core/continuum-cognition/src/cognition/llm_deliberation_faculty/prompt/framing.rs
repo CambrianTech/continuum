@@ -75,7 +75,7 @@ impl LlmDeliberationFaculty {
         held: Option<&BTreeSet<String>>,
         charge: &dyn Fn(usize) -> u32,
     ) -> FramingOffer {
-        let lines = if self.tools.is_empty() { Vec::new() } else { menu_lines(&self.tools) };
+        let lines = menu_lines(&self.menu_listed());
         let whole = self.expanded_categories(ws);
         let system = self.compose_system_split(&whole, ws.now_ms).stable;
         // The whole is exact: what the menu's expanded lines cost apart is taken from the whole's
@@ -163,12 +163,7 @@ mod tests {
     // coalesce it; a_held_menu_survives_levels_that_charge_the_same covers that case).
     #[test]
     fn a_held_menu_renders_the_same_whatever_the_calibration() {
-        let line = crate::cognition::persona_tools::menu_lines(&[crate::ai::types::NativeToolSpec {
-            name: "plasticity/analyze".into(),
-            description: String::new(),
-            input_schema: crate::ai::types::ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
-        }])
-        .remove(0);
+        let line = crate::cognition::persona_tools::menu_lines(&["plasticity/analyze".to_string()]).remove(0);
         let line = MenuLine {
             expanded: "plasticity: analyze, compact, compress, pipeline, topology\n".into(),
             collapsed: "plasticity (5 \u{2014} commands/list --filter plasticity)\n".into(),

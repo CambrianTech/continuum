@@ -379,8 +379,8 @@ zero when no other mind is stepping.
 ## 5. The step loop
 
 The engine is an object you submit to, and its thread is a step loop. It never serves a whole turn in one call:
-each step advances the mind (or the batch) the lane chose by one unit, a prefill chunk sized to the slack or a
-decoded token, so no mind waits out another's whole prompt (before the lane, turns waited 300-360 s behind each
+each step advances the mind (or the batch) the lane chose by one unit, a prefill chunk the whole batch (bound
+decoders riding it) or a decoded token, so no mind waits out another's whole prompt (before the lane, turns waited 300-360 s behind each
 other's prefills, and a five-seat pool paged 4,191 times in 15 minutes).
 
 - **Who steps** is the lane's decision at every step boundary (THE-LANE-ON-SAGE.md); the driver only executes it

@@ -19,9 +19,9 @@
 use std::time::Duration;
 
 use continuum_sage::component::Urgency;
-use continuum_sage::decide::cases::lane::{self, Action, Lane, NeedFirst, Phase, Seen, Situation};
+use continuum_sage::decide::cases::lane::{Action, Lane, NeedFirst, Phase, Seen, Situation};
 use continuum_sage::decide::cases::lane_history::{LaneHistory, Observation, Views};
-use continuum_sage::decide::{Fraction, Gate, Margin, Policy, UseCase};
+use continuum_sage::decide::{Fraction, Gate, Policy, UseCase};
 use continuum_sage::frame::device::{Composed, Device, Unified};
 
 fn ms(n: u64) -> Duration {
@@ -167,11 +167,9 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
             [one] if loads[*one].prefill > 0 => Some(*one),
             _ => None,
         };
-        // her prefill chunk this step, sized by the lane from what her history answers: (tokens, time)
+        // her prefill chunk this step, the whole batch or what she has left: (tokens, time)
         let chunk = prefilled.map(|one| {
-            let held = if running == Some(one) { at.saturating_sub(since) } else { Duration::ZERO };
-            let mind = history.mind(loads[one].seen(one, at, held), Fraction::HALF);
-            let tokens = lane::step_tokens(&situation, &mind, std::num::NonZeroU64::MIN.saturating_add(4_095), Margin::None).min(loads[one].prefill);
+            let tokens = u64::from(situation.batch_tokens).min(loads[one].prefill);
             loads[one].prefill -= tokens;
             (tokens, loads[one].fixed + loads[one].per_token.mul_f64(tokens as f64))
         });
@@ -215,6 +213,7 @@ fn situation_of(arm: &Arm, loads: &[Load], running: Option<usize>, at: Duration,
         running: running.map(seen),
         ready: (0..loads.len()).filter(|&i| loads[i].done.is_none() && Some(i) != running).map(seen).collect(),
         batch_width: arm.width,
+        batch_tokens: 4_096,
         background_owed: false,
     }
 }

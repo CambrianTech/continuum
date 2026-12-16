@@ -32,7 +32,7 @@ pub const FEATURES: usize = 14;
 pub const TARGETS: usize = 2;
 
 /// Her remaining phase finished per second by this step, as her history predicts it: the chunk this
-/// step would move (`lane::step_tokens`, a decode step one token) as a share of what she has left,
+/// step would move (the Core's batch or what she has left, a decode step one token) as a share of what she has left,
 /// over its time (her fixed part a step, when measured, plus the chunk at her time a token). Without the
 /// fixed part and the chunk the prediction was a per-token rate that a chunk's fixed cost made wrong
 /// (relative error 1.6 to 2.1 in the simulation once a chunk paid 12 ms). 0 when unpredicted.
@@ -40,7 +40,7 @@ fn finishing<K: Copy + PartialEq>(situation: &Situation<K>, mind: &Mind<K>) -> f
     // nothing left, or nothing measured, finishes nothing
     let (Some(left), Some(per_token)) = (mind.remaining.measured().and_then(std::num::NonZeroU64::new), mind.step.measured()) else { return 0.0 };
     let chunk = match mind.phase {
-        Phase::Prefill { .. } => super::lane::step_tokens(situation, mind, left, super::super::calibration::Margin::None),
+        Phase::Prefill { .. } => u64::from(situation.batch_tokens).clamp(1, left.get()),
         Phase::Decode => 1,
     };
     let time = mind.overhead.value() + per_token.mul_f64(chunk as f64);
