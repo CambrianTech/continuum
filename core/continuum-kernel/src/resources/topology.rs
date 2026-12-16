@@ -61,6 +61,15 @@ impl Claim for Leased {
     }
 }
 
+/// Whether `consumer` would find `bytes` on `tier` on `daemon`'s board now: the test a turn parked on a
+/// refusal's tier reads to know when to try again (a turn refused device memory never wakes for free disk).
+pub fn room_for(daemon: &ResourceDaemon, consumer: &str, tier: TierKind, bytes: u64) -> bool {
+    match tier {
+        TierKind::Flash => scratch::flash_room(daemon, consumer, bytes),
+        memory => daemon.available_for(consumer, memory_kind(memory)) >= bytes,
+    }
+}
+
 /// The ledger kind a resident tier's bytes are counted as.
 fn memory_kind(tier: TierKind) -> ResourceKind {
     match tier {
@@ -76,7 +85,7 @@ fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
 }
 
 pub mod scratch;
-pub use scratch::{flash_room, scratches, NoScratch, Scratch};
+pub use scratch::{scratches, NoScratch, Scratch};
 
 /// The node's regions for blocks' forms.
 pub struct Topology {

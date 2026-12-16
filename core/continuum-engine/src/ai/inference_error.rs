@@ -134,7 +134,8 @@ pub enum InferenceError {
     /// nothing was sent. The unchanged request succeeds once the board has room, so the caller parks on the
     /// board's next release, never resends into the same refusal (the 5090, 2026-12-14: 1,238 refusals read
     /// as deliberation faults while the drive was full).
-    NoPlace { bytes: usize, tier: TierKind },
+    /// `consumer` is the board consumer that was refused, so the wait reads room where the refusal was.
+    NoPlace { bytes: usize, tier: TierKind, consumer: &'static str },
 
     /// A gene the request wears would not load against the served model (its file is missing, or was made
     /// for another base): permanent for the unchanged request, so it is refused, never resent (the M5,
@@ -261,7 +262,7 @@ impl fmt::Display for InferenceError {
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
             Self::GeneUnloadable(refused) => write!(f, "a gene she wears would not load: {refused}"),
             Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
-            Self::NoPlace { bytes, tier } => write!(f, "the board has no room for {bytes} bytes of her prompt's forms on {tier:?}"),
+            Self::NoPlace { bytes, tier, consumer } => write!(f, "the board has no room for {bytes} bytes of {consumer} on {tier:?}"),
         }
     }
 }

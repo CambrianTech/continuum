@@ -65,10 +65,10 @@ fn detect() -> Result<Vec<Scratch>, NoScratch> {
 /// Whether a region of `bytes` would find its backing now: some scratch volume's disk axis has room for it on
 /// `daemon`'s board. The same test `Topology::region` places by, read by a turn parked on a region's `NoRoom`
 /// to know when to try again.
-pub fn flash_room(daemon: &super::super::daemon::ResourceDaemon, bytes: u64) -> bool {
+pub(super) fn flash_room(daemon: &super::super::daemon::ResourceDaemon, consumer: &str, bytes: u64) -> bool {
     match scratches() {
         Ok(scratches) => scratches.iter().any(|scratch| {
-            daemon.available_for(super::BLOCKS_CONSUMER_ID, super::super::lease::ResourceKind::Disk(scratch.volume)) >= bytes
+            daemon.available_for(consumer, super::super::lease::ResourceKind::Disk(scratch.volume)) >= bytes
         }),
         Err(_) => false, // no scratch volume at all: no room will come
     }

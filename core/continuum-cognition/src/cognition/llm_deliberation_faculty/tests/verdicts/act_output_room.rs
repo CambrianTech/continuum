@@ -332,7 +332,7 @@ async fn a_board_with_no_room_for_her_prompt_parks_her_on_room_never_a_fault() {
         .rejections
         .lock()
         .unwrap() // JUSTIFIED: test fixture lock, never poisoned
-        .push_back(InferenceError::NoPlace { bytes: 52_651, tier: crate::ai::inference_error::TierKind::Flash });
+        .push_back(InferenceError::NoPlace { bytes: 52_651, tier: crate::ai::inference_error::TierKind::Flash, consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID });
     let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
         .with_context_window(65_536)
         .with_tools(vec![read_tool()])

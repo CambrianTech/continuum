@@ -121,9 +121,17 @@ pub struct CapacityReadiness {
     window: u32,
     dynamic_window: bool,
     fitted_window: Option<u32>,
-    /// Bytes a region of her prompt's forms needs on the board's flash tier, when the refusal was the
-    /// board's `NoRoom` (`InferenceError::NoPlace`): room for them is a change her turn waits on.
-    room: Option<u64>,
+    /// What the board refused her turn (`InferenceError::NoPlace`): room for it there is a change her turn waits on.
+    room: Option<Room>,
+}
+
+/// Room a refused turn waits for: `bytes` for `consumer` on `tier`, read where the refusal was (Codex on #6420 at
+/// c21e8e3aae: a gene refused device memory read the flash tier, so free disk woke it into the same refusal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    pub bytes: u64,
+    pub tier: crate::ai::inference_error::TierKind,
+    pub consumer: &'static str,
 }
 impl CapacityReadiness {
     /// The readiness of `persona`'s turn at `window`, the window [`mind_window`] decided for her
@@ -157,15 +165,15 @@ impl CapacityReadiness {
         }
     }
 
-    /// Also ready when the board has room for `bytes` of her prompt's forms (a region's `NoRoom`).
-    pub fn with_room(mut self, bytes: u64) -> Self {
-        self.room = Some(bytes);
+    /// Also ready when the board has the room it refused (`NoPlace`).
+    pub fn with_room(mut self, room: Room) -> Self {
+        self.room = Some(room);
         self
     }
 
     fn room_freed(&self) -> bool {
         match (self.room, continuum_kernel::resources::ResourceDaemon::global()) {
-            (Some(bytes), Some(daemon)) => continuum_kernel::resources::topology::flash_room(&daemon, bytes),
+            (Some(room), Some(daemon)) => continuum_kernel::resources::topology::room_for(&daemon, room.consumer, room.tier, room.bytes),
             (Some(_), None) | (None, _) => false, // nothing waited on, or no board to free room on
         }
     }

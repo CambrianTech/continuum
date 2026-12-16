@@ -33,12 +33,15 @@ pub enum GeneLoadRefused {
 struct GeneLeases<'d> {
     daemon: &'d Arc<ResourceDaemon>,
     held: Vec<LeaseGuard>,
+    /// Bytes leased so far on each kind (VRAM, RAM): a refusal's need is these plus the refused buffer, since they are
+    /// released with it (Codex on #6420: 400 taken then 900 refused of 1000 needs 1300, not 900).
+    taken: [(ResourceKind, u64); 2],
     refused: Option<(ResourceKind, u64, LeaseError)>,
 }
 
 impl<'d> GeneLeases<'d> {
     fn new(daemon: &'d Arc<ResourceDaemon>) -> Self {
-        Self { daemon, held: Vec::new(), refused: None }
+        Self { daemon, held: Vec::new(), taken: [(ResourceKind::Vram, 0), (ResourceKind::Ram, 0)], refused: None }
     }
 
     /// Lease `buffer` on the board: a device's bytes count as VRAM (which unified memory backs with its RAM pool), a
@@ -55,12 +58,23 @@ impl<'d> GeneLeases<'d> {
         match self.daemon.acquire_guarded(&request) {
             Ok(guard) => {
                 self.held.push(guard);
+                self.taken_on(&kind, |taken| *taken += buffer.bytes);
                 true
             }
             Err(refused) => {
-                self.refused = Some((kind, buffer.bytes, refused));
+                let mut need = buffer.bytes;
+                self.taken_on(&kind, |taken| need += *taken);
+                self.refused = Some((kind, need, refused));
                 false
             }
+        }
+    }
+}
+
+impl GeneLeases<'_> {
+    fn taken_on(&mut self, kind: &ResourceKind, apply: impl FnOnce(&mut u64)) {
+        if let Some((_, taken)) = self.taken.iter_mut().find(|(on, _)| on == kind) {
+            apply(taken);
         }
     }
 }
@@ -95,6 +109,7 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
                     ResourceKind::Vram => crate::ai::inference_error::TierKind::Vram,
                     _ => crate::ai::inference_error::TierKind::Ram,
                 },
+                consumer: GENES_CONSUMER_ID,
             },
             GeneLoadRefused::Load(load) => Self::GeneUnloadable(load),
         }
@@ -170,7 +185,7 @@ mod tests {
         assert_eq!(free(), before - 400);
         assert!(!leases.admit(AdapterBuffer { bytes: 900, host: false }), "900 do not fit in what is left");
         assert!(!leases.admit(AdapterBuffer { bytes: 1, host: false }), "after a refusal the loader allocates nothing more");
-        assert!(matches!(leases.refused, Some((ResourceKind::Vram, 900, _))));
+        assert!(matches!(leases.refused, Some((ResourceKind::Vram, 1300, _))), "its need is all it asked of the pool: 400 taken and released, then 900");
         drop(leases);
         assert_eq!(free(), before, "the refused gene holds nothing");
     }

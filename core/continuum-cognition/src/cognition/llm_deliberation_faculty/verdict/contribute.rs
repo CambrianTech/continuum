@@ -493,10 +493,10 @@ impl LlmDeliberationFaculty {
                 Err(crate::ai::inference_error::InferenceError::GrantChanged { rendered, current }) => {
                     return Some(self.grant_moved_refused(rendered, current, capacity_readiness.as_ref().clone().with_fit_window(fit_window)))
                 }
-                Err(crate::ai::inference_error::InferenceError::NoPlace { bytes, tier }) => {
+                Err(crate::ai::inference_error::InferenceError::NoPlace { bytes, tier, consumer }) => {
                     continuum_base::probe!(class = "delib.act.no_place", persona = %self.persona_name, bytes = bytes, tier = ?tier,
                         "the board had no room for her prompt's forms: parked until it has, never resent into the refusal");
-                    let readiness = capacity_readiness.as_ref().clone().with_fit_window(fit_window).with_room(bytes as u64);
+                    let readiness = capacity_readiness.as_ref().clone().with_fit_window(fit_window).with_room(crate::cognition::workspace::Room { bytes: bytes as u64, tier, consumer });
                     return Some(Contribution::no_place_refused(bytes as u64).with_capacity_readiness(Arc::new(readiness)));
                 }
                 Err(crate::ai::inference_error::InferenceError::AdmissionUncounted { model })

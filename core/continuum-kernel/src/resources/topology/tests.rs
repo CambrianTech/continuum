@@ -67,3 +67,12 @@ async fn a_full_volume_places_the_backing_on_the_next_one_with_room() {
     let only_full = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[Scratch::on(full, c.path())]);
     assert!(matches!(only_full.region(4096), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "no volume with room: refused");
 }
+
+// what this catches: Codex on #6420 at c21e8e3aae. A turn refused device memory waited on the flash tier, so free
+// disk woke it at once into the same refusal. Room is read on the tier and for the consumer that were refused.
+#[tokio::test]
+async fn room_is_read_on_the_refused_tier_never_on_free_disk() {
+    let daemon = daemon(16 * 1024, 1 << 30);
+    assert!(!room_for(&daemon, "genes", TierKind::Ram, 64 * 1024), "memory is short, however much disk is free");
+    assert!(room_for(&daemon, "genes", TierKind::Ram, 8 * 1024), "room on the refused tier wakes it");
+}

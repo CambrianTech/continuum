@@ -55,7 +55,11 @@ pub(crate) fn place_refused(refused: &continuum_context::block::PlaceRefused) ->
     use continuum_context::block::PlaceRefused;
     match refused {
         PlaceRefused::Region(region) => match region.as_ref() {
-            RegionRefusal::NoRoom { bytes, tier } => crate::ai::inference_error::InferenceError::NoPlace { bytes: *bytes, tier: *tier },
+            RegionRefusal::NoRoom { bytes, tier } => crate::ai::inference_error::InferenceError::NoPlace {
+                bytes: *bytes,
+                tier: *tier,
+                consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID,
+            },
             RegionRefusal::Empty | RegionRefusal::Layout { .. } | RegionRefusal::OutOfMemory { .. } | RegionRefusal::Mapping(_) => {
                 crate::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {region}"))
             }
@@ -170,7 +174,7 @@ mod tests {
         let no_room = PlaceRefused::Region(Arc::new(RegionRefusal::NoRoom { bytes: 52_651, tier: TierKind::Flash }));
         assert_eq!(
             crate::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(no_room)),
-            crate::ai::inference_error::InferenceError::NoPlace { bytes: 52_651, tier: TierKind::Flash }
+            crate::ai::inference_error::InferenceError::NoPlace { bytes: 52_651, tier: TierKind::Flash, consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID }
         );
         let empty = PlaceRefused::Region(Arc::new(RegionRefusal::Empty));
         assert!(matches!(
