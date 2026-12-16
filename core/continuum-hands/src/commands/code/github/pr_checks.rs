@@ -81,7 +81,7 @@ async fn failure_of(root: &Path, pr: &PrAddress<'_>, job: u64) -> GithubCheckFai
         log_args.extend(["--repo".to_string(), repo.to_string()]);
     }
     let log = match run_gh_owned(root, &log_args, None).await {
-        Ok(log) => GithubFailedLogRead::Read { log },
+        Ok(log) => GithubFailedLogRead::Read { log: super::failed_log::readable(&log) },
         Err(unserved) => GithubFailedLogRead::Unavailable { why: unserved.to_string() },
     };
     GithubCheckFailure { annotations, log }

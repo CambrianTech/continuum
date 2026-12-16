@@ -32,6 +32,7 @@ pub mod card_verdict;
 pub mod issue_create;
 pub mod merge_gate;
 pub mod pr_checks;
+mod failed_log;
 pub mod pr_comment;
 pub mod pr_create;
 pub mod pr_diff;
