@@ -52,29 +52,6 @@ pub(super) fn host_os_floor_bytes(physical_bytes: u64) -> u64 {
     (physical_bytes / 8).max(2 * 1024 * 1024 * 1024)
 }
 
-/// Windows only: the system-wide commit charge (`GetPerformanceInfo`), the number
-/// the pagefile-overcommit clamp binds against — a Windows box under load can have
-/// commit far above what a "free RAM" read suggests, and pagefile overcommit
-/// thrashes SILENTLY (the 2026-08-01 incident: 95.9GB commit on a 63GB box, fetch
-/// collapsed 2.5GB/s→205MB/s with no OOM anywhere). `None` on read failure — the
-/// lease then falls back to the headroom bound alone, which is honest but looser.
-#[cfg(windows)]
-pub(super) fn system_commit_charge_bytes() -> Option<u64> {
-    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
-    // SAFETY: PERFORMANCE_INFORMATION is a plain C struct; zeroed is a valid
-    // initial state, and GetPerformanceInfo only writes within `cb` bytes.
-    let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
-    info.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
-    let ok = unsafe { GetPerformanceInfo(&mut info, info.cb) };
-    (ok != 0).then(|| (info.CommitTotal as u64).saturating_mul(info.PageSize as u64))
-}
-
-/// macOS/Linux: commit is not the binding regime (no silent pagefile ballooning of
-/// this shape) — the lease's headroom arithmetic is the bound. See the law's doc.
-#[cfg(not(windows))]
-pub(super) fn system_commit_charge_bytes() -> Option<u64> {
-    None
-}
 
 /// Assemble the host-cache lease inputs for a MoE serve from quantities the planner
 /// ALREADY budgets — every term justified, none invented, none read from a
@@ -184,7 +161,7 @@ impl ServingDaemonModule {
             live.served_context_window,
             live.lanes,
             physical,
-            system_commit_charge_bytes(),
+            continuum_host::commit_charge::commit_charge_bytes(),
             // The running engine's grant; an adopted lane (0: launched by someone else)
             // accounts what a launch here would grant it now, the one derivation.
             if live.host_prompt_cache_mib > 0 {
@@ -221,7 +198,7 @@ impl ServingDaemonModule {
         // number". Sticky like the host axis; a zero publishes as ABSENT
         // (the mechanism keeps its own sizing), never as a zero budget.
         let device_derived = governed_vram_ceiling(&self.resource_daemon)
-            .unwrap_or(0)
+            .unwrap_or(0) // unwrap_or: no governed VRAM ceiling = nothing to lease; a zero publishes as ABSENT below
             .saturating_sub(EXPERT_PLACEMENT_MARGIN_BYTES);
         let (device_budget_bytes, device_moved) = {
             let Ok(mut sticky) = self.device_budget_lease.lock() else {
@@ -344,9 +321,9 @@ impl ServingDaemonModule {
                 pins = pins_count as u64,
                 trace_tokens = tokens_observed,
                 warm_start = boundary_crossed,
-                repeat_recall_x100 = repeat_recall.unwrap_or(0) as u64,
-                predicted_delta_recall_x100 = delta_recall.unwrap_or(0) as u64,
-                schedulable_coverage_x100 = coverage.unwrap_or(0) as u64,
+                repeat_recall_x100 = repeat_recall.unwrap_or(0) as u64, // unwrap_or: 0 = no trace measured yet, a receipt field only
+                predicted_delta_recall_x100 = delta_recall.unwrap_or(0) as u64, // unwrap_or: 0 = no trace measured yet, a receipt field only
+                schedulable_coverage_x100 = coverage.unwrap_or(0) as u64, // unwrap_or: 0 = no trace measured yet, a receipt field only
                 plan = gb.plan.display().to_string().as_str(),
                 "published governed host-cache lease: {} GiB (raw {} GiB, retains \
                  {}.{:02} tokens' expert set)",

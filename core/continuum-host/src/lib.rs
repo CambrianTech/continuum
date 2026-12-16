@@ -7,6 +7,7 @@
 
 pub mod browser_install;
 pub mod capture_file;
+pub mod commit_charge;
 pub mod confine;
 pub mod core_handoff;
 pub mod core_ipc;
