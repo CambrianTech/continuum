@@ -84,6 +84,16 @@ impl EngineGeometry {
     }
 }
 
+impl EngineGeometry {
+    /// How it holds its minds' KV: per mind only where her block is a host-mapped file the device views (unified memory).
+    pub fn holding(&self) -> crate::inference::weight_residency::KvHolding {
+        match self.blocks_mapped {
+            true => crate::inference::weight_residency::KvHolding::PerMind,
+            false => crate::inference::weight_residency::KvHolding::Shared,
+        }
+    }
+}
+
 /// The engine as serving sees it.
 #[derive(Debug, Clone)]
 pub enum EngineState {

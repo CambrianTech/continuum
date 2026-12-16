@@ -787,8 +787,10 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // +7 measured alone in CI at bd44951a6 (job 133883093369), stacked on #6101's +86; then +5 for each fact's
     // minLength 1 (the model is told a fact cannot be empty). 18881 measured in CI at 354709612 (job 133901816976).
     const AGENTIC_SURFACE_CEILING: u32 = 18881;
-    let surface = faculty.describe_tool_tokens() as u32 + faculty.framing_floor_tokens();
-    println!("agentic surface: {surface} guard tokens; ceiling {AGENTIC_SURFACE_CEILING}");
+    let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
+    let surface = tools + framing;
+    // its two parts apart, so a growth names whether her tools or her framing grew
+        println!("agentic surface: {surface} guard tokens (tools {tools}, framing {framing}); ceiling {AGENTIC_SURFACE_CEILING}");
     assert!(
         surface <= AGENTIC_SURFACE_CEILING,
         "the agentic surface is now {surface} tokens (ceiling \

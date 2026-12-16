@@ -46,7 +46,7 @@ fn run(capture: Option<continuum_sage::decide::capture::Sink<Lane<PersonaId>>>, 
         Some(sink) => Decider::new(policy, lane::DECISIONS).capturing(&sink),
         None => Decider::new(policy, lane::DECISIONS),
     };
-    let situation = Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, background_owed: false };
+    let situation = Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let outcome = Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(25), worst_wait: Duration::from_millis(400), worst_deadline: Urgency::act_bound(), switching: Duration::ZERO, served: Measured::Value(0.01) };
     let mut times = Vec::with_capacity(DECISIONS);
     for _ in 0..DECISIONS {
@@ -59,28 +59,6 @@ fn run(capture: Option<continuum_sage::decide::capture::Sink<Lane<PersonaId>>>, 
         while working.elapsed() < step {
             std::hint::spin_loop();
         }
-    }
-    times.sort();
-    times
-}
-
-/// Per-decision time of the chunk decider (decide, then its outcome) over `DECISIONS`, capturing through `sink`.
-fn chunk_run(sink: Option<continuum_sage::decide::capture::Sink<continuum_sage::decide::cases::chunk::Chunk>>) -> Vec<Duration> {
-    use continuum_sage::decide::cases::chunk;
-    let policy = chunk::algorithms().and_then(|a| a.create(chunk::CALIBRATED)).expect("bench: the calibrated sizing"); // expect: registered by name
-    let mut decider = match &sink {
-        Some(sink) => Decider::new(policy, chunk::DECISIONS).capturing(sink),
-        None => Decider::new(policy, chunk::DECISIONS),
-    };
-    let situation = chunk::Situation { room: Duration::from_millis(900), fixed: Duration::from_millis(110), per_token: Duration::from_micros(450), depth: 0.0, most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.16) };
-    let outcome = chunk::Outcome { room: situation.room, took: Duration::from_millis(700), moved: 1_400 };
-    let mut times = Vec::with_capacity(DECISIONS);
-    for _ in 0..DECISIONS {
-        let started = Instant::now();
-        if let Decided::Act(id, _) = decider.decide(&situation, &[]) {
-            let _closed = decider.outcome(id, outcome);
-        }
-        times.push(started.elapsed());
     }
     times.sort();
     times
@@ -106,20 +84,4 @@ fn what_capturing_the_lanes_decisions_costs_the_driver_thread() {
     // saturated: as fast as the decider runs, the writer falling behind
     report("burst", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW)) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::ZERO));
     report("burst pk", &run(Some(Arc::new(continuum_capture::decision_frames::PackedFrames(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::ZERO));
-}
-
-// what this catches (Joel, 2026-11-29: no costly encoding): a fixed layout that costs the decider as much as the
-// MessagePack walk it replaces. The chunk decider three ways, with the node writer running: off, MessagePack, packed.
-#[test]
-fn what_packing_the_chunk_decisions_saves_over_messagepack() {
-    use continuum_capture::decision_frames::PackedFrames;
-    use continuum_sage::decide::cases::chunk::Chunk;
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("bench: runtime"); // expect: a runtime builds
-    let dir = tempfile::tempdir().expect("bench: dir"); // expect: a temp dir
-    runtime.block_on(async { start_node(continuum_capture::capture_writer::Classes { prompts: TrackedDir::new("pack-cost-prompts", dir.path().join("prompts")).writer(), decisions: TrackedDir::new("pack-cost", dir.path().join("decisions")).writer() }) });
-    let _held = runtime.enter();
-    let frames = || DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW);
-    report("chunk off", &chunk_run(None));
-    report("msgpack", &chunk_run(Some(Arc::new(frames()) as continuum_sage::decide::capture::Sink<Chunk>)));
-    report("packed", &chunk_run(Some(Arc::new(PackedFrames(frames())) as continuum_sage::decide::capture::Sink<Chunk>)));
 }

@@ -27,6 +27,12 @@ pub enum Refusal {
     /// parked until the binding, the placement or the window changes. `context_window` is the
     /// window the refusal's readiness observed; `None` when no readiness owner reported one.
     PromptCapacity { required_tokens: u32, budget_tokens: u32, context_window: Option<u32> },
+    /// The node's board had no room for `bytes` of her prompt's forms: refused before inference, parked
+    /// until the board has room.
+    NoPlace {
+        #[ts(type = "number")]
+        bytes: u64,
+    },
     /// The model call faulted and its retries were spent.
     InferenceFailed,
     /// She waited at the serving gate and never reached the model.
@@ -40,7 +46,7 @@ impl Refusal {
 
     /// The one refusal that parks her until something changes: no new turn asks again.
     fn parks(&self) -> bool {
-        matches!(self, Self::PromptCapacity { .. })
+        matches!(self, Self::PromptCapacity { .. } | Self::NoPlace { .. })
     }
 }
 
@@ -328,6 +334,7 @@ impl ResidentAlarm {
                 };
                 format!(", prompt capacity {required_tokens} > {budget_tokens}{at}")
             }
+            Some(Refusal::NoPlace { bytes }) => format!(", no room for {bytes} bytes of her prompt"),
             Some(Refusal::InferenceFailed) => ", inference failed".to_string(),
             Some(Refusal::LaneStarved) => ", lane starved".to_string(),
             None => String::new(),

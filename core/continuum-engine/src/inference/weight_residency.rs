@@ -181,7 +181,7 @@ pub struct ContextGeometry {
 }
 
 /// How an engine holds its minds' KV: what a window grant divides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum KvHolding {
     /// One context the minds occupy together (llama-server's slots or unified pool): their grants
     /// share `allocated_tokens`.

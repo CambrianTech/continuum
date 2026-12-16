@@ -71,11 +71,11 @@ pub struct HolderReading {
 impl ResourceLeaseLedger {
     /// One account per physical place, in place order; a backed kind is counted once, on its backing.
     pub fn accounts(&self) -> Vec<PlaceAccount> {
-        ResourceKind::ALL.into_iter().filter(|kind| !self.backing.contains_key(kind)).map(|place| self.account(place)).collect()
+        self.kinds().into_iter().filter(|kind| !self.backing.contains_key(kind)).map(|place| self.account(place)).collect()
     }
 
     fn account(&self, place: ResourceKind) -> PlaceAccount {
-        let kinds: Vec<ResourceKind> = ResourceKind::ALL.into_iter().filter(|kind| self.pool_of(*kind) == place).collect();
+        let kinds: Vec<ResourceKind> = self.kinds().into_iter().filter(|kind| self.pool_of(*kind) == place).collect();
         let observed = self.sampled.get(&place).copied();
         let physical = match observed {
             Some(_) => Reading::Measured(self.physical_used(place)),

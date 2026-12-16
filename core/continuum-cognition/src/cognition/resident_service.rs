@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
 use crate::cognition::act_observe::SettleOutcome;
-use crate::cognition::workspace::{CapacityRefusal, TurnMetrics};
+use crate::cognition::workspace::{CapacityCause, CapacityRefusal, PromptCapacityError, TurnMetrics};
 
 static LEDGERS: LazyLock<DashMap<Uuid, ResidentLedger>> = LazyLock::new(DashMap::new);
 
@@ -97,11 +97,18 @@ fn turn_of(
         model: (*model).to_string(),
     });
     let refusal = match capacity {
-        Some(refusal) => Some(Refusal::PromptCapacity {
-            required_tokens: saturating_u32(refusal.required_tokens),
-            budget_tokens: saturating_u32(refusal.budget_tokens),
-            context_window: refusal.readiness.as_ref().map(|r| r.observed_window()),
-        }),
+        Some(refusal) => {
+            let window = |tokens: PromptCapacityError| Refusal::PromptCapacity {
+                required_tokens: saturating_u32(tokens.required_tokens),
+                budget_tokens: saturating_u32(tokens.budget_tokens),
+                context_window: refusal.readiness.as_ref().map(|r| r.observed_window()),
+            };
+            Some(match &refusal.cause {
+                CapacityCause::Window(error) => window(*error),
+                CapacityCause::OutputRoom(short) => window(PromptCapacityError::from(short)),
+                CapacityCause::NoPlace { bytes } => Refusal::NoPlace { bytes: *bytes },
+            })
+        }
         None if inference_failed => Some(Refusal::InferenceFailed),
         None if deferred_before_dispatch => Some(Refusal::LaneStarved),
         None => None,

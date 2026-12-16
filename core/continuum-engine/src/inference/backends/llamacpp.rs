@@ -31,6 +31,7 @@ mod model_encoder;
 pub use model_encoder::ModelEncoder;
 mod turn_blocks;
 pub use turn_blocks::{TurnBlockRefused, TurnBlocks};
+pub(crate) use turn_blocks::place_refused;
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};
 
 #[cfg(test)]

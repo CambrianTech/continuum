@@ -42,7 +42,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::persona_tools;
-use crate::ai::types::NativeToolSpec;
 use crate::cognition::prompt_assembly::PRESENCE_BLOCK;
 
 /// Everything the system prompt is assembled from, in ONE carrier so [`compose`] is a pure
@@ -53,8 +52,9 @@ pub(super) struct SystemPromptParts<'a> {
     pub system_prompt: &'a str,
     /// The persona's name, interpolated into `[Taking your turn]`.
     pub persona_name: &'a str,
-    /// The persona's authorized tools; empty ⇒ no `[Your tools]`/`[Acting]` blocks.
-    pub tools: &'a [NativeToolSpec],
+    /// The verbs her menu lists (canonical names): her head's epoch's while she holds one, so a verb registered
+    /// under a held head never rewrites it (`tools_epoch.rs`); empty ⇒ no `[Your tools]`/`[Acting]` blocks.
+    pub listed: &'a [String],
     /// Categories to expand inline this turn (the rest render as collapsed bookmarks).
     pub expanded: &'a BTreeSet<String>,
     // No `context`: the assembled context is a room's, and the system message is hers
@@ -225,7 +225,7 @@ fn stable_blocks<'a>(
         Some((PromptScope::Persona, Cow::Owned(taking_your_turn_block(p.persona_name)))),
         // Tools + acting — the SUBSTRATE's block: byte-identical for every persona with
         // the same authorized set, so it leads and is the prefix N personas share.
-        tools_block(p.tools, p.expanded).map(|b| (PromptScope::Substrate, Cow::Owned(b))),
+        tools_block(p.listed, p.expanded).map(|b| (PromptScope::Substrate, Cow::Owned(b))),
     ]
     .into_iter()
     .flatten()
@@ -327,13 +327,13 @@ fn taking_your_turn_block(name: &str) -> String {
 /// answer (write the function, the prose, the design) — produce it directly; reach for
 /// a tool when the task genuinely needs one. Describing what you WOULD do is not doing
 /// it — but neither is calling a tool you don't need.
-fn tools_block(tools: &[NativeToolSpec], expanded: &BTreeSet<String>) -> Option<String> {
-    if tools.is_empty() {
+fn tools_block(listed: &[String], expanded: &BTreeSet<String>) -> Option<String> {
+    if listed.is_empty() {
         return None;
     }
     let mut s = String::with_capacity(1024);
     s.push_str(TOOLS_INTRO);
-    s.push_str(&persona_tools::render_tool_menu(tools, expanded));
+    s.push_str(&persona_tools::render_tool_menu(listed, expanded));
     s.push_str(ACTING_BLOCK);
     Some(s)
 }
@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn the_prefix_is_identity_turn_and_tools_and_the_tail_carries_presence_and_clock() {
         let expanded = BTreeSet::new();
-        let parts = SystemPromptParts { system_prompt: "IDENTITY", persona_name: "Asha", tools: &[], expanded: &expanded, now_ms: Some(0) };
+        let parts = SystemPromptParts { system_prompt: "IDENTITY", persona_name: "Asha", listed: &[], expanded: &expanded, now_ms: Some(0) };
         let split = compose_split(&parts);
         assert!(!split.stable.contains("[Presence]") && !split.stable.contains("[now "), "no framing in the prefix: {}", split.stable);
         assert!(split.trailing.contains("[Presence]") && split.trailing.contains("[now "), "{}", split.trailing);
@@ -516,21 +516,12 @@ mod tests {
     // across personas; and a Turn block leaking into the cacheable prefix.
     #[test]
     fn the_prefix_orders_blocks_by_sharing_scope_widest_first() {
-        let tools = vec![NativeToolSpec {
-            name: "code/read".into(),
-            description: "read".into(),
-            input_schema: crate::ai::types::ToolInputSchema {
-                schema_type: "object".into(),
-                properties: serde_json::json!({}),
-                required: None,
-                definitions: None,
-            },
-        }];
+        let listed = vec!["code/read".to_string()];
         let expanded = BTreeSet::new();
         let c = compose_split(&SystemPromptParts {
             system_prompt: "IDENTITY: I am Kira.",
             persona_name: "Kira",
-            tools: &tools,
+            listed: &listed,
             expanded: &expanded,
             now_ms: Some(1_700_000_000_000),
         });
@@ -544,22 +535,12 @@ mod tests {
 
     #[test]
     fn tools_block_inoculates_against_the_false_refusal() {
-        use crate::ai::types::{NativeToolSpec, ToolInputSchema};
         let expanded = BTreeSet::new();
-        let tools = vec![NativeToolSpec {
-            name: "commands/list".to_string(),
-            description: "List the available commands.".to_string(),
-            input_schema: ToolInputSchema {
-                schema_type: "object".to_string(),
-                properties: serde_json::json!({}),
-                required: None,
-                definitions: None,
-            },
-        }];
+        let listed = vec!["commands/list".to_string()];
         let s = compose(&SystemPromptParts {
             system_prompt: "IDENTITY",
             persona_name: "Asha",
-            tools: &tools,
+            listed: &listed,
             expanded: &expanded,
             now_ms: None,
         });

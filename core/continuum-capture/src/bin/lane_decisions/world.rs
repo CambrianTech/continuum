@@ -1,6 +1,6 @@
 //! A replay world for the lane (`--world`), driven by a node's own record (Joel, 2026-12-02: "take in data to design
 //! algorithms around and try it out till it matches desired outcome"). The lane deciding is the live code
-//! (`LaneCore`: the algorithm by name, its history, the chunk race and its calibration); the world it decides against
+//! (`LaneCore`: the algorithm by name and its history; a prefill step is the whole batch); the world it decides against
 //! is the record:
 //! - the work: each mind's turns as recorded (her prompt's tokens and depth, her decoded tokens), each arriving when it
 //!   did in the record, or when her previous turn ends if that is later (chained think times drifted 30 min);
@@ -21,7 +21,6 @@ use continuum_sage::decide::capture::{Boundary, Side};
 use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase, Seen};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
-use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::{ChunkCurve, Chunk, ChunkFit, Decider, Fraction, Measured};
 
 use super::Window;
@@ -388,7 +387,7 @@ pub struct NodeCosts {
 }
 
 /// Run the world for `span` of simulated time with the lane algorithm `algorithm`.
-fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool, gaps_busy: bool) -> Option<Result> {
+fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, gaps_busy: bool) -> Option<Result> {
     #[derive(Clone, Copy)]
     enum State {
         Thinking { until: Duration },
@@ -396,8 +395,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         Done,
     }
     let decider = Decider::new(lane::algorithms::<PersonaId>().ok()?.create(algorithm).ok()?, lane::DECISIONS);
-    let sizing = Decider::new(chunk::algorithms().ok()?.create(chunk::RACE).ok()?, chunk::DECISIONS);
-    let mut core = LaneCore::new(decider, sizing);
+    let mut core = LaneCore::new(decider);
+    core.batch_carries(std::num::NonZeroU32::try_from(most).ok()?);
     // as wide as the widest batch the node recorded (its streams), or one
     core.batch_up_to(std::num::NonZeroU32::new(recorded.batch.keys().copied().max().unwrap_or(1))?); // unwrap_or: no batch recorded is a one-stream Core
     // in one order every run: the map's order is per process, and the lane breaks ties by slot, so an unordered offer made runs of one policy differ by 2x
@@ -497,7 +496,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         out.hourly[hour].0 += (offered.len() + usize::from(running_offered.is_some())) as u64;
         out.hourly[hour].1 += 1;
         out.decisions += 1;
-        let step = match core.decide(now, most, 0) {
+        let step = match core.decide(now, 0) {
             Closed::Decided(step) => step,
             Closed::Undecided => return None,
         };
@@ -542,7 +541,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
             }
             let (tokens, prefill, took) = if prompt_left > 0 && width == 1 {
-                let tokens = if whole_chunks { most.get() } else { step.tokens }.min(prompt_left).max(1);
+                let tokens = most.get().min(prompt_left).max(1);
                 let took = chunk_of(mind, tokens, at).mul_f64(drift) + if switched { costs.switch } else { Duration::ZERO };
                 prompt_left -= tokens;
                 let from = at;
@@ -636,8 +635,8 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     println!("  switch transfers recorded: {} over {} minds, median {} ms", transfers.len(), recorded.switch_in.len(), shown(median(&transfers).map(|secs| secs * 1e3), 3));
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
     let Some(most) = NonZeroU64::new(2048) else { return };
-    for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
-        let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole, gaps_busy) else {
+    for (algorithm, gaps_busy) in [("linear-ucb", false), ("need-first", false), ("cost-model", false), ("least-left", false), ("linear-ucb", true)] {
+        let Some(mut result) = run(&recorded, costs, algorithm, span, most, gaps_busy) else {
             println!("  {algorithm}: could not run");
             continue;
         };
@@ -645,15 +644,15 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         lag.sort_by(f64::total_cmp);
         let lq = |p: f64| lag.get(((lag.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no arrival
         println!("  {algorithm} arrival lag vs record: p10 {:.0} s, p50 {:.0} s, p90 {:.0} s, max {:.0} s", lq(0.1), lq(0.5), lq(0.9), lq(1.0));
-        println!("  {algorithm}{} by hour {:?}", if whole { " whole" } else { "" }, by_hour(&result.hourly));
+        println!("  {algorithm} by hour {:?}", by_hour(&result.hourly));
         result.turns.sort();
         result.background.sort();
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
         let bq = |p: f64| result.background.get(((result.background.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no dream finished
         println!("  {algorithm:>11} dreams: {} turns, p50 {:.1} s, p90 {:.1} s, max {:.1} s; prefill {} steps, {} tokens a step", result.background.len(), bq(0.5), bq(0.9), bq(1.0), result.background_prefill.0, shown(per(result.background_prefill.1, result.background_prefill.0), 0));
         println!(
-            "  {algorithm:>11}{}{}: {} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
-            if whole { " whole chunks" } else { "" }, if gaps_busy { " gaps-busy" } else { " gaps-idle" }, shown(per(result.offered, result.decisions), 2), result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
+            "  {algorithm:>11}{}: {} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
+            if gaps_busy { " gaps-busy" } else { " gaps-idle" }, shown(per(result.offered, result.decisions), 2), result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
             shown(per(result.prefill_tokens, result.prefill_steps), 0),
             result.prefill_tokens as f64 / result.busy.as_secs_f64().max(f64::MIN_POSITIVE),
             result.worst_wait.as_secs_f64(), result.busy.as_secs_f64(), result.decode_busy.as_secs_f64(), 100.0 * result.decode_busy.as_secs_f64() / result.busy.as_secs_f64().max(f64::MIN_POSITIVE), result.transfer.as_secs_f64()

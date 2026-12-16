@@ -7,7 +7,6 @@ use std::time::Duration;
 
 mod fits;
 mod world;
-mod sim;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
 use continuum_persona_engine::persona::PersonaId;
@@ -128,12 +127,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = std::env::args().any(|arg| arg == "--all");
     let pricing = std::env::args().any(|arg| arg == "--model");
     let class = continuum_capture::capture::decision_class_offline()?;
-    if std::env::args().any(|arg| arg == "--simulate") {
-        return simulate(&class);
-    }
-    if std::env::args().any(|arg| arg == "--chunk") {
-        return race(&class);
-    }
     if std::env::args().any(|arg| arg == "--world") {
         // one core run (a session): its turns' think times are only meaningful within it; the busiest by events
         let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
@@ -302,74 +295,6 @@ fn coverage(ratios: &[(Option<u64>, f64)]) {
         }
         println!("  last {n:>3}: {cold:>4} cold; of {warm:>4} warm, {:.1}% covered; a chunk uses {:.0}% of the room on average", 100.0 * covered as f64 / warm as f64, 100.0 * used / warm as f64);
     }
-}
-
-/// The chunk race read back: for each window, each arm's steps, how many overran the room they were sized for, the share
-/// of the room they used, and the tokens they moved.
-fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter) -> Result<(), Box<dyn std::error::Error>> {
-    use continuum_capture::decision_frames::CHUNK_OWNER;
-    use continuum_sage::decide::cases::chunk;
-    let recording = continuum_capture::decision_frames::read_packed::<chunk::Chunk>(class, CHUNK_OWNER)?;
-    for session in &recording.sessions {
-        println!("chunk race, session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
-        let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
-        // the last decision the incumbent chose in this session: the race ran through it
-        let last_raced = session.windows.iter().flat_map(|w| w.events.iter()).chain(session.unsealed.iter()).filter_map(|(_, event)| match event {
-            continuum_capture::decision_frames::RecordedEvent::Issued(issue) if issue.policy.name == "baseline" && matches!(issue.verdict, RecordedVerdict::Chosen { .. }) => Some(issue.decision),
-            _ => None,
-        }).max().unwrap_or(0); // unwrap_or: no race yet, so every decision is cold or promoted
-        for (window, sealed) in session.windows.iter().map(|w| (w, true)).chain(open.iter().map(|w| (w, false))) {
-            // per period and arm (Codex: the periods have different assignment probabilities): cold (the incumbent forced
-            // before the calibration warmed), racing (both arms assigned, through the last decision the incumbent chose in
-            // this session), promoted (after it); each (steps, overran, room used, tokens, engine seconds)
-            let mut arms: std::collections::BTreeMap<(&str, &str), (u64, u64, f64, u64, f64)> = std::collections::BTreeMap::new();
-            for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
-                let Standing::Terminal(issue, outcome) = standing else { continue };
-                let period = match (&issue.verdict, issue.decision <= last_raced) {
-                    (RecordedVerdict::Forced(_), _) => "1 cold",
-                    (_, true) => "2 racing",
-                    (_, false) => "3 promoted",
-                };
-                let arm = arms.entry((period, issue.policy.name.as_str())).or_default();
-                arm.0 += 1;
-                arm.1 += u64::from(outcome.took > outcome.room);
-                arm.2 += (outcome.took.as_secs_f64() / outcome.room.as_secs_f64()).min(1.0);
-                arm.3 += outcome.moved;
-                arm.4 += outcome.took.as_secs_f64();
-            }
-            println!("  window {} [{}s, {}s){}:", window.head.index, window.head.from.as_secs(), window.head.to.as_secs(), if sealed { "" } else { " (open)" });
-            for ((period, name), (steps, overran, used, tokens, engine)) in arms {
-                println!("    {period:>10} {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens, {:.0} tokens per engine-second", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64, tokens as f64 / engine);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The chunk race over every recorded lane step (sim.rs): the live algorithms, then the calibrated sizing under other
-/// calibrations, so a margin rule is compared in seconds before any live trial.
-fn simulate(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter) -> Result<(), Box<dyn std::error::Error>> {
-    use continuum_sage::decide::cases::chunk;
-    use continuum_sage::decide::{CalibrationParams, Fraction};
-    let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(class, LANE_OWNER)?;
-    let mut steps = Vec::new();
-    let mut most = 1;
-    for session in &recording.sessions {
-        let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
-        let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
-        let (session_steps, session_most) = sim::steps(&windows);
-        steps.extend(session_steps);
-        most = most.max(session_most);
-    }
-    for algorithm in ["baseline", chunk::CALIBRATED, chunk::RACE] {
-        sim::run(&steps, most, algorithm, chunk::CALIBRATION)?;
-    }
-    let n = |v| std::num::NonZeroUsize::new(v).ok_or(sim::Refused::NoSamples);
-    for (retains, warm_from, coverage) in [(256, 64, 0.90), (256, 64, 0.99), (64, 32, 0.95), (1024, 64, 0.95)] {
-        let params = CalibrationParams { retains: n(retains)?, warm_from: n(warm_from)?, coverage: Fraction::of(coverage).ok_or(sim::Refused::NotAFraction(coverage))? };
-        sim::run(&steps, most, chunk::CALIBRATED, params)?;
-    }
-    Ok(())
 }
 
 /// What the Core served, by window (`--speed`): its decode and prefill rates (tokens a second of engine time in each),

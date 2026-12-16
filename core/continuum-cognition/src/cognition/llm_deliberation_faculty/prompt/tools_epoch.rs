@@ -29,6 +29,9 @@
 //!   window now holds them at more detail (the allocation's rise: both ways, no collapse is
 //!   permanent), at the next start of her view that funds what the new head adds, never mid-epoch:
 //!   a card's transition is a new epoch of her hands, one cached prefix (STATE-DRIVEN-SURFACE.md);
+//!   on a server that takes no `tail_tools`, at once when a card's deciding move (`work/review`,
+//!   `work/submit`) names a verb the head lacks (`delib.tools.epoch_turned_for_moves`): with no
+//!   tail to carry it she could not do the card's work at all; her other moves wait for the epoch;
 //! - when her surface is rebuilt (`rebuild_tool_surface` clears it).
 //!
 //! # The template puts her hands at the head
@@ -55,6 +58,7 @@ use continuum_context::allocation::{id, ActPlan, Head};
 use super::framing::FramingOffer;
 use super::*;
 use crate::cognition::tool_surface::{SelectedSurface, ToolSet, ToolsLeveled};
+use crate::cognition::work_preconditions::WorkVerb;
 
 /// What her head holds for its epoch: one type with what her checkpoint keeps
 /// (`working_memory::held_tools`), so a restart resumes it as it resumes her view.
@@ -101,7 +105,15 @@ pub(in super::super) struct NextHead {
     surface: SelectedSurface,
     levels: Vec<usize>,
     menu: BTreeSet<String>,
+    /// The verbs its menu lists: every verb she is authorized for when it begins (its head is rewritten anyway).
+    listed: Vec<String>,
     pub(in super::super) growth: usize,
+}
+
+/// The menu an act's head renders: the verbs it lists and the categories it shows expanded.
+pub(in super::super) struct HeldMenu {
+    pub(in super::super) listed: Vec<String>,
+    pub(in super::super) expanded: BTreeSet<String>,
 }
 
 /// This act's hands after the allocation.
@@ -115,6 +127,13 @@ pub(in super::super) struct ToolsChoice {
     pub(in super::super) menu: BTreeSet<String>,
     /// What her head adopts at its next epoch: her changed moves' set, or her held levels risen.
     pub(in super::super) next: Option<NextHead>,
+}
+
+/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
+/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
+fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
+    let deciding = [WorkVerb::Review.command(), WorkVerb::Submit.command()];
+    moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !head.iter().any(|name| name == mv))
 }
 
 impl LlmDeliberationFaculty {
@@ -134,7 +153,31 @@ impl LlmDeliberationFaculty {
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
+        let binding = self.binding.load();
+        let tail_rides = binding.adapter.accepts_tail_tools(binding.requested_model());
+        // Whether a card's deciding move (her verdict on a review card, her submission on her own)
+        // names a verb the head she holds lacks: the one change that leaves her unable to do the
+        // card's work. Any other move waits for her head's next epoch, reachable by name meanwhile:
+        // turning the head over for it re-prefills her whole context (the M5, 2026-12-16 02:20Z,
+        // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
+        // resumed warm).
+        let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
         let (surface, kept, adopt) = match held.as_ref() {
+            // A move needs a verb her head lacks and the server takes no tail: it would reach her
+            // only at her head's next epoch, hours away on a long context (Atlas on the M5,
+            // 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
+            // no way to give her verdict). A move she cannot make costs more than one cold prefill,
+            // so her head turns over now.
+            Some(held) if missing && !tail_rides => {
+                continuum_base::probe!(
+                    class = "delib.tools.epoch_turned_for_moves",
+                    persona = %self.persona_name,
+                    held_moves = %held.moves.join(","),
+                    moves = %moves.join(","),
+                    "her held card's moves changed on a server that takes no tail tools: her head adopts the set they select now"
+                );
+                (fresh, false, None)
+            }
             Some(held) => {
                 if changed && held.waiting != moves {
                     continuum_base::probe!(
@@ -146,6 +189,20 @@ impl LlmDeliberationFaculty {
                     );
                 }
                 let mut sent = self.surface.retained(&held.names, held.reason, 0);
+                let resent = self.surface.names_of(&sent);
+                let unheld: Vec<&str> = held.names.iter().filter(|name| !resent.contains(name)).map(String::as_str).collect();
+                if !unheld.is_empty() {
+                    // A held verb her surface no longer authorizes leaves her head shorter than the
+                    // bytes her engine holds: every token after it re-prefills (the M5, 2026-12-16
+                    // 02:56Z: Aiko diverged at 6,977 of 294,344, her engine holding `code_git_merge`).
+                    continuum_base::probe!(
+                        class = "delib.tools.held_verb_unauthorized",
+                        persona = %self.persona_name,
+                        unheld = %unheld.join(","),
+                        held = held.names.len(),
+                        "her held head names verbs her surface does not authorize: the head she resumes is not the one her engine holds"
+                    );
+                }
                 sent.tail = fresh.tail.clone(); // the verbs she loaded ride the tail, outside the prefix
                 let mut adopt = None;
                 if changed {
@@ -217,17 +274,18 @@ impl LlmDeliberationFaculty {
         // What the next head adds, measured in ONE place for every head part: the head it renders
         // (system message at its menu, plus its tool surface) against this act's, in the
         // allocation's unit, so a rise of any head consumer is funded before it is adopted.
-        let now = charge(self.head_tokens(ws, &menu, &sent));
+        let now = charge(self.head_tokens(ws, &self.menu_listed(), &menu, &sent));
         let next = next.map(|(surface, levels, next_menu)| {
-            let growth = charge(self.head_tokens(ws, &next_menu, &surface)).saturating_sub(now) as usize;
-            NextHead { surface, levels, menu: next_menu, growth }
+            let listed = self.registry_listed();
+            let growth = charge(self.head_tokens(ws, &listed, &next_menu, &surface)).saturating_sub(now) as usize;
+            NextHead { surface, levels, menu: next_menu, listed, growth }
         });
         ToolsChoice { sent, levels, kept, moves, menu, next }
     }
 
-    /// What her head costs as it renders: the system message at `menu` and the tool `surface`.
-    fn head_tokens(&self, ws: &Workspace, menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
-        let system = self.compose_system_split(menu, ws.now_ms).stable;
+    /// What her head costs as it renders: the system message listing `listed` at `menu`, and the tool `surface`.
+    fn head_tokens(&self, ws: &Workspace, listed: &[String], menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
+        let system = self.compose_head(listed, menu, ws.now_ms).stable;
         Self::framing_cost(&system).saturating_add(surface.tokens)
     }
 
@@ -235,14 +293,14 @@ impl LlmDeliberationFaculty {
     /// levels unless this act started an epoch of her view that funded her head's next epoch
     /// (`head_funded`): then the next head (her changed moves' set, or her levels risen) is adopted
     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
-    /// it sends.
-    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>, Option<ToolsEpoch>) {
+    /// it sends. Its menu lists the verbs the head it sends lists (`HeldMenu`).
+    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, HeldMenu, Option<ToolsEpoch>) {
         let ToolsChoice { sent, levels, kept, moves, menu, next } = choice;
         if refused {
-            return (sent, menu, None);
+            return (sent, HeldMenu { listed: self.menu_listed(), expanded: menu }, None);
         }
-        let (sent, levels, menu, moves) = match next {
-            Some(next) if head_funded => (next.surface, next.levels, next.menu, moves),
+        let (sent, levels, menu, listed, moves) = match next {
+            Some(next) if head_funded => (next.surface, next.levels, next.menu, next.listed, moves),
             Some(_) if kept => {
                 let mut epoch = self.tools_epoch.lock().clone();
                 if let Some(held) = epoch.as_mut() {
@@ -250,12 +308,13 @@ impl LlmDeliberationFaculty {
                     held.levels = levels;
                     held.menu = menu.clone();
                 }
-                return (sent, menu, epoch);
+                return (sent, HeldMenu { listed: self.menu_listed(), expanded: menu }, epoch);
             }
-            _ => (sent, levels, menu, moves),
+            // her held epoch continues (its menu lists what it listed), or her first one begins (every verb)
+            _ => (sent, levels, menu, self.menu_listed(), moves),
         };
-        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() };
-        (sent, menu, Some(epoch))
+        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone(), listed: listed.clone() };
+        (sent, HeldMenu { listed, expanded: menu }, Some(epoch))
     }
 
     /// Publish only after the final fit and budget check accept the prompt. A refused fit
@@ -276,6 +335,18 @@ mod review_growth_tests {
     use continuum_context::allocation::{allocate, ActClaims, Span};
     use continuum_context::ladder::Leveled;
     use continuum_context::flex::FlexClaim;
+
+    // what this catches (card ff072ca1): a turnover on a move that is not the card's deciding one
+    // (Aiko and Aris on the M5, 2026-12-16 02:20Z: heartbeat and state verbs re-prefilled 340k-token
+    // heads), and no turnover when the deciding verb is missing (Atlas: no `work/review`).
+    #[test]
+    fn only_a_missing_deciding_verb_turns_her_head_over() {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let head = names(&["code/read", "work/submit", "work/note"]);
+        assert!(deciding_verb_missing(&head, &names(&["work/review", "work/note"])), "a review card without work/review");
+        assert!(!deciding_verb_missing(&head, &names(&["work/submit", "work/heartbeat", "work/state"])), "her own card: submit held, the rest waits");
+        assert!(!deciding_verb_missing(&head, &names(&["work/heartbeat"])), "no deciding move, no turnover");
+    }
 
     #[test]
     fn review_menu_only_rise_funds_the_rendered_head_growth() {
@@ -313,7 +384,7 @@ mod review_growth_tests {
         let choice = faculty.granted_tools(&ws, offer, &framing, &act, &charge);
         let next = choice.next.as_ref().expect("test: menu rise has next head");
         let before = faculty.compose_system_split(&choice.menu, None).stable;
-        let after = faculty.compose_system_split(&next.menu, None).stable;
+        let after = faculty.compose_head(&next.listed, &next.menu, None).stable;
         let delta = (LlmDeliberationFaculty::framing_cost(&after) + next.surface.tokens)
             .saturating_sub(LlmDeliberationFaculty::framing_cost(&before) + choice.sent.tokens);
         assert!(delta > 0, "fixture: rendered head actually grows");
