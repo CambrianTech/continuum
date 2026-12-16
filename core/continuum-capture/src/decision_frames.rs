@@ -593,7 +593,8 @@ mod tests {
         assert!(decider.outcome(b, served(Measured::Unmeasured)).is_some());
         frames.seal(Instant::now());
         assert!(decider.outcome(a, served(Measured::Value(0.0))).is_some(), "A closes after the first window ended");
-        assert!(crate::capture_log::roll_open() >= 1, "the log rotates to a new generation mid-recording");
+        // A concurrent pool may already have rolled this writer. Verify our own generations below.
+        crate::capture_log::roll_open();
         frames.seal(Instant::now());
         let Decided::Act(c, _) = decider.decide(&s, &[]) else { return };
         frames.lose();
@@ -601,6 +602,8 @@ mod tests {
         frames.seal(Instant::now());
         let Decided::Act(_, _) = decider.decide(&s, &[]) else { return };
 
+        let generations = crate::capture_log::generations(&class.owned_by(owner)).expect("test: list generations"); // expect: the fixture wrote the log
+        assert!(generations.len() >= 2, "the fixture log spans a rotation");
         let recording: Read = read(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
         let [session] = recording.sessions.as_slice() else { panic!("one sink, one session: {}", recording.sessions.len()) };
         let windows = &session.windows;
