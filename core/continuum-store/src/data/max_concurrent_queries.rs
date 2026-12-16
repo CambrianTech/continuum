@@ -97,7 +97,7 @@ pub(super) struct PaginatedQueryState {
 // ============================================================================
 /// Byte-weighted admission for in-flight query results: a caller claims an estimated result size before materializing, reconciles to the measured bytes after, and releases any over-claim immediately. Excess callers wait on the pool rather than being refused — bounded concurrency, not dropped work.
 ///
-/// The pool is sized from measurement, never a local constant: it is the host's available RAM as published by the memory pressure monitor (the authority's probe). Until a real reading has been published (tests, boot), the gate stays open and claims carry zero; the first reading sizes it for good. Each handle learns its own high-water bytes-per-row from what actually materialized, so an estimate is `rows × learned` capped at the pool — and a query with no row bound claims up to the whole pool until measured.
+/// The pool is sized from measurement, never a local constant: it is the host's available RAM as published by the memory pressure monitor (the authority's probe). Until a real reading has been published (tests, boot), the gate stays open and claims carry zero; the first reading sizes it for good. Each handle learns its own high-water bytes-per-row from what actually materialized, so a bounded estimate is `rows × learned` capped at the pool; an unbounded (full-scan) query claims up to the whole pool until one of the handle's settled scans measures it, and is then capped at that measured total-bytes high-water.
 ///
 /// Cheaply cloneable: clones share one pool (the Arc), so a handler task can hold its own claim against the state's gate without moving it.
 #[derive(Default, Clone)]
@@ -114,6 +114,8 @@ struct InFlightInner {
     wake: Notify,
     /// handle -> high-water bytes-per-row learned from measured results.
     per_row: DashMap<String, u64>,
+    /// handle -> high-water of total result BYTES a settled full scan actually took; caps later unbounded claims on that handle to measured size (never a local guess).
+    total_hw: DashMap<String, u64>,
 }
 
 impl Default for InFlightInner {
@@ -123,6 +125,7 @@ impl Default for InFlightInner {
             budget: AtomicU64::new(0),
             wake: Notify::new(),
             per_row: DashMap::new(),
+            total_hw: DashMap::new(),
         }
     }
 }
@@ -131,6 +134,8 @@ impl Default for InFlightInner {
 pub(super) struct ResultClaim {
     gate: Arc<InFlightInner>,
     held: u64,
+    /// True when this claim was taken for a query with no row bound (a full scan). Only settled full scans install the total-bytes high-water that caps later unbounded claims — a bounded page says nothing about what an unbounded scan takes.
+    unbounded: bool,
 }
 
 impl InFlightBytes {
@@ -139,14 +144,16 @@ impl InFlightBytes {
         Self::default()
     }
 
-    /// A gate sized from a fixed pool (tests; and where a grant will supply it once claims land): its size comes in as input, never a local guess.
+    /// A gate sized from a fixed pool (test-only): its size comes in as input, never a local guess.
+    #[cfg(test)]
     pub(super) fn with_budget(bytes: u64) -> Self {
         let gate = Self::new();
         gate.inner.budget.store(bytes, Ordering::Release);
         gate
     }
 
-    /// Bytes currently claimed by in-flight results (telemetry and tests).
+    /// Bytes currently claimed by in-flight results (test-only readout).
+    #[cfg(test)]
     pub(super) fn in_flight(&self) -> u64 {
         self.inner.in_flight()
     }
@@ -155,24 +162,28 @@ impl InFlightBytes {
     pub(super) async fn claim(&self, handle: &str, rows: Option<u64>) -> ResultClaim {
         let est = self.inner.estimate(handle, rows);
         if est == 0 {
-            return ResultClaim { gate: self.inner.clone(), held: 0 };
+            return ResultClaim { gate: self.inner.clone(), held: 0, unbounded: rows.is_none() };
         }
         loop {
             // Arm the waiter before re-checking: a release that lands in between already notified it (Notify wakes every pending `notified()` future), and one that landed earlier is caught by the check.
             let wait = self.inner.wake.notified();
             if self.inner.try_claim(est) {
-                return ResultClaim { gate: self.inner.clone(), held: est };
+                return ResultClaim { gate: self.inner.clone(), held: est, unbounded: rows.is_none() };
             }
             wait.await;
         }
     }
 
-    /// Reconcile a settled result for `handle`: learn this handle's bytes-per-row high-water from what actually materialized, and release any over-claim (the delta) now. The claim keeps holding the rest until it drops.
+    /// Reconcile a settled result for `handle`: learn this handle's row high-water from what actually materialized (and its total-bytes high-water when the query was an unbounded full scan), and release any over-claim (the delta) now. The claim keeps holding the rest until it drops.
     pub(super) fn settle(&self, claim: &mut ResultClaim, handle: &str, actual_bytes: u64, actual_rows: usize) {
         if actual_rows > 0 {
             // High-water only: a row that grows later must never shrink the gate's view of this handle.
             let per_row = (actual_bytes + actual_rows as u64 - 1) / (actual_rows as u64); // ceil division, so no measured byte goes unaccounted
             self.inner.per_row.entry(handle.to_string()).and_modify(|learned| if per_row > *learned { *learned = per_row }).or_insert(per_row);
+        }
+        // Only a settled full scan measures what this handle's results take without a caller limit: install/raise its total-bytes high-water, so later unbounded claims are capped to measured size. A bounded page — empty or not — never installs it (a zero or tiny high-water would admit full scans for free).
+        if claim.unbounded && actual_bytes > 0 {
+            self.inner.total_hw.entry(handle.to_string()).and_modify(|hw| if actual_bytes > *hw { *hw = actual_bytes }).or_insert(actual_bytes);
         }
         let excess = claim.held.saturating_sub(actual_bytes);
         if excess > 0 {
@@ -181,22 +192,38 @@ impl InFlightBytes {
         }
     }
 
-    /// Measured bytes of a payload about to leave a handler — what in-flight accounting has to cover (materialization + JSON serialization).
+    /// Measured bytes of a payload about to leave a handler — what in-flight accounting has to cover (materialization + JSON serialization). Serialized straight into a counting sink: the payload is measured without materializing a throwaway buffer on top of what IPC already carries.
     pub(super) fn value_bytes(value: &impl Serialize) -> u64 {
-        match serde_json::to_vec(value) { // boundary: counts the exact bytes this payload will carry across the command-result IPC envelope
-            Ok(bytes) => bytes.len() as u64,
+        let mut len = ByteLen(0);
+        match serde_json::to_writer(&mut len, value) { // boundary: counts the exact bytes this payload will carry across the command-result IPC envelope
+            Ok(()) => len.0 as u64,
             // a `Value` never fails to serialize; any other shape that does is an under-claim (the gate errs toward the caller, not a crash)
             Err(_) => 0,
         }
     }
 }
 
+/// A length-accumulating write sink: serialization flows through it and only the byte count survives.
+struct ByteLen(usize);
+
+impl std::io::Write for ByteLen {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl InFlightInner {
+    #[cfg(test)]
     fn in_flight(&self) -> u64 {
         self.held.load(Ordering::Acquire)
     }
 
-    /// What this query claims before it runs: `rows × learned bytes-per-row` for a bounded query on a handle with a measured history; otherwise up to the whole pool — an unbounded query or an unlearned handle must not be admitted on a guess smaller than what it may actually take.
+    /// What this query claims before it runs: `rows × learned bytes-per-row` for a bounded query on a handle with a measured history; otherwise (unbounded, or no row learning yet) the handle's measured total-bytes high-water — installed only by its own settled full scans. A first touch with no measurement at all still claims up to the whole pool: admitting it on a smaller guess would be an under-claim that overflows the budget, and that one-shot claim collapses to measured size as soon as one of the handle's scans settles. Capping unbounded queries by what they actually take — instead of letting each hold the whole pool — is what keeps small learned queries from queueing behind full scans (the head-of-line failure the old count-based gate had).
     fn estimate(&self, handle: &str, rows: Option<u64>) -> u64 {
         let budget = self.resolve_budget();
         if budget == 0 {
@@ -204,7 +231,10 @@ impl InFlightInner {
         }
         match (rows, self.per_row.get(handle)) {
             (Some(rows), Some(learned)) => rows.saturating_mul(*learned.value()).min(budget),
-            _ => budget,
+            _ => match self.total_hw.get(handle) {
+                Some(hw) => (*hw).min(budget), // capped at the pool: a measured result larger than it stays bounded by what the gate can hand out
+                None => budget,
+            },
         }
     }
 
@@ -691,12 +721,31 @@ mod in_flight_tests {
     }
 
     #[tokio::test]
-    async fn an_unbounded_query_claims_the_whole_pool_even_when_learned() {
+    async fn only_a_settled_full_scan_caps_later_unbounded_claims() {
         let gate = InFlightBytes::with_budget(10_000);
-        let mut first = gate.claim("h", Some(4)).await;
-        gate.settle(&mut first, "h", 800, 2); // learns 400 bytes/row
-        drop(first);
-        let _second = gate.claim("h", None).await; // no row bound: still the whole pool until measured
+        // A bounded page, however small or empty, says nothing about a full scan: no cap.
+        let mut paged = gate.claim("h", Some(4)).await; // unlearned handle: the whole pool
+        gate.settle(&mut paged, "h", 800, 2); // learns 400 bytes/row only — a bounded result never installs the total cap
+        drop(paged);
+        let still_whole = gate.claim("h", None).await; // h has no full-scan measurement yet: the whole pool
+        assert_eq!(gate.in_flight(), 10_000);
+        drop(still_whole);
+        // A settled full scan installs the cap for everyone after.
+        let mut scan = gate.claim("h", None).await;
+        gate.settle(&mut scan, "h", 3_000, 12); // measured: this handle's results take 3_000 bytes unbounded
+        drop(scan);
+        let capped = gate.claim("h", None).await; // later full scans claim the measured 3_000, not the whole pool — small learned queries are no longer queued behind them
+        assert_eq!(gate.in_flight(), 3_000);
+    }
+
+    #[tokio::test]
+    async fn an_empty_full_scan_installs_no_cap() {
+        let gate = InFlightBytes::with_budget(10_000);
+        let mut scan = gate.claim("h", None).await; // unlearned handle: the whole pool
+        assert_eq!(gate.in_flight(), 10_000);
+        gate.settle(&mut scan, "h", 0, 0); // empty result: nothing measured (a zero high-water would admit every later full scan for free)
+        drop(scan);
+        let again = gate.claim("h", None).await; // still a first-touch handle: the whole pool until something real is measured
         assert_eq!(gate.in_flight(), 10_000);
     }
 
