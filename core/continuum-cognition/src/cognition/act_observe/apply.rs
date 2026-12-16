@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 use crate::ai::types::{ToolCall, ToolResult};
 use crate::cognition::workspace_cycle::WorkspaceCycle;
-use continuum_airc_protocol::NODE_TELEMETRY_BODY_HINT;
 
 use super::observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
@@ -515,13 +514,12 @@ pub async fn apply_act(
         // 6; Joel: "Why would thinking be broadcast?"). Her reasoning reaches her own next
         // turn through working memory and the human through the act receipt above. A batch
         // she said nothing about leads with its acts.
-        let mut said_lines: Vec<String> = Vec::new();
         // Her words without any call she wrote in them: the call is its own act line below, and in
         // her words it would reach every roommate as a call to copy (the IntelMac, 2026-11-22).
-        let said = body.working_memory.action_statement(room_id).map(|said| crate::ai::json_in_prompt_tools::without_calls(&said));
-        if let Some(said) = said.filter(|said| !said.is_empty()) {
-            said_lines.push(crate::cognition::presence_glyph::said_line(&said));
-        }
+        let said_line = body.working_memory.action_statement(room_id)
+            .map(|said| crate::ai::json_in_prompt_tools::without_calls(&said))
+            .filter(|said| !said.is_empty())
+            .map(|said| crate::cognition::presence_glyph::said_line(&said));
         let act_lines: Vec<String> = acts.iter().map(|obs| {
                 let object = act_object(obs);
                 crate::cognition::presence_glyph::act_line(
@@ -549,9 +547,9 @@ pub async fn apply_act(
         let receipt_room = room_id;
         if private {
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
-        } else if !said_lines.is_empty() || !act_lines.is_empty() {
+        } else if said_line.is_some() || !act_lines.is_empty() {
             // Said lines lead the receipt as conversation (Message plane).
-            for said_text in said_lines {
+            if let Some(said_text) = said_line {
                 if let Some(published) =
                     crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, said_text).await
                 {
@@ -578,12 +576,7 @@ pub async fn apply_act(
             if !act_lines.is_empty() {
                 let act_text = act_lines.join("\n");
                 if let Some(published) =
-                    crate::cognition::extensions::publish_as_event(
-                        body.persona_id,
-                        receipt_room,
-                        &act_text,
-                        Some(NODE_TELEMETRY_BODY_HINT),
-                    ).await
+                    crate::cognition::extensions::publish_as_event(body.persona_id, receipt_room, &act_text).await
                 {
                     match published {
                         Ok(()) => continuum_base::probe!(

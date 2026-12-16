@@ -55,21 +55,23 @@ pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<
 /// Errors from publishing into a room.
 #[derive(Debug)]
 pub enum InRoomError {
-    /// No room-event slot installed.
-    SlotMissing,
+    /// The room publish itself failed — the citizen runtime's typed error, carried so the
+    /// caller's failure probe fires and the cause is never lost. A missing slot is not this:
+    /// [`publish_as_event`] returns `None` before any call when none is installed (probed).
+    Publish(airc_lib::AircError),
 }
 
 impl std::fmt::Display for InRoomError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { InRoomError::SlotMissing => write!(f, "room-event slot missing") }
+        match self { InRoomError::Publish(e) => write!(f, "room publish failed: {e}") }
     }
 }
 
 impl std::error::Error for InRoomError {}
 
-/// Publish `text` into `room` as an Event frame with an optional body-hint header.
-/// Used for act receipts that must not wake agents the way Message does.
-pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: &str, hint: Option<&str>) -> SlotFuture<Option<Result<(), InRoomError>>>;
+/// Her act receipts as telemetry: one Event frame carrying the node's telemetry hint (the
+/// publisher owns the hint; the slot carries words only), so no mind perceives them as speech.
+pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: &str) -> SlotFuture<Option<Result<(), InRoomError>>>;
 
 static ROOM_EVENT: RwLock<Option<RoomEvent>> = RwLock::new(None);
 
@@ -77,13 +79,14 @@ pub fn install_room_event(event: RoomEvent) {
     *ROOM_EVENT.write() = Some(event);
 }
 
-/// Publish into a room as an Event. Empty slot: probed, and nothing is published (`None`).
-pub async fn publish_as_event(persona: Uuid, room: Uuid, text: &str, hint: Option<&str>) -> Option<Result<(), InRoomError>> {
+/// Publish into a room as telemetry (an Event frame with the node's body hint). Empty slot:
+/// probed, and nothing is published (`None`). A failed publish comes back as `Some(Err(..))`.
+pub async fn publish_as_event(persona: Uuid, room: Uuid, text: &str) -> Option<Result<(), InRoomError>> {
     let Some(event) = *ROOM_EVENT.read() else {
         missing("room_event");
         return None;
     };
-    event(persona, room, text, hint).await
+    event(persona, room, text).await
 }
 
 // ─── The card carry ──────────────────────────────────────────────────────────────────────
@@ -342,4 +345,3 @@ pub fn lived_turn_settled(root: &Path, peer: crate::identity::PeerId, settled: &
         None => missing("lived_turn_settled"),
     }
 }
-
