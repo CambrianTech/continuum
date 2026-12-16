@@ -41,9 +41,6 @@ pub(super) enum Fact {
     /// The engine worked on `work` from `started` to `ended`.
     /// `frame` is the engine's frame when it ended (`LaneCore::frame`, the one count of steps).
     Busy { started: Instant, ended: Instant, work: crate::inference::engine_time::Work, tokens: u64, frame: u64 },
-    /// Work moved rows mid-job (a learning walk's native increment): advances the progress watch
-    /// only. The job's elapsed time is booked once, by its `Busy` when it ends.
-    Progress(Progress),
     /// A turn reached a transition (admitted, frame started, first progress, refused).
     Transition(super::transition::Transition),
     /// A mind's blocks moved (a swap), as the engine timed it.
@@ -152,9 +149,6 @@ impl Stage for Record {
                     self.progress.send_replace(Some(Progress { at: ended, work, rows }));
                 }
             }
-            Fact::Progress(progress) => {
-                self.progress.send_replace(Some(progress));
-            }
             // A window is one turn: from the last turn's end through this one's last step, so the
             // idle gap before her turn counts against the share as much as the work in it.
             Fact::Transition(transition) => transition.write(self.incarnation),
@@ -179,8 +173,7 @@ mod tests {
 
     // what this catches (liveness without a finished turn, Codex 2026-12-16): a long turn reports
     // its progress step by step, so a step that moved rows is published as it lands, while a
-    // switch or a learning slice that moved none is not evidence of work and leaves it unchanged;
-    // a learning walk's increments advance it mid-job without counting the job's time twice.
+    // switch or a learning slice that moved none is not evidence of work and leaves it unchanged.
     #[tokio::test]
     async fn a_step_that_moved_rows_is_published_progress_and_one_that_moved_none_is_not() {
         let (published, _snapshot) = watch::channel(Record::empty(1));
@@ -198,12 +191,5 @@ mod tests {
 
         record.handle(busy(Work::Learn, 0, 90)).await;
         assert_eq!(progress.borrow().map(|p| p.work), Some(Work::Prefill), "a learning slice with no rows leaves the last progress");
-
-        // a walk's increment mid-job advances progress without booking time: the busy share is the job's Busy alone
-        let busy_before = record.busy;
-        let mid_walk = Progress { at: start + Duration::from_millis(120), work: Work::Learn, rows: std::num::NonZeroU64::new(1192).expect("test: nonzero") };
-        record.handle(Fact::Progress(mid_walk)).await;
-        assert_eq!(*progress.borrow(), Some(mid_walk));
-        assert_eq!(record.busy, busy_before, "progress books no time");
     }
 }
