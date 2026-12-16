@@ -547,22 +547,23 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
     assert!(matches!(acted, ActOutcome::Acted { .. }), "hands that cannot stamp still act: {acted:?}");
 }
 
-// what this catches (card e7a53122; Fable's review of #6383): the receipt planes must not cross —
+// what this catches (card e7a53122; Fable's reviews of #6383): the receipt planes must not cross —
 // her words lead as conversation on the Message plane, while her act lines ride ONE Event frame
-// carrying the node's telemetry hint (the publisher owns the hint), so no mind perceives them as
-// speech and none is woken by them. Under airc #1726 (wake on any conversation kind) every crossed
-// line would wake every agent in the room. The slots are process-global fn pointers, so captures
-// filter to this test's rooms: parallel tests' receipts can never pollute an assertion.
-static CAPTURED_MESSAGES: Mutex<Vec<(Uuid, String)>> = Mutex::new(Vec::new());
-static CAPTURED_EVENTS: Mutex<Vec<(Uuid, String)>> = Mutex::new(Vec::new());
+// carrying the node's telemetry hint (the publisher owns it), so no mind perceives them as speech
+// and none is woken by them. Under airc #1726 (wake on any conversation kind) every crossed line
+// would wake every agent in the room. The slots are process-global fn pointers, so captures filter
+// to this test's rooms: parallel tests' receipts can never pollute an assertion. parking_lot keeps
+// there no unwrap to justify; RoomReceipt keeps persona and room from swapping silently.
+static CAPTURED_MESSAGES: parking_lot::Mutex<Vec<(Uuid, String)>> = parking_lot::Mutex::new(Vec::new());
+static CAPTURED_EVENTS: parking_lot::Mutex<Vec<(Uuid, String)>> = parking_lot::Mutex::new(Vec::new());
 
-fn capture_message(_persona: Uuid, room: Uuid, text: String) -> crate::cognition::extensions::SlotFuture<Option<Result<(), String>>> {
-    CAPTURED_MESSAGES.lock().unwrap().push((room, text)); // unwrap: test lock, nothing poisons it
+fn capture_message(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
+    CAPTURED_MESSAGES.lock().push((receipt.room, receipt.text));
     Box::pin(async move { Some(Ok(())) })
 }
 
-fn capture_event(_persona: Uuid, room: Uuid, text: &str) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
-    CAPTURED_EVENTS.lock().unwrap().push((room, text.to_string())); // unwrap: test lock
+fn capture_event(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
+    CAPTURED_EVENTS.lock().push((receipt.room, receipt.text));
     Box::pin(async move { Some(Ok(())) })
 }
 
@@ -573,8 +574,8 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
 
     let room = Uuid::new_v4();
     let quiet_room = Uuid::new_v4(); // a batch that only acted: no words recorded for it
-    CAPTURED_MESSAGES.lock().unwrap().clear(); // unwrap: test lock
-    CAPTURED_EVENTS.lock().unwrap().clear(); // unwrap: test lock
+    CAPTURED_MESSAGES.lock().clear();
+    CAPTURED_EVENTS.lock().clear();
     extensions::install_room_voice(capture_message);
     extensions::install_room_event(capture_event);
 
@@ -585,8 +586,8 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
         .with_acting(body_with_wm(exec, admission(), wm));
     let _outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", room, &ActChain::new(), None, None).await;
 
-    let messages: Vec<String> = CAPTURED_MESSAGES.lock().unwrap().iter().filter(|(r, _)| *r == room).map(|(_, t)| t.clone()).collect(); // unwrap: test lock
-    let events: Vec<String> = CAPTURED_EVENTS.lock().unwrap().iter().filter(|(r, _)| *r == room).map(|(_, t)| t.clone()).collect(); // unwrap: test lock
+    let messages: Vec<String> = CAPTURED_MESSAGES.lock().iter().filter(|(r, _)| *r == room).map(|(_, t)| t.clone()).collect();
+    let events: Vec<String> = CAPTURED_EVENTS.lock().iter().filter(|(r, _)| *r == room).map(|(_, t)| t.clone()).collect();
     assert_eq!(messages.len(), 1, "her words lead as conversation — exactly one Message");
     assert!(messages[0].contains("I checked the math"), "the said line carries her words");
     assert_eq!(events.len(), 1, "the act lines ride ONE Event frame per batch");
@@ -598,8 +599,8 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
         .with_acting(body_with_wm(exec2, admission(), wm2));
     let _outcome = apply_act(&cycle2, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check again", quiet_room, &ActChain::new(), None, None).await;
 
-    let messages_quiet: Vec<_> = CAPTURED_MESSAGES.lock().unwrap().iter().filter(|(r, _)| *r == quiet_room).collect(); // unwrap: test lock
-    let events_quiet: Vec<String> = CAPTURED_EVENTS.lock().unwrap().iter().filter(|(r, _)| *r == quiet_room).map(|(_, t)| t.clone()).collect(); // unwrap: test lock
-    assert!(messages_quiet.is_empty(), "a batch that only acted publishes no Message");
+    let messages_quiet = CAPTURED_MESSAGES.lock().iter().filter(|(r, _)| *r == quiet_room).count();
+    let events_quiet: Vec<String> = CAPTURED_EVENTS.lock().iter().filter(|(r, _)| *r == quiet_room).map(|(_, t)| t.clone()).collect();
+    assert_eq!(messages_quiet, 0, "a batch that only acted publishes no Message");
     assert_eq!(events_quiet.len(), 1, "its acts still ride the Event plane");
 }

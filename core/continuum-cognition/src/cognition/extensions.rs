@@ -31,9 +31,20 @@ fn missing(slot: &'static str) {
 
 // ─── Her room voice ──────────────────────────────────────────────────────────────────────
 
-/// Publish `text` into `room` as `persona`, through her airc citizen. `None` when she has no
-/// airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed.
-pub type RoomVoice = fn(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Result<(), String>>>;
+/// What either publishing slot carries: who speaks, into which room, and the words. One struct so
+/// persona and room cannot swap at a call site without a compile error; one typed error for both
+/// planes — a failure is never flattened to text on its way to the probe.
+#[derive(Debug, Clone)]
+pub struct RoomReceipt {
+    pub persona: Uuid,
+    pub room: Uuid,
+    pub text: String,
+}
+
+/// Publish `receipt` into its room as her conversation, through her airc citizen. `None` when she
+/// has no airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed
+/// — typed, so the caller's failure probe fires with the cause.
+pub type RoomVoice = fn(RoomReceipt) -> SlotFuture<Option<Result<(), InRoomError>>>;
 
 static ROOM_VOICE: RwLock<Option<RoomVoice>> = RwLock::new(None);
 
@@ -42,12 +53,12 @@ pub fn install_room_voice(voice: RoomVoice) {
 }
 
 /// Speak into a room as her. Empty slot: probed, and nothing is published (`None`).
-pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<Result<(), String>> {
+pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<Result<(), InRoomError>> {
     let Some(voice) = *ROOM_VOICE.read() else {
         missing("room_voice");
         return None;
     };
-    voice(persona, room, text).await
+    voice(RoomReceipt { persona, room, text }).await
 }
 
 // ─── Her room event (telemetry / receipt plane) ─────────────────────────────
@@ -70,8 +81,9 @@ impl std::fmt::Display for InRoomError {
 impl std::error::Error for InRoomError {}
 
 /// Her act receipts as telemetry: one Event frame carrying the node's telemetry hint (the
-/// publisher owns the hint; the slot carries words only), so no mind perceives them as speech.
-pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: &str) -> SlotFuture<Option<Result<(), InRoomError>>>;
+/// publisher owns it), so no mind perceives them as speech. Same slot shape and same typed error
+/// as RoomVoice — two planes, one contract.
+pub type RoomEvent = fn(RoomReceipt) -> SlotFuture<Option<Result<(), InRoomError>>>;
 
 static ROOM_EVENT: RwLock<Option<RoomEvent>> = RwLock::new(None);
 
@@ -86,7 +98,7 @@ pub async fn publish_as_event(persona: Uuid, room: Uuid, text: &str) -> Option<R
         missing("room_event");
         return None;
     };
-    event(persona, room, text).await
+    event(RoomReceipt { persona, room, text: text.to_string() }).await
 }
 
 // ─── The card carry ──────────────────────────────────────────────────────────────────────

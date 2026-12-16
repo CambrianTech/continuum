@@ -553,23 +553,7 @@ pub async fn apply_act(
                 if let Some(published) =
                     crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, said_text).await
                 {
-                    match published {
-                        Ok(()) => continuum_base::probe!(
-                            class = "room.work_receipt.published",
-                            room = %receipt_room,
-                            actor = %body.persona_id,
-                            kind = "said",
-                            "act receipt said line radiated into the activity transcript"
-                        ),
-                        Err(e) => continuum_base::probe!(
-                            class = "room.work_receipt.failed",
-                            room = %receipt_room,
-                            actor = %body.persona_id,
-                            error = %e,
-                            kind = "said",
-                            "act receipt said line did not reach the room transcript"
-                        ),
-                    }
+                    receipt_probe(body.persona_id, receipt_room, "said", act_lines.len() as u64, &published);
                 }
             }
             // Act lines are telemetry on the Event plane: they must not wake agents.
@@ -578,24 +562,7 @@ pub async fn apply_act(
                 if let Some(published) =
                     crate::cognition::extensions::publish_as_event(body.persona_id, receipt_room, &act_text).await
                 {
-                    match published {
-                        Ok(()) => continuum_base::probe!(
-                            class = "room.work_receipt.published",
-                            room = %receipt_room,
-                            actor = %body.persona_id,
-                            acts = act_lines.len() as u64,
-                            kind = "act",
-                            "act receipt lines radiated as telemetry — agents are not woken"
-                        ),
-                        Err(e) => continuum_base::probe!(
-                            class = "room.work_receipt.failed",
-                            room = %receipt_room,
-                            actor = %body.persona_id,
-                            error = %e,
-                            kind = "act",
-                            "act receipt lines did not reach the room transcript"
-                        ),
-                    }
+                    receipt_probe(body.persona_id, receipt_room, "act", act_lines.len() as u64, &published);
                 }
             }
         }
@@ -839,6 +806,31 @@ mod tests {
             !is_long_running("cargo/test"),
             "the wrong short name must NOT match"
         );
+    }
+}
+
+/// One probe per receipt outcome; the plane is named by `kind`, and `acts` counts the batch's act
+/// lines on both planes (a said-only receipt still reports the batch it rode). Fable's #6383 review:
+/// the two match blocks differed only by kind and acts — one site now says it once.
+fn receipt_probe(persona_id: Uuid, room: Uuid, kind: &'static str, acts: u64, published: &Result<(), impl std::fmt::Display>) {
+    match published {
+        Ok(()) => continuum_base::probe!(
+            class = "room.work_receipt.published",
+            room = %room,
+            actor = %persona_id,
+            acts = acts,
+            kind = kind,
+            "act receipt radiated on its plane — words as conversation, act lines as telemetry no agent is woken by"
+        ),
+        Err(e) => continuum_base::probe!(
+            class = "room.work_receipt.failed",
+            room = %room,
+            actor = %persona_id,
+            error = %e,
+            acts = acts,
+            kind = kind,
+            "act receipt did not reach the room transcript"
+        ),
     }
 }
 
