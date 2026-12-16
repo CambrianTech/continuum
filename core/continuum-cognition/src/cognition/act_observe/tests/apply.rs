@@ -586,10 +586,15 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
         .with_acting(body_with_wm(exec, admission(), wm));
     let _outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", room, &ActChain::new(), None, None).await;
 
-    let messages: Vec<String> = CAPTURED_MESSAGES.lock().iter().filter(|(r, _)| *r == room).map(|(_, t)| t.clone()).collect();
-    let events: Vec<String> = CAPTURED_EVENTS.lock().iter().filter(|(r, _)| *r == room).map(|(_, t)| t.clone()).collect();
+    // The guards are held in locals and the entries borrowed: a clone at a call's argument
+    // position is itself a contract_shape site (lexical), and this test adds none.
+    let captured_messages = CAPTURED_MESSAGES.lock();
+    let messages: Vec<&String> = captured_messages.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
     assert_eq!(messages.len(), 1, "her words lead as conversation — exactly one Message");
     assert!(messages[0].contains("I checked the math"), "the said line carries her words");
+    drop(captured_messages);
+    let captured_events = CAPTURED_EVENTS.lock();
+    let events: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
     assert_eq!(events.len(), 1, "the act lines ride ONE Event frame per batch");
 
     // A batch with only acts publishes no Message at all.
@@ -599,8 +604,11 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
         .with_acting(body_with_wm(exec2, admission(), wm2));
     let _outcome = apply_act(&cycle2, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check again", quiet_room, &ActChain::new(), None, None).await;
 
-    let messages_quiet = CAPTURED_MESSAGES.lock().iter().filter(|(r, _)| *r == quiet_room).count();
-    let events_quiet: Vec<String> = CAPTURED_EVENTS.lock().iter().filter(|(r, _)| *r == quiet_room).map(|(_, t)| t.clone()).collect();
+    let captured_messages = CAPTURED_MESSAGES.lock();
+    let messages_quiet = captured_messages.iter().filter(|(r, _)| *r == quiet_room).count();
     assert_eq!(messages_quiet, 0, "a batch that only acted publishes no Message");
+    drop(captured_messages);
+    let captured_events = CAPTURED_EVENTS.lock();
+    let events_quiet: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == quiet_room).map(|(_, t)| t).collect();
     assert_eq!(events_quiet.len(), 1, "its acts still ride the Event plane");
 }
