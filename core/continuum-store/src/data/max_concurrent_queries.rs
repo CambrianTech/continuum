@@ -160,8 +160,8 @@ impl InFlightBytes {
         loop {
             // Arm the waiter before re-checking: a release that lands in between already notified it (Notify wakes every pending `notified()` future), and one that landed earlier is caught by the check.
             let wait = self.inner.wake.notified();
-            if let Ok(held) = self.inner.try_claim(est) {
-                return ResultClaim { gate: self.inner.clone(), held };
+            if self.inner.try_claim(est) {
+                return ResultClaim { gate: self.inner.clone(), held: est };
             }
             wait.await;
         }
@@ -183,7 +183,7 @@ impl InFlightBytes {
 
     /// Measured bytes of a payload about to leave a handler — what in-flight accounting has to cover (materialization + JSON serialization).
     pub(super) fn value_bytes(value: &impl Serialize) -> u64 {
-        match serde_json::to_vec(value) {
+        match serde_json::to_vec(value) { // boundary: counts the exact bytes this payload will carry across the command-result IPC envelope
             Ok(bytes) => bytes.len() as u64,
             // a `Value` never fails to serialize; any other shape that does is an under-claim (the gate errs toward the caller, not a crash)
             Err(_) => 0,
@@ -223,17 +223,17 @@ impl InFlightInner {
         self.budget.load(Ordering::Acquire)
     }
 
-    /// Reserve `est` bytes against the pool; fails (no reservation made) while in-flight plus this claim would exceed it.
-    fn try_claim(&self, est: u64) -> Result<u64, ()> {
+    /// Reserve `est` bytes against the pool; true only when the reservation was made — in-flight plus this claim fits under the pool.
+    fn try_claim(&self, est: u64) -> bool {
         let mut current = self.held.load(Ordering::Acquire);
         loop {
             if current.saturating_add(est) <= self.budget.load(Ordering::Acquire) {
                 match self.held.compare_exchange_weak(current, current.saturating_add(est), Ordering::AcqRel, Ordering::Acquire) {
-                    Ok(_) => return Ok(est),
+                    Ok(_) => return true,
                     Err(actual) => current = actual,
                 }
             } else {
-                return Err(());
+                return false;
             }
         }
     }
@@ -323,7 +323,7 @@ impl DataState {
     /// Events follow pattern: data:{collection}:{action}
     /// Actions: created, updated, deleted, batch
     pub(super) fn publish_event(&self, collection: &str, action: &str, payload: serde_json::Value) {
-        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner());
+        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned read still holds its last context; recover it rather than drop the work
         if let Some(ctx) = ctx_guard.as_ref() {
             let event_name = format!("data:{}:{}", collection, action);
             ctx.bus.publish_async_only(&event_name, payload);
@@ -336,7 +336,7 @@ impl DataState {
         if duration_ms < 50 {
             return;
         }
-        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner());
+        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned read still holds its last context; recover it rather than drop the work
         if let Some(ctx) = ctx_guard.as_ref() {
             let logger = ctx.logger("data");
             logger.timing_with_meta(

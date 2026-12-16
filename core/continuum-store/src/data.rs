@@ -54,7 +54,7 @@ use vector_corpus::CachedVector;
 /// string back to the IPC dispatch layer.
 macro_rules! deserialize_params {
     ($command:expr, $params:expr) => {
-        serde_json::from_value($params).map_err(|e| {
+        serde_json::from_value($params).map_err(|e| { // boundary: raw IPC params arrive as JSON over the wire; this parse is the decode at that boundary
             log_error!("data", "handle_command", "{} parse error: {}", $command, e);
             format!("Invalid params for {}: {}", $command, e)
         })
