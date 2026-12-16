@@ -567,6 +567,48 @@ fn capture_event(receipt: crate::cognition::extensions::RoomReceipt) -> crate::c
     Box::pin(async move { Some(Ok(())) })
 }
 
+
+// The receipt block only radiates through an executor that EXPOSES the core CommandExecutor
+// with a message bus wired — the live persona's wiring. RecordingExecutor alone returns None
+// from command_executor(), so both planes stay silent behind apply.rs's bus gate and this test
+// would prove nothing (CI proved exactly that: messages 0, right 1). This double keeps
+// RecordingExecutor's canned success and adds exactly that exposure, no more — an empty
+// registry, since nothing dispatches through it; the bus is what the gate reads.
+struct BusExposedExecutor {
+    inner: RecordingExecutor,
+    cmd: Arc<crate::runtime::command_executor::CommandExecutor>,
+}
+
+fn bus_exposed() -> Arc<BusExposedExecutor> {
+    let cmd = Arc::new(
+        crate::runtime::command_executor::CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new()))
+            .with_message_bus(Arc::new(crate::runtime::message_bus::MessageBus::new())),
+    );
+    Arc::new(BusExposedExecutor {
+        inner: RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok\n".into() },
+        cmd,
+    })
+}
+
+#[async_trait]
+impl ToolExecutor for BusExposedExecutor {
+    fn command_executor(&self) -> Option<Arc<crate::runtime::command_executor::CommandExecutor>> {
+        Some(self.cmd.clone())
+    }
+    async fn execute_native_batch(
+        &self,
+        batch: &crate::ai::types::CallBatch,
+        context: &ToolExecutionContext,
+    ) -> Result<NativeBatchOutcome, ToolError> {
+        self.inner.execute_native_batch(batch, context).await
+    }
+    async fn parse_response(&self, response_text: &str, model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+        self.inner.parse_response(response_text, model_family).await
+    }
+    async fn store_outcome(&self, outcome: &ToolOutcome, context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+        self.inner.store_outcome(outcome, context).await
+    }
+}
 #[tokio::test]
 async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
     use crate::cognition::extensions;
@@ -581,7 +623,7 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
 
     let wm = Arc::new(WorkingMemory::new(3));
     wm.record_action_statement("I checked the math", room);
-    let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok\n".into() });
+    let exec = bus_exposed();
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body_with_wm(exec, admission(), wm));
     let _outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", room, &ActChain::new(), None, None).await;
@@ -596,10 +638,14 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
     let captured_events = CAPTURED_EVENTS.lock();
     let events: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
     assert_eq!(events.len(), 1, "the act lines ride ONE Event frame per batch");
+    // Dropped BEFORE the second apply_act below: its receipt block publishes through this same
+    // capture fn, and parking_lot is not reentrant — holding the guard across that call deadlocks
+    // the test thread on itself (sampled live: capture_event → RawMutex::park).
+    drop(captured_events);
 
     // A batch with only acts publishes no Message at all.
     let wm2 = Arc::new(WorkingMemory::new(3));
-    let exec2 = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok\n".into() });
+    let exec2 = bus_exposed();
     let cycle2 = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body_with_wm(exec2, admission(), wm2));
     let _outcome = apply_act(&cycle2, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check again", quiet_room, &ActChain::new(), None, None).await;
