@@ -29,8 +29,9 @@
 //!   window now holds them at more detail (the allocation's rise: both ways, no collapse is
 //!   permanent), at the next start of her view that funds what the new head adds, never mid-epoch:
 //!   a card's transition is a new epoch of her hands, one cached prefix (STATE-DRIVEN-SURFACE.md);
-//!   on a server that takes no `tail_tools`, at once (`delib.tools.epoch_turned_for_moves`): with
-//!   no tail to carry the verbs her new moves add, waiting leaves her unable to make them;
+//!   on a server that takes no `tail_tools`, at once when a card's deciding move (`work/review`,
+//!   `work/submit`) names a verb the head lacks (`delib.tools.epoch_turned_for_moves`): with no
+//!   tail to carry it she could not do the card's work at all; her other moves wait for the epoch;
 //! - when her surface is rebuilt (`rebuild_tool_surface` clears it).
 //!
 //! # The template puts her hands at the head
@@ -57,6 +58,7 @@ use continuum_context::allocation::{id, ActPlan, Head};
 use super::framing::FramingOffer;
 use super::*;
 use crate::cognition::tool_surface::{SelectedSurface, ToolSet, ToolsLeveled};
+use crate::cognition::work_preconditions::WorkVerb;
 
 /// What her head holds for its epoch: one type with what her checkpoint keeps
 /// (`working_memory::held_tools`), so a restart resumes it as it resumes her view.
@@ -127,6 +129,13 @@ pub(in super::super) struct ToolsChoice {
     pub(in super::super) next: Option<NextHead>,
 }
 
+/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
+/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
+fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
+    let deciding = [WorkVerb::Review.command(), WorkVerb::Submit.command()];
+    moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !head.iter().any(|name| name == mv))
+}
+
 impl LlmDeliberationFaculty {
     /// This act's hands as a consumer: her held set while her head holds one (the verbs her new
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
@@ -146,13 +155,20 @@ impl LlmDeliberationFaculty {
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
         let binding = self.binding.load();
         let tail_rides = binding.adapter.accepts_tail_tools(binding.requested_model());
+        // Whether a card's deciding move (her verdict on a review card, her submission on her own)
+        // names a verb the head she holds lacks: the one change that leaves her unable to do the
+        // card's work. Any other move waits for her head's next epoch, reachable by name meanwhile:
+        // turning the head over for it re-prefills her whole context (the M5, 2026-12-16 02:20Z,
+        // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
+        // resumed warm).
+        let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
         let (surface, kept, adopt) = match held.as_ref() {
-            // Her moves changed and the server takes no tail: the verbs they add would reach her
+            // A move needs a verb her head lacks and the server takes no tail: it would reach her
             // only at her head's next epoch, hours away on a long context (Atlas on the M5,
             // 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
             // no way to give her verdict). A move she cannot make costs more than one cold prefill,
             // so her head turns over now.
-            Some(held) if changed && !tail_rides => {
+            Some(held) if missing && !tail_rides => {
                 continuum_base::probe!(
                     class = "delib.tools.epoch_turned_for_moves",
                     persona = %self.persona_name,
@@ -305,6 +321,18 @@ mod review_growth_tests {
     use continuum_context::allocation::{allocate, ActClaims, Span};
     use continuum_context::ladder::Leveled;
     use continuum_context::flex::FlexClaim;
+
+    // what this catches (card ff072ca1): a turnover on a move that is not the card's deciding one
+    // (Aiko and Aris on the M5, 2026-12-16 02:20Z: heartbeat and state verbs re-prefilled 340k-token
+    // heads), and no turnover when the deciding verb is missing (Atlas: no `work/review`).
+    #[test]
+    fn only_a_missing_deciding_verb_turns_her_head_over() {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let head = names(&["code/read", "work/submit", "work/note"]);
+        assert!(deciding_verb_missing(&head, &names(&["work/review", "work/note"])), "a review card without work/review");
+        assert!(!deciding_verb_missing(&head, &names(&["work/submit", "work/heartbeat", "work/state"])), "her own card: submit held, the rest waits");
+        assert!(!deciding_verb_missing(&head, &names(&["work/heartbeat"])), "no deciding move, no turnover");
+    }
 
     #[test]
     fn review_menu_only_rise_funds_the_rendered_head_growth() {
