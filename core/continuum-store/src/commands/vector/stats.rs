@@ -29,6 +29,7 @@ crate::action_command! {
     pub struct VectorStatsCommand { state: Arc<DataState> }
     name: "vector/stats",
     access: AiSafe,
+    effect: Observes,
     params: VectorStatsParams,
     output: VectorStats,
     run(this, _ctx, p) => {

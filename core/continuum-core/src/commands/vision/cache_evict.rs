@@ -15,6 +15,7 @@ crate::action_command! {
     pub struct VisionCacheEvict { cache: Arc<VisionCache> }
     name: "vision/cache-evict",
     access: Privileged,
+    effect: Changes,
     params: VisionEvictParams,
     output: VisionEvictResult,
     run(this, _ctx, p) => {

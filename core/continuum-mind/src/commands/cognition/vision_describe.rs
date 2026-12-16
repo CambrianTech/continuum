@@ -60,6 +60,7 @@ crate::action_command! {
     pub struct VisionDescribe { executor_slot: Arc<LateBound<CommandExecutor>> }
     name: "cognition/vision-describe",
     access: Internal,
+    effect: Changes,
     params: VisionDescribeRequest,
     output: VisionDescribeResult,
     run(this, _ctx, req) => {

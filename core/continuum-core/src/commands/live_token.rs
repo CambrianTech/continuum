@@ -61,6 +61,7 @@ crate::action_command! {
     pub struct LiveToken;
     name: "live/token",
     access: AiSafe,
+    effect: Changes,
     params: LiveTokenParams,
     output: LiveTokenResult,
     run(_this, ctx, p) => {

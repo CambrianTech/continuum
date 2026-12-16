@@ -58,6 +58,7 @@ crate::action_command! {
     }
     name: "serving/unpin",
     access: Privileged,
+    effect: Changes,
     params: ServingUnpinParams,
     output: UnpinReport,
     run(this, _ctx, _p) => {

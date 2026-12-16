@@ -45,6 +45,7 @@ crate::action_command! {
     pub struct CreateEngine { state: Arc<CognitionState> }
     name: "cognition/create-engine",
     access: Internal,
+    effect: Changes,
     params: CreateEngineParams,
     output: CreateEngineResult,
     run(this, _ctx, p) => {

@@ -32,6 +32,7 @@ crate::action_command! {
     pub struct GpuSetBudget { manager: Arc<GpuMemoryManager> }
     name: "gpu/set-budget",
     access: Privileged,
+    effect: Changes,
     params: GpuSetBudgetParams,
     output: GpuStats,
     run(this, _ctx, p) => {

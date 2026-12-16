@@ -452,6 +452,7 @@ mod tests {
     struct StubResult {}
     struct StubSpec;
     impl crate::sdk_codegen::CommandSpec for StubSpec {
+        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/stub-descriptor";
         const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
         const WIRE: crate::sdk_codegen::WireShape = crate::sdk_codegen::WireShape::Bare;

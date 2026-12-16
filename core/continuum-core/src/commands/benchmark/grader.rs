@@ -39,6 +39,7 @@ pub struct BenchmarkList;
 
 #[async_trait]
 impl ActionCommand for BenchmarkList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "benchmark/list";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

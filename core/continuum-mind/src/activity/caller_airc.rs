@@ -132,6 +132,7 @@ pub struct ActivityPipelineReceipt {
 
 #[async_trait]
 impl ActionCommand for ActivitySpawn {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "activity/spawn";
     const ALIASES: &'static [&'static str] = &["create_room", "spawn_activity"];
     const NATIVE: bool = true;
@@ -224,6 +225,7 @@ pub struct ActivityInviteResult {
 
 #[async_trait]
 impl ActionCommand for ActivityInvite {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "activity/invite";
     const ALIASES: &'static [&'static str] = &["invite_to_room"];
     const NATIVE: bool = true;
@@ -302,6 +304,7 @@ pub struct ActivityRecipesResult {
 
 #[async_trait]
 impl ActionCommand for ActivityRecipes {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "activity/recipes";
     const ALIASES: &'static [&'static str] = &["list_recipes"];
     const NATIVE: bool = true;

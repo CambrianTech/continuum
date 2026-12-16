@@ -21,6 +21,7 @@ crate::action_command! {
     pub struct AircQueueScan { queue_client: Arc<dyn AircQueueClient> }
     name: "airc/queue-scan",
     access: Privileged,
+    effect: Changes,
     params: AircQueueScanParams,
     output: AircQueueScanResult,
     run(this, _ctx, p) => {

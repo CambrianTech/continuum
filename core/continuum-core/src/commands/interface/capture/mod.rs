@@ -117,6 +117,7 @@ pub struct Capture;
 
 #[async_trait]
 impl ActionCommand for Capture {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "interface/capture";
     const DESCRIPTION: &'static str =
         "Screenshot a target you are building: `target:\"web\"` (a headless browser \

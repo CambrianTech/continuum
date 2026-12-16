@@ -59,6 +59,7 @@ pub struct BenchmarkSweSetup;
 
 #[async_trait]
 impl ActionCommand for BenchmarkSweSetup {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "benchmark/swe-setup";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

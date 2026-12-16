@@ -52,6 +52,7 @@ crate::action_command! {
     pub struct CheckContentDedup { state: Arc<CognitionState> }
     name: "cognition/check-content-dedup",
     access: Internal,
+    effect: Changes,
     params: CheckContentDedupParams,
     output: CheckContentDedupResult,
     run(this, _ctx, p) => {

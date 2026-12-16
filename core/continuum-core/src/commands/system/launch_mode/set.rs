@@ -44,6 +44,7 @@ crate::action_command! {
     pub struct SystemLaunchModeSet { state: Arc<LaunchModeState> }
     name: "system/launch-mode/set",
     access: Privileged,
+    effect: Changes,
     params: LaunchModeSetParams,
     output: LaunchModeSetResult,
     run(this, _ctx, p) => {

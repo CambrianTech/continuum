@@ -60,6 +60,7 @@ crate::action_command! {
     pub struct ForgetContext { state: Arc<CognitionState> }
     name: "cognition/forget-context",
     access: Internal,
+    effect: Changes,
     params: ForgetContextParams,
     output: ForgetContextResult,
     run(this, _ctx, p) => {

@@ -48,6 +48,7 @@ crate::action_command! {
     pub struct SearchExecute;
     name: "search/execute",
     access: AiSafe,
+    effect: Observes,
     params: SearchExecuteParams,
     output: SearchResult,
     run(_this, _ctx, p) => {

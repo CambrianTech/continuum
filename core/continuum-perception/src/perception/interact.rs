@@ -133,6 +133,7 @@ pub struct SessionCloseResult {
 pub struct InteractCommand;
 
 impl crate::sdk_codegen::CommandSpec for InteractCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "perception/interact";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const NATIVE: bool = true; // the DRIVE half of the loop, offered beside perception/observe
@@ -159,6 +160,7 @@ crate::register_command!(InteractCommand);
 pub struct SessionCloseCommand;
 
 impl crate::sdk_codegen::CommandSpec for SessionCloseCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "perception/session-close";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

@@ -357,6 +357,7 @@ pub struct CognitionReplay;
 
 #[async_trait]
 impl ActionCommand for CognitionReplay {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/replay";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

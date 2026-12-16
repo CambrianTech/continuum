@@ -74,6 +74,7 @@ crate::action_command! {
     }
     name: "genome/training-trigger/transfer",
     access: Privileged,
+    effect: Changes,
     params: TransferParams,
     output: TransferOutcome,
     run(this, _ctx, p) => {

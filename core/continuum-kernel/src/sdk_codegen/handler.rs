@@ -354,6 +354,7 @@ pub mod tests {
     // ── A BARE command ────────────────────────────────────────────────
     pub struct BareSpec;
     impl CommandSpec for BareSpec {
+        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/echo-bare";
         const ACCESS_LEVEL: AccessLevel = AccessLevel::AiSafe;
         const WIRE: WireShape = WireShape::Bare;
@@ -376,6 +377,7 @@ pub mod tests {
     // ── An ENVELOPED command that consumes a handle + reads context ────
     struct EnvSpec;
     impl CommandSpec for EnvSpec {
+        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/echo-env";
         const ACCESS_LEVEL: AccessLevel = AccessLevel::AiSafe;
         const WIRE: WireShape = WireShape::Enveloped;
@@ -403,6 +405,7 @@ pub mod tests {
     // ── An ENVELOPED command that MINTS a handle ──────────────────────
     struct MintSpec;
     impl CommandSpec for MintSpec {
+        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/echo-mint";
         const ACCESS_LEVEL: AccessLevel = AccessLevel::AiSafe;
         const WIRE: WireShape = WireShape::Enveloped;
@@ -426,6 +429,7 @@ pub mod tests {
     // ── A command that reads the caller's issuing generation ──────────
     struct ProvenanceSpec;
     impl CommandSpec for ProvenanceSpec {
+        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/echo-provenance";
         const ACCESS_LEVEL: AccessLevel = AccessLevel::AiSafe;
         const WIRE: WireShape = WireShape::Bare;

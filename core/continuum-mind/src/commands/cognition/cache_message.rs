@@ -66,6 +66,7 @@ crate::action_command! {
     pub struct CacheMessage { state: Arc<CognitionState> }
     name: "cognition/cache-message",
     access: Internal,
+    effect: Changes,
     params: CacheMessageParams,
     output: CacheMessageResult,
     run(this, _ctx, p) => {

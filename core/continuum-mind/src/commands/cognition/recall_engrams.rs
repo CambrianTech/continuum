@@ -82,6 +82,7 @@ crate::action_command! {
     pub struct RecallEngrams { state: Arc<CognitionState> }
     name: "cognition/recall-engrams",
     access: Internal,
+    effect: Changes,
     params: RecallEngramsParams,
     output: RecallEngramsResult,
     run(this, _ctx, p) => {

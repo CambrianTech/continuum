@@ -155,6 +155,7 @@ pub struct EmbeddingGroups {
 
 #[async_trait]
 impl ActionCommand for EmbeddingGroups {
+    const EFFECT: crate::sdk_codegen::ToolEffect = crate::sdk_codegen::ToolEffect::Changes;
     const NAME: &'static str = "embedding/groups";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

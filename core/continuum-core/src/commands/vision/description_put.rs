@@ -13,6 +13,7 @@ crate::action_command! {
     pub struct VisionDescriptionPut { cache: Arc<VisionCache> }
     name: "vision/description-put",
     access: Privileged,
+    effect: Changes,
     params: VisionPutParams,
     output: VisionPutResult,
     run(this, _ctx, p) => {

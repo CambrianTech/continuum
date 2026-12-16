@@ -135,6 +135,7 @@ pub struct ScreenshotResult {
 pub struct ScreenshotCommand;
 
 impl crate::sdk_codegen::CommandSpec for ScreenshotCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "interface/screenshot";
     const ALIASES: &'static [&'static str] = &["screenshot"];
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;

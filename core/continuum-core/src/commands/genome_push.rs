@@ -69,6 +69,7 @@ pub struct GenomePush;
 
 #[async_trait]
 impl ActionCommand for GenomePush {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/push";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

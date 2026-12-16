@@ -16,6 +16,7 @@ crate::action_command! {
     pub struct DatasetFromCaptures { service: Arc<DatasetService> }
     name: "dataset/from-captures",
     access: Privileged,
+    effect: Changes,
     params: FromCapturesParams,
     output: DatasetManifest,
     run(this, _ctx, p) => {

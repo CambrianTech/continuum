@@ -83,6 +83,7 @@ crate::action_command! {
     pub struct CommandMigrate;
     name: "command/migrate",
     access: Privileged,
+    effect: Changes,
     params: CommandMigrateParams,
     output: CommandMigrateResult,
     run(_this, _ctx, p) => {

@@ -50,6 +50,7 @@ crate::action_command! {
     pub struct VectorSearch { state: Arc<DataState> }
     name: "vector/search",
     access: AiSafe,
+    effect: Observes,
     params: VectorSearchParams,
     output: VectorSearchResults,
     run(this, _ctx, p) => {

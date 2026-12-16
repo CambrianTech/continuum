@@ -13,6 +13,7 @@ crate::action_command! {
     pub struct MigrationPause { state: Arc<DataState> }
     name: "migration/pause",
     access: Internal,
+    effect: Changes,
     params: MigrationControlParams,
     output: MigrationProgress,
     run(this, _ctx, _p) => {

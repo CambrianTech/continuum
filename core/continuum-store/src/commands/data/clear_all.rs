@@ -31,6 +31,7 @@ crate::action_command! {
     pub struct DataClearAll { state: Arc<DataState> }
     name: "data/clear-all",
     access: Privileged,
+    effect: Changes,
     params: DataClearAllParams,
     output: StorageResult<ClearAllResult>,
     run(this, _ctx, p) => {

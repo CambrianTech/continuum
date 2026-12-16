@@ -30,6 +30,7 @@ crate::action_command! {
     pub struct DataBatch { state: Arc<DataState> }
     name: "data/batch",
     access: Privileged,
+    effect: Changes,
     params: DataBatchParams,
     output: StorageResult<Vec<serde_json::Value>>,
     run(this, _ctx, p) => {

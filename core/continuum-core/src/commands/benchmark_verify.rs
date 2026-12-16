@@ -86,6 +86,7 @@ pub struct BenchmarkVerify;
 
 #[async_trait]
 impl ActionCommand for BenchmarkVerify {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "benchmark/verify";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

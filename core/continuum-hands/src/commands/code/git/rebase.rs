@@ -63,6 +63,7 @@ crate::action_command! {
     access: AiSafe,
     native: false, // found through help when her work needs it; the always-offered surface stays within its measured bound (goal 10)
     aliases: &["git_rebase"],
+    effect: Changes,
     disclosure: OnDemand,
     params: GitRebaseParams,
     output: GitRebaseResult,

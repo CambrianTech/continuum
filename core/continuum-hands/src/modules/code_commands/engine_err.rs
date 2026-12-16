@@ -325,6 +325,7 @@ pub struct CodeWriteParams {
 
 #[async_trait]
 impl ActionCommand for CodeWrite {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/write";
     const ALIASES: &'static [&'static str] = &["write_file", "create_file", "save_file"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
