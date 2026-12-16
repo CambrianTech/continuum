@@ -27,6 +27,7 @@ pub use gene::Gene;
 mod held_view;
 mod preserve;
 mod record;
+pub use record::Progress;
 mod reuse;
 mod geometry;
 mod admission;
@@ -357,6 +358,7 @@ pub struct Scheduler {
     request_tx: tokio::sync::mpsc::UnboundedSender<Submission>,
     state: continuum_sage::component::StateReader<EngineState>,
     snapshot: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
+    progress: tokio::sync::watch::Receiver<Option<record::Progress>>,
 }
 
 /// The engine the stop suspends: the last one spawned in this process.
@@ -427,7 +429,8 @@ impl Scheduler {
         let capacity = continuum_flow::Capacity::granted(window);
         let (emit, emit_worker) = continuum_flow::spawn_stage(emit::Emit::new(Arc::clone(&model)), capacity);
         let (snapshot_tx, snapshot) = tokio::sync::watch::channel(record::Record::empty(incarnation.get()));
-        let (record, record_worker) = continuum_flow::spawn_stage(record::Record::new(incarnation.get(), snapshot_tx), capacity);
+        let (progress_tx, progress) = tokio::sync::watch::channel(None);
+        let (record, record_worker) = continuum_flow::spawn_stage(record::Record::new(incarnation.get(), snapshot_tx, progress_tx), capacity);
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
         // the residents' need wake holds the queue weakly: it never keeps the engine alive past its last handle
         let wake = request_tx.downgrade();
@@ -455,11 +458,9 @@ impl Scheduler {
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
         *SUSPENDS.lock() = Some(request_tx.clone());
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
-        Ok(Self { request_tx, state, snapshot })
+        Ok(Self { request_tx, state, snapshot, progress })
     }
 
-    /// The engine's published snapshot (CONTINUUM-ENGINE 4.16): its busy share and longest idle gap
-    /// per window. Observational: grants commit through their owners.
     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job
     /// refused on learning/said: the trainer hears every outcome there.
     pub(crate) fn learn(&self, job: LearningJob) {
@@ -468,8 +469,16 @@ impl Scheduler {
         }
     }
 
+    /// The engine's published snapshot (CONTINUUM-ENGINE 4.16): its busy share and longest idle gap
+    /// per window. Observational: grants commit through their owners.
     pub fn snapshot(&self) -> tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot> {
         self.snapshot.clone()
+    }
+
+    /// The engine's latest step that moved rows (prefill, decode or learning), updated as each one
+    /// lands rather than when a turn ends: the liveness owner's evidence that this engine is working.
+    pub fn progress(&self) -> tokio::sync::watch::Receiver<Option<Progress>> {
+        self.progress.clone()
     }
 
     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The

@@ -52,6 +52,17 @@ pub(super) enum Fact {
     Barrier(tokio::sync::oneshot::Sender<()>),
 }
 
+/// The engine's latest step that moved work: when it ended, what kind it was, and how many rows it
+/// moved. The liveness owner reads it to tell a working engine from a stalled one without waiting
+/// for a turn to finish; it names no mind and carries no content. `None` on the watch until the
+/// first such step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub at: Instant,
+    pub work: crate::inference::engine_time::Work,
+    pub rows: std::num::NonZeroU64,
+}
+
 pub(super) struct Record {
     incarnation: u64,
     steps: u64,
@@ -64,12 +75,13 @@ pub(super) struct Record {
     time: crate::inference::engine_time::EngineTime,
     time_from: Instant,
     published: watch::Sender<EngineSnapshot>,
+    progress: watch::Sender<Option<Progress>>,
 }
 
 impl Record {
-    pub(super) fn new(incarnation: u64, published: watch::Sender<EngineSnapshot>) -> Self {
+    pub(super) fn new(incarnation: u64, published: watch::Sender<EngineSnapshot>, progress: watch::Sender<Option<Progress>>) -> Self {
         let now = Instant::now();
-        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, time: Default::default(), time_from: now, published }
+        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, time: Default::default(), time_from: now, published, progress }
     }
 
     /// The snapshot before any window closes.
@@ -132,6 +144,10 @@ impl Stage for Record {
                 self.busy += took;
                 self.time.add(work, took, tokens);
                 self.last_end = self.last_end.max(ended);
+                // a step that moved rows is progress; a switch, a resume or a learning slice that moved none is not
+                if let Some(rows) = std::num::NonZeroU64::new(tokens) {
+                    self.progress.send_replace(Some(Progress { at: ended, work, rows }));
+                }
             }
             // A window is one turn: from the last turn's end through this one's last step, so the
             // idle gap before her turn counts against the share as much as the work in it.
@@ -147,5 +163,33 @@ impl Stage for Record {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference::engine_time::Work;
+
+    // what this catches (liveness without a finished turn, Codex 2026-12-16): a long turn reports
+    // its progress step by step, so a step that moved rows is published as it lands, while a
+    // switch or a learning slice that moved none is not evidence of work and leaves it unchanged.
+    #[tokio::test]
+    async fn a_step_that_moved_rows_is_published_progress_and_one_that_moved_none_is_not() {
+        let (published, _snapshot) = watch::channel(Record::empty(1));
+        let (progress_tx, progress) = watch::channel(None);
+        let mut record = Record::new(1, published, progress_tx);
+        let start = Instant::now();
+        let busy = |work, tokens, ms| Fact::Busy { started: start, ended: start + Duration::from_millis(ms), work, tokens, frame: 1 };
+
+        record.handle(busy(Work::Switch, 0, 5)).await;
+        assert_eq!(*progress.borrow(), None, "a switch moved no rows");
+
+        record.handle(busy(Work::Prefill, 512, 40)).await;
+        let rows = std::num::NonZeroU64::new(512).expect("test: nonzero");
+        assert_eq!(*progress.borrow(), Some(Progress { at: start + Duration::from_millis(40), work: Work::Prefill, rows }));
+
+        record.handle(busy(Work::Learn, 0, 90)).await;
+        assert_eq!(progress.borrow().map(|p| p.work), Some(Work::Prefill), "a learning slice with no rows leaves the last progress");
     }
 }
