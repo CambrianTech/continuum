@@ -77,8 +77,29 @@ pub enum GithubAnnotationsRead {
 #[serde(tag = "state", rename_all = "snake_case")]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubFailedLogRead.ts")]
 pub enum GithubFailedLogRead {
-    Read { log: String },
+    /// What each failing step said of its failure: the command it ran, then from the first line where the tool states
+    /// the failure (cargo's `failures:`, a compiler `error`, a panic, `##[error]`) to the step's end. `of_lines` is the
+    /// whole log's length; `log: "whole"` reads all of it.
+    Failure {
+        log: String,
+        #[ts(type = "number")]
+        of_lines: usize,
+    },
+    /// The whole log: asked for, or no step stated its failure in a line it could be found by.
+    Whole { log: String },
     Unavailable { why: String },
+}
+
+/// How much of a failed job's log `code/github/pr-checks` reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../protocol/typescript/code/GithubLogDetail.ts")]
+pub enum GithubLogDetail {
+    /// Why each check failed: each failing step's failure section.
+    #[default]
+    Failure,
+    /// Every line, to scan the whole run.
+    Whole,
 }
 
 /// What a failed workflow job left to read, whole: your view shows what fits, and the rest stays
