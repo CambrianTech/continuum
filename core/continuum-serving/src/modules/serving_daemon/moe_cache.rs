@@ -2,10 +2,6 @@
 
 use super::*;
 
-/// Sticky-lease hysteresis band for the host-cache budget: 1/8 of the published
-/// value (move only on >12.5% change). Same band shape as the plan hysteresis —
-/// KV-sample flutter must not churn the plan file's mtime under her per-token poll.
-pub(super) const HOST_CACHE_LEASE_BAND_DIVISOR: u64 = 8;
 /// Recency-window tokens carried on the published plan document. Inert while
 /// `pin_list` is empty (v1 publishes budget-only); matches the golden v1 wire
 /// fixture so the C++ consumer's parse sees the shape it was validated against.

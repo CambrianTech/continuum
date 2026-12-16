@@ -107,44 +107,53 @@ pub fn retention_tokens_x100(lease_bytes: u64, per_token_ws_bytes: u64) -> u64 {
 
 /// Sticky publication of the lease — the never-thrash layer. The raw
 /// derivation flutters with every KV sample; the PUBLISHED budget moves
-/// only when the change is material, and shrinks faster than it grows:
+/// only when it differs from the derivation by more than that flutter,
+/// UP as well as down (the #214 grow-back lesson: recompute both ways, but
+/// sticky, so a transient dip's recovery does not oscillate the pool).
 ///
-/// - SHRINK immediately when the new lease is materially below the
-///   published value (safety: overcommit risk is now).
-/// - GROW only when the new lease exceeds the published value by the
-///   hysteresis band (comfort: reclaiming cache costs evictions, so a
-///   transient dip's recovery must not oscillate the pool). This is the
-///   #214 grow-back lesson: recompute UP as well as down, but sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The band is MEASURED, never a chosen fraction: the running mean of
+/// |successive derivation deltas|, i.e. how far this lease's own inputs
+/// move between samples. Before there are two samples there is no flutter
+/// to hold against, so every change publishes as derived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StickyLease {
     published_bytes: u64,
-    /// Band as 1/N of the published value (N=8 → move on >12.5% change).
-    band_divisor: u64,
+    /// The previous derivation, the base of the next delta.
+    last_derived: Option<u64>,
+    /// Sum and count of |successive derivation deltas| (u128: the sum of
+    /// u64 deltas cannot overflow it on any run length we serve).
+    delta_sum: u128,
+    deltas: u64,
 }
 
 impl StickyLease {
-    pub fn new(band_divisor: u64) -> Self {
-        Self {
-            published_bytes: 0,
-            band_divisor: band_divisor.max(1),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn published_bytes(&self) -> u64 {
         self.published_bytes
     }
 
+    /// The hold band: the mean flutter measured so far, 0 before any delta.
+    fn band(&self) -> u128 {
+        match self.deltas {
+            0 => 0,
+            n => self.delta_sum / u128::from(n),
+        }
+    }
+
     /// Fold one derived lease in; returns `Some(new_published)` when the
     /// published value changed (the caller writes the plan file), `None`
     /// when it held (no write, no mtime churn on her per-token poll).
     pub fn observe(&mut self, derived_bytes: u64) -> Option<u64> {
-        let band = self.published_bytes / self.band_divisor;
-        let changed = if derived_bytes < self.published_bytes {
-            // Material shrink → act now. Sub-band jitter holds.
-            self.published_bytes.saturating_sub(derived_bytes) > band
-        } else {
-            derived_bytes.saturating_sub(self.published_bytes) > band
-        };
+        let band = self.band();
+        if let Some(last) = self.last_derived {
+            self.delta_sum += u128::from(last.abs_diff(derived_bytes));
+            self.deltas = self.deltas.saturating_add(1);
+        }
+        self.last_derived = Some(derived_bytes);
+        let changed = u128::from(self.published_bytes.abs_diff(derived_bytes)) > band;
         if changed {
             self.published_bytes = derived_bytes;
             Some(derived_bytes)
@@ -241,30 +250,25 @@ mod tests {
         assert_eq!(retention_tokens_x100(16 * GB, 0), 0);
     }
 
-    /// what this catches (never-thrash + #214 grow-back): sub-band
-    /// jitter never republishes (no plan-file mtime churn on her
-    /// per-token poll); a material shrink publishes immediately; growth
-    /// DOES come back (not frozen at the floor) once past the band.
+    /// what this catches (never-thrash + #214 grow-back, band measured):
+    /// with no flutter measured yet every change publishes as derived; once
+    /// the lease's own deltas are measured, a move within that mean flutter
+    /// holds (no plan-file mtime churn on her per-token poll), a shrink past
+    /// it publishes now, and growth DOES come back past it.
     #[test]
-    fn sticky_lease_holds_jitter_moves_on_material_change() {
-        let mut s = StickyLease::new(8);
+    fn sticky_lease_holds_its_measured_flutter_moves_past_it() {
+        let mut s = StickyLease::new();
+        assert_eq!(s.observe(8 * GB), Some(8 * GB), "first observation publishes");
         assert_eq!(
-            s.observe(8 * GB),
-            Some(8 * GB),
-            "first observation publishes"
+            s.observe(8 * GB + GB / 2),
+            Some(8 * GB + GB / 2),
+            "no delta measured yet: no band, publishes as derived"
         );
-        assert_eq!(s.observe(8 * GB + GB / 2), None, "sub-band growth holds");
-        assert_eq!(s.observe(8 * GB - GB / 2), None, "sub-band shrink holds");
-        assert_eq!(
-            s.observe(5 * GB),
-            Some(5 * GB),
-            "material shrink publishes now"
-        );
-        assert_eq!(
-            s.observe(9 * GB),
-            Some(9 * GB),
-            "grow-back publishes past the band"
-        );
+        // Flutter measured: one delta of GB/2.
+        assert_eq!(s.observe(8 * GB), None, "a move of one mean flutter holds");
+        assert_eq!(s.observe(8 * GB + GB / 4), None, "sub-flutter jitter holds");
+        assert_eq!(s.observe(5 * GB), Some(5 * GB), "a shrink past the flutter publishes now");
+        assert_eq!(s.observe(9 * GB), Some(9 * GB), "grow-back past the flutter publishes");
         assert_eq!(s.published_bytes(), 9 * GB);
     }
 }
