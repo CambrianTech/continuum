@@ -205,8 +205,9 @@ fn origin_repo(repo_dir: &std::path::Path) -> Option<String> {
 }
 
 /// One bounded `gh` read for the tracker, reserved first in the account's GitHub budget as
-/// deferrable Beacon work; `None` when the budget holds it back (never sent). GitHub's rate-limit
-/// replies are read back into the same budget.
+/// Beacon work (background polling; it shares the Interactive allowance, below the registry's
+/// and recovery's floors); `None` when the budget holds it back (never sent). gh's refusal text
+/// is read back into the same budget.
 fn governed_gh(args: &[&str]) -> Option<crate::system_resources::bounded_command::Probed> {
     use crate::commands::code::github::{note_gh_reply, reserve_gh};
     use crate::system_resources::bounded_command::{probe, Probed};
@@ -217,7 +218,7 @@ fn governed_gh(args: &[&str]) -> Option<crate::system_resources::bounded_command
     }
     let out = probe("gh", args, GH_TIMEOUT);
     if let Probed::Exited { stdout, .. } = &out {
-        note_gh_reply(stdout.as_bytes(), &[]);
+        note_gh_reply(stdout.as_bytes()); // a probe merges gh's stderr into this capture
     }
     Some(out)
 }
@@ -226,8 +227,8 @@ fn governed_gh(args: &[&str]) -> Option<crate::system_resources::bounded_command
 /// Call from a blocking task; a missing origin or source answer never authorizes a build.
 pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
     let repo = origin_repo(repo_dir).ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
-    // Check-state via gh, each read reserved in the account's GitHub budget as deferrable Beacon
-    // work: a held read is Unknown, so the node waits a tick rather than deploying on a guess.
+    // Check-state via gh, each read reserved in the account's GitHub budget: a held read is
+    // Unknown, so the node waits a tick rather than deploying on a guess.
     // Both reads ask gh for ONLY the fields `parse_tip_checks` uses: the raw bodies
     // (31 KB and 90 KB on a canary tip, growing with every check) overran the 64 KB
     // probe capture, the runs body arrived cut in half, and #4706's exclusion never

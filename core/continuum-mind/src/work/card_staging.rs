@@ -260,8 +260,8 @@ impl CloneError {
         match self {
             // an output held past the bound is a process gh started still running: maybe `git`
             CloneError::Gh(GhRunError::TimedOut { .. } | GhRunError::Incomplete { .. }) => true,
-            // a held request never started gh, so nothing can be writing the partial
-            CloneError::Gh(GhRunError::Spawn(_) | GhRunError::Failed { .. } | GhRunError::Held { .. }) => false,
+            // a held or unbudgeted request never started gh, so nothing can be writing the partial
+            CloneError::Gh(GhRunError::Spawn(_) | GhRunError::Failed { .. } | GhRunError::Held { .. } | GhRunError::BudgetUnreadable { .. }) => false,
             CloneError::NotOwnerSlashName { .. } | CloneError::Io { .. } => false,
         }
     }
