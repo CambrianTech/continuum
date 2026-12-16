@@ -137,6 +137,7 @@ pub struct RecipeRun {
 
 #[async_trait]
 impl ActionCommand for RecipeRun {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "recipe/run";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -209,6 +210,7 @@ pub struct RecipeStatus {
 
 #[async_trait]
 impl ActionCommand for RecipeStatus {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "recipe/status";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str = "Read one recipe run by `runId`: its phase, trace and bindings.";
@@ -241,6 +243,7 @@ pub struct RecipeList {
 
 #[async_trait]
 impl ActionCommand for RecipeList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "recipe/list";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -266,6 +269,7 @@ pub struct RecipeCancel {
 
 #[async_trait]
 impl ActionCommand for RecipeCancel {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "recipe/cancel";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

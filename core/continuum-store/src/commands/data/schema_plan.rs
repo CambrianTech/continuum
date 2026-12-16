@@ -33,6 +33,7 @@ crate::action_command! {
     pub struct DataSchemaPlan { state: Arc<DataState> }
     name: "data/schema-plan",
     access: AiSafe,
+    effect: Observes,
     params: DataSchemaPlanParams,
     output: DataSchemaPlanResult,
     run(this, _ctx, p) => {

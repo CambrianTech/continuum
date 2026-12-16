@@ -28,6 +28,7 @@ crate::action_command! {
     pub struct DataListCollections { state: Arc<DataState> }
     name: "data/list-collections",
     access: AiSafe,
+    effect: Observes,
     params: DataListCollectionsParams,
     output: StorageResult<Vec<String>>,
     run(this, _ctx, p) => {

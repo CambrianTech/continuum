@@ -43,6 +43,7 @@ crate::action_command! {
     pub struct AiLoraList { registry: Arc<RwLock<AdapterRegistry>> }
     name: "ai/lora/list",
     access: Privileged,
+    effect: Observes,
     params: AiRegistryQueryParams,
     output: AiLoraListResult,
     run(this, _ctx, _p) => {

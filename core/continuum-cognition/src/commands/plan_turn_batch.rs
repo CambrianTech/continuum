@@ -30,6 +30,7 @@ crate::action_command! {
     pub struct PlanTurnBatch;
     name: "cognition/plan-turn-batch",
     access: Internal,
+    effect: Changes,
     params: RecipeTurnBatchRequest,
     output: RecipeTurnBatchPlan,
     run(_this, _ctx, req) => {

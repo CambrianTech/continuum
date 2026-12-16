@@ -57,6 +57,7 @@ crate::action_command! {
     pub struct ChatSend { executor_slot: Arc<crate::chat::ChatSlot> }
     name: "chat/send",
     access: AiSafe,
+    effect: Changes,
     params: ChatSendWireParams,
     output: ChatSendResult,
     run(this, ctx, p) => {

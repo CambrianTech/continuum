@@ -51,6 +51,7 @@ crate::action_command! {
     pub struct LogPing { state: Arc<LoggerCommandState> }
     name: "log/ping",
     access: Privileged,
+    effect: Changes,
     params: LoggerPingParams,
     output: LoggerPingResult,
     run(this, _ctx, _p) => {

@@ -41,6 +41,7 @@ crate::action_command! {
     pub struct InboxCreate { state: Arc<CognitionState> }
     name: "inbox/create",
     access: Internal,
+    effect: Changes,
     params: InboxCreateParams,
     output: InboxCreateResult,
     run(this, _ctx, p) => {

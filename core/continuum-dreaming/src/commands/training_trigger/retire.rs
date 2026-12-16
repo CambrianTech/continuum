@@ -130,6 +130,7 @@ crate::action_command! {
     }
     name: "genome/training-trigger/retire",
     access: Privileged,
+    effect: Changes,
     params: RetireParams,
     output: RetireOutcome,
     run(this, ctx, p) => {

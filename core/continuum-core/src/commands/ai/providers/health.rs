@@ -45,6 +45,7 @@ crate::action_command! {
     pub struct AiProvidersHealth { registry: Arc<RwLock<AdapterRegistry>> }
     name: "ai/providers/health",
     access: Privileged,
+    effect: Changes,
     params: AiRegistryQueryParams,
     output: AiProvidersHealthResult,
     run(this, _ctx, _p) => {

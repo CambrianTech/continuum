@@ -30,6 +30,7 @@ crate::action_command! {
     pub struct VectorInvalidateCache { state: Arc<DataState> }
     name: "vector/invalidate-cache",
     access: Privileged,
+    effect: Changes,
     params: VectorInvalidateCacheParams,
     output: VectorCacheInvalidation,
     run(this, _ctx, p) => {

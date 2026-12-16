@@ -70,6 +70,7 @@ pub struct FocusNudge;
 
 #[async_trait]
 impl ActionCommand for FocusNudge {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "focus/nudge";
     const NATIVE: bool = true; // self-determination — her own attention: a self-nudge, by her hand. NATIVE defaults to false, which is why the verb was registered, documented, and uncallable (Kimi, 2026-10-05).
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;

@@ -204,6 +204,7 @@ pub struct GenomeTeach {
 
 #[async_trait]
 impl ActionCommand for GenomeTeach {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/teach";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

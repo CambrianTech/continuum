@@ -22,6 +22,7 @@ crate::action_command! {
     pub struct ShouldRespond;
     name: "cognition/should-respond",
     access: Internal,
+    effect: Changes,
     params: ShouldRespondRequest,
     output: AIGatingDecision,
     run(_this, _ctx, req) => {

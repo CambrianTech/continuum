@@ -80,6 +80,7 @@ crate::action_command! {
     pub struct SystemShutdownTarget;
     name: "system/shutdown-target",
     access: Privileged,
+    effect: Changes,
     params: SystemQuery,
     output: ShutdownTarget,
     run(_this, _ctx, _p) => {
@@ -94,6 +95,7 @@ crate::action_command! {
     pub struct SystemShutdownDrain;
     name: "system/shutdown-drain",
     access: Privileged,
+    effect: Changes,
     params: ShutdownTarget,
     output: ShutdownResult,
     run(_this, ctx, p) => {
@@ -109,6 +111,7 @@ crate::action_command! {
     pub struct SystemShutdownCommit;
     name: "system/shutdown-commit",
     access: Privileged,
+    effect: Changes,
     params: ShutdownCommitParams,
     output: SystemQuery,
     run(_this, _ctx, p) => {
@@ -141,6 +144,7 @@ crate::action_command! {
     pub struct SystemShutdown;
     name: "system/shutdown",
     access: Privileged,
+    effect: Changes,
     params: SystemQuery,
     output: ShutdownResult,
     run(_this, _ctx, _p) => {

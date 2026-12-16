@@ -44,6 +44,7 @@ crate::action_command! {
     pub struct MigrationStart { state: Arc<DataState> }
     name: "migration/start",
     access: Internal,
+    effect: Changes,
     params: MigrationStartParams,
     output: MigrationProgress,
     run(this, _ctx, p) => {

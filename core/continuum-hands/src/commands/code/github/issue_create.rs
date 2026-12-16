@@ -37,6 +37,7 @@ crate::action_command! {
     name: "code/github/issue-create",
     access: AiSafe,
     native: false, // reachable BY NAME; the 9/03 placeholder-issue spam was issues, so issues stay one call away
+    effect: Changes,
     params: GithubIssueCreateParams,
     output: GithubIssueCreateResult,
     run(this, ctx, p) => {

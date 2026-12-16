@@ -15,6 +15,7 @@ crate::action_command! {
     pub struct DatasetFromTurns { service: Arc<DatasetService> }
     name: "dataset/from-turns",
     access: Privileged,
+    effect: Changes,
     params: FromTurnsParams,
     output: DatasetManifest,
     run(this, _ctx, p) => {

@@ -21,6 +21,7 @@ crate::action_command! {
     pub struct RuntimeMetricsModule { registry: RuntimeRegistryCell }
     name: "runtime/metrics/module",
     access: Privileged,
+    effect: Observes,
     params: RuntimeMetricsModuleParams,
     output: ModuleStats,
     run(this, _ctx, p) => {

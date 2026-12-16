@@ -115,6 +115,7 @@ crate::action_command! {
     pub struct CargoTest { state: Arc<CodeState> }
     name: "code/cargo/test",
     access: AiSafe,
+    effect: Changes,
     params: CargoTestParams,
     output: CargoTestResult,
     run(this, ctx, p) => {

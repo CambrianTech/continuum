@@ -33,6 +33,7 @@ crate::action_command! {
     pub struct DataRead { state: Arc<DataState> }
     name: "data/read",
     access: AiSafe,
+    effect: Observes,
     params: DataReadParams,
     output: StorageResult<DataRecord>,
     run(this, _ctx, p) => {

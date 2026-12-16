@@ -26,6 +26,7 @@ crate::action_command! {
     pub struct MigrationCutoverCmd { state: Arc<DataState> }
     name: "migration/cutover",
     access: Internal,
+    effect: Changes,
     params: MigrationCutoverParams,
     output: MigrationCutover,
     run(this, _ctx, p) => {

@@ -45,6 +45,7 @@ crate::action_command! {
     pub struct LogWriteBatch { state: Arc<LoggerCommandState> }
     name: "log/write-batch",
     access: Internal,
+    effect: Changes,
     params: WriteLogBatchPayload,
     output: WriteLogBatchResult,
     run(this, _ctx, p) => {

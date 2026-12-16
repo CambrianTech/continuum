@@ -79,6 +79,7 @@ crate::action_command! {
     pub struct PersonaRosterHold;
     name: "persona/instances/hold",
     access: Privileged,
+    effect: Changes,
     params: RosterHoldParams,
     output: RosterHoldReport,
     run(_this, _ctx, p) => {

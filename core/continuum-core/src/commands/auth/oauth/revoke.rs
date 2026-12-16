@@ -15,6 +15,7 @@ crate::action_command! {
     pub struct AuthOauthRevoke { service: Arc<ExternalWebviewAuthService> }
     name: "auth/oauth/revoke",
     access: Privileged,
+    effect: Changes,
     params: AuthProviderRef,
     output: TokenRevoked,
     run(this, _ctx, p) => {

@@ -202,6 +202,7 @@ mod command_executor {
         }
         #[async_trait]
         impl ActionCommand for Composer {
+            const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
             const NAME: &'static str = "test/composer";
             type Params = NoParams;
             type Output = Out;

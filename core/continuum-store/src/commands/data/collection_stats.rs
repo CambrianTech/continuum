@@ -30,6 +30,7 @@ crate::action_command! {
     pub struct DataCollectionStats { state: Arc<DataState> }
     name: "data/collection-stats",
     access: AiSafe,
+    effect: Observes,
     params: DataCollectionStatsParams,
     output: StorageResult<CollectionStats>,
     run(this, _ctx, p) => {

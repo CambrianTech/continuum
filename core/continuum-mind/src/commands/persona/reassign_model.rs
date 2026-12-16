@@ -171,6 +171,7 @@ crate::action_command! {
     }
     name: "persona/reassign-model",
     access: Privileged,
+    effect: Changes,
     params: PersonaReassignModelParams,
     output: ReassignModelReport,
     run(this, _ctx, p) => {

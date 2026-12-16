@@ -88,6 +88,7 @@ pub struct CapacityIoProbe;
 
 #[async_trait]
 impl ActionCommand for CapacityIoProbe {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "capacity/io-probe";
     const DESCRIPTION: &'static str =
         "Measure sustained record-sized uncached random-read bandwidth on this node's \

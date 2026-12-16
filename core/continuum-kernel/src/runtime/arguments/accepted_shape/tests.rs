@@ -222,6 +222,7 @@ mod wrapped {
             struct $ty;
             #[async_trait::async_trait]
             impl ActionCommand for $ty {
+                const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
                 const NAME: &'static str = $name;
                 const ALIASES: &'static [&'static str] = $aliases;
                 type Params = $params;

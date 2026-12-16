@@ -69,6 +69,7 @@ crate::action_command! {
     }
     name: "genome/training-trigger/status",
     access: AiSafe,
+    effect: Observes,
     params: StatusParams,
     output: StatusReport,
     run(this, _ctx, _p) => {

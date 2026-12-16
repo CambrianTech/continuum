@@ -246,6 +246,7 @@ pub struct ObserveResult {
 pub struct ObserveCommand;
 
 impl crate::sdk_codegen::CommandSpec for ObserveCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "perception/observe";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const NATIVE: bool = true; // SEE + REASON — offered natively beside interface/screenshot

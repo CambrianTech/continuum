@@ -12,6 +12,7 @@ continuum_kernel::action_command! {
     pub struct HfSearchModels;
     name: "hf/search-models",
     access: AiSafe,
+    effect: Changes,
     params: HfSearchParams,
     output: HfSearchResult,
     run(_this, _ctx, p) => { search_hub(HubKind::Models, p).await }

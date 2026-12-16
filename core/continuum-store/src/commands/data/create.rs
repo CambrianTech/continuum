@@ -39,6 +39,7 @@ crate::action_command! {
     pub struct DataCreate { state: Arc<DataState> }
     name: "data/create",
     access: Privileged,
+    effect: Changes,
     params: DataCreateParams,
     output: StorageResult<DataRecord>,
     run(this, _ctx, p) => {

@@ -65,6 +65,7 @@ crate::action_command! {
     }
     name: "models/try",
     access: Privileged,
+    effect: Changes,
     params: ModelsTryParams,
     output: VerifyReport,
     run(this, _ctx, p) => {

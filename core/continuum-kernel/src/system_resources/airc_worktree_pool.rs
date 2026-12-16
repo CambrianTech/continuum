@@ -8,7 +8,8 @@
 //! Closed cards and never a dirty, unpushed or unknown one. A card is known only to the scope that
 //! subscribes to its room, the `.airc` of the checkout the worktree was cut from (with the account
 //! home, every #continuum-dev card read as unknown and nothing was removable), so the drain runs once
-//! per main checkout the worktrees name. Continuum never removes one itself.
+//! per main checkout the worktrees name. Continuum never removes one itself; before the drain, idle
+//! checkouts give back the build output their project declares ([`super::checkout_output`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::bounded_command::{capture, Captured};
-use super::dev_worktree_pool::git;
+use super::checkout_output::{checkouts_by_touch, git, shed_idle_output};
 use super::disk_reporters::{dir_size_bytes, TrackedDir};
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 
@@ -37,11 +38,6 @@ impl AircWorktreePool {
         let tier = format!("disk-{}", tracked.name());
         Self { tracked, tier }
     }
-}
-
-/// The checkouts under `root`.
-fn checkouts(root: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(root).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
 }
 
 /// The airc home of every main checkout `worktrees` were cut from: `<checkout>/.airc`, the scope
@@ -108,11 +104,21 @@ impl ResourcePool for AircWorktreePool {
 
     /// One drain per scope. Each checkout is sized before the drains (a walk per relief pass with a
     /// scope to drain; relief asks again only on news), and the receipt is the ones that went.
-    fn evict_at_least(&self, _want_bytes: u64) -> u64 {
-        let checkouts = checkouts(self.tracked.path());
+    fn evict_at_least(&self, want_bytes: u64) -> u64 {
+        let found = checkouts_by_touch(self.tracked.path());
+        // The first rung, no card decision needed: idle checkouts give back the output their project
+        // declares, and stay for airc to judge.
+        let shed = shed_idle_output(&found, std::time::SystemTime::now(), want_bytes);
+        if shed > 0 {
+            self.tracked.record_freed(shed);
+        }
+        if shed >= want_bytes {
+            return shed;
+        }
+        let checkouts: Vec<PathBuf> = found.into_iter().map(|(checkout, _)| checkout).collect();
         let homes = scopes(self.tracked.path(), &checkouts);
         if homes.is_empty() {
-            return 0;
+            return shed;
         }
         let sized: Vec<(PathBuf, u64)> = checkouts.into_iter().map(|checkout| {
             let bytes = dir_size_bytes(&checkout);
@@ -137,7 +143,7 @@ impl ResourcePool for AircWorktreePool {
         if freed > 0 {
             self.tracked.record_freed(freed);
         }
-        freed
+        shed.saturating_add(freed)
     }
 
     fn snapshot(&self) -> Vec<ResourcePoolEntry> {
@@ -197,7 +203,7 @@ mod tests {
         run(&module, &["worktree", "add", "-q", "--detach", root.join("vendor-a").to_str().expect("utf-8"), "HEAD"]);
         // git names a path its own way (on Windows `C:/...`, never the `\\?\` form canonicalize
         // gives), so both sides are compared as the filesystem resolves them (Codex on #6253).
-        let found: BTreeSet<PathBuf> = scopes(&root, &checkouts(&root)).iter().map(|home| home.canonicalize().expect("scope")).collect();
+        let found: BTreeSet<PathBuf> = scopes(&root, &checkouts_by_touch(&root).into_iter().map(|(checkout, _)| checkout).collect::<Vec<_>>()).iter().map(|home| home.canonicalize().expect("scope")).collect();
         assert_eq!(found, BTreeSet::from([continuum, airc]), "one scope per project, each once");
     }
 

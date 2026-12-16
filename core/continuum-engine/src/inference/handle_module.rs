@@ -270,6 +270,7 @@ pub struct InspectResult {
 /// `ai/inference/open` — open an inference session, returns a handle. Enveloped.
 pub struct OpenCommand;
 impl crate::sdk_codegen::CommandSpec for OpenCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = COMMAND_OPEN;
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -285,6 +286,7 @@ crate::register_command!(OpenCommand);
 /// `ai/inference/generate` — generate against an open session (consumes handle).
 pub struct GenerateCommand;
 impl crate::sdk_codegen::CommandSpec for GenerateCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = COMMAND_GENERATE;
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -299,6 +301,7 @@ crate::register_command!(GenerateCommand);
 /// `ai/inference/close` — close an open session (consumes handle). Enveloped.
 pub struct CloseCommand;
 impl crate::sdk_codegen::CommandSpec for CloseCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = COMMAND_CLOSE;
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -313,6 +316,7 @@ crate::register_command!(CloseCommand);
 /// `ai/inference/inspect` — inspect an open session (consumes handle). Enveloped.
 pub struct InspectCommand;
 impl crate::sdk_codegen::CommandSpec for InspectCommand {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = COMMAND_INSPECT;
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

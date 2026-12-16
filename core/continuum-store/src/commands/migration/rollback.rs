@@ -24,6 +24,7 @@ crate::action_command! {
     pub struct MigrationRollbackCmd { state: Arc<DataState> }
     name: "migration/rollback",
     access: Internal,
+    effect: Changes,
     params: MigrationRollbackParams,
     output: MigrationRollback,
     run(this, _ctx, p) => {

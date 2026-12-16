@@ -77,6 +77,7 @@ crate::action_command! {
     pub struct AccessGet;
     name: "access/get",
     access: AiSafe,
+    effect: Observes,
     params: AccessGetParams,
     output: AccessGetResult,
     run(_this, _ctx, _p) => {
@@ -94,6 +95,7 @@ crate::action_command! {
     pub struct AccessSet;
     name: "access/set",
     access: Privileged,
+    effect: Changes,
     params: AccessSetParams,
     output: AccessGetResult,
     run(_this, ctx, p) => {

@@ -131,6 +131,7 @@ pub(crate) fn imported_from(pc: &PreparedCard, gym_repo: &str) -> Result<Importe
 
 #[async_trait]
 impl ActionCommand for BenchmarkImport {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "benchmark/import";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -230,6 +231,7 @@ pub struct CourseworkImport;
 
 #[async_trait]
 impl ActionCommand for CourseworkImport {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "coursework/import";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
