@@ -322,3 +322,29 @@
             "same-class roots both retain eviction owners"
         );
     }
+
+    // what this catches: the M5, 2026-12-16: ~60 roots whose directories were long deleted stayed
+    // owned, because retirement asked an absent directory for its empty custody, failed, and skipped
+    // it forever; every relief pass asked each for room and got 0. A recorded root whose directory is
+    // gone retires from the registry, the broker and the durable records.
+    #[tokio::test]
+    async fn a_root_whose_directory_is_gone_retires() {
+        let (adapter, _database) = crate::orm::store::fresh_adapter().await;
+        let gone = tempfile::tempdir().unwrap();
+        let root = gone.path().join("cargo-target-finished");
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = Registry::new(Vec::new()).await;
+        registry.open_records(adapter.clone()).await.unwrap();
+        let broker = Arc::new(PressureBroker::new(Default::default()));
+        registry.0.lock().consumers = Some(Consumers { monitor: Weak::new(), broker: Arc::downgrade(&broker) });
+        drop(registry.admit(&root).await.unwrap());
+        assert_eq!(registry.snapshot().len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        registry.retire_empty().await.unwrap();
+        assert!(registry.snapshot().is_empty(), "a vanished root owns nothing");
+        assert!(broker.snapshot().pools.is_empty(), "and relief no longer asks it");
+        let restarted = Registry::new(Vec::new()).await;
+        restarted.open_records(adapter).await.unwrap();
+        assert!(restarted.snapshot().is_empty(), "retired across a restart");
+    }

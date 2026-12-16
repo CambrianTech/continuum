@@ -344,6 +344,13 @@ impl Registry {
         self.register_resolved(physical, None)
     }
 
+    /// A tree found on disk joins its owner like any observed root: not permanent, so once it is gone
+    /// it retires.
+    async fn adopt(&self, path: &Path) -> Result<Arc<TrackedDir>, String> {
+        let physical = self.resolve_within(path, ADMISSION_BOUND).await?;
+        self.register_resolved(physical, None)
+    }
+
     fn register_resolved(&self, physical: std::path::PathBuf, citizen: Option<uuid::Uuid>) -> Result<Arc<TrackedDir>, String> {
         let mut state = self.0.lock();
         if let Some(dir) = state
@@ -505,12 +512,15 @@ impl Registry {
                 .collect::<Vec<_>>()
         };
         for (path, before) in candidates {
-            let Ok(observation) = self.path_work(&path, PathWork::Empty).await else {
-                continue;
+            // A root whose directory is gone owns nothing: no custody to take, no device to compare.
+            // It retires; a writer that recreates it is admitted again and discovery finds it again
+            // (the M5, 2026-12-16: ~60 vanished roots asked by every relief pass, each giving 0).
+            let _observation = match self.path_work(&path, PathWork::Empty).await {
+                Ok(observation) if observation.empty_custody.is_some() && observation.volume == before.volume_id => Some(observation),
+                Ok(_) => continue,
+                Err(_) if std::fs::symlink_metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => None,
+                Err(_) => continue,
             };
-            if observation.empty_custody.is_none() || observation.volume != before.volume_id {
-                continue;
-            }
             // The filesystem custody guards stay in observation through the
             // transaction. Admission takes this same durable lock before its hold.
             let mut durable = self.1.lock().await;
@@ -749,7 +759,7 @@ pub async fn adopt_discovered_cargo_trees() {
     let known: std::collections::HashSet<std::path::PathBuf> =
         registry.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect();
     for tree in found.into_iter().filter(|tree| !known.contains(tree)) {
-        match registry.register(&tree).await {
+        match registry.adopt(&tree).await {
             Ok(_) => continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), "a build tree cargo wrote joined the eviction owner"),
             Err(error) => continuum_base::probe!(class = "disk.cargo.adopt_refused", path = %tree.display(), %error, "a discovered build tree could not be registered; the next scan tries again"),
         }
