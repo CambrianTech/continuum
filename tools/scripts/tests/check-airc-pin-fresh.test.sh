@@ -28,6 +28,12 @@ MAXD=5
 mkdir -p "$TMP/remote"
 git init -q "$TMP/remote"
 git -C "$TMP/remote" symbolic-ref HEAD refs/heads/canary 2>/dev/null || git -C "$TMP/remote" checkout -q -b canary
+# The synthetic commits below must not depend on an ambient git identity: GitHub's runners
+# set none (the first CI run of this very suite died there, run 49402295204 — "empty ident
+# name"), while a developer machine usually has one, which is how the bug hid. Repo-local
+# config makes the fixture hermetic in both places.
+git -C "$TMP/remote" config user.name "airc-pin-freshness ratchet test"
+git -C "$TMP/remote" config user.email "ratchet-test@continuum.invalid"
 
 # bash 3.2 has no associative arrays — one SHA_<off> variable per offset
 for off in 90 45 20 8 6 3 1; do
