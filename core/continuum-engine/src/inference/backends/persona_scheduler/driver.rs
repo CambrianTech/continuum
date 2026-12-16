@@ -206,6 +206,8 @@ struct Driver<'c, 'm> {
     learning: learning::Learning,
     /// The shape and rate every mind's shadow grows with (driver/in_work.rs); `None`: minds serve without learning.
     in_work: Option<Arc<crate::inference::learning::InWorkPolicy>>,
+    /// The engine's genes, shared with serving requests (llamacpp/gene_load.rs).
+    genes: Arc<parking_lot::Mutex<crate::inference::backends::llamacpp::GeneTable>>,
     /// What the Core holds, on the resource board (driver/on_board.rs).
     on_board: on_board::CoreHeld,
     /// The stop has suspended every mind: no new turn is taken.
@@ -402,6 +404,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         stopping: false,
         learning: learning::Learning::default(),
         in_work: config.in_work.clone().map(Arc::new),
+        genes: Arc::clone(&config.genes),
         on_board: on_board::CoreHeld::new(),
         // registered once Ready: its snapshot is every resident's latest need, and a change after it wakes the queue
         hosted: residents::Hosted::register(

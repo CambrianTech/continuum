@@ -111,7 +111,7 @@ impl LlamaCppBackend {
             caps,
             scheduler: OnceLock::new(),
             mtmd: Mutex::new(None),
-            genes: parking_lot::Mutex::default(),
+            genes: Arc::default(),
         })
     }
 
@@ -493,7 +493,7 @@ impl LlamaCppBackend {
     /// Gene `id` is loaded from `path` with its memory leased, once per engine: a gene already loaded charges nothing.
     /// Held across the load, the lock makes a second request for the same gene find it rather than load it again.
     pub fn ensure_adapter(&self, id: &str, path: &Path) -> Result<(), super::GeneLoadRefused> {
-        self.genes.lock().ensure_loaded(&self.model, id, path)
+        self.genes.lock().adapter(&self.model, id, path).map(|_| ())
     }
 
     /// Lazily spawn (or get) the persona scheduler. Single instance per backend: it owns the context
@@ -517,6 +517,7 @@ impl LlamaCppBackend {
                         lane_algorithm: self.config.lane_algorithm,
                         lane_capture: self.config.lane_capture.clone(),
                         in_work: self.config.in_work.clone(),
+                        genes: Arc::clone(&self.genes),
                     },
                 ),
             )

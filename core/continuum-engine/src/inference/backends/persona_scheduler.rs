@@ -308,6 +308,8 @@ pub struct SchedulerConfig {
     pub lane_capture: lane_capture::LaneCapture,
     /// What every mind's shadow grows with, so her prefill learns as she serves (MIND-PARTS §8c); `None`: no learning.
     pub in_work: Option<crate::inference::learning::InWorkPolicy>,
+    /// The engine's genes, each loaded once with its memory leased: a resumed mind's reload takes hers from here.
+    pub(crate) genes: Arc<parking_lot::Mutex<crate::inference::backends::llamacpp::GeneTable>>,
 }
 
 /// What reaches the driver thread, in order: a turn, the stop's suspend, learning, or that residents' needs changed.

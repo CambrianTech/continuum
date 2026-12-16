@@ -31,6 +31,7 @@ pub use model_encoder::ModelEncoder;
 mod turn_blocks;
 mod gene_load;
 pub use gene_load::{GeneLoadRefused, GENES_CONSUMER_ID};
+pub(crate) use gene_load::GeneTable;
 pub use turn_blocks::{TurnBlockRefused, TurnBlocks};
 pub(crate) use turn_blocks::place_refused;
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};

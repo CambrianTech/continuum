@@ -95,17 +95,24 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
 }
 
 /// The engine's genes, each loaded once: the one table every request resolves its genes in.
-pub(crate) struct Genes<G = LoadedGene> {
+pub(crate) struct GeneTable<G = LoadedGene> {
     loaded: HashMap<String, G>,
 }
 
-impl<G> Default for Genes<G> {
+impl<G> std::fmt::Debug for GeneTable<G> {
+    /// The genes it holds, by id: their adapters are native handles with nothing to print.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.loaded.keys()).finish()
+    }
+}
+
+impl<G> Default for GeneTable<G> {
     fn default() -> Self {
         Self { loaded: HashMap::new() }
     }
 }
 
-impl<G> Genes<G> {
+impl<G> GeneTable<G> {
     /// `gene`, loading it with `load` only if this engine does not hold it yet.
     fn ensure(&mut self, gene: &str, load: impl FnOnce() -> Result<G, GeneLoadRefused>) -> Result<&G, GeneLoadRefused> {
         match self.loaded.entry(gene.to_owned()) {
@@ -119,14 +126,15 @@ impl<G> Genes<G> {
     }
 }
 
-impl Genes {
-    /// Load `gene` from `path` against `model` unless it is loaded, its memory leased on the node's board.
-    pub(crate) fn ensure_loaded(&mut self, model: &Model, gene: &str, path: &Path) -> Result<(), GeneLoadRefused> {
+impl GeneTable {
+    /// `gene`'s adapter: the one this engine holds, else loaded from `path` against `model` with its memory leased on
+    /// the node's board. Serving requests and a resumed mind's reload both come here, so a gene has one copy.
+    pub(crate) fn adapter(&mut self, model: &Model, gene: &str, path: &Path) -> Result<Arc<LoraAdapter>, GeneLoadRefused> {
         self.ensure(gene, || {
             let daemon = ResourceDaemon::global().ok_or(GeneLoadRefused::NoBoard)?;
             LoadedGene::load(model, gene, path, &daemon)
         })
-        .map(|_| ())
+        .map(|loaded| Arc::clone(&loaded.adapter))
     }
 }
 
@@ -164,7 +172,7 @@ mod tests {
     // second finds the loaded gene and never loads, so it never leases.
     #[test]
     fn a_gene_loads_once_however_many_requests_wear_it() {
-        let mut genes: Genes<u32> = Genes::default();
+        let mut genes: GeneTable<u32> = GeneTable::default();
         let mut loads = 0;
         for _ in 0..3 {
             genes.ensure("kimi/focus", || {

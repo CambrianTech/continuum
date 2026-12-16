@@ -61,7 +61,7 @@ impl Basis {
     /// mind resumed from disk can then learn, or be brought to a lesson's context, before a turn of hers
     /// hands them back. Refused when her genes' files were not kept (a mind stopped before they were) or
     /// no longer name the genes her blocks were computed under: never a prefill under other genes.
-    pub(super) fn held_or_loaded(&mut self, model: &Model) -> Result<Genes, String> {
+    pub(super) fn held_or_loaded(&mut self, model: &Model, table: &parking_lot::Mutex<crate::inference::backends::llamacpp::GeneTable>) -> Result<Genes, String> {
         if let Some(genes) = self.served_genes() {
             return Ok(genes);
         }
@@ -70,8 +70,8 @@ impl Basis {
         }
         let mut adapters = Vec::with_capacity(self.sources.len());
         for gene in self.sources.iter() {
-            let adapter = model.load_lora(&gene.path).map_err(|why| format!("her gene {} could not be loaded again from {}: {why}", gene.id, gene.path.display()))?;
-            adapters.push((Arc::new(adapter), gene.scale));
+            let adapter = table.lock().adapter(model, &gene.id, &gene.path).map_err(|why| format!("her gene {} could not be loaded again from {}: {why}", gene.id, gene.path.display()))?;
+            adapters.push((adapter, gene.scale));
         }
         let genes: Genes = adapters.into();
         self.adapters = Some(Arc::clone(&genes));

@@ -294,7 +294,8 @@ pub struct LlamaCppBackend {
     /// invariant — and the scheduler holds its own `Arc<Model>` clone, so
     /// the model outlives every handed-out adapter handle regardless.
     /// The genes this engine serves, each loaded once with its memory leased (`gene_load`).
-    pub(super) genes: parking_lot::Mutex<super::gene_load::Genes>,
+    /// Shared with the scheduler, so a resumed mind's reload finds the same copy.
+    pub(super) genes: Arc<parking_lot::Mutex<super::gene_load::GeneTable>>,
 }
 
 // SAFETY: Model is Send+Sync (llama.cpp models are immutable after load).

@@ -520,7 +520,7 @@ impl Driver<'_, '_> {
                     shared = shared as u64, context = context as u64, held = held as u64, reply = reply as u64,
                     "a lesson of another context learns on its own stream: her sequence is not cut");
                 let basis = her.parts().genome.clone();
-                match her.parts_mut().genome.held_or_loaded(self.model) {
+                match her.parts_mut().genome.held_or_loaded(self.model, &self.genes) {
                     Ok(genes) => match self.bind_lesson_stream(seated.seat) {
                         Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream),
                         Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
