@@ -230,7 +230,7 @@ pub(crate) async fn request_elevated_teardown(pid: i32, install_dir: &str) -> Re
     // The consent prompt waits for a human; ten minutes is the wall past which nobody
     // is there. Same budget the supervisor's one consent gets.
     let elevated =
-        super::supervisor_install::powershell(&script, std::time::Duration::from_secs(600)).await;
+        super::supervisor_install::powershell(&script).await;
     // unwrap_or_default: an absent receipt is reported below as "none", never as success.
     let receipt_text = std::fs::read_to_string(&receipt).unwrap_or_default(); // unwrap_or_default: an absent receipt is reported below as "none", never as success
     let _ = std::fs::remove_file(&plan_path);

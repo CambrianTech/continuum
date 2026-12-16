@@ -598,7 +598,7 @@ impl PreparedCoreService {
 
     #[cfg(windows)]
     pub(super) async fn powershell(script: &str) -> Result<String, String> {
-        supervisor_install::powershell(script, Duration::from_secs(30))
+        supervisor_install::powershell(script)
             .await
             .map_err(|e| format!("ContinuumCore: {e}"))
     }

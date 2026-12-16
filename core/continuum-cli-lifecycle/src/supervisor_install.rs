@@ -37,10 +37,17 @@ use serde::{Deserialize, Serialize};
 
 pub mod maintenance;
 
-pub const CORE_TASK: &str = "ContinuumCore";
-pub const DEPLOY_TASK: &str = "ContinuumDeploy";
-/// How often the supervisor's sibling asks whether a deploy is owed.
-pub const DEPLOY_EVERY_MIN: u32 = 10;
+// The scheduler boundary and the arm contracts live in continuum-host now (card 77ec829d,
+// Fable's review of #6381): this module keeps the pure judgment half — plan, spec, drift
+// verdict — over those types. Re-exported here so every existing path (the maintenance
+// tree, tests, bin plumbing) keeps one spelling; the arms themselves are called from
+// continuum_host::install directly, with no cfg at the call site.
+pub use continuum_host::install::{
+    ArmReport, CORE_TASK, DEPLOY_EVERY_MIN, DEPLOY_TASK, Drift, TaskReport, plain_stderr,
+};
+#[cfg(windows)]
+pub use continuum_host::install::{caller_sid, powershell, run_installer_script, task_report};
+
 /// A deploy tick may build: 50 min on the 5090, 70 on IntelMac. Four hours is the
 /// wall past which the tick is a hang, not a build.
 const DEPLOY_TIME_LIMIT: &str = "PT4H";
@@ -196,78 +203,6 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// A task as the scheduler reports it, through one query — enough to judge drift
-/// from the contract. `present: false` is the whole report for an absent task.
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskReport {
-    pub present: bool,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub command: String,
-    #[serde(default)]
-    pub arguments: String,
-    #[serde(default)]
-    pub working_directory: String,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub state: String,
-    /// `S4U`, `Interactive`, `Password`, `ServiceAccount`, …
-    #[serde(default)]
-    pub logon_type: String,
-    /// `Limited` (= LeastPrivilege) or `Highest`.
-    #[serde(default)]
-    pub run_level: String,
-    /// The principal resolved to a SID (empty when it could not be).
-    #[serde(default)]
-    pub user_sid: String,
-    /// CIM class names: `MSFT_TaskBootTrigger`, `MSFT_TaskLogonTrigger`, `MSFT_TaskTimeTrigger`, …
-    #[serde(default, deserialize_with = "string_or_seq")]
-    pub triggers: Vec<String>,
-    #[serde(default)]
-    pub actions: u32,
-    /// The task's security descriptor, SDDL.
-    #[serde(default)]
-    pub sddl: String,
-}
-
-/// PowerShell 5.1 serializes a one-element array property as a bare string; the
-/// report must read either.
-fn string_or_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany {
-        One(String),
-        Many(Vec<String>),
-    }
-    Ok(match OneOrMany::deserialize(d)? {
-        OneOrMany::One(s) => vec![s],
-        OneOrMany::Many(v) => v,
-    })
-}
-
-/// One way a registered task differs from the contract. Each names WHAT, so the
-/// receipt can say what the elevation changed — or what it failed to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Drift {
-    Absent,
-    /// The principal outlives no session: anything but S4U dies with a logon.
-    LogonType(String),
-    /// Unprivileged, always.
-    RunLevel(String),
-    /// The wrong trigger class (a logon trigger needs a logon).
-    Triggers(Vec<String>),
-    /// Not the release/arguments the plan names, or not one action.
-    Action,
-    Disabled,
-    /// Another principal's task.
-    Principal(String),
-    /// The caller cannot `schtasks /Run` it (`continuum start`'s handoff needs RX).
-    CallerAccess,
-}
-
 /// The drift of both tasks from what `plan` would register. Pure; the elevated
 /// step runs only when this is non-empty, and the verify after it demands empty.
 pub fn drift(
@@ -385,28 +320,6 @@ pub fn caller_has_read_execute(sddl: &str, sid: &str) -> bool {
         }
     }
     granted
-}
-
-/// What one arm of `install` found and did. The orchestrator sums these: a bare
-/// `install` exits non-zero only when drift remains after every arm has run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ArmReport {
-    /// Ways the arm's subject differed from the contract when read.
-    pub drift_before: usize,
-    /// Ways still differing after the arm ran (equal to `drift_before` under --check).
-    pub drift_after: usize,
-}
-
-impl ArmReport {
-    pub fn converged() -> Self {
-        Self::default()
-    }
-    pub fn read_only(drift: usize) -> Self {
-        Self {
-            drift_before: drift,
-            drift_after: drift,
-        }
-    }
 }
 
 /// The install verb's options. Bare `install` runs EVERY arm (Joel: "you want users
@@ -541,230 +454,44 @@ pub fn airc_drift(runs: bool, supervisor_drift: Option<String>) -> Vec<AircDrift
 // The one launch policy for a child the user never sees lives in `crate::process`.
 pub use crate::process::quiet_command;
 
-/// Task XML as `schtasks /Create /XML` reads it: UTF-16LE with a BOM, matching the
-/// document's own `encoding="UTF-16"` declaration.
-pub fn write_task_xml(path: &Path, xml: &str) -> Result<(), String> {
-    let mut bytes = vec![0xFF, 0xFE];
-    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    std::fs::write(path, bytes)
-        .map_err(|e| format!("install: cannot write {}: {e}", path.display()))
-}
+// The scheduler boundary itself — the PowerShell runner, the task reads, the elevated
+// child's retired registrar — lives in continuum-host/src/install/windows.rs now (card
+// 77ec829d); this module re-exports it at the top so every existing path keeps working.
+// What stays here is the judgment half over types that read the installed-release record,
+// which cannot move: continuum-host depends on nothing in Continuum, and that record has
+// consumers across engine and bin.
 
-// ---------------------------------------------------------------------------
-// The scheduler boundary (Windows). Everything above is pure and tested; this is
-// the only part that talks to Task Scheduler, and it does so through the same
-// PowerShell seam `PreparedCoreService` already uses to read the task.
-// ---------------------------------------------------------------------------
-
-#[cfg(windows)]
-pub async fn powershell(script: &str, timeout: std::time::Duration) -> Result<String, String> {
-    use base64::Engine;
-    use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unset")?;
-    let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes); // -EncodedCommand is UTF-16LE base64 at this process boundary
-    let mut command = std::process::Command::new(shell);
-    command
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
-        // Windows PowerShell 5.1 builds its own module path when this is unset. Inherited from
-        // a pwsh 7 caller it leads with 7's module folders, 5.1 cannot load 7's
-        // Microsoft.PowerShell.Utility, and Get-FileHash is "not recognized" (the 5090 install,
-        // 2026-09-28, card 1b040de5).
-        .env_remove("PSModulePath")
-        .stdin(std::process::Stdio::null())
-        .creation_flags(0x0800_0000);
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, command.output())
-        .await
-        .map_err(|_| "Task Scheduler operation timed out".to_string())?
-        .map_err(|e| format!("cannot invoke Task Scheduler: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Task Scheduler operation failed: {}",
-            plain_stderr(&String::from_utf8_lossy(&output.stderr))
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-/// Run a foreground install operation, keeping build progress on stdout and
-/// returning PowerShell's stderr with a failure. A hidden child's inherited
-/// console handles do not reliably show its errors to the operator.
-/// Unlike scheduler reads, registration/builds have no probe timeout: the child
-/// must finish before its caller releases the install lease.
-#[cfg(windows)]
-pub fn run_installer_script(shell: &std::path::Path, script: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-
-    let output = Command::new(shell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        // Preserve native Windows PowerShell module discovery across pwsh callers.
-        .env_remove("PSModulePath")
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("installer operation could not start: {e}"))?;
-    let diagnostic = plain_stderr(&String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        let detail = if diagnostic.is_empty() {
-            "PowerShell returned no stderr; inspect the installer progress output"
-        } else {
-            &diagnostic
-        };
-        return Err(format!(
-            "installer operation failed ({}): {detail}",
-            output.status
-        ));
-    }
-    // Successful native commands may still have warnings; do not swallow them.
-    if !diagnostic.is_empty() {
-        eprintln!("{diagnostic}");
-    }
-    Ok(())
-}
-
-/// What PowerShell said, as a human line. Under `-NonInteractive -EncodedCommand`
-/// its stderr is CLIXML (`#< CLIXML <Objs …><S S="Error">…</S>`) with CR/LF
-/// spelled `_x000D__x000A_`; a consent refusal reads as a 600-byte XML blob
-/// unless it is unwrapped. Plain stderr passes through untouched.
-pub fn plain_stderr(raw: &str) -> String {
-    if !raw.trim_start().starts_with("#< CLIXML") {
-        return raw.trim().to_string();
-    }
-    let mut lines = Vec::new();
-    let mut rest = raw;
-    while let Some(start) = rest.find("<S S=\"Error\">") {
-        let body = &rest[start + "<S S=\"Error\">".len()..];
-        let Some(end) = body.find("</S>") else { break };
-        let text = body[..end]
-            .replace("_x000D__x000A_", "")
-            .replace("&gt;", ">")
-            .replace("&lt;", "<")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&");
-        let text = text.trim();
-        // Keep the message lines; drop PowerShell's position/category trailer.
-        if !text.is_empty()
-            && !text.starts_with('+')
-            && !text.starts_with("At line:")
-            && !text.contains("CategoryInfo")
-            && !text.contains("FullyQualifiedErrorId")
-        {
-            lines.push(text.to_string());
-        }
-        rest = &body[end..];
-    }
-    if lines.is_empty() {
-        raw.trim().to_string()
-    } else {
-        lines.join(" ")
-    }
-}
-
-// Universal names for arms that exist on one platform only live in their own module
-// (one owner per file); re-exported here so every caller sees one surface.
-mod universal_arms;
-pub use universal_arms::{
-    add_dir_to_user_path, core_task_description, install_supervisor_arm,
-    install_supervisor_macos_arm, register_elevated_lines, register_elevated_plan,
-    supervisor_status_arm, uninstall_macos_arm, user_path,
-    ArmError, ArmFailureKind, ArmMode, MacosSupervisorArm, SupervisorDomain,
-};
-
-/// One task, as the scheduler reports it. The name is one of this module's
-/// constants, never operator input.
-#[cfg(windows)]
-pub async fn task_report(name: &str) -> Result<TaskReport, String> {
-    let script = format!(
-        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); \
-         $n='{name}'; $t=Get-ScheduledTask | Where-Object {{ $_.TaskName -eq $n -and $_.TaskPath -eq '\\' }}; \
-         if ($null -eq $t) {{ '{{\"present\":false}}'; exit 0 }}; \
-         $s=New-Object -ComObject 'Schedule.Service'; $s.Connect(); $sd=[string]$s.GetFolder('\\').GetTask($n).GetSecurityDescriptor(4); \
-         $u=[string]$t.Principal.UserId; $sid=''; \
-         try {{ if ($u -match '^S-1-') {{ $sid=$u }} else {{ $sid=(New-Object System.Security.Principal.NTAccount($u)).Translate([System.Security.Principal.SecurityIdentifier]).Value }} }} catch {{ $sid='' }}; \
-         $a=@($t.Actions); \
-         [pscustomobject]@{{present=$true; description=[string]$t.Description; command=$(if ($a.Count -ge 1) {{ [string]$a[0].Execute }} else {{ '' }}); \
-         arguments=$(if ($a.Count -ge 1) {{ [string]$a[0].Arguments }} else {{ '' }}); workingDirectory=$(if ($a.Count -ge 1) {{ [string]$a[0].WorkingDirectory }} else {{ '' }}); enabled=[bool]$t.Settings.Enabled; state=[string]$t.State; \
-         logonType=[string]$t.Principal.LogonType; runLevel=[string]$t.Principal.RunLevel; userSid=$sid; \
-         triggers=[string[]]@($t.Triggers | ForEach-Object {{ $_.CimClass.CimClassName }}); actions=$a.Count; sddl=$sd}} | ConvertTo-Json -Compress"
-    );
-    let json = powershell(&script, std::time::Duration::from_secs(30)).await?;
-    serde_json::from_str(&json).map_err(|e| format!("cannot read the {name} task: {e} ({json})"))
-}
-
-#[cfg(windows)]
-pub async fn caller_sid() -> Result<String, String> {
-    powershell(
-        "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-        std::time::Duration::from_secs(30),
-    )
-    .await
-}
-
-/// The unelevated verb: read both tasks, judge drift, elevate once if needed,
-/// verify by re-reading. (The `descriptor_cli` closure this used to take was never read —
-/// the installed CLI comes from the task's release descriptor via `envelope.bootstrap`;
-/// card 77ec829d dropped the dead parameter through the wrapper chain.)
-#[cfg(windows)]
-pub async fn install_supervisor(check_only: bool) -> Result<ArmReport, String> {
-    let core = task_report(CORE_TASK).await?;
-    if !core.present {
-        return Err(format!(
-            "continuum install --supervisor: no installed release on this machine (the {CORE_TASK} task is absent). \
-             Run the installer once — `powershell -ExecutionPolicy Bypass -File .\\install.ps1` from the checkout — \
-             which stages the release and registers it; `continuum install` converges an installed machine."
-        ));
-    }
-    let sid = caller_sid().await?;
+/// The judgment seam of `continuum install --supervisor` on Windows: given what the
+/// scheduler reports for both tasks and the caller's SID, resolve the installed release —
+/// the core task's description IS its descriptor — and return the drift verdict against
+/// the contract. continuum-host's arm reads the tasks and injects this; a machine with no
+/// installed release gets the refusal below, fail-closed before any plan exists. (The old
+/// `descriptor_cli` closure was never read by the verb it served — the installed CLI comes
+/// from the descriptor via the envelope — so it stayed dropped, card 77ec829d.)
+pub fn judge_scheduled_tasks(
+    core: &TaskReport,
+    deploy: &TaskReport,
+    sid: &str,
+) -> Result<Vec<(&'static str, Drift)>, String> {
     let cli = match crate::installed_release::envelope(&core.description)? {
         Some(envelope) => {
-            let home=PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE is unset")?).join(".continuum");
-            let program_files=PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
-            envelope.validate(&home,&program_files,&sid)?;
+            let home = PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE is unset")?).join(".continuum");
+            let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
+            envelope.validate(&home, &program_files, sid)?;
             envelope.bootstrap
-        },
-        None => return Err("Legacy supervisor needs one-time protected bootstrap provisioning through the shared installer; no task was changed".into()),
+        }
+        None => {
+            return Err("Legacy supervisor needs one-time protected bootstrap provisioning through the shared installer; no task was changed".into())
+        }
     };
     let plan = SupervisorPlan {
         shell: core.command.clone(),
         arguments: core.arguments.clone(),
         description: core.description.clone(),
-        user_sid: sid,
+        user_sid: sid.to_string(),
         cli,
     };
-    let deploy = task_report(DEPLOY_TASK).await?;
-    let before = drift(&core, &deploy, &plan);
-    if before.is_empty() {
-        println!(
-            "✓ supervisor: converged — {CORE_TASK} S4U at boot (state {}), {DEPLOY_TASK} S4U every {DEPLOY_EVERY_MIN} min (state {})",
-            core.state, deploy.state
-        );
-        return Ok(ArmReport::converged());
-    }
-    for (task, d) in &before {
-        println!("  supervisor: {task}: {d:?}");
-    }
-    if check_only {
-        println!(
-            "✗ supervisor: drifted from the contract in {} way(s); `continuum install` converges it (one elevation)",
-            before.len()
-        );
-        return Ok(ArmReport::read_only(before.len()));
-    }
-    Err("Supervisor provisioning drift requires the shared Windows installer; no task was re-registered and the active release was preserved".into())
-}
-
-/// The elevated child: register exactly the plan, grant the caller read/execute,
-/// leave a receipt. No query, no decision, no second elevation.
-#[cfg(windows)]
-pub fn install_supervisor_elevated(_plan_path: &Path, _plan_sha: &str) -> Result<(), String> {
-    Err("The per-release Rust registrar is retired; use the shared Windows installer to provision the protected supervisor once".into())
+    Ok(drift(&core, &deploy, &plan))
 }
 
 /// The plan the consent was given for, or a refusal: the bytes on disk must hash to

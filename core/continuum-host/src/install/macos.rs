@@ -42,16 +42,16 @@ pub fn register_elevated_lines(plan: &Path, sha256: &str) -> Result<Vec<String>,
 /// stop any core on the socket through the save rail, register with the binary as the
 /// command (system LaunchDaemon by default; [`SupervisorDomain::UserAgent`] = the agent),
 /// hand it the launch, and refuse a core launchd does not own.
-pub async fn install_supervisor_macos_arm<STOP, STOP_FUT, UP, UP_FUT>(
+pub async fn install_supervisor_macos_arm<STOP, StopFut, UP, UpFut>(
     arm: MacosSupervisorArm,
     stop_core: STOP,
     up: UP,
 ) -> Result<ArmReport, ArmError>
 where
-    STOP: FnOnce() -> STOP_FUT,
-    STOP_FUT: std::future::Future<Output = Result<(), ArmError>>,
-    UP: Fn() -> UP_FUT,
-    UP_FUT: std::future::Future<Output = bool>,
+    STOP: FnOnce() -> StopFut,
+    StopFut: std::future::Future<Output = Result<(), ArmError>>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
 {
     use crate::launchd::{live, mac_drift, Domain, MacDrift};
     use std::time::Duration;
@@ -176,10 +176,10 @@ where
 /// only for SUPERVISED. The crash test is the receipt itself — kill -9 the core and time the
 /// relaunch, refusing success unless the core that answers is the job's own pid; refused when
 /// no job is registered (killing an unsupervised core is not a test, it is an outage).
-pub async fn supervisor_status_arm<UP, UP_FUT>(crash_test: bool, socket: &str, up: UP) -> Result<(), ArmError>
+pub async fn supervisor_status_arm<UP, UpFut>(crash_test: bool, socket: &str, up: UP) -> Result<(), ArmError>
 where
-    UP: Fn() -> UP_FUT,
-    UP_FUT: std::future::Future<Output = bool>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
 {
     use crate::launchd::{live, supervision_verdict};
     use std::time::Duration;

@@ -227,25 +227,25 @@ pub fn register_elevated_lines(_plan: &Path, _sha256: &str) -> Result<Vec<String
     Err(ArmError::OtherPlatform { refusal: "install --elevated: the launchd registration is the macOS arm" })
 }
 
-pub async fn install_supervisor_macos_arm<STOP, STOP_FUT, UP, UP_FUT>(
+pub async fn install_supervisor_macos_arm<STOP, StopFut, UP, UpFut>(
     _arm: MacosSupervisorArm,
     _stop_core: STOP,
     _up: UP,
 ) -> Result<ArmReport, ArmError>
 where
-    STOP: FnOnce() -> STOP_FUT,
-    STOP_FUT: std::future::Future<Output = Result<(), ArmError>>,
-    UP: Fn() -> UP_FUT,
-    UP_FUT: std::future::Future<Output = bool>,
+    STOP: FnOnce() -> StopFut,
+    StopFut: std::future::Future<Output = Result<(), ArmError>>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
 {
     let _ = ArmMode::CheckOnly;
     Err(ArmError::OtherPlatform { refusal: "install --supervisor: the launchd agent registration is the macOS arm" })
 }
 
-pub async fn supervisor_status_arm<UP, UP_FUT>(_crash_test: bool, _socket: &str, _up: UP) -> Result<(), ArmError>
+pub async fn supervisor_status_arm<UP, UpFut>(_crash_test: bool, _socket: &str, _up: UP) -> Result<(), ArmError>
 where
-    UP: Fn() -> UP_FUT,
-    UP_FUT: std::future::Future<Output = bool>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
 {
     Err(ArmError::OtherPlatform {
         refusal: "supervisor-status reads launchd; on Windows the ContinuumCore task is the supervisor (card 7b56a84b)",
