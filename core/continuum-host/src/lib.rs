@@ -11,6 +11,7 @@ pub mod core_handoff;
 pub mod core_ipc;
 pub mod durable;
 pub mod file_identity;
+pub mod file_links;
 pub mod host_memory;
 pub mod local_stream;
 pub mod mapped_region;
