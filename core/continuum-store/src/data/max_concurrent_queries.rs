@@ -734,7 +734,7 @@ mod in_flight_tests {
         let mut scan = gate.claim("h", None).await;
         gate.settle(&mut scan, "h", 3_000, 12); // measured: this handle's results take 3_000 bytes unbounded
         drop(scan);
-        let capped = gate.claim("h", None).await; // later full scans claim the measured 3_000, not the whole pool — small learned queries are no longer queued behind them
+        let _capped = gate.claim("h", None).await; // later full scans claim the measured 3_000, not the whole pool — small learned queries are no longer queued behind them
         assert_eq!(gate.in_flight(), 3_000);
     }
 
@@ -745,7 +745,7 @@ mod in_flight_tests {
         assert_eq!(gate.in_flight(), 10_000);
         gate.settle(&mut scan, "h", 0, 0); // empty result: nothing measured (a zero high-water would admit every later full scan for free)
         drop(scan);
-        let again = gate.claim("h", None).await; // still a first-touch handle: the whole pool until something real is measured
+        let _again = gate.claim("h", None).await; // still a first-touch handle: the whole pool until something real is measured
         assert_eq!(gate.in_flight(), 10_000);
     }
 
