@@ -196,6 +196,24 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
         // Only minds with a per-item bound crowd it (`room`); background work has none.
         let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
+        // Amortization gate: if BOTH ready minds have projected yield less than
+        // their respective switch-in costs, neither is worth switching for —
+        // a forced switch would just ping-pong two short-lived tasks. We skip the
+        // envelope's overdue gate in this case (the running mind finishes her small
+        // remainder without paying an unnecessary switch cost). When only one or
+        // neither has measurable yield we fall through to deadline enforcement below.
+        let both_tiny = ready.iter().enumerate().all(|(_, mind)| {
+            match (mind.remaining.value(), mind.step.value()) {
+                (Some(rem), Some(per)) => {
+                    let yld = Duration::from_secs_f64(rem as f64 * per.as_secs_f64());
+                    mind.switch_in.value().is_some_and(|sw| yld < sw)
+                }
+                _ => false, // unmeasured step/remaining: not tiny, defer to deadline
+            }
+        });
+        if both_tiny && !ready.is_empty() {
+            return Gate::Forced(Action::Continue);
+        }
         let overdue = ready.iter().enumerate().filter(|_| crowded).filter_map(|(slot, mind)| mind.slack().map(|left| (slot, left))).min_by_key(|&(_, left)| left);
         if let Some((slot, _)) = overdue {
             return Gate::Forced(Action::Switch(slot as Slot));
