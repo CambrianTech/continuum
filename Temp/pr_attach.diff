@@ -1,0 +1,1279 @@
+diff --git a/crates/airc-bus/src/history_range.rs b/crates/airc-bus/src/history_range.rs
+new file mode 100644
+index 00000000..0ff7266c
+--- /dev/null
++++ b/crates/airc-bus/src/history_range.rs
+@@ -0,0 +1,63 @@
++//! Which of a room's durable envelopes a bounded history read selects: the cursor range and the
++//! kinds. One value for every leg that answers such a read (the router's ring, the in-memory
++//! matcher, a store's SQL), so they cannot disagree about what is in it.
++
++use airc_core::{EventId, RoomId};
++
++use crate::envelope::{Cursor, Envelope, Kind, Seq};
++
++/// The durable envelopes of `channel` strictly after `after` and at or before `through`.
++#[derive(Debug, Clone, Copy)]
++pub struct HistoryRange<'a> {
++    pub channel: RoomId,
++    pub after: Cursor,
++    pub through: Cursor,
++    /// `None` selects every kind.
++    pub kinds: Option<&'a [Kind]>,
++}
++
++impl HistoryRange<'static> {
++    /// Every kind in `(after, through]`.
++    pub fn new(channel: RoomId, after: Cursor, through: Cursor) -> Self {
++        Self {
++            channel,
++            after,
++            through,
++            kinds: None,
++        }
++    }
++
++    /// Every kind from the room's first envelope up to `through`.
++    pub fn from_start(channel: RoomId, through: Cursor) -> Self {
++        Self::new(channel, Self::start(), through)
++    }
++
++    /// The position before every envelope a room can hold: no event has the nil id.
++    fn start() -> Cursor {
++        Cursor::new(Seq::new(0, 0), EventId::from_u128(0))
++    }
++}
++
++impl HistoryRange<'_> {
++    /// The same range, selecting only `kinds` when given.
++    pub fn of_kinds(self, kinds: Option<&[Kind]>) -> HistoryRange<'_> {
++        HistoryRange {
++            channel: self.channel,
++            after: self.after,
++            through: self.through,
++            kinds,
++        }
++    }
++
++    /// Whether `envelope` is durable history this range selects.
++    pub fn admits(&self, envelope: &Envelope) -> bool {
++        let at = envelope.cursor();
++        envelope.channel == self.channel
++            && envelope.delivery.is_durable()
++            && at.is_after(&self.after)
++            && !at.is_after(&self.through)
++            && self
++                .kinds
++                .is_none_or(|kinds| kinds.contains(&envelope.kind))
++    }
++}
+diff --git a/crates/airc-bus/src/lib.rs b/crates/airc-bus/src/lib.rs
+index 07bd8235..1de36061 100644
+--- a/crates/airc-bus/src/lib.rs
++++ b/crates/airc-bus/src/lib.rs
+@@ -34,6 +34,7 @@
+ //! - [`ring`] — the per-channel [`HotRing`] (pinned-until-persisted).
+ //! - [`ephemeral`] — the coalesced [`EphemeralCache`] (latest-wins + TTL).
+ //! - [`filter`] — the subscription [`Filter`] predicate.
++//! - [`history_range`] — the [`HistoryRange`] a bounded history read selects.
+ //! - [`router`] — the [`EventRouter`] (publish + subscribe + write-behind).
+ 
+ pub mod addressing;
+@@ -42,6 +43,7 @@ pub mod envelope;
+ pub mod ephemeral;
+ pub mod error;
+ pub mod filter;
++pub mod history_range;
+ pub mod matched;
+ pub mod ring;
+ pub mod router;
+@@ -55,6 +57,7 @@ pub use envelope::{Cursor, DeliveryClass, Envelope, Kind, Seq, Target};
+ pub use ephemeral::{EphemeralCache, HEADER_EPHEMERAL_TTL_MS};
+ pub use error::{BusError, Result};
+ pub use filter::Filter;
++pub use history_range::HistoryRange;
+ pub use ring::HotRing;
+ pub use router::{
+     EventRouter, ForwardItem, ForwardKey, ForwardLatest, LagFlag, PublishIfNew, RouterConfig,
+diff --git a/crates/airc-bus/src/matched.rs b/crates/airc-bus/src/matched.rs
+index c2bfa6b6..581887ee 100644
+--- a/crates/airc-bus/src/matched.rs
++++ b/crates/airc-bus/src/matched.rs
+@@ -2,24 +2,16 @@
+ //! sink and for a store's unsettled read, which loads its newest span by rowid and matches it
+ //! here, from each envelope, needing no derived data or index.
+ 
+-use airc_core::{HeaderFilter, HistoryCount, HistoryMatch, RoomId, RuntimeSelf};
++use airc_core::{HeaderFilter, HistoryCount, HistoryMatch, RuntimeSelf};
+ 
+-use crate::envelope::{Cursor, Envelope};
++use crate::envelope::Envelope;
++use crate::history_range::HistoryRange;
+ 
+-fn in_range(e: &Envelope, channel: RoomId, after: &Cursor, through: &Cursor) -> bool {
+-    e.channel == channel
+-        && e.delivery.is_durable()
+-        && e.cursor().is_after(after)
+-        && !e.cursor().is_after(through)
+-}
+-
+-/// The durable envelopes of `channel` in `(after, through]` matching `rule`: the first `limit`
++/// The envelopes of `range` matching `rule`: the first `limit`
+ /// in cursor order (the last `limit` for `tail`).
+ pub fn page<'a>(
+     events: impl IntoIterator<Item = &'a Envelope>,
+-    channel: RoomId,
+-    after: Cursor,
+-    through: Cursor,
++    range: HistoryRange<'_>,
+     rule: HistoryMatch<'_>,
+     limit: usize,
+     tail: bool,
+@@ -27,27 +19,25 @@ pub fn page<'a>(
+     airc_core::bounded_selection::select(
+         events
+             .into_iter()
+-            .filter(|e| in_range(e, channel, &after, &through) && e.matches_history(rule)),
++            .filter(|e| range.admits(e) && e.matches_history(rule)),
+         |e| (e.seq, e.event_id.0),
+         limit,
+         tail,
+     )
+ }
+ 
+-/// How many durable envelopes of `channel` in `(after, through]` match `headers`, without
++/// How many envelopes of `range` match `headers`, without
+ /// `exclude`'s own sends: newest first, stopping past the cap like every store's count.
+ pub fn count<'a>(
+     events: impl IntoIterator<Item = &'a Envelope>,
+-    channel: RoomId,
+-    after: Cursor,
+-    through: Cursor,
++    range: HistoryRange<'_>,
+     headers: &HeaderFilter,
+     exclude: Option<&RuntimeSelf>,
+ ) -> HistoryCount {
+     let mut matched: Vec<&Envelope> = events
+         .into_iter()
+         .filter(|e| {
+-            in_range(e, channel, &after, &through)
++            range.admits(e)
+                 && headers.matches(&e.headers)
+                 && !exclude.is_some_and(|rule| rule.is_self(&e.headers, e.from.1))
+         })
+diff --git a/crates/airc-bus/src/router/history.rs b/crates/airc-bus/src/router/history.rs
+index 664dcaa8..02ac9441 100644
+--- a/crates/airc-bus/src/router/history.rs
++++ b/crates/airc-bus/src/router/history.rs
+@@ -1,6 +1,7 @@
+ //! The router's durable reads: cursors, tails, filtered history pages and counts.
+ 
+ use super::*;
++use crate::history_range::HistoryRange;
+ 
+ impl EventRouter {
+     /// **Card 7d5b6a65.** Return the cursor of the most-recent envelope
+@@ -239,9 +240,7 @@ impl EventRouter {
+     /// pending writes remain visible (matched on demand, so always settled).
+     pub async fn matching_history(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         rule: airc_core::HistoryMatch<'_>,
+         limit: usize,
+         tail: bool,
+@@ -253,20 +252,15 @@ impl EventRouter {
+             });
+         }
+         let mut rows = {
+-            let shard = self.shard_for(channel);
++            let shard = self.shard_for(range.channel);
+             let map = shard.channels.lock().unwrap_or_else(|p| p.into_inner());
+-            map.get(&channel.0.as_u128())
++            map.get(&range.channel.0.as_u128())
+                 .map(|state| {
+                     state
+                         .ring
+                         .replay_after(None)
+                         .into_iter()
+-                        .filter(|e| {
+-                            e.delivery.is_durable()
+-                                && e.cursor().is_after(&after)
+-                                && !e.cursor().is_after(&through)
+-                                && e.matches_history(rule)
+-                        })
++                        .filter(|e| range.admits(e) && e.matches_history(rule))
+                         .collect::<Vec<_>>()
+                 })
+                 .unwrap_or_default()
+@@ -274,7 +268,7 @@ impl EventRouter {
+         let durable = self
+             .inner
+             .sink
+-            .page_matching(channel, after, through, rule, limit, tail)
++            .page_matching(range, rule, limit, tail)
+             .await?;
+         rows.extend(durable.rows.into_iter().map(Arc::new));
+         rows.sort_by_key(|e| (e.seq, e.event_id.0));
+@@ -354,44 +348,44 @@ impl EventRouter {
+     /// Splitting at the sink head counts each event once.
+     pub async fn count_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         headers: &airc_core::HeaderFilter,
+         exclude: Option<&airc_core::RuntimeSelf>,
+     ) -> crate::Result<airc_core::HistoryCount> {
+-        let sink_head = self.inner.sink.head_cursor(channel).await?;
+-        let durable_through = match sink_head {
+-            Some(head) if through.is_after(&head) => head,
+-            Some(_) => through,
+-            None => after,
++        let persisted_through = match self.inner.sink.head_cursor(range.channel).await? {
++            Some(head) if range.through.is_after(&head) => head,
++            Some(_) => range.through,
++            None => range.after,
+         };
+-        let durable = if durable_through.is_after(&after) {
+-            self.inner
++        let (durable, pending) = if persisted_through.is_after(&range.after) {
++            let persisted = HistoryRange {
++                through: persisted_through,
++                ..range
++            };
++            let durable = self
++                .inner
+                 .sink
+-                .count_matching(channel, after, durable_through, headers, exclude)
+-                .await?
+-        } else {
+-            airc_core::HistoryCount::default()
+-        };
+-        let pending_after = if durable_through.is_after(&after) {
+-            durable_through
++                .count_matching(persisted, headers, exclude)
++                .await?;
++            let pending = HistoryRange {
++                after: persisted_through,
++                ..range
++            };
++            (durable, pending)
+         } else {
+-            after
++            (airc_core::HistoryCount::default(), range)
+         };
+         let pending = {
+-            let shard = self.shard_for(channel);
++            let shard = self.shard_for(range.channel);
+             let map = shard.channels.lock().unwrap_or_else(|p| p.into_inner());
+-            map.get(&channel.0.as_u128())
++            map.get(&range.channel.0.as_u128())
+                 .map(|state| {
+                     state
+                         .ring
+                         .replay_after(None)
+                         .into_iter()
+                         .filter(|e| {
+-                            e.delivery.is_durable()
+-                                && e.cursor().is_after(&pending_after)
+-                                && !e.cursor().is_after(&through)
++                            pending.admits(e)
+                                 && headers.matches(&e.headers)
+                                 && !exclude.is_some_and(|rule| rule.is_self(&e.headers, e.from.1))
+                         })
+@@ -458,14 +452,14 @@ mod tests {
+         let any = airc_core::HeaderFilter::Any;
+         assert_eq!(
+             router
+-                .count_matching(room, after, through, &any, None)
++                .count_matching(HistoryRange::new(room, after, through), &any, None)
+                 .await
+                 .unwrap(),
+             expect(6)
+         );
+         assert_eq!(
+             router
+-                .count_matching(room, after, through, &routed, None)
++                .count_matching(HistoryRange::new(room, after, through), &routed, None)
+                 .await
+                 .unwrap(),
+             expect(5)
+@@ -485,20 +479,20 @@ mod tests {
+         // client's own unstamped send, so excluding self leaves nothing.
+         let me = airc_core::RuntimeSelf::new(from.1, None);
+         let own = router
+-            .count_matching(room, after, through, &any, Some(&me))
++            .count_matching(HistoryRange::new(room, after, through), &any, Some(&me))
+             .await
+             .unwrap();
+         assert_eq!(own.count, 0);
+         assert_eq!(
+             router
+-                .count_matching(room, after, through, &any, None)
++                .count_matching(HistoryRange::new(room, after, through), &any, None)
+                 .await
+                 .unwrap(),
+             expect(6)
+         );
+         assert_eq!(
+             router
+-                .count_matching(room, after, through, &routed, None)
++                .count_matching(HistoryRange::new(room, after, through), &routed, None)
+                 .await
+                 .unwrap(),
+             expect(5)
+diff --git a/crates/airc-bus/src/sink.rs b/crates/airc-bus/src/sink.rs
+index 43fcbe67..a7c29de0 100644
+--- a/crates/airc-bus/src/sink.rs
++++ b/crates/airc-bus/src/sink.rs
+@@ -19,6 +19,7 @@ use airc_core::RoomId;
+ 
+ use crate::envelope::{Cursor, Envelope, Kind};
+ use crate::error::Result;
++use crate::history_range::HistoryRange;
+ 
+ /// The durable event tier. `append` persists one `Durable` envelope; `page`
+ /// returns events strictly *after* a cursor for cold/deep replay past the ring
+@@ -57,20 +58,18 @@ pub trait DurableSink: Send + Sync {
+     /// `from_cursor`, in total order. `from_cursor == None` means "from the
+     /// beginning of the channel." This is the deep-replay leg of the cursor
+     /// contract (§3.5).
+-    /// Matching durable rows within a fixed inclusive snapshot, filtered before
++    /// Matching durable rows of `range` (a fixed inclusive snapshot), filtered before
+     /// LIMIT by headers and, when `rule.addressed_to` is set, by addressee, with the page's
+     /// [`airc_core::Settlement`]. A sink without this capability must refuse, never emulate
+     /// with an unbounded scan.
+     async fn page_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         rule: airc_core::HistoryMatch<'_>,
+         limit: usize,
+         tail: bool,
+     ) -> Result<airc_core::HistoryPage<Envelope>> {
+-        let _ = (channel, after, through, rule, limit, tail);
++        let _ = (range, rule, limit, tail);
+         Err(crate::BusError::Sink(
+             "filtered history unsupported by sink".into(),
+         ))
+@@ -82,13 +81,11 @@ pub trait DurableSink: Send + Sync {
+     /// with a scan.
+     async fn count_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         headers: &airc_core::HeaderFilter,
+         exclude: Option<&airc_core::RuntimeSelf>,
+     ) -> Result<airc_core::HistoryCount> {
+-        let _ = (channel, after, through, headers, exclude);
++        let _ = (range, headers, exclude);
+         Err(crate::BusError::Sink(
+             "history count unsupported by sink".into(),
+         ))
+@@ -273,18 +270,18 @@ impl DurableSink for InMemoryDurableSink {
+ 
+     async fn count_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         headers: &airc_core::HeaderFilter,
+         exclude: Option<&airc_core::RuntimeSelf>,
+     ) -> Result<airc_core::HistoryCount> {
+         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+         Ok(crate::matched::count(
+-            guard.events.get(&channel.0.as_u128()).into_iter().flatten(),
+-            channel,
+-            after,
+-            through,
++            guard
++                .events
++                .get(&range.channel.0.as_u128())
++                .into_iter()
++                .flatten(),
++            range,
+             headers,
+             exclude,
+         ))
+@@ -292,9 +289,7 @@ impl DurableSink for InMemoryDurableSink {
+ 
+     async fn page_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         rule: airc_core::HistoryMatch<'_>,
+         limit: usize,
+         tail: bool,
+@@ -303,10 +298,12 @@ impl DurableSink for InMemoryDurableSink {
+         // Matched on demand from each envelope: nothing here is ever owed.
+         Ok(airc_core::HistoryPage {
+             rows: crate::matched::page(
+-                guard.events.get(&channel.0.as_u128()).into_iter().flatten(),
+-                channel,
+-                after,
+-                through,
++                guard
++                    .events
++                    .get(&range.channel.0.as_u128())
++                    .into_iter()
++                    .flatten(),
++                range,
+                 rule,
+                 limit,
+                 tail,
+diff --git a/crates/airc-daemon/src/attach_page.rs b/crates/airc-daemon/src/attach_page.rs
+new file mode 100644
+index 00000000..d4877401
+--- /dev/null
++++ b/crates/airc-daemon/src/attach_page.rs
+@@ -0,0 +1,111 @@
++//! The one page an attach that starts in the past earns before its live stream (Joel, 2026-10-06:
++//! replaying more down a stream "should be impossible"). Older history is paged backward on demand
++//! with `Inbox { before }`.
++//!
++//! The store picks the page: the newest [`ATTACH_PAGE`] events after the bookmark that the
++//! consumer's filter admits, and a count of the rest. The previous walk read whole rows 256 at a
++//! time and filtered them here, so a consumer whose bookmark was already current still paid for 256
++//! payloads. On the M5 on 2026-12-17 at 15:04Z one core restart re-attached its rooms that way: 113
++//! such reads, 316 s of query time in one minute, with the pool's other readers queued behind them
++//! for up to 10 s each.
++
++use std::sync::Arc;
++
++use airc_bus::envelope::{Cursor, DeliveryClass, Envelope};
++use airc_bus::{Filter, HistoryRange};
++use airc_core::{HistoryMatch, RoomId, Settlement};
++use airc_ipc::response::Response;
++
++use crate::state::DaemonState;
++
++/// How many events the page carries, whatever the request asks.
++const ATTACH_PAGE: usize = 10;
++
++/// The newest events the consumer's filter admits after its bookmark, oldest first; how many more
++/// it left out; and the tip the page was read at, so the live stream never writes an event twice.
++pub(crate) struct AttachPage {
++    pub(crate) events: Vec<Arc<Envelope>>,
++    skipped: u64,
++    /// `skipped` is a lower bound: the store stopped counting at its cap, or is still indexing.
++    skipped_at_least: bool,
++    pub(crate) through: Option<Cursor>,
++}
++
++impl AttachPage {
++    /// Read `channel`'s page at its current tip.
++    pub(crate) async fn read(
++        state: &DaemonState,
++        channel: RoomId,
++        filter: &Filter,
++        bookmark: Option<Cursor>,
++    ) -> airc_bus::Result<Self> {
++        let through = state.router.durable_tip(channel).await?;
++        let nothing = Self {
++            events: Vec::new(),
++            skipped: 0,
++            skipped_at_least: false,
++            through,
++        };
++        let Some(tip) = through else {
++            return Ok(nothing); // the room has no history
++        };
++        let wants_history = filter
++            .delivery
++            .as_ref()
++            .is_none_or(|classes| classes.contains(&DeliveryClass::Durable));
++        if !wants_history || bookmark.is_some_and(|read| !tip.is_after(&read)) {
++            return Ok(nothing);
++        }
++        let range = match bookmark {
++            Some(read) => HistoryRange::new(channel, read, tip),
++            None => HistoryRange::from_start(channel, tip),
++        }
++        .of_kinds(filter.kinds.as_deref());
++        let page = state
++            .router
++            .matching_history(
++                range,
++                HistoryMatch::headers(&filter.headers),
++                ATTACH_PAGE,
++                true,
++            )
++            .await?;
++        let settled = page.settlement == Settlement::Settled;
++        if settled && page.rows.len() < ATTACH_PAGE {
++            return Ok(Self {
++                events: page.rows, // the page holds them all: nothing to count
++                ..nothing
++            });
++        }
++        let count = state
++            .router
++            .count_matching(range, &filter.headers, None)
++            .await?;
++        Ok(Self {
++            skipped: count.count.saturating_sub(page.rows.len() as u64),
++            skipped_at_least: count.more || count.settlement != Settlement::Settled,
++            events: page.rows,
++            through,
++        })
++    }
++
++    /// The summary frame: written whenever the page left something out (the
++    /// consumer must know there is more to page back), or when the consumer
++    /// persists cursors and the page delivered anything. `channel` names the
++    /// room on a set attach, where one stream carries several.
++    pub(crate) fn summary(&self, heartbeat: bool, channel: Option<RoomId>) -> Option<Response> {
++        let through = self.through?;
++        (self.skipped > 0 || (heartbeat && !self.events.is_empty())).then_some(
++            Response::AttachCursorAdvanced {
++                skipped: self.skipped,
++                advanced_to: airc_ipc::request::IpcCursor {
++                    epoch: through.seq.epoch,
++                    counter: through.seq.counter,
++                    event_id: through.event_id,
++                },
++                channel,
++                skipped_at_least: self.skipped_at_least,
++            },
++        )
++    }
++}
+diff --git a/crates/airc-daemon/src/handlers.rs b/crates/airc-daemon/src/handlers.rs
+index dbd14931..179faa4a 100644
+--- a/crates/airc-daemon/src/handlers.rs
++++ b/crates/airc-daemon/src/handlers.rs
+@@ -606,9 +606,7 @@ async fn handle_scan_inbox(
+     let page = match state
+         .router
+         .matching_history(
+-            request.channel,
+-            after,
+-            through,
++            airc_bus::HistoryRange::new(request.channel, after, through),
+             airc_core::HistoryMatch {
+                 headers: &request.headers,
+                 addressed_to: request.addressed_to,
+@@ -643,9 +641,7 @@ async fn handle_count_inbox(
+     match state
+         .router
+         .count_matching(
+-            request.channel,
+-            after,
+-            through,
++            airc_bus::HistoryRange::new(request.channel, after, through),
+             &request.headers,
+             request.exclude_self.as_ref(),
+         )
+diff --git a/crates/airc-daemon/src/lib.rs b/crates/airc-daemon/src/lib.rs
+index 3029d9b1..641caa78 100644
+--- a/crates/airc-daemon/src/lib.rs
++++ b/crates/airc-daemon/src/lib.rs
+@@ -35,6 +35,7 @@
+ mod addressed_connection;
+ pub use addressed_connection::AddressedAdmissionError;
+ pub mod addressed_switch;
++mod attach_page;
+ pub mod auto_update;
+ #[cfg(unix)]
+ mod file_capacity;
+diff --git a/crates/airc-daemon/src/server.rs b/crates/airc-daemon/src/server.rs
+index 86e54797..54192c2a 100644
+--- a/crates/airc-daemon/src/server.rs
++++ b/crates/airc-daemon/src/server.rs
+@@ -32,6 +32,7 @@ use airc_ipc::request::{AttachRequest, AttachStart, Request};
+ use airc_ipc::response::Response;
+ use airc_ipc::transport::{IpcAcceptError, IpcListener, IpcStream};
+ 
++use crate::attach_page::AttachPage;
+ use crate::handlers::dispatch;
+ use crate::state::DaemonState;
+ 
+@@ -605,7 +606,7 @@ where
+     // written twice.
+     let mut seen_through: Option<Cursor> = None;
+     if let Some(bookmark) = past_start {
+-        let page = attach_page(&state, channel, &filter, bookmark)
++        let page = AttachPage::read(&state, channel, &filter, bookmark)
+             .await
+             .map_err(|error| DaemonError::Io(std::io::Error::other(error)))?;
+         for env in &page.events {
+@@ -946,7 +947,7 @@ where
+     // its room. The room's resume point moves to its page's tip, so a later
+     // lag re-reads from there, never from the old bookmark.
+     for (room, bookmark) in pages {
+-        let page = attach_page(&state, room, &filter_for(room), bookmark)
++        let page = AttachPage::read(&state, room, &filter_for(room), bookmark)
+             .await
+             .map_err(|error| DaemonError::Io(std::io::Error::other(error)))?;
+         for env in &page.events {
+@@ -1030,25 +1031,6 @@ async fn client_hung_up<R: AsyncReadExt + Unpin>(mut reader: R) {
+     }
+ }
+ 
+-/// The most history one attach streams: its newest page. Every start in the
+-/// past, a bookmark or the transcript start, gets at most this many events,
+-/// whatever the request asks (Joel, 2026-10-06: replaying more down a stream
+-/// "should be impossible"). Older history is paged backward on demand with
+-/// `Inbox { before }`.
+-pub(crate) const ATTACH_PAGE: usize = 10;
+-
+-/// How many unread events beyond its page an attach counts before it reports
+-/// "at least this many". Counting is a bounded store read, never a stream.
+-const UNREAD_COUNT_CAP: u64 = 10_000;
+-
+-/// How many durable rows one attach's backward walk reads, matched or not.
+-/// The match cap alone let a rarely-matching filter scan the whole store
+-/// (Fable on #1543); past this the count is reported as "at least".
+-const PAGE_SCAN_ROWS_CAP: u64 = 50_000;
+-
+-/// Durable rows read per backward step of the page-and-count walk.
+-const PAGE_SCAN_STEP: usize = 256;
+-
+ /// `None` = the live edge only; `Some(None)` = the transcript start;
+ /// `Some(Some(c))` = a bookmark. The last two are both "a start in the past"
+ /// and are served the same way: one page, then live.
+@@ -1060,101 +1042,6 @@ fn past_start_of(start: AttachStart) -> Option<Option<Cursor>> {
+     }
+ }
+ 
+-/// One attach's page: the newest events the consumer's filter admits, after
+-/// its bookmark, oldest first; how many more it left out; and the tip the
+-/// page was read at, so the live stream never writes an event twice.
+-struct AttachPage {
+-    events: Vec<Arc<Envelope>>,
+-    skipped: u64,
+-    /// The walk stopped at a cap before reaching the bookmark or the start:
+-    /// `skipped` is a lower bound, not a count.
+-    skipped_at_least: bool,
+-    through: Option<Cursor>,
+-}
+-
+-impl AttachPage {
+-    /// The summary frame: written whenever the page left something out (the
+-    /// consumer must know there is more to page back), or when the consumer
+-    /// persists cursors and the page delivered anything. `channel` names the
+-    /// room on a set attach, where one stream carries several.
+-    fn summary(&self, heartbeat: bool, channel: Option<airc_core::RoomId>) -> Option<Response> {
+-        let through = self.through?;
+-        (self.skipped > 0 || (heartbeat && !self.events.is_empty())).then_some(
+-            Response::AttachCursorAdvanced {
+-                skipped: self.skipped,
+-                advanced_to: airc_ipc::request::IpcCursor {
+-                    epoch: through.seq.epoch,
+-                    counter: through.seq.counter,
+-                    event_id: through.event_id,
+-                },
+-                channel,
+-                skipped_at_least: self.skipped_at_least,
+-            },
+-        )
+-    }
+-}
+-
+-/// Read one attach's page BACKWARD from the tip: the newest `ATTACH_PAGE`
+-/// durable events after `bookmark` that `filter` admits, and a count of the
+-/// older ones it left out (capped at `UNREAD_COUNT_CAP`). Work is bounded by
+-/// the count cap, never by how deep the room is or how old the bookmark.
+-async fn attach_page(
+-    state: &DaemonState,
+-    channel: airc_core::RoomId,
+-    filter: &Filter,
+-    bookmark: Option<Cursor>,
+-) -> Result<AttachPage, String> {
+-    let mut newest_first: Vec<Arc<Envelope>> = Vec::new();
+-    let mut skipped: u64 = 0;
+-    let mut skipped_at_least = false;
+-    let mut scanned: u64 = 0;
+-    let mut through: Option<Cursor> = None;
+-    let mut before: Option<Cursor> = None;
+-    'walk: loop {
+-        let rows = state
+-            .router
+-            .durable_tail_before(channel, before, PAGE_SCAN_STEP)
+-            .await
+-            .map_err(|error| format!("attach page: {error}"))?;
+-        let exhausted = rows.len() < PAGE_SCAN_STEP;
+-        for env in rows.iter().rev() {
+-            let cursor = env.cursor();
+-            through.get_or_insert(cursor);
+-            if bookmark.is_some_and(|b| !cursor.is_after(&b)) {
+-                break 'walk; // reached what the consumer had already read
+-            }
+-            scanned += 1;
+-            if scanned > PAGE_SCAN_ROWS_CAP {
+-                skipped_at_least = true;
+-                break 'walk;
+-            }
+-            if !filter.matches(env) {
+-                continue;
+-            }
+-            if newest_first.len() < ATTACH_PAGE {
+-                newest_first.push(env.clone());
+-            } else {
+-                skipped += 1;
+-                if skipped >= UNREAD_COUNT_CAP {
+-                    skipped_at_least = true;
+-                    break 'walk;
+-                }
+-            }
+-        }
+-        match rows.first() {
+-            Some(oldest) if !exhausted => before = Some(oldest.cursor()),
+-            _ => break,
+-        }
+-    }
+-    newest_first.reverse();
+-    Ok(AttachPage {
+-        events: newest_first,
+-        skipped,
+-        skipped_at_least,
+-        through,
+-    })
+-}
+-
+ async fn write_response<W>(writer: &mut W, response: &Response) -> Result<(), DaemonError>
+ where
+     W: AsyncWriteExt + Unpin,
+diff --git a/crates/airc-daemon/tests/attach_backlog_coalesce.rs b/crates/airc-daemon/tests/attach_backlog_coalesce.rs
+index a8976d93..a9b15c71 100644
+--- a/crates/airc-daemon/tests/attach_backlog_coalesce.rs
++++ b/crates/airc-daemon/tests/attach_backlog_coalesce.rs
+@@ -287,6 +287,54 @@ async fn attach_ok(daemon: &TestDaemon, request: AttachRequest) -> airc_ipc::tra
+     }
+ }
+ 
++// what this catches: the filter reaching the store. A page holds the newest
++// events the consumer asked for, however many others are newer, and its summary
++// counts only those; a room with more unread than the store counts says "at
++// least"; a bookmark at the tip gets no page at all.
++#[tokio::test]
++async fn a_filtered_attach_pages_and_counts_only_what_it_asked_for() {
++    let daemon = start_daemon().await;
++    let channel = RoomId::new();
++    let cursors = publish_n(&daemon, channel, 1_200).await;
++    let tip = *cursors.last().expect("published");
++    let events_only = AttachRequest::new(channel, AttachStart::FromTranscriptStart)
++        .with_kinds(vec![IpcKind::Event]);
++    let mut stream = attach_ok(&daemon, events_only).await;
++    let live = publish_live_at(&daemon, channel, b"a message").await;
++    let quiet = tokio::time::timeout(
++        Duration::from_millis(300),
++        read_frame::<_, Response>(&mut stream),
++    );
++    assert!(quiet.await.is_err(), "no event matches, so nothing is sent");
++
++    let everything = AttachRequest::new(channel, AttachStart::FromTranscriptStart);
++    let mut stream = attach_ok(&daemon, everything).await;
++    read_events(&mut stream, PAGE, "everything").await;
++    match next_frame(&mut stream, "everything: summary").await {
++        Response::AttachCursorAdvanced {
++            skipped,
++            skipped_at_least,
++            ..
++        } => assert_eq!(
++            (skipped, skipped_at_least),
++            (airc_core::HISTORY_COUNT_CAP - PAGE as u64, true)
++        ),
++        other => panic!("expected the summary, got {other:?}"),
++    }
++
++    let after_tip = AttachRequest::new(channel, AttachStart::After(tip));
++    let mut stream = attach_ok(&daemon, after_tip).await;
++    assert_eq!(
++        read_events(&mut stream, 1, "one unread").await,
++        ["a message"]
++    );
++    let current = AttachRequest::new(channel, AttachStart::After(live));
++    let mut stream = attach_ok(&daemon, current).await;
++    publish_live_at(&daemon, channel, b"next").await;
++    assert_eq!(read_events(&mut stream, 1, "current").await, ["next"]);
++    daemon.stop().await;
++}
++
+ // what this catches (Joel, 2026-10-06: replaying history down a stream
+ // "should be impossible"; attach "anchors at NOW and pages BACKWARD"): every
+ // start in the past, whatever flags it carries, streams at most one page of
+diff --git a/crates/airc-store/src/bus_sink.rs b/crates/airc-store/src/bus_sink.rs
+index 6c2958cd..9c81498b 100644
+--- a/crates/airc-store/src/bus_sink.rs
++++ b/crates/airc-store/src/bus_sink.rs
+@@ -36,7 +36,7 @@ use sea_orm::{
+ };
+ 
+ use airc_bus::envelope::{Cursor, DeliveryClass, Envelope, Kind, Target};
+-use airc_bus::{BusError, DurableSink, Seq};
++use airc_bus::{BusError, DurableSink, HistoryRange, Seq};
+ use airc_core::{ClientId, EventId, Headers, PeerId, RoomId};
+ 
+ use crate::entities::bus_event;
+@@ -289,9 +289,7 @@ impl DurableSink for SqliteDurableSink {
+ 
+     async fn page_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         rule: airc_core::HistoryMatch<'_>,
+         limit: usize,
+         tail: bool,
+@@ -319,7 +317,7 @@ impl DurableSink for SqliteDurableSink {
+                         crate::settling::Reach::Newest(span) => *span,
+                         crate::settling::Reach::Whole => {
+                             let mut branches = Vec::new();
+-                            for query in page_rows(channel, after, through, rule, bounded, tail) {
++                            for query in page_rows(range, rule, bounded, tail) {
+                                 branches.push(
+                                     query
+                                         .all(&self.readers)
+@@ -347,9 +345,7 @@ impl DurableSink for SqliteDurableSink {
+                         .collect::<Result<Vec<_>, BusError>>()?;
+                     Ok(airc_bus::matched::page(
+                         envelopes.iter(),
+-                        channel,
+-                        after,
+-                        through,
++                        range,
+                         rule,
+                         limit,
+                         tail,
+@@ -362,9 +358,7 @@ impl DurableSink for SqliteDurableSink {
+ 
+     async fn count_matching(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         headers: &airc_core::HeaderFilter,
+         exclude: Option<&airc_core::RuntimeSelf>,
+     ) -> Result<airc_core::HistoryCount, BusError> {
+@@ -381,14 +375,7 @@ impl DurableSink for SqliteDurableSink {
+                         crate::settling::Reach::Newest(span) => *span,
+                         crate::settling::Reach::Whole => {
+                             return self
+-                                .count_indexed(
+-                                    channel,
+-                                    after,
+-                                    through,
+-                                    headers,
+-                                    exclude,
+-                                    reads_derived,
+-                                )
++                                .count_indexed(range, headers, exclude, reads_derived)
+                                 .await
+                         }
+                     };
+@@ -401,9 +388,7 @@ impl DurableSink for SqliteDurableSink {
+                         .collect::<Result<Vec<_>, BusError>>()?;
+                     Ok(airc_bus::matched::count(
+                         envelopes.iter(),
+-                        channel,
+-                        after,
+-                        through,
++                        range,
+                         headers,
+                         exclude,
+                     ))
+@@ -509,7 +494,7 @@ impl DurableSink for SqliteDurableSink {
+ 
+         let mut query = bus_event::Entity::find()
+             .filter(bus_event::Column::RoomId.eq(channel.as_uuid()))
+-            .filter(bus_event::Column::Kind.is_in(kinds.iter().map(|k| kind_to_text(*k))));
++            .filter(of_kinds(kinds));
+ 
+         if let Some(c) = before {
+             query = query.filter(crate::cursor_range::bus_before(c));
+@@ -527,24 +512,18 @@ impl DurableSink for SqliteDurableSink {
+         rows.into_iter().rev().map(from_model).collect()
+     }
+ 
+-    /// Card 7d5b6a65: efficient head-cursor query for the
+-    /// `AttachRequest::from_now` path. The trait's default impl pages
+-    /// the entire channel to find the last cursor; the SQLite override
+-    /// picks the single row at the top of total order via the existing
+-    /// composite index — bounded cost regardless of channel depth.
++    /// The newest position in total order: one step of the composite index, which holds all three
++    /// columns, so no row (and no payload) is read.
+     async fn head_cursor(&self, channel: RoomId) -> Result<Option<Cursor>, BusError> {
+-        let row = bus_event::Entity::find()
+-            .filter(bus_event::Column::RoomId.eq(channel.as_uuid()))
+-            .order_by_desc(bus_event::Column::Epoch)
+-            .order_by_desc(bus_event::Column::Counter)
+-            .order_by_desc(bus_event::Column::EventId)
++        let tip: Option<(i64, i64, uuid::Uuid)> = tip_row(channel)
++            .into_tuple()
+             .one(&self.readers)
+             .await
+             .map_err(BusError::sink_source)?;
+-        Ok(row.map(|r| {
++        Ok(tip.map(|(epoch, counter, event_id)| {
+             Cursor::new(
+-                airc_bus::Seq::new(r.epoch as u64, r.counter as u64),
+-                airc_core::EventId(r.event_id),
++                airc_bus::Seq::new(epoch as u64, counter as u64),
++                EventId(event_id),
+             )
+         }))
+     }
+@@ -552,7 +531,10 @@ impl DurableSink for SqliteDurableSink {
+     /// Card 4132f48c: one indexed primary-key probe (`event_id` is the
+     /// PK) — the durable leg of `EventRouter::publish_if_new`.
+     async fn contains(&self, event_id: EventId) -> Result<bool, BusError> {
+-        let row = bus_event::Entity::find_by_id(event_id.as_uuid())
++        let row: Option<uuid::Uuid> = bus_event::Entity::find_by_id(event_id.as_uuid())
++            .select_only()
++            .column(bus_event::Column::EventId)
++            .into_tuple()
+             .one(&self.readers)
+             .await
+             .map_err(BusError::sink_source)?;
+@@ -612,14 +594,19 @@ fn from_model(m: bus_event::Model) -> Result<Envelope, BusError> {
+     })
+ }
+ 
+-/// The rows of `channel` in `(after, through]` (every row of `bus_events` is durable, so no delivery
+-/// predicate): one owner for the range `page_matching`
+-/// pages, `count_matching` counts and a derivation of either scopes to.
+-fn in_range(channel: RoomId, after: Cursor, through: Cursor) -> sea_orm::Condition {
++/// The rows [`HistoryRange::admits`] (every row of `bus_events` is durable, so no delivery
++/// predicate): one owner for what `page_matching` pages and `count_matching` counts.
++fn in_range(range: HistoryRange<'_>) -> sea_orm::Condition {
+     sea_orm::Condition::all()
+-        .add(bus_event::Column::RoomId.eq(channel.as_uuid()))
+-        .add(crate::cursor_range::bus_after(after))
+-        .add(crate::cursor_range::bus_through(through))
++        .add(bus_event::Column::RoomId.eq(range.channel.as_uuid()))
++        .add(crate::cursor_range::bus_after(range.after))
++        .add(crate::cursor_range::bus_through(range.through))
++        .add_option(range.kinds.map(of_kinds))
++}
++
++/// Rows whose kind is one of `kinds`.
++fn of_kinds(kinds: &[Kind]) -> sea_orm::sea_query::SimpleExpr {
++    bus_event::Column::Kind.is_in(kinds.iter().map(|kind| kind_to_text(*kind)))
+ }
+ 
+ impl SqliteDurableSink {
+@@ -627,14 +614,12 @@ impl SqliteDurableSink {
+     /// walks the whole range and no header JSON or payload leaves SQLite.
+     async fn count_indexed(
+         &self,
+-        channel: RoomId,
+-        after: Cursor,
+-        through: Cursor,
++        range: HistoryRange<'_>,
+         headers: &airc_core::HeaderFilter,
+         exclude: Option<&airc_core::RuntimeSelf>,
+         reads_derived: bool,
+     ) -> Result<airc_core::HistoryCount, BusError> {
+-        let mut rows = matching_rows(channel, after, through, headers);
++        let mut rows = matching_rows(range, headers);
+         if reads_derived {
+             // An owed row has no header rows yet, so a negated filter would count it falsely.
+             rows = rows.filter(crate::derive::derived::<bus_event::Entity>());
+@@ -663,15 +648,28 @@ impl SqliteDurableSink {
+     }
+ }
+ 
++/// `channel`'s newest cursor, its columns only.
++fn tip_row(channel: RoomId) -> sea_orm::Select<bus_event::Entity> {
++    bus_event::Entity::find()
++        .select_only()
++        .columns([
++            bus_event::Column::Epoch,
++            bus_event::Column::Counter,
++            bus_event::Column::EventId,
++        ])
++        .filter(bus_event::Column::RoomId.eq(channel.as_uuid()))
++        .order_by_desc(bus_event::Column::Epoch)
++        .order_by_desc(bus_event::Column::Counter)
++        .order_by_desc(bus_event::Column::EventId)
++}
++
+ /// [`in_range`]'s rows whose headers match.
+ fn matching_rows(
+-    channel: RoomId,
+-    after: Cursor,
+-    through: Cursor,
++    range: HistoryRange<'_>,
+     headers: &airc_core::HeaderFilter,
+ ) -> sea_orm::Select<bus_event::Entity> {
+     bus_event::Entity::find()
+-        .filter(in_range(channel, after, through))
++        .filter(in_range(range))
+         .filter(crate::header_query::predicate::<bus_event::Entity>(headers))
+ }
+ 
+@@ -679,9 +677,7 @@ fn matching_rows(
+ /// cursor order (the last, for `tail`); with an addressee filter, one per
+ /// branch ([`crate::event_table::addressee_branches`]).
+ fn page_rows(
+-    channel: RoomId,
+-    after: Cursor,
+-    through: Cursor,
++    range: HistoryRange<'_>,
+     rule: airc_core::HistoryMatch<'_>,
+     limit: u64,
+     tail: bool,
+@@ -691,7 +687,7 @@ fn page_rows(
+     } else {
+         sea_orm::Order::Asc
+     };
+-    let mut query = matching_rows(channel, after, through, rule.headers)
++    let mut query = matching_rows(range, rule.headers)
+         .order_by(bus_event::Column::Epoch, order.clone())
+         .order_by(bus_event::Column::Counter, order.clone())
+         .order_by(bus_event::Column::EventId, order)
+diff --git a/crates/airc-store/src/bus_sink/tests.rs b/crates/airc-store/src/bus_sink/tests.rs
+index b0a5f077..a1c82558 100644
+--- a/crates/airc-store/src/bus_sink/tests.rs
++++ b/crates/airc-store/src/bus_sink/tests.rs
+@@ -573,9 +573,7 @@ async fn cold_header_filtered_page_and_count_keep_system_events_and_cursor_ties(
+     let origin = Cursor::new(Seq::new(0, 0), EventId::from_u128(0));
+     let page = sink
+         .page_matching(
+-            ch,
+-            origin,
+-            second.cursor(),
++            airc_bus::HistoryRange::new(ch, origin, second.cursor()),
+             airc_core::HistoryMatch::headers(&filter),
+             1,
+             false,
+@@ -585,9 +583,7 @@ async fn cold_header_filtered_page_and_count_keep_system_events_and_cursor_ties(
+     assert_eq!(page.rows[0].event_id, first.event_id);
+     let next = sink
+         .page_matching(
+-            ch,
+-            first.cursor(),
+-            second.cursor(),
++            airc_bus::HistoryRange::new(ch, first.cursor(), second.cursor()),
+             airc_core::HistoryMatch::headers(&filter),
+             1,
+             false,
+@@ -598,15 +594,17 @@ async fn cold_header_filtered_page_and_count_keep_system_events_and_cursor_ties(
+     assert_eq!(sink.page(ch, None, 600).await.unwrap().len(), 514);
+     // The count is the same range, counted in the store: it agrees with the page.
+     let routed = sink
+-        .count_matching(ch, origin, second.cursor(), &filter, None)
++        .count_matching(
++            airc_bus::HistoryRange::new(ch, origin, second.cursor()),
++            &filter,
++            None,
++        )
+         .await
+         .unwrap();
+     assert_eq!(routed.count, 2);
+     let all = sink
+         .count_matching(
+-            ch,
+-            origin,
+-            second.cursor(),
++            airc_bus::HistoryRange::new(ch, origin, second.cursor()),
+             &airc_core::HeaderFilter::Any,
+             None,
+         )
+@@ -615,7 +613,11 @@ async fn cold_header_filtered_page_and_count_keep_system_events_and_cursor_ties(
+     assert_eq!(all.count, 514);
+     assert!(all.oldest_ms <= all.newest_ms);
+     let empty = sink
+-        .count_matching(ch, second.cursor(), second.cursor(), &filter, None)
++        .count_matching(
++            airc_bus::HistoryRange::new(ch, second.cursor(), second.cursor()),
++            &filter,
++            None,
++        )
+         .await
+         .unwrap();
+     // Reopened with its indexes and every row derived (this binary wrote them all): settled at
+@@ -657,14 +659,24 @@ async fn addressee_scan_returns_only_candidates_through_an_ambient_flood() {
+         addressed_to: Some(airc_core::AddresseeFilter { peer: me }),
+     };
+     let page = sink
+-        .page_matching(ch, origin, through, rule, 10, true)
++        .page_matching(
++            airc_bus::HistoryRange::new(ch, origin, through),
++            rule,
++            10,
++            true,
++        )
+         .await
+         .unwrap();
+     let ids: Vec<_> = page.rows.iter().map(|e| e.event_id).collect();
+     assert_eq!(ids, [typed.event_id, led.event_id]);
+     // Index evidence: each branch SEARCHes its own addressing index (rows
+     // touched are candidates), never walks the room in cursor order.
+-    let branches = page_rows(ch, origin, through, rule, 10, true);
++    let branches = page_rows(
++        airc_bus::HistoryRange::new(ch, origin, through),
++        rule,
++        10,
++        true,
++    );
+     let indexes = [
+         "idx_bus_events_room_addressed_peer",
+         "idx_bus_events_room_leading_mention",
+@@ -730,8 +742,16 @@ async fn a_feed_scan_has_no_delivery_predicate() {
+         key: "airc.stream.id".into(),
+     }));
+     let rule = airc_core::HistoryMatch::headers(&scope);
+-    let mut statements = page_rows(ch, origin, through, rule, 65, true);
+-    statements.push(matching_rows(ch, origin, through, &scope));
++    let mut statements = page_rows(
++        airc_bus::HistoryRange::new(ch, origin, through),
++        rule,
++        65,
++        true,
++    );
++    statements.push(matching_rows(
++        airc_bus::HistoryRange::new(ch, origin, through),
++        &scope,
++    ));
+     for query in &statements {
+         let built = sea_orm::QueryTrait::build(query, sea_orm::DbBackend::Sqlite);
+         // The column list names `delivery`; only the predicate matters.
+@@ -759,7 +779,8 @@ async fn a_cursor_range_seeks_the_order_index_on_both_bounds() {
+     let resume = bus_event::Entity::find()
+         .filter(bus_event::Column::RoomId.eq(ch.as_uuid()))
+         .filter(crate::cursor_range::bus_after(after));
+-    let ranged = bus_event::Entity::find().filter(in_range(ch, after, through));
++    let ranged =
++        bus_event::Entity::find().filter(in_range(airc_bus::HistoryRange::new(ch, after, through)));
+     let older = bus_event::Entity::find()
+         .filter(bus_event::Column::RoomId.eq(ch.as_uuid()))
+         .filter(crate::cursor_range::bus_before(after));
+@@ -788,3 +809,84 @@ async fn a_cursor_range_seeks_the_order_index_on_both_bounds() {
+         }
+     }
+ }
++
++// what this catches: the SQL range and the in-memory matcher disagreeing about a page or a count.
++// Both answer one `HistoryRange`, so for every choice of kinds and headers, from the room's start
++// and from a bookmark, the store returns what `matched` selects from the same envelopes.
++#[tokio::test]
++async fn the_store_and_the_matcher_select_the_same_range() {
++    use airc_bus::{matched, HistoryRange};
++    use airc_core::{HeaderFilter, HistoryMatch};
++    let sink = SqliteDurableSink::in_memory().await.unwrap();
++    let ch = RoomId::from_u128(0x4a4e);
++    let rows: Vec<Envelope> = (1..120)
++        .map(|n| {
++            let kind = [Kind::Event, Kind::Message, Kind::Command][(n % 3) as usize];
++            let e = durable_kind_at(ch, kind, 1, n);
++            if n % 4 == 0 {
++                e.with_header("airc.stream.id", "s")
++            } else {
++                e
++            }
++        })
++        .collect();
++    sink.append_batch(&rows.iter().collect::<Vec<_>>())
++        .await
++        .unwrap();
++    let tip = rows[rows.len() - 2].cursor(); // the newest row is past the range
++    let unstreamed = HeaderFilter::Not(Box::new(HeaderFilter::Has {
++        key: "airc.stream.id".into(),
++    }));
++    let kinds: [Option<&[Kind]>; 4] = [
++        None,
++        Some(&[Kind::Message]),
++        Some(&[Kind::Message, Kind::Command]),
++        Some(&[Kind::Signal]),
++    ];
++    for range in [
++        HistoryRange::from_start(ch, tip),
++        HistoryRange::new(ch, rows[90].cursor(), tip),
++    ] {
++        for kinds in kinds {
++            let range = range.of_kinds(kinds);
++            for headers in [&HeaderFilter::Any, &unstreamed] {
++                let rule = HistoryMatch::headers(headers);
++                let ids = |page: &[Envelope]| page.iter().map(|e| e.event_id).collect::<Vec<_>>();
++                let page = sink.page_matching(range, rule, 10, true).await.unwrap();
++                assert_eq!(
++                    ids(&page.rows),
++                    ids(&matched::page(&rows, range, rule, 10, true)),
++                    "page {kinds:?}"
++                );
++                let count = sink.count_matching(range, headers, None).await.unwrap();
++                assert_eq!(
++                    count.count,
++                    matched::count(&rows, range, headers, None).count,
++                    "count {kinds:?}"
++                );
++            }
++        }
++    }
++}
++
++// what this catches: a tip read that fetches the newest row, payload and all, for a cursor its
++// index already holds. Every attach and every count asks for a room's tip.
++#[tokio::test]
++async fn a_rooms_tip_is_read_from_the_index_alone() {
++    let sink = SqliteDurableSink::in_memory().await.unwrap();
++    let ch = RoomId::from_u128(0x71b);
++    assert_eq!(sink.head_cursor(ch).await.unwrap(), None);
++    let newest = durable_at(ch, 2, 1);
++    sink.append_batch(&[&newest, &durable_at(ch, 1, 900)])
++        .await
++        .unwrap();
++    assert_eq!(sink.head_cursor(ch).await.unwrap(), Some(newest.cursor()));
++    let built = sea_orm::QueryTrait::build(&tip_row(ch), sea_orm::DbBackend::Sqlite);
++    let plan = crate::sqlite_only::query_plan(&sink.readers, built)
++        .await
++        .unwrap();
++    assert!(
++        plan.iter().all(|step| step.contains("COVERING INDEX")),
++        "{plan:?}"
++    );
++}
+diff --git a/crates/airc-store/src/derive.rs b/crates/airc-store/src/derive.rs
+index 1111ddd0..1b18253e 100644
+--- a/crates/airc-store/src/derive.rs
++++ b/crates/airc-store/src/derive.rs
+@@ -556,9 +556,7 @@ mod tests {
+         assert_eq!((count.count, count.settlement), (1, Settlement::Unsettled));
+         let bus = sink
+             .page_matching(
+-                room,
+-                bus_origin,
+-                bus_through,
++                airc_bus::HistoryRange::new(room, bus_origin, bus_through),
+                 HistoryMatch::headers(&keyed),
+                 10,
+                 true,
+@@ -615,9 +613,7 @@ mod tests {
+         assert_eq!((count.count, count.settlement), (1, Settlement::Settled));
+         let bus = sink
+             .page_matching(
+-                room,
+-                bus_origin,
+-                bus_through,
++                airc_bus::HistoryRange::new(room, bus_origin, bus_through),
+                 HistoryMatch::headers(&keyed),
+                 10,
+                 true,
+@@ -630,7 +626,11 @@ mod tests {
+             "the sink shares the file's settlement"
+         );
+         let bus_count = sink
+-            .count_matching(room, bus_origin, bus_through, &keyed, None)
++            .count_matching(
++                airc_bus::HistoryRange::new(room, bus_origin, bus_through),
++                &keyed,
++                None,
++            )
+             .await
+             .unwrap();
+         assert_eq!(
