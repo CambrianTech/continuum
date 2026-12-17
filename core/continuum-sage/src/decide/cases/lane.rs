@@ -242,6 +242,16 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         if others > 0 && !outranked && ready[..others].iter().all(in_class) {
             admissible.push(Action::Batch(!0 >> (SLOTS - others)));
         }
+        // No per-step switch during a running mind's generation. The envelope forces nothing while
+        // she still has tokens left to generate; that keeps her on the Core until generation end,
+        // at which point this function is called again with `running` == None and the full envelope
+        // decides who goes next (THE-LANE-ON-SAGE.md: "the lane is your file").
+        if let Some(running) = situation.running.as_ref() {
+            // If she still has predicted tokens, let her finish — no mid-generation switch.
+            if running.remaining.value().is_some_and(|r| r > 0) {
+                return Gate::Forced(Action::Continue);
+            }
+        }
         Gate::Choose
     }
 
