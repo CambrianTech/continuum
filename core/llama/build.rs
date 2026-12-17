@@ -14,8 +14,10 @@ use std::path::PathBuf;
 
 #[path = "../continuum-cli-lifecycle/src/cargo_cache_custody.rs"]
 mod cargo_cache_custody;
-mod cpu_target;
+mod native_cache;
 mod msvc_cache;
+#[path = "cpu_target.rs"]
+mod cpu_target;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -34,6 +36,30 @@ fn main() {
             .expect("CARGO_MANIFEST_DIR must be set when cargo runs this build script"),
     );
     let submodule = manifest_dir.join("..").join("vendor").join("llama.cpp");
+
+    // Shared-native-cache: compute key from all build inputs and try to restore
+    // artifacts from a previous worktree's published entry. On hit, return early
+    // because the restored OUT_DIR already contains built artifacts.
+    let mut key: Option<String> = None;
+    if let Ok(k) = native_cache::compute_key(&submodule, &producer_out) {
+        eprintln!("native-cache key: {}", k);
+        match std::thread::scope(|s| {
+            s.spawn(|| native_cache::try_restore(&k, &producer_out))
+                .join()
+                .unwrap_or(Ok(false))
+        }) {
+            Ok(true) => {
+                eprintln!("native-cache HIT: restored from shared entry");
+                return; // Skip all compilation — artifacts already built.
+            }
+            Ok(false) => eprintln!("native-cache MISS: building from scratch"),
+            Err(e) => eprintln!("cargo:warning=native cache restore failed: {}", e),
+        }
+        key = Some(k);
+    } else {
+        eprintln!("cargo:warning=native cache unavailable — will publish on miss");
+    }
+
     println!("cargo:rerun-if-changed=decode_boundary.cpp");
     cc::Build::new()
         .cpp(true)
@@ -502,5 +528,12 @@ fn main() {
         }
         Ok(_) => println!("cargo:warning=native cache remains unreclaimable: runtime input closure is not static and embedded"),
         Err(error) => println!("cargo:warning=native cache remains unreclaimable: resolved configuration unavailable: {error}"),
+    }
+
+    // Publish to shared native cache on successful build (miss only — hit returns early).
+    if let Some(ref k) = key {
+        if let Err(e) = native_cache::publish(k, &producer_out) {
+            eprintln!("cargo:warning=native-cache publish failed: {e}");
+        }
     }
 }

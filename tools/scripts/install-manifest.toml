@@ -269,6 +269,78 @@ accept_linux = "test -f /usr/lib/llvm-18/lib/libclang.so.1 || ldconfig -p | grep
 # system paths. [[windows-build-env-drift]]
 windows = ["~/.continuum/tools/llvm/bin"]
 
+
+# ── Tier 3: Vulkan toolchain (build-toolchain for vulkan backend) ─────────────
+
+# Khronos Vulkan headers + SPIRV-Headers + loader — fetched by tag, pinned version.
+[[module]]
+id = "vulkan-loader"
+order = 50
+tier = 3
+flags = ["dev"]
+platforms = ["windows", "macos", "linux"]
+accept = "test -f ~/.continuum/tools/vulkan-sdk/bin/vkEnumerateInstanceVersion || test -f ~/.continuum/tools/vulkan-sdk/lib/pkgconfig/vulkan.pc"
+[module.sources.windows]
+type = "archive"
+url = "https://github.com/KhronosGroup/Vulkan-Headers/releases/download/v1.4.304/SDK-install-1.4.304.zip"
+version = "1.4.304"
+sha256 = "placeholder_sha256"  # to be filled from Khronos release
+extract = "strip-top-dir"
+[module.sources.macos]
+type = "archive"
+url = "https://github.com/KhronosGroup/Vulkan-Headers/releases/download/v1.4.304/SDK-install-1.4.304-macos.tar.gz"
+version = "1.4.304"
+sha256 = "placeholder_sha256"  # to be filled from Khronos release
+extract = "strip-top-dir"
+[module.sources.linux]
+type = "archive"
+url = "https://github.com/KhronosGroup/Vulkan-Headers/releases/download/v1.4.304/SDK-install-1.4.304-linux.tar.gz"
+version = "1.4.304"
+sha256 = "placeholder_sha256"  # to be filled from Khronos release
+extract = "strip-top-dir"
+[module.runtime_path]
+# Vulkan loader and headers needed at both build time (build.rs) and runtime
+general = ["~/.continuum/tools/vulkan-sdk/bin", "~/.continuum/tools/vulkan-sdk/lib"]
+
+# glslc — SPIR-V cross compiler, needed for shader compilation on Linux/Windows
+[[module]]
+id = "glslc"
+order = 53
+tier = 3
+flags = ["dev"]
+platforms = ["windows", "linux"]
+accept = "glslc --version"
+[module.sources.windows]
+type = "archive"
+url = "https://github.com/KhronosGroup/glslang/releases/download/v1.4.260/glslc-1.4.260-Windows.zip"
+version = "1.4.260"
+sha256 = "placeholder_sha256"  # to be filled from glslang release
+extract = "strip-top-dir"
+[module.sources.linux]
+type = "archive"
+url = "https://github.com/KhronosGroup/glslang/releases/download/v1.4.260/glslc-1.4.260-Linux.tar.gz"
+version = "1.4.260"
+sha256 = "placeholder_sha256"  # to be filled from glslang release
+extract = "strip-top-dir"
+[module.runtime_path]
+general = ["~/.continuum/tools/glslc/bin"]
+
+# MoltenVK v1.4.2 for macOS static linkage — no loader/ICD, otool gate green
+[[module]]
+id = "moltenvk"
+order = 58
+tier = 3
+flags = ["dev"]
+platforms = ["macos"]
+accept = "test -f ~/.continuum/tools/moltenvk/lib/MoltenVK.dylib && otool -L ~/.continuum/tools/moltenvk/lib/MoltenVK.dylib | grep -qv 'libSystem'"
+[module.sources.macos]
+type = "archive"
+url = "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macOS-1.4.2.zip"
+version = "1.4.2"
+sha256 = "placeholder_sha256"  # to be filled from MoltenVK release
+extract = "strip-top-dir"
+[module.runtime_path]
+macos = ["~/.continuum/tools/moltenvk/lib"]
 [[module]]
 id = "cuda"
 order = 60

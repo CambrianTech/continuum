@@ -82,14 +82,17 @@ pub(super) enum ConsumeVerdict {
     /// `reboot --service` into the first one's build — two builds racing one target
     /// dir, the second swap shipping whichever artifact it found (Cormac, review of
     /// #4208; `reboot` itself never consults the claim — `deploy_gate` is the START
-    /// verb's). The fifth arm, mirroring `continuum_cli_lifecycle::deploy_tracker::decide`.
     BuildInFlight,
     /// This tip failed to build/hand off [`CONSUME_MAX_ATTEMPTS`] times here: a tip
     /// green on CI can still fail on THIS box (a Windows-only wall, a vendor drift).
     /// Without a bound the consumer would rebuild it every tick until the claim aged
     /// out (Fable, review of #4208). The tracker's `deploy.stranded` is the receipt.
     GaveUp,
-}
+    /// An active deploy hold stands: the request is preserved on disk and will be
+    /// freshly evaluated when the hold releases. Carries the typed reason so it is
+    /// diagnosable (Codex, 2026-12-02).
+    Held(String),
+ }
 
 /// What each attempt at a tip is for, in order. Past the last the consumer stops trying it
 /// and lets `deploy.stranded` speak: another attempt would be a rebuild loop.
@@ -116,6 +119,7 @@ pub(super) fn consume_verdict(
     checkout_dirty: bool,
     build_in_flight: bool,
     prior_failures_for_tip: u32,
+    active_hold_reason: Option<String>
 ) -> ConsumeVerdict {
     let Some(tip) = request_tip else {
         return ConsumeVerdict::NothingOwed;
@@ -130,6 +134,11 @@ pub(super) fn consume_verdict(
     if build_in_flight {
         return ConsumeVerdict::BuildInFlight;
     }
+    // An active deploy hold stands: the request stays on disk and is freshly evaluated
+    // when it releases. Carries the typed reason so it is diagnosable (Codex, 2026-12-02).
+    if let Some(reason) = active_hold_reason {
+        return ConsumeVerdict::Held(reason);
+    }
     if checkout_dirty {
         return ConsumeVerdict::RefuseDirty;
     }
@@ -137,7 +146,7 @@ pub(super) fn consume_verdict(
         return ConsumeVerdict::GaveUp;
     }
     ConsumeVerdict::Deploy
-}
+ }
 
 /// The consumer's own memory of a tip that would not land here: `{tip, failures}`
 /// beside the request, cleared the moment the requested tip changes.
