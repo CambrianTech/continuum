@@ -88,7 +88,7 @@ mod tests {
             source.contains(r#"json_value(body, "tail_tools""#),
             "the pinned llama.cpp ({}) does not parse `tail_tools`, but the core offers tail verbs to a \
              lane running exactly this build: move the pin to a fork commit that carries \
-             CambrianTech/llama.cpp#75, or change `engine_features` in the same PR",
+             CambrianTech/sage#75, or change `engine_features` in the same PR",
             parser.display()
         );
     }

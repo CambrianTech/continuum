@@ -1,5 +1,5 @@
 //! Where a node's loaded genes live: on the device, or paged out to host RAM (the LOADED tier of
-//! GENE-REUSE-FORK-MINT §3d; the mechanism is fork CambrianTech/llama.cpp#72). One owner per node:
+//! GENE-REUSE-FORK-MINT §3d; the mechanism is fork CambrianTech/sage#72). One owner per node:
 //! one adapter serves every mind on the engine, so residency is the node's, never a mind's.
 //!
 //! - **No budget of its own.** Genes compete with minds' KV for one device, so the owner is a

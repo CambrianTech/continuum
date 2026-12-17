@@ -2,7 +2,7 @@
 
 **Status:** design agreed in k3-serving 2026-08-03 (M5 + BigMama). Owners: M5 = ggml
 op plumbing + consume-arm table build + Metal kernel; BigMama = CUDA kernel + 5090
-measure. Fork branch: `CambrianTech/llama.cpp#k3-adopt`.
+measure. Fork branch: `CambrianTech/sage#k3-adopt`.
 
 ## Why (measured motivation)
 
