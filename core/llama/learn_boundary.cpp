@@ -5,7 +5,10 @@
 // carry its shadow and role); here each is adapted to one `continuum_row`, so Rust reads one shape.
 // Exceptions terminate on this side of the Rust FFI boundary.
 #include "common.h"
+#include "ggml-cpp.h"
+#include "gguf.h"
 
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -101,6 +104,32 @@ extern "C" int continuum_lora_write_fresh(const llama_model *model, const char *
 // What loading the adapter at `path` would hold, allocating nothing. Returns a continuum_outcome.
 extern "C" int continuum_adapter_measure(llama_model *model, const char *path, const continuum_rows_sink *sink) noexcept {
     return guarded([&] { return llama_adapter_lora_measure(model, path, adapter_row, const_cast<continuum_rows_sink *>(sink)); });
+}
+
+// Whether every weight of the adapter at `path` is a finite number: done when they all are, refused when one is not, when
+// a tensor is not F32 (what llama_adapter_lora_save writes) or when the file cannot be read. Returns a continuum_outcome.
+extern "C" int continuum_adapter_file_finite(const char *path) noexcept {
+    return guarded([&] {
+        ggml_context *tensors = nullptr;
+        const gguf_context_ptr file(gguf_init_from_file(path, {/*.no_alloc =*/false, /*.ctx =*/&tensors}));
+        const ggml_context_ptr held(tensors);
+        if (!file || !held) {
+            return false;
+        }
+        for (int64_t i = 0; i < gguf_get_n_tensors(file.get()); ++i) {
+            const ggml_tensor *tensor = ggml_get_tensor(held.get(), gguf_get_tensor_name(file.get(), i));
+            if (tensor == nullptr || tensor->type != GGML_TYPE_F32) {
+                return false;
+            }
+            const auto *weights = static_cast<const float *>(tensor->data);
+            for (int64_t at = 0; at < ggml_nelements(tensor); ++at) {
+                if (!std::isfinite(weights[at])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
 }
 
 // What learning a reply of `reply` rows ending a lesson of `lesson` rows, in tiles of `tile` rows, would hold

@@ -40,6 +40,7 @@ struct Fresh {
 
 extern "C" {
     fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, sink: *const Sink) -> c_int;
+    fn continuum_adapter_file_finite(path: *const c_char) -> c_int;
     fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink) -> c_int;
     fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink) -> c_int;
     fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink) -> c_int;
@@ -201,15 +202,29 @@ impl Model {
 }
 
 impl LoraAdapter {
-    /// Write this adapter's weights to `path` (GGUF), read from wherever its tensors live.
+    /// Write this adapter's weights to `path` (GGUF), read from wherever its tensors live. Weights that are not all finite
+    /// are refused and leave no file: kept, they would replace the last good ones for good (the M5, 2026-12-17: a replay
+    /// of 256 one-row commits ended with every tensor NaN).
     pub fn save(&self, path: &Path) -> Result<(), LearnRefusal> {
         let step = "save_adapter";
         let native = c_path(path, step)?;
         if unsafe { sys::llama_adapter_lora_save(self.ptr.as_ptr(), native.as_ptr()) } != 0 {
             return Err(LearnRefusal { step, message: format!("native code could not save the adapter's weights to {}", path.display()) });
         }
+        if !finite(&native) {
+            let left = match std::fs::remove_file(path) {
+                Ok(()) => String::new(),
+                Err(error) => format!("; the file stays at {}: {error}", path.display()),
+            };
+            return Err(LearnRefusal { step, message: format!("the adapter's weights, read back, are not all finite numbers{left}") });
+        }
         Ok(())
     }
+}
+
+/// Whether the adapter file at `path` holds only finite weights.
+fn finite(path: &CStr) -> bool {
+    unsafe { continuum_adapter_file_finite(path.as_ptr()) == 0 }
 }
 
 /// A fresh geometry's text, kept alive while native code reads it.
@@ -286,5 +301,45 @@ impl Learner<'_, '_> {
         }
         let steps = unsafe { sys::llama_opt_shadow_steps(self.ctx.as_ptr(), adapter.ptr.as_ptr()) };
         u64::try_from(steps).map_err(|_| LearnRefusal { step, message: format!("native code counted {steps} steps") })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A GGUF of one F32 tensor holding `weights`, as an adapter file is laid out.
+    fn gguf(weights: [f32; 2]) -> Vec<u8> {
+        let mut file = b"GGUF".to_vec();
+        file.extend(3u32.to_le_bytes());
+        file.extend(1u64.to_le_bytes()); // tensors
+        file.extend(0u64.to_le_bytes()); // keys
+        file.extend(1u64.to_le_bytes());
+        file.extend(b"a");
+        file.extend(1u32.to_le_bytes()); // dimensions
+        file.extend(2u64.to_le_bytes());
+        file.extend(0u32.to_le_bytes()); // F32
+        file.extend(0u64.to_le_bytes()); // offset
+        file.resize(file.len().next_multiple_of(32), 0);
+        file.extend(weights.iter().flat_map(|weight| weight.to_le_bytes()));
+        file.resize(file.len().next_multiple_of(32), 0);
+        file
+    }
+
+    // what this catches: weights that are not numbers read as good ones. Regression for the M5, 2026-12-17 06:29Z: a
+    // replay's adapter ended all NaN and was saved, as a mind's would have been, over her last good pair.
+    #[test]
+    fn only_a_file_of_finite_weights_is_finite() {
+        let path = std::env::temp_dir().join(format!("finite-{}.gguf", std::process::id()));
+        let native = c_path(&path, "test").expect("test: a path"); // expect: the test's own precondition
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).expect("test: written"); // expect: the test's own precondition
+            finite(&native)
+        };
+        let whole = gguf([1.0, -2.5]);
+        let found = [read(&whole), read(&gguf([1.0, f32::NAN])), read(&gguf([f32::INFINITY, 0.0])), read(&whole[..20])];
+        std::fs::remove_file(&path).expect("test: removed"); // expect: the test's own precondition
+        assert_eq!(found, [true, false, false, false], "finite, NaN, infinite, cut short");
+        assert!(!finite(&native), "a file that is not there");
     }
 }
