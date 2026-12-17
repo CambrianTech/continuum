@@ -8,6 +8,7 @@
 
 use std::fmt::Debug;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crate::component::Urgency;
@@ -101,6 +102,14 @@ impl<K> Mind<K> {
         }
     }
 
+    /// Who is served next among waiting minds, most pressed first: the least slack, and among minds with the same slack
+    /// the longest wait. Slack ends at zero, so every mind past her bound ties on it: ordered by slack alone, the first
+    /// in the list was served each time and the last starved (eight minds at 300 ms a switch, simulated 2026-12-17: the
+    /// last one's first token came at 925 s).
+    pub fn pressed(&self) -> (Slack, std::cmp::Reverse<Duration>) {
+        (self.slack(), std::cmp::Reverse(self.waited))
+    }
+
     /// The time her features are measured against: her bound, or for background work the bound acts
     /// are held to, so every mind's times are on one scale.
     pub fn scale(&self) -> Duration {
@@ -130,43 +139,67 @@ pub enum Action {
     Idle,
 }
 
-/// How much longer the running mind keeps the Core before a switch to `waiter` is worth its price: the
-/// switch costs her switch-in, and it is paid only once the running mind has been served as long since
-/// she came in (rent or buy: whatever the switch costs, transitions never take more of the Core than
-/// service, 2-competitive with the best schedule in hindsight). Where a switch costs microseconds (a
-/// pointer on unified memory) this is gone at once and the bound decides; where it costs most of the
-/// bound (her KV copied in over PCIe), forcing the switch at every step only moved KV: the 5090 on
-/// 78c8cdc26a, 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced `Switch` of one token each,
-/// switch-ins of 241 and 820 ms against a 1 s bound, 845 s of 900 switching, no turn finished.
-/// For deadline enforcement, elapsed wait counts as much as the running mind's hold. The hold alone restarts at every bind, so two resident minds trading the
-/// Core by pointer each kept a hold of milliseconds and a mind priced in seconds (cold after a restart) was never
-/// paid for: the M5 on 27e7375b71, 2026-12-10 14:44:45-14:45:42Z, two minds alternated for 57 s while two waited to
-/// 86.7 s against a 1 s bound.
-/// Zero when either rests on the initial: nothing to weigh, the bound decides.
-/// Peers of the same urgency pay for a switch on every tier, including background work. A higher urgency preempts.
-pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
-    remaining_tenure(running, waiter, waiter.waited)
+/// How long a visit to the Core is worth when a mind trades it with `others` and a switch costs `price` on average: the length that costs the
+/// `n` of them least, so no quantum is chosen. A switch holds up every one of them for `price`. A pause costs its length
+/// weighted by how much of the `bound` it has used, `pause^2 / (2 bound)`, so a short one is nearly free and a long one
+/// is dear. Over one round of visits `T`, per unit of service, `(n^2 S + n ((n-1) T + n S)^2 / 2B) / T` is least at
+/// `T = sqrt(2 n S B + n^2 S^2) / (n - 1)`. A switch of microseconds leaves a visit of a step or two; a crowd's visit
+/// falls toward `S` and never under it, so transitions never take more of the Core than service.
+/// The 5090 on 78155e1325, 2026-12-17 09:26Z: two decoding minds, 300 ms a switch, visits of 11 to 13 tokens (~0.37 s),
+/// 40 of 40 switches to one forced at the bound and 32 of 40 to the other chosen: ~43% of the Core copying.
+pub fn visit(others: NonZeroU32, price: Duration, bound: Duration) -> Duration {
+    let (n, s, b) = (f64::from(others.get()) + 1.0, price.as_secs_f64(), bound.as_secs_f64());
+    Duration::from_secs_f64((2.0 * n * s * b + n * n * s * s).sqrt() / f64::from(others.get()))
 }
 
-// A voluntary switch must be earned by useful service alone. Wall time includes
-// the copy that brought the running mind in. Counting it here lets one copy
-// pay for the next. The deadline path above still ages cold waiters across binds.
-fn remaining_tenure<K>(running: &Mind<K>, waiter: &Mind<K>, wait_credit: Duration) -> Duration {
+/// What a switch to `waiter` costs in the running mind's service, and how many others trade the Core with one mind:
+/// `None` where either mind's cost rests on the initial, nothing to weigh, so the bound decides. Background work has no bound
+/// to weigh a pause against: a switch between two dreams is worth its own price in service (rent or buy).
+fn worth<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<(Duration, NonZeroU32)> {
+    let price = waiter.switch_in.measured()?;
+    running.on_core.measured()?;
+    // A round brings each of them in once, so a visit is weighed against their mean price: one mind cold after a
+    // restart is dear once, and is not charged as if every switch of the round cost what hers does.
+    let peers = || situation.ready.iter().take(SLOTS).filter(|mind| mind.urgency == waiter.urgency);
+    let others = NonZeroU32::new(peers().count() as u32)?;
+    let mean = (running.switch_in.value() + peers().map(|mind| mind.switch_in.value()).sum::<Duration>()) / others.saturating_add(1).get();
+    Some((waiter.deadline.map_or(price, |bound| visit(others, mean, bound)), others))
+}
+
+/// How much longer the running mind keeps the Core before her wait makes a switch to `waiter` worth its price
+/// ([`visit`]), for the deadline's enforcement. The running mind's hold pays for it, and so does the waiter's wait, as
+/// the visits she waited through: her wait shared among the minds ahead of her, less the copy that brought the running
+/// mind in (a copy serves no one and pays for nothing). The hold alone restarts at every bind, so two resident minds
+/// trading the Core by pointer each kept a hold of milliseconds and a mind priced in seconds (cold after a restart) was
+/// never paid for: the M5 on 27e7375b71, 2026-12-10 14:44:45-14:45:42Z, two minds alternated for 57 s while two waited
+/// to 86.7 s against a 1 s bound. Peers of the same urgency pay for a switch on every tier, including background work.
+/// A higher urgency preempts. `None`: nothing of hers is owed, the bound decides.
+pub fn tenure<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<Duration> {
+    remaining_tenure(running, waiter, worth(situation, running, waiter).map(|(visit, others)| {
+        let waited_through = (waiter.waited / others.get()).saturating_sub(running.switch_in.value());
+        visit.saturating_sub(running.on_core.value().max(waited_through))
+    }))
+}
+
+/// The same for a switch a policy chooses: earned by the running mind's service alone. Wall time includes the copy that
+/// brought her in, and counting it lets one copy pay for the next. The deadline path ([`tenure`]) ages cold waiters.
+fn chosen_tenure<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<Duration> {
+    remaining_tenure(running, waiter, worth(situation, running, waiter).map(|(visit, _)| visit.saturating_sub(running.on_core.value())))
+}
+
+fn remaining_tenure<K>(running: &Mind<K>, waiter: &Mind<K>, owed: Option<Duration>) -> Option<Duration> {
     if waiter.urgency > running.urgency {
-        return Duration::ZERO;
+        return None;
     }
     // Her switch is priced only against a plain step of hers, so an unpriced mind keeps the Core for one more step:
     // the upward test that lets every switch after it be weighed. Without it a Core whose minds were always switched
     // never learned a switch's rebuild, priced every switch at its pointer bind (the M5, 2026-12-12: binds p50 51 us,
     // 2,773 switches in 4.5 min, about one a token, 29,967 graphs encoded for another mind in one 2,364-token turn).
     // A more urgent waiter (a live call) is never held behind the test.
-    if running.switch_unpriced && waiter.urgency <= running.urgency {
-        return running.step.value().max(Duration::from_nanos(1)); // one step of hers is owed; a step is never zero
+    if running.switch_unpriced {
+        return Some(running.step.value()); // one step of hers is owed
     }
-    match (running.on_core.measured(), waiter.switch_in.measured()) {
-        (Some(held), Some(price)) => price.saturating_sub(held.max(wait_credit)),
-        (None, _) | (_, None) => Duration::ZERO,
-    }
+    owed.filter(|owed| !owed.is_zero())
 }
 
 /// The longest wait of a ready mind under a bound in a decision's window, or that no such mind waited.
@@ -244,7 +277,7 @@ pub fn step_room<K: PartialEq>(situation: &Situation<K>, stepped: &K) -> Option<
 
 /// The bounded mind with the least slack other than `stepped`, running or ready: who the switch after her step serves.
 fn pressed_other<'a, K: PartialEq>(situation: &'a Situation<K>, stepped: &K) -> Option<&'a Mind<K>> {
-    situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(|mind| &mind.mind != stepped).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left))).min_by_key(|&(_, left)| left).map(|(mind, _)| mind)
+    situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(|mind| &mind.mind != stepped).filter(|mind| mind.deadline.is_some()).min_by_key(|mind| mind.pressed())
 }
 
 /// A batch for the running mind and the ready mind in `slot` with the other decoding ready minds, the most pressed
@@ -261,7 +294,7 @@ fn batch_with<K>(situation: &Situation<K>, slot: usize) -> Option<Mask> {
     let mut mask: Mask = 1 << slot;
     for _ in 1..width {
         // the most pressed first: every bounded mind before background work (`Slack`'s order)
-        let next = ready.iter().enumerate().filter(|&(at, mind)| mask & (1 << at) == 0 && decoding(mind)).min_by_key(|&(_, mind)| mind.slack());
+        let next = ready.iter().enumerate().filter(|&(at, mind)| mask & (1 << at) == 0 && decoding(mind)).min_by_key(|&(_, mind)| mind.pressed());
         match next {
             Some((at, _)) => mask |= 1 << at,
             None => break,
@@ -299,15 +332,15 @@ pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, mo
     let Some(room) = step_room(situation, &stepped.mind) else { return alone(stepped, most) };
     // the running mind's tenure is hers to use whole: a waiter is not switched in before it ends anyway
     let tenure = match (situation.running.as_ref().filter(|running| running.mind == stepped.mind), pressed(situation)) {
-        (Some(running), Some(waiter)) => tenure(running, waiter),
-        _ => Duration::ZERO,
+        (Some(running), Some(waiter)) => tenure(situation, running, waiter),
+        _ => None,
     };
-    within(stepped, room.max(tenure), most, margin)
+    within(stepped, tenure.map_or(room, |tenure| room.max(tenure)), most, margin)
 }
 
 /// The bounded waiter with the least slack: the one a crowded Core brings in next.
 fn pressed<K>(situation: &Situation<K>) -> Option<&Mind<K>> {
-    situation.ready.iter().take(SLOTS).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left))).min_by_key(|&(_, left)| left).map(|(mind, _)| mind)
+    situation.ready.iter().take(SLOTS).filter(|mind| mind.deadline.is_some()).min_by_key(|mind| mind.pressed())
 }
 
 /// A step with no one else waiting: the whole batch once the Core is measured, else one token, which measures it.
@@ -388,14 +421,14 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
         // Only minds with a per-item bound crowd it (`room`); background work has none.
         let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
-        let overdue = ready.iter().enumerate().filter(|_| crowded).filter_map(|(slot, mind)| mind.slack().bounded().map(|left| (slot, left))).min_by_key(|&(_, left)| left);
+        let overdue = ready.iter().enumerate().filter(|(_, mind)| crowded && mind.deadline.is_some()).min_by_key(|(_, mind)| mind.pressed());
         if let Some((slot, _)) = overdue {
             // a waiter at her bound who decodes is served by a batch with the running mind: one step, both advance
             if let Some(mask) = batch_with(situation, slot) {
                 return Gate::Forced(Action::Batch(mask));
             }
             // her switch is paid for only once the running mind has been served as long: until then it buys transitions
-            if situation.running.as_ref().is_some_and(|running| tenure(running, &ready[slot]) > Duration::ZERO) {
+            if situation.running.as_ref().is_some_and(|running| tenure(situation, running, &ready[slot]).is_some()) {
                 return Gate::Forced(Action::Continue);
             }
             return Gate::Forced(Action::Switch(slot as Slot));
@@ -414,7 +447,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // dream's prefill was cut to the chunk her slack left (replay of session 8b3a9b3c, need-first: 83
         // tokens a step against 307, residents' p50 38 s against 23).
         if situation.running.as_ref().is_some_and(|running| !bounded(running)) {
-            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.slack()) {
+            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.pressed()) {
                 return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot as Slot), Action::Batch));
             }
         }
@@ -461,7 +494,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // A policy's switch away from her is paid for by her service alone: left to choose, the
         // 5090's linear-UCB switched away 2,032 times in 1,011 s, 2,006 of them after one token, 459 of 528 engine
         // seconds moving KV (Codex, 2026-12-08 02:45Z, trace 13b11d05fe28403b). Outranked, the class decides.
-        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if remaining_tenure(running, &ready[*slot as usize], Duration::ZERO) > Duration::ZERO)));
+        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if chosen_tenure(situation, running, &ready[*slot as usize]).is_some())));
         // the running mind and the ready minds of the top class that decode, as many as the streams beside her hold:
         // a batch is one decode step, so a mind still prefilling is never in one
         let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);

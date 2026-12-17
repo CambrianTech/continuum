@@ -105,9 +105,16 @@ At every step boundary the lane chooses one action from an extensible set: `Cont
 - **The envelope** (never learned, never overridden): no ready mind past her deadline, earliest deadline first, an
   addressed mind's shortest; nobody starves; a mind whose predicted remainder is under one switch finishes first. A
   policy chooses only inside it, so a policy that explores or is wrong costs throughput, never a mind's wait.
-- **A switch is paid for by service (rent or buy).** The running mind keeps the Core until she has been served as
-  long as the forced switch would cost (`lane::tenure`), so transitions never take more of the Core than service,
-  whatever a switch costs. Where a switch is a pointer this is one step and the deadline decides as above; where her
+- **A switch is paid for by service: a visit is as long as its copy and the pause it costs are worth.** The running
+  mind keeps the Core for `lane::visit`, whether the switch is forced by a bound or chosen by a policy. Each switch
+  holds up every one of the `n` minds trading the Core by `S` (their mean measured switch); a pause costs
+  `pause^2 / 2B` against the bound `B`. The length that costs them least is `sqrt(2nSB + n^2 S^2) / (n - 1)`: a step or
+  two where a switch is a pointer, 1.25 s for two minds at 300 ms, never under `S` in a crowd, so transitions never
+  take more of the Core than service. The bound is the rate a pause is priced at, not a wall: at 300 ms a switch, one
+  copy's worth of service a visit kept two minds inside 1 s and spent ~43% of the Core copying (the 5090 on 78155e1325,
+  2026-12-17 09:26Z). Among minds past their bound the longest wait goes next (`Mind::pressed`): their slack ties at
+  zero. Background work has no bound to price a pause by and pays one switch. Where a switch is a pointer this is a
+  step or two and the deadline decides as above; where her
   KV crosses PCIe and a switch costs most of the bound, the bound cannot be kept by switching, and forcing it at every
   step only moved KV (the 5090 on 78c8cdc26a, 2026-12-08 00:17-00:32Z: 1000 of 1000 decisions a forced one-token
   switch, switch-ins of 241 and 820 ms, 845 s of 900 switching, no turn finished). A dream holds no tenure against an
