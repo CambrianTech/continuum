@@ -26,8 +26,8 @@
         let kb = EmbeddingCache::key("qwen3-embedding-0.6b", "a heron in the shallows");
         let va = vec![0.1f32, -0.2, 0.3, 0.4];
         let vb = vec![1.0f32, 2.0, 3.0];
-        src.map.insert(ka, va.clone());
-        src.map.insert(kb, vb.clone());
+        src.map.insert(ka, va.clone().into());
+        src.map.insert(kb, vb.clone().into());
 
         let path = std::env::temp_dir().join("continuum-embcache-roundtrip.bin");
         let _ = std::fs::remove_file(&path);
@@ -36,8 +36,8 @@
         // A fresh cache (the "restarted" process) warms from the snapshot.
         let dst = EmbeddingCache::new();
         assert_eq!(dst.load_from(&path).unwrap(), 2);
-        assert_eq!(dst.map.get(&ka).map(|e| e.clone()), Some(va));
-        assert_eq!(dst.map.get(&kb).map(|e| e.clone()), Some(vb));
+        assert_eq!(dst.map.get(&ka).map(|e| e.to_vec()), Some(va));
+        assert_eq!(dst.map.get(&kb).map(|e| e.to_vec()), Some(vb));
 
         // Missing file (first boot) → Ok(0), not an error.
         let _ = std::fs::remove_file(&path);
@@ -150,6 +150,95 @@
             1,
             "inner embedder computed ONCE despite two embed calls"
         );
+    }
+
+    struct Yielding(CountingEmbedder);
+
+    #[async_trait]
+    impl EmbeddingProvider for Yielding {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+
+        fn dim(&self) -> usize {
+            self.0.dim()
+        }
+
+        async fn embed(&self, text: &str) -> Vec<f32> {
+            tokio::task::yield_now().await;
+            self.0.embed(text).await
+        }
+    }
+
+    // what this catches: opposite input order must keep both batches live and compute each key once.
+    #[tokio::test]
+    async fn reversed_batches_share_each_computation() {
+        let inner = Arc::new(Yielding(CountingEmbedder::new("reversed")));
+        let cached = CachingEmbeddingProvider::with_cache(inner.clone(), Arc::new(EmbeddingCache::new()));
+        let forward = ["a".to_owned(), "bb".to_owned()];
+        let reverse = [forward[1].clone(), forward[0].clone()];
+        let both = async { tokio::join!(cached.embed_many(&forward), cached.embed_many(&reverse)) };
+        let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(3), both)
+            .await
+            .expect("opposite-order batches must finish");
+        assert_eq!(left.len(), 2);
+        assert_ne!(left[0], left[1]);
+        assert_eq!(right, vec![left[1].clone(), left[0].clone()]);
+        assert_eq!(inner.0.calls.load(Ordering::SeqCst), 2);
+    }
+
+    // what this catches: dropping a computing task releases its pending entry and permits a fresh read.
+    #[tokio::test]
+    async fn cancelled_embedding_removes_pending_entry() {
+        struct Parked(tokio::sync::Notify, AtomicUsize);
+        #[async_trait]
+        impl EmbeddingProvider for Parked {
+            fn id(&self) -> &str {
+                "parked"
+            }
+            fn dim(&self) -> usize {
+                1
+            }
+            async fn embed(&self, _: &str) -> Vec<f32> {
+                if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.0.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                vec![1.0]
+            }
+        }
+        let inner = Arc::new(Parked(tokio::sync::Notify::new(), AtomicUsize::new(0)));
+        let cache = Arc::new(EmbeddingCache::new());
+        let provider = Arc::new(CachingEmbeddingProvider::with_cache(inner.clone(), cache.clone()));
+        let first = Arc::clone(&provider);
+        let task = tokio::spawn(async move { first.embed_shared("same key").await });
+        inner.0.notified().await;
+        task.abort();
+        assert!(task.await.expect_err("task was aborted").is_cancelled());
+        assert_eq!(cache.pending_count(), 0);
+        assert_eq!(&*provider.embed_shared("same key").await, &[1.0]);
+        assert_eq!(&*provider.embed_shared("same key").await, &[1.0]);
+        assert_eq!(inner.1.load(Ordering::SeqCst), 2);
+    }
+
+    // what this catches: recall and genome read the same allocation across overlapping requests.
+    #[tokio::test]
+    async fn readers_share_cached_vector_storage() {
+        let inner = Arc::new(Yielding(CountingEmbedder::new("shared")));
+        let cache = Arc::new(EmbeddingCache::new());
+        let recall = CachingEmbeddingProvider::with_cache(inner.clone(), cache.clone());
+        let genome = CachingEmbeddingProvider::with_cache(inner.clone(), cache);
+        let (first, second) = tokio::join!(
+            recall.embed_shared("one perception"),
+            genome.embed_shared("one perception")
+        );
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(inner.0.calls.load(Ordering::SeqCst), 1);
+        let batch = vec!["new signal".to_owned(), "one perception".to_owned(), "new signal".to_owned()];
+        let (vectors, shared) = tokio::join!(genome.embed_many(&batch), recall.embed_shared(&batch[0]));
+        assert_eq!(vectors.as_slice(), &[shared.to_vec(), first.to_vec(), shared.to_vec()]);
+        assert_eq!(inner.0.calls.load(Ordering::SeqCst), 2);
+
     }
 
     // what this catches: distinct content is genuinely recomputed (the cache
@@ -497,7 +586,7 @@
         }
         let cache = Arc::new(EmbeddingCache::new());
         for i in 0..EMBEDDING_CACHE_MAX {
-            cache.map.insert(i as u64, vec![0.0, 0.0]);
+            cache.map.insert(i as u64, vec![0.0, 0.0].into());
         }
         let provider = CachingEmbeddingProvider::with_cache(Arc::new(Tiny), cache.clone());
         let v = tokio::time::timeout(

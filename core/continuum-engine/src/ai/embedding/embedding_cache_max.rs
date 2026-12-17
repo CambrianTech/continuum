@@ -21,6 +21,10 @@ pub trait EmbeddingProvider: Send + Sync {
     fn dim(&self) -> usize;
     /// Embed text into a (typically L2-normalized) vector of length `dim()`.
     async fn embed(&self, text: &str) -> Vec<f32>;
+    /// An immutable vector for consumers that only read the embedding.
+    async fn embed_shared(&self, text: &str) -> Arc<[f32]> {
+        self.embed(text).await.into()
+    }
     /// Embed several texts, in order, one vector per text (an empty vector = that text
     /// failed, as for [`Self::embed`]). The default embeds them one by one; a provider whose
     /// backend takes a batch overrides it, so N texts cost one call, one lease and one queue
@@ -230,20 +234,55 @@ impl EmbeddingProvider for LexicalEmbedder {
 /// across spaces is arithmetic nonsense. Global + shared; the hot path is a
 /// `DashMap::get`. Optimization-first: the sharing is the seam, not a later pass.
 pub struct EmbeddingCache {
-    pub(super) map: DashMap<u64, Vec<f32>>,
+    pub(super) map: DashMap<u64, Arc<[f32]>>,
+    pending: DashMap<u64, PendingEmbedding>,
+}
+
+/// A concurrent reader retains the same gate until its lookup completes or is cancelled.
+#[derive(Default)]
+struct PendingEmbedding {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    readers: usize,
+}
+
+struct EmbeddingMiss<'a> {
+    cache: &'a EmbeddingCache,
+    key: u64,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for EmbeddingMiss<'_> {
+    fn drop(&mut self) {
+        self.cache.pending.remove_if_mut(&self.key, |_, pending| {
+            pending.readers -= 1;
+            pending.readers == 0
+        });
+    }
 }
 
 impl Default for EmbeddingCache {
     fn default() -> Self {
         Self {
             map: DashMap::new(),
+            pending: DashMap::new(),
         }
     }
 }
 
 impl EmbeddingCache {
+    #[cfg(test)]
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn miss(&self, key: u64) -> EmbeddingMiss<'_> {
+        let mut pending = self.pending.entry(key).or_default();
+        pending.readers += 1;
+        EmbeddingMiss { cache: self, key, gate: Arc::clone(&pending.gate) }
     }
 
     /// FNV-1a-64 over `provider_id \0 text` — keys the vector to its embedding
@@ -291,7 +330,7 @@ impl EmbeddingCache {
         // Snapshot the keys first so the count matches the bytes even if the map
         // grows during the write (a concurrent insert simply lands in the next
         // snapshot). Iterating clones under DashMap's per-shard locks — brief.
-        let entries: Vec<(u64, Vec<f32>)> = self
+        let entries: Vec<(u64, Arc<[f32]>)> = self
             .map
             .iter()
             .map(|e| (*e.key(), e.value().clone()))
@@ -300,7 +339,7 @@ impl EmbeddingCache {
         for (key, vec) in &entries {
             w.write_all(&key.to_le_bytes())?;
             w.write_all(&(vec.len() as u32).to_le_bytes())?;
-            for f in vec {
+            for f in vec.iter() {
                 w.write_all(&f.to_le_bytes())?;
             }
         }
@@ -354,7 +393,7 @@ impl EmbeddingCache {
                 .chunks_exact(4)
                 .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
                 .collect();
-            self.map.insert(key, vec);
+            self.map.insert(key, vec.into());
             loaded += 1;
         }
         Ok(loaded)
@@ -432,6 +471,7 @@ pub struct CachingEmbeddingProvider {
 impl CachingEmbeddingProvider {
     /// Wrap `inner`, sharing the process-global cache — what makes the
     /// compute-once-across-personas property hold in production.
+    /// Pass the uncached backend: wrapping this same cache twice would reacquire its key gate.
     pub fn new(inner: Arc<dyn EmbeddingProvider>) -> Self {
         Self::with_cache(inner, global_embedding_cache())
     }
@@ -462,35 +502,70 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
     }
 
     async fn embed(&self, text: &str) -> Vec<f32> {
+        self.embed_shared(text).await.to_vec()
+    }
+
+    async fn embed_shared(&self, text: &str) -> Arc<[f32]> {
         let key = EmbeddingCache::key(self.inner.id(), text);
         if let Some(v) = self.cache.map.get(&key) {
             return v.clone(); // hot path: sync map hit, the async cost is paid once
         }
-        let v = self.inner.embed(text).await;
-        self.remember(key, &v);
+        let miss = self.cache.miss(key);
+        let _computing = miss.gate.lock().await;
+        if let Some(vector) = self.cache.map.get(&key) {
+            return Arc::clone(vector.value());
+        }
+        let v: Arc<[f32]> = self.inner.embed(text).await.into();
+        self.remember(key, Arc::clone(&v));
         v
     }
 
     async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
-        let keys: Vec<_> = texts.iter().map(|t| EmbeddingCache::key(self.inner.id(), t)).collect();
-        let mut out: Vec<Option<Vec<f32>>> = keys.iter().map(|k| self.cache.map.get(k).map(|v| v.clone())).collect();
-        let misses: Vec<usize> = (0..texts.len()).filter(|&i| out[i].is_none()).collect();
-        if !misses.is_empty() {
-            let batch: Vec<String> = misses.iter().map(|&i| texts[i].clone()).collect();
-            let computed = self.inner.embed_many(&batch).await;
-            for (&i, v) in misses.iter().zip(computed) {
-                self.remember(keys[i], &v);
-                out[i] = Some(v);
+        let mut output = vec![Vec::new(); texts.len()];
+        let mut missing = std::collections::BTreeMap::<u64, Vec<usize>>::new();
+        for (i, text) in texts.iter().enumerate() {
+            let key = EmbeddingCache::key(self.inner.id(), text);
+            if let Some(cached) = self.cache.map.get(&key) {
+                output[i] = cached.to_vec();
+            } else {
+                missing.entry(key).or_default().push(i);
             }
         }
-        out.into_iter().map(Option::unwrap_or_default).collect()
+        // Lock distinct misses in key order so overlapping batches cannot deadlock.
+        let misses: Vec<_> = missing.into_iter().map(|(key, rows)| (self.cache.miss(key), rows)).collect();
+        let mut guards = Vec::with_capacity(misses.len());
+        let mut requested = Vec::new();
+        for (miss, rows) in &misses {
+            let guard = miss.gate.lock().await;
+            if let Some(cached) = self.cache.map.get(&miss.key) {
+                for &row in rows {
+                    output[row] = cached.to_vec();
+                }
+            } else {
+                requested.push((miss.key, rows));
+                guards.push(guard);
+            }
+        }
+        if !requested.is_empty() {
+            // Backend requests retain the caller's order, independently of the lock order.
+            requested.sort_unstable_by_key(|(_, rows)| rows[0]);
+            let inputs: Vec<_> = requested.iter().map(|(_, rows)| texts[rows[0]].clone()).collect();
+            for ((key, rows), vector) in requested.into_iter().zip(self.inner.embed_many(&inputs).await) {
+                let vector: Arc<[f32]> = vector.into();
+                self.remember(key, Arc::clone(&vector));
+                for &row in rows {
+                    output[row] = vector.to_vec();
+                }
+            }
+        }
+        output
     }
 }
 
 impl CachingEmbeddingProvider {
     /// Store one computed vector under its content key: the ONE insert, shared by `embed`
     /// and `embed_many`, so the failure rule and the eviction lock discipline below live once.
-    pub(super) fn remember(&self, key: u64, v: &[f32]) {
+    pub(super) fn remember(&self, key: u64, v: Arc<[f32]>) {
         // NEVER cache a failed embed. The inner provider degrades a failure to an
         // empty vector (the "no signal" sentinel); caching that would POISON the
         // shared content-addressed cache — a transient embedder hiccup would become
@@ -522,7 +597,7 @@ impl CachingEmbeddingProvider {
                 self.cache.map.remove(&victim);
             }
         }
-        self.cache.map.insert(key, v.to_vec());
+        self.cache.map.insert(key, v);
     }
 }
 

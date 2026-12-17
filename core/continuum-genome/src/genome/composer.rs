@@ -294,7 +294,7 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
         .collect();
     let embedded = if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
         let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
-        Some((embedder.id().to_string(), embedder.embed(perception).await, embedder.unrelated_null()))
+        Some((embedder.id().to_string(), embedder.embed_shared(perception).await, embedder.unrelated_null()))
     } else {
         None
     };
