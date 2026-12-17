@@ -709,7 +709,8 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
     assert!(restarted.load(&saved[1..]).is_err(), "a truncated state is refused whole");
     let mut learned = registry.create("linear-ucb").expect("test: registered"); // expect: the test's own precondition
     learned.load(&saved).expect("test: its own state loads"); // expect: the test's own precondition
-    let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 400), mind(3, 700)], batch_width: 1, background_owed: false };
+    let decoding = |id, waited| Mind { remaining: hers(200), ..mind(id, waited) }; // her work left is measured: the rate her value is learned against
+    let contended = lane::Situation { running: Some(decoding(1, 0)), ready: vec![decoding(2, 400), decoding(3, 700)], batch_width: 1, background_owed: false };
     let (_, admissible) = envelope::<Lane<u8>>(&contended);
     let fresh = registry.create("linear-ucb").expect("test: registered").choose(&contended, &admissible); // expect: the test's own precondition
     assert_eq!(restarted.choose(&contended, &admissible), learned.choose(&contended, &admissible));
