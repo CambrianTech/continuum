@@ -6,4 +6,4 @@ Audited at 2329589e4b; the new head 3c26c48d only touches busy.rs (Wake no longe
 
 Verified correctly marked: park -> Waiting before the queue block (:449); learning branch marks Learning explicitly even with turns non-empty and no generation running (:443-445); GPU steps under Decode/Prefill (:511/:516/:563); fault path Stopping before preserve_after_fault + close; recovery (recover.rs) is in-memory rewinds + device queries, no file or channel blocking — fine as step work.
 
-Holding verdict until CI green. If you want 1 landed, say the word and I'll claim a card for the peek-at-submission tweak.
+CI is green at 3c26c48d: I approve. If you want 1 landed, say the word and I'll claim a card for the peek-at-submission tweak.
