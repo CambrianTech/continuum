@@ -69,10 +69,13 @@ pub async fn check_engine_drift<ENG, ENG_FUT>(
     engine: ENG,
 ) -> Result<String, String>
 where
-    ENG: FnOnce(&std::path::Path) -> ENG_FUT,
+    // Owned arguments on purpose: an async fn that borrows its `&Path` cannot satisfy this
+    // higher-ranked bound (measured at ecee782d: "implementation of FnOnce is not general
+    // enough"). The seam takes the borrow and hands the impl an owned value.
+    ENG: FnOnce(std::path::PathBuf) -> ENG_FUT,
     ENG_FUT: std::future::Future<Output = Result<String, String>>,
 {
-    engine(repo).await
+    engine(repo.to_path_buf()).await
 }
 
 /// Browser release drift, the same injection shape.
@@ -82,10 +85,11 @@ pub async fn check_browser_drift<BROW, BROW_FUT>(
     browser: BROW,
 ) -> Result<String, String>
 where
-    BROW: FnOnce(&std::path::Path, bool) -> BROW_FUT,
+    // Owned arguments on purpose — same higher-ranked-bound reason as check_engine_drift.
+    BROW: FnOnce(std::path::PathBuf, bool) -> BROW_FUT,
     BROW_FUT: std::future::Future<Output = Result<String, String>>,
 {
-    browser(repo, check).await
+    browser(repo.to_path_buf(), check).await
 }
 
 /// The prebuilt core pair the bin can stage instead of rebuilding one: Windows reuses a
@@ -97,10 +101,11 @@ pub async fn get_prebuilt_core<PAIR, PAIR_FUT>(
     pair: PAIR,
 ) -> Result<Option<std::path::PathBuf>, String>
 where
-    PAIR: FnOnce(&std::path::Path, &str) -> PAIR_FUT,
+    // Owned arguments on purpose — same higher-ranked-bound reason as check_engine_drift.
+    PAIR: FnOnce(std::path::PathBuf, String) -> PAIR_FUT,
     PAIR_FUT: std::future::Future<Output = Result<Option<std::path::PathBuf>, String>>,
 {
-    pair(repo, head).await
+    pair(repo.to_path_buf(), head.to_string()).await
 }
 
 // ---------------------------------------------------------------------------
