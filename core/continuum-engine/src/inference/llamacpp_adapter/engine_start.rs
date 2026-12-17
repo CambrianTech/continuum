@@ -10,7 +10,7 @@ use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use std::num::NonZeroU32;
 
 use super::*;
-use crate::inference::backends::persona_scheduler::EngineState;
+use crate::inference::backends::persona_scheduler::Started;
 use llama::KvCacheType;
 
 /// How an adapter's backend is configured when it loads.
@@ -146,16 +146,16 @@ impl LlamaCppAdapter {
     /// Load the model and start the persona scheduler now. The receiver carries the engine's
     /// lifecycle: `Ready` holds the geometry its context measured (per-mind window, sequences),
     /// which is what serving publishes; a refusal names why.
-    pub fn start_engine(&self) -> Result<continuum_sage::component::StateReader<EngineState>, String> {
+    pub fn start_engine(&self) -> Result<Started, String> {
         let allocation = self.allocation()?;
-        let state = self.ensure_loaded()?.start_scheduler(allocation)?;
-        *self.engine.write() = Some(state.clone());
-        Ok(state)
+        let started = self.ensure_loaded()?.start_scheduler(allocation)?;
+        *self.engine.write() = Some(started.clone());
+        Ok(started)
     }
 
     /// The Core's window: the per-sequence window its context applied (`n_ctx_seq`), while its engine is ready.
     /// Every mind it serves is swapped in with the whole of it, never a share (THE-LANE-ON-SAGE, "How the Core works").
     pub(crate) fn core_window(&self) -> Option<u32> {
-        self.engine.read().as_ref().and_then(|state| state.now().ready().map(|geometry| geometry.n_ctx_seq))
+        self.engine.read().as_ref().and_then(|started| started.state.now().ready().map(|geometry| geometry.n_ctx_seq))
     }
 }

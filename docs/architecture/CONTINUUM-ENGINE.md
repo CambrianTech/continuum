@@ -399,6 +399,13 @@ other's prefills, and a five-seat pool paged 4,191 times in 15 minutes).
 - **Proposed: overlap.** The next mind's switch, her tokens and her graph are prepared while the current step runs,
   and her new tail is prefilled while she is in a tool. Gate: GPU idle between steps near zero (§3).
 
+**A step that never ends is heard from outside the thread.** A device call that never returns refuses nothing, so the
+engine's state stays Ready (the M5, 2026-12-17: hours, with no alarm). The thread says what it is doing and since when
+on `engine/work` (`persona_scheduler/busy.rs`); the `engine-overrun` component probes `persona.engine.overrun` once that
+outlasts the longest finished piece of its kind, and again each time it doubles; `health-check` answers with the same
+reading. No limit is chosen. It stops nothing: an engine recreated beside a stuck one would load the model twice.
+Before any work has finished nothing is judged, and `health-check` still says what it is on and for how long.
+
 ### 5.1 A mind's activities: one mind, a stream per activity, nothing severed
 
 Joel, 2026-12-01: "a mind needs to have a context awareness of all activities simultaneously … you don't want the
