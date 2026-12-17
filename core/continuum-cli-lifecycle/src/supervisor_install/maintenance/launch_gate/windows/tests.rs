@@ -276,9 +276,8 @@ fn isolated(script: &str) -> String {
 #[tokio::test]
 async fn interrupted_scheduler_changes_recover_without_replacing_registration() {
     let reader = isolated(READ);
-    let run=tokio::time::timeout(PROBE, super::super::super::super::powershell(
-        &format!("{SCHEDULER}\n{reader}\n@((Read-TaskSnapshot 'ContinuumCore'),(Read-TaskSnapshot 'ContinuumDeploy')) | ConvertTo-Json -Depth 4 -Compress")));
-    let original=run.await.unwrap_or_else(|_| Err("the probe did not answer within its wall".to_string())).unwrap();
+    let original=super::super::super::super::powershell(
+        &format!("{SCHEDULER}\n{reader}\n@((Read-TaskSnapshot 'ContinuumCore'),(Read-TaskSnapshot 'ContinuumDeploy')) | ConvertTo-Json -Depth 4 -Compress"), PROBE).await.unwrap();
     let snapshot = RecoverySnapshot {
         version: 1,
         legacy: None,

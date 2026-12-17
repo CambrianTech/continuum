@@ -36,7 +36,7 @@ pub fn is_elevated() -> bool {
 /// a scheduler operation that hangs hangs visibly rather than failing at an invented deadline
 /// (Fable, review of #6381 — CLAUDE.md: no timers deciding flow; `run_installer_script` below
 /// is the same posture: the child must finish before its caller releases the install lease).
-pub async fn powershell(script: &str) -> Result<String, String> {
+pub async fn powershell(script: &str, limit: std::time::Duration) -> Result<String, String> {
     use base64::Engine;
     use std::os::windows::process::CommandExt;
     let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unset")?;
@@ -55,7 +55,12 @@ pub async fn powershell(script: &str) -> Result<String, String> {
         .creation_flags(0x0800_0000);
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    let output = command.output().await.map_err(|e| format!("cannot invoke Task Scheduler: {e}"))?;
+    // The caller states its own wall and the runner applies it once (card 77ec829d review):
+    // a probe's thirty seconds and an install's ten minutes are different facts.
+    let output = tokio::time::timeout(limit, command.output())
+        .await
+        .map_err(|_| "Task Scheduler operation timed out".to_string())?
+        .map_err(|e| format!("cannot invoke Task Scheduler: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "Task Scheduler operation failed: {}",
@@ -127,26 +132,15 @@ pub async fn task_report(name: &str) -> Result<TaskReport, String> {
          logonType=[string]$t.Principal.LogonType; runLevel=[string]$t.Principal.RunLevel; userSid=$sid; \
          triggers=[string[]]@($t.Triggers | ForEach-Object {{ $_.CimClass.CimClassName }}); actions=$a.Count; sddl=$sd}} | ConvertTo-Json -Compress"
     );
-    // The caller owns its wall (review item 4): a task read is thirty seconds, stated here.
-    let run = tokio::time::timeout(std::time::Duration::from_secs(30), powershell(&script));
-    let json = match run.await {
-        Ok(inner) => inner?,
-        Err(_) => return Err("Task Scheduler operation timed out".to_string()),
-    };
+    // A task read states its own wall: thirty seconds (card 77ec829d review item 4).
+    let json = powershell(&script, std::time::Duration::from_secs(30)).await?;
     serde_json::from_str(&json).map_err(|e| format!("cannot read the {name} task: {e} ({json})"))
 }
 
 /// The caller's own SID, as the scheduler resolves principals.
 pub async fn caller_sid() -> Result<String, String> {
-    // The caller owns its wall (review item 4): the same thirty seconds a task read gets.
-    let run = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"),
-    );
-    match run.await {
-        Ok(inner) => inner,
-        Err(_) => Err("Task Scheduler operation timed out".to_string()),
-    }
+    // The caller states its own wall: the same thirty seconds a task read gets.
+    powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value", std::time::Duration::from_secs(30)).await
 }
 
 // ---------------------------------------------------------------------------
@@ -219,15 +213,8 @@ pub async fn core_task_description() -> Result<Option<String>, ArmError> {
 /// The user's PATH variable as stored; `None` is this platform's fact that it has none —
 /// the CLI arm says so and skips rather than guessing. (Windows: always some.)
 pub async fn user_path() -> Result<Option<String>, ArmError> {
-    // The caller owns its wall (review item 4): an environment read is thirty seconds.
-    let run = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        powershell("[Environment]::GetEnvironmentVariable('PATH','User')"),
-    );
-    let value = match run.await {
-        Ok(inner) => inner.map_err(ArmError::upstream)?,
-        Err(_) => return Err(ArmError::upstream("Task Scheduler operation timed out".to_string())),
-    };
+    // An environment read states its own wall: thirty seconds.
+    let value = powershell("[Environment]::GetEnvironmentVariable('PATH','User')", std::time::Duration::from_secs(30)).await.map_err(ArmError::upstream)?;
     Ok(Some(value))
 }
 
@@ -237,12 +224,8 @@ pub async fn add_dir_to_user_path(dir: &Path) -> Result<(), ArmError> {
         "$d='{}'; $p=[Environment]::GetEnvironmentVariable('PATH','User'); if (-not $p) {{ $p='' }}; [Environment]::SetEnvironmentVariable('PATH', ($d + ';' + $p).TrimEnd(';'), 'User')",
         dir.display().to_string().replace('\'', "''")
     );
-    // The caller owns its wall (review item 4): an environment write is thirty seconds.
-    let run = tokio::time::timeout(std::time::Duration::from_secs(30), powershell(&script));
-    match run.await {
-        Ok(inner) => inner.map(|_| ()).map_err(ArmError::upstream),
-        Err(_) => Err(ArmError::upstream("Task Scheduler operation timed out".to_string())),
-    }
+    // An environment write states its own wall: thirty seconds.
+    powershell(&script, std::time::Duration::from_secs(30)).await.map(|_| ()).map_err(ArmError::upstream)
 }
 
 // The macOS arms' refusals, in this platform's own words: the arm exists on one OS only.

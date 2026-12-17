@@ -53,47 +53,54 @@ pub use path_finder::find_on_path;
 pub mod registrar;
 pub use registrar::{RegistrarMode, RegistrarOutcome, run_registrar};
 
-/// Why an install-adapter call failed — typed so the caller can match on why. The words
-/// live in Display, never in the type: a variant carries the fact (which read, which op),
-/// not flattened text.
-#[derive(Debug)]
-pub enum InstallError {
-    /// Reading a check's input failed while `op` ran; `op` is the static name of that read.
-    Unreadable { op: &'static str },
-}
-
-impl std::fmt::Display for InstallError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unreadable { op } => write!(f, "cannot read the install check's input while {op}"),
-        }
-    }
-}
-
-impl std::error::Error for InstallError {}
-
 // ---------------------------------------------------------------------------
-// Drift / prebuilt adapters — stubs on platforms where the real machinery lives
-// behind core's types (host cannot import them: circular dependency). install.rs
-// treats an Err as a read failure, never as measured drift.
+// The install's drift and prebuilt checks — under universal names, with the bin's own
+// implementation injected through them (card 77ec829d review, Fable): the host cannot
+// import core's types (that would be circular), so the logic stays in the bin and enters
+// here as a parameter — the judge_scheduled_tasks shape. An Err from any of these is a
+// read failure, never a measured drift: callers report none rather than failing the
+// install that exists to converge it.
 // ---------------------------------------------------------------------------
 
-/// Check engine drift (Windows only; empty string on other platforms).
-pub async fn check_engine_drift(_repo: &std::path::Path) -> Result<String, InstallError> {
-    // Stub — host cannot access PreparedCoreService (core's types). install.rs uses runtime dispatch.
-    Ok(String::new())
+/// Engine drift, measured by the implementation the bin injects. Windows has an installed
+/// service whose engine can drift; where there is no such service the injected answer says so.
+pub async fn check_engine_drift<ENG, ENG_FUT>(
+    repo: &std::path::Path,
+    engine: ENG,
+) -> Result<String, String>
+where
+    ENG: FnOnce(&std::path::Path) -> ENG_FUT,
+    ENG_FUT: std::future::Future<Output = Result<String, String>>,
+{
+    engine(repo).await
 }
 
-/// Check browser release drift (Windows only; empty string on other platforms).
-pub async fn check_browser_drift(_repo: &std::path::Path, _: bool) -> Result<String, InstallError> {
-    // Stub — host cannot access PreparedCoreService (core's types). install.rs uses runtime dispatch.
-    Ok(String::new())
+/// Browser release drift, the same injection shape.
+pub async fn check_browser_drift<BROW, BROW_FUT>(
+    repo: &std::path::Path,
+    check: bool,
+    browser: BROW,
+) -> Result<String, String>
+where
+    BROW: FnOnce(&std::path::Path, bool) -> BROW_FUT,
+    BROW_FUT: std::future::Future<Output = Result<String, String>>,
+{
+    browser(repo, check).await
 }
 
-/// Whether this platform has a prebuilt-core reuse path (Windows only).
-pub async fn get_prebuilt_core(_repo: &std::path::Path, _head: &str) -> Result<Option<std::path::PathBuf>, InstallError> {
-    // Stub — host cannot access PreparedCoreService/PrebuiltCore (core's types). install.rs uses runtime dispatch.
-    Ok(None)
+/// The prebuilt core pair the bin can stage instead of rebuilding one: Windows reuses a
+/// prepared build beside the slot's CLI when it matches HEAD; every other platform injects
+/// its own fact (none).
+pub async fn get_prebuilt_core<PAIR, PAIR_FUT>(
+    repo: &std::path::Path,
+    head: &str,
+    pair: PAIR,
+) -> Result<Option<std::path::PathBuf>, String>
+where
+    PAIR: FnOnce(&std::path::Path, &str) -> PAIR_FUT,
+    PAIR_FUT: std::future::Future<Output = Result<Option<std::path::PathBuf>, String>>,
+{
+    pair(repo, head).await
 }
 
 // ---------------------------------------------------------------------------
