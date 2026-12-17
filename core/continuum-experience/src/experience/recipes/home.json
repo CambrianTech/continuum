@@ -1,0 +1,36 @@
+{
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "version": 1,
+  "purpose": "home",
+  "regions": [
+    {
+      "name": "office",
+      "kind": "live-face",
+      "scope": "activity",
+      "role": "primary",
+      "slot": "content",
+      "live": true,
+      "description": "Where live calls happen — LiveKit tracks dock here"
+    },
+    {
+      "name": "study",
+      "kind": "workboard",
+      "scope": "activity",
+      "role": "peripheral",
+      "slot": "context",
+      "live": true,
+      "description": "Active work doors — live runs as things on the desk"
+    },
+    {
+      "name": "hall",
+      "kind": "wall",
+      "scope": "activity",
+      "role": "peripheral",
+      "slot": "context",
+      "live": true,
+      "description": "Trophy hall — RECORD & AWARDS as objects on shelves"
+    }
+  ],
+  "affordances": [],
+  "citizens": [{ "role": "inhabitant" }]
+}
