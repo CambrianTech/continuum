@@ -79,6 +79,11 @@ impl ServingDaemonModule {
             StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
         };
         let sequences = whole.streams;
+        // what decided how many minds one step may carry: the price of one more against the room it had to fit
+        continuum_base::probe!(class = "serving.core.streams", model = %model.id, roster = roster as u64, streams = sequences as u64,
+            measured = ?cost.as_ref().map(|cost| &cost.fixed), next_costs = ?cost.as_ref().and_then(|cost| cost.bytes_for(sequences.saturating_add(1))),
+            weights = ?footprint.as_ref().map(|footprint| footprint.weights_bytes), host = ?rooms.host, device = ?rooms.device, host_cache_bytes = host_cache_bytes,
+            "the minds the Core binds at once, and what one more would have needed");
         // The size is the seated minds' need with the grants' growth margin; the plan's pool only
         // when no mind is remembered (`host_fit::need_with_growth`). Each of the Core's streams is a whole window.
         let demand = match (layout, sequences) {

@@ -84,29 +84,46 @@ pub struct StreamCost {
 }
 
 impl StreamCost {
-    /// What `streams` streams take beyond the weights. Measured at that count, it is the measurement; between or past
-    /// the counts measured, the nearest measured count plus the steepest measured marginal per stream (never below
-    /// zero); from one count alone, its bytes per stream, an upper bound until a second count runs. `None` when none.
+    /// What `streams` streams take beyond the weights: the line between the measured counts on either side of it, past
+    /// the largest the whole record's bytes per added stream, below the smallest that count's own bytes. From one count
+    /// alone, its bytes per stream, an upper bound until a second count runs. `None` when none.
+    ///
+    /// A reading also grows with the rows its minds had reached, so a count that ran only shallow reads low. More
+    /// streams never take less, so the price runs over the readings that stand ([`Self::in_order`]). The M5, 2026-12-17: 9.4 / 17.9 / 10.3 /
+    /// 25.8 GB at 1 / 3 / 4 / 5 streams; the 15.4 GB between 4 and 5 priced two streams above three, and the Core
+    /// stepped one mind at a time.
     pub fn bytes_for(&self, streams: u32) -> Option<u64> {
-        if let Some(&bytes) = self.fixed.get(&streams) {
-            return Some(bytes);
+        let points = self.in_order();
+        let (&(first, least), &(last, most)) = (points.first()?, points.last()?);
+        let per_added = |from: (u32, u64), to: (u32, u64)| (to.1 - from.1) / u64::from(to.0 - from.0);
+        if streams <= first {
+            return Some(least);
         }
-        let marginal = self.marginal()?;
-        let (&nearest, &bytes) = self.fixed.iter().min_by_key(|(count, _)| count.abs_diff(streams))?;
-        let more = u64::from(streams.saturating_sub(nearest)) * marginal;
-        let fewer = u64::from(nearest.saturating_sub(streams)) * marginal;
-        Some(bytes.saturating_add(more).saturating_sub(fewer))
+        if streams > last {
+            let marginal = match first == last {
+                true => most / u64::from(last.max(1)),
+                false => per_added((first, least), (last, most)),
+            };
+            return Some(most.saturating_add(u64::from(streams - last).saturating_mul(marginal)));
+        }
+        points.windows(2).find(|pair| streams <= pair[1].0).map(|pair| match streams == pair[1].0 {
+            true => pair[1].1,
+            false => pair[0].1 + u64::from(streams - pair[0].0) * per_added(pair[0], pair[1]),
+        })
     }
 
-    /// The steepest measured bytes per added stream: between two counts their difference over the gap, from one count
-    /// its bytes over its streams.
-    fn marginal(&self) -> Option<u64> {
-        let points: Vec<(u32, u64)> = self.fixed.iter().map(|(&count, &bytes)| (count, bytes)).collect();
-        match points.as_slice() {
-            [] => None,
-            [(count, bytes)] => Some(bytes / u64::from((*count).max(1))),
-            _ => points.windows(2).map(|pair| pair[1].1.saturating_sub(pair[0].1) / u64::from(pair[1].0 - pair[0].0)).max(),
-        }
+    /// The readings that stand, by count: one below a smaller count's ran only shallow, and says nothing of its own.
+    fn in_order(&self) -> Vec<(u32, u64)> {
+        let mut most = 0;
+        self.fixed
+            .iter()
+            .map(|(&count, &bytes)| (count, bytes))
+            .filter(|&(_, bytes)| {
+                let stands = bytes >= most;
+                most = bytes.max(most);
+                stands
+            })
+            .collect()
     }
 }
 
@@ -223,10 +240,10 @@ mod tests {
     }
 
     // what this catches: a price that is not the measurement where one exists, one count's bytes not read as an upper
-    // bound per stream, a marginal below the steepest measured, and a record that survives a changed geometry or holding
+    // bound per stream, and a record that survives a changed geometry or holding
     // (the 5090 is Shared; a Metal record must never price it).
     #[test]
-    fn the_price_is_the_measurement_its_steepest_marginal_and_only_under_its_geometry() {
+    fn the_price_is_the_measurement_the_line_between_and_only_under_its_geometry() {
         let mut costs = Costs { contract: contract(PAGED_LAYOUT), models: BTreeMap::new() };
         let live = contract(PAGED_LAYOUT);
         assert!(costs.observe("m", &live, geometry(), KvHolding::PerMind, 1, 2_229 * MIB));
@@ -239,10 +256,26 @@ mod tests {
         assert!(!costs.observe("m", &live, geometry(), KvHolding::PerMind, 2, 2_200 * MIB), "a smaller reading never lowers it");
         let three = costs.of("m", &live, geometry()).cloned();
         assert_eq!(three.as_ref().and_then(|c| c.bytes_for(4)), Some(2_549 * MIB));
-        assert_eq!(three.as_ref().and_then(|c| c.bytes_for(6)), Some(2_549 * MIB + 2 * 128 * MIB), "past the counts: the steepest marginal");
+        assert_eq!(three.as_ref().and_then(|c| c.bytes_for(3)), Some(2_421 * MIB), "between two counts: the line between them");
+        assert_eq!(three.as_ref().and_then(|c| c.bytes_for(7)), Some(2_549 * MIB + 3 * (320 * MIB / 3)), "past the counts: the record's bytes per added stream");
         assert_eq!(costs.of("m", &live, Geometry { n_ubatch: 512, ..geometry() }), None, "another geometry inherits nothing");
         assert!(costs.observe("m", &live, geometry(), KvHolding::Shared, 1, 9_000 * MIB));
         assert_eq!(costs.of("m", &live, geometry()).map(|c| (c.holding, c.fixed.len())), Some((KvHolding::Shared, 1)), "a changed holding replaces the record");
         assert_eq!(costs.of("m", &contract(PAGED_LAYOUT + 1), geometry()), None, "another layout inherits nothing");
+    }
+
+    // what this catches: the M5's own record (2026-12-17), where 4 streams had run only shallow: two streams priced
+    // above what three measured, so every launch bound one mind and no step ever carried two.
+    #[test]
+    fn a_count_that_ran_shallow_never_prices_fewer_streams_above_more() {
+        let cost = StreamCost {
+            geometry: geometry(),
+            holding: KvHolding::PerMind,
+            fixed: BTreeMap::from([(1, 9_417_912_384), (3, 17_857_402_368), (4, 10_325_855_840), (5, 25_757_252_000)]),
+        };
+        let prices: Vec<u64> = (1..=6).filter_map(|streams| cost.bytes_for(streams)).collect();
+        assert!(prices.windows(2).all(|pair| pair[0] <= pair[1]), "more streams never take less: {prices:?}");
+        assert_eq!(prices[1], (prices[0] + prices[2]) / 2, "two lie halfway between one and three");
+        assert_eq!(prices[3], prices[2] + (prices[4] - prices[2]) / 2, "the shallow count is priced between its neighbours, not at three's");
     }
 }
