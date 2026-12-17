@@ -16,7 +16,7 @@ use continuum_airc_protocol::ConversationEvent;
 use continuum_flow::dataflow::{Emitter, TopicName};
 use continuum_sage::component::Bus;
 
-use crate::cognition::conversation::room_event::{room_work_from_event, RoomWork};
+use crate::cognition::conversation::room_event::{room_work_from_event, room_work_of, RoomWork};
 use crate::cognition::conversation::salience::BoardChange;
 
 /// What one event is, classified once for every resident.
@@ -36,28 +36,57 @@ pub struct Arrival {
     pub fed: Fed,
 }
 
+/// One work event of a room, decoded once by the feed and checked against the peer that signed it: what a part that
+/// keeps a board folds. Its own topic, so a part that keeps boards hears no chat and a busy room's talk is never a
+/// gap in what it heard.
+#[derive(Debug)]
+pub struct Worked {
+    pub room: airc_core::RoomId,
+    pub lamport: u64,
+    pub event: airc_work::WorkEvent,
+}
+
+/// Where every room's work events are said: a topic on the node's bus.
+pub const WORK: TopicName = TopicName("node/work");
+
 /// Classify once: a typed work fact first, else speech if the event is a room line, else not
 /// perception. Pure.
 pub fn classify(event: &TranscriptEvent) -> Fed {
-    match room_work_from_event(event) {
-        Ok(Some(RoomWork::Reviewed { card_id, outcome, reviewer, review })) => {
-            Fed::Board(BoardChange::Reviewed { card_id, outcome, reviewer, review })
-        }
-        Ok(Some(RoomWork::StateChanged { card_id, by, state: airc_work::CardState::Merged | airc_work::CardState::Closed })) => {
-            Fed::Board(BoardChange::Settled { card_id, by })
-        }
-        Ok(Some(RoomWork::StateChanged { card_id, by, .. })) => Fed::Board(BoardChange::Moved { card_id, by }),
-        Ok(Some(RoomWork::Opened { card_id, by, reviews })) => Fed::Board(BoardChange::Opened { card_id, by, reviews }),
-        Ok(Some(RoomWork::Merged { card_id, by })) => Fed::Board(BoardChange::Settled { card_id, by }),
-        Ok(Some(RoomWork::Released { card_id, by })) => Fed::Board(BoardChange::Released { card_id, by }),
-        Ok(Some(RoomWork::Claimed { card_id, owner, .. })) => Fed::Board(BoardChange::Moved { card_id, by: owner }),
-        Ok(Some(RoomWork::Submitted { card_id, publisher, .. })) => Fed::Board(BoardChange::Moved { card_id, by: publisher }),
-        Ok(Some(RoomWork::Other { kind })) => Fed::OtherWork(kind),
+    taken(event).0
+}
+
+/// What `event` is to a mind, and the work event it carries, from one decode of its body.
+fn taken(event: &TranscriptEvent) -> (Fed, Option<airc_work::WorkEvent>) {
+    if airc_work::transcript_is_work_event(event) {
+        return match airc_work::decode_transcript_work_event(event) {
+            Ok(item) => (fed_of(room_work_of(&item.event)), Some(item.event)),
+            Err(_) => (Fed::NotPerception("work_event_decode_error"), None),
+        };
+    }
+    let fed = match room_work_from_event(event) {
+        Ok(Some(work)) => fed_of(Ok(work)),
         Err(reason) => Fed::NotPerception(reason),
         Ok(None) => match crate::cognition::conversation::room_event::room_content_from_event(event) {
             Ok(_) => Fed::Speech,
             Err(reason) => Fed::NotPerception(reason),
         },
+    };
+    (fed, None)
+}
+
+/// A work fact as the mind hears it. Pure.
+fn fed_of(work: Result<RoomWork, &'static str>) -> Fed {
+    match work {
+        Ok(RoomWork::Reviewed { card_id, outcome, reviewer, review }) => Fed::Board(BoardChange::Reviewed { card_id, outcome, reviewer, review }),
+        Ok(RoomWork::StateChanged { card_id, by, state: airc_work::CardState::Merged | airc_work::CardState::Closed }) => Fed::Board(BoardChange::Settled { card_id, by }),
+        Ok(RoomWork::StateChanged { card_id, by, .. }) => Fed::Board(BoardChange::Moved { card_id, by }),
+        Ok(RoomWork::Opened { card_id, by, reviews }) => Fed::Board(BoardChange::Opened { card_id, by, reviews }),
+        Ok(RoomWork::Merged { card_id, by }) => Fed::Board(BoardChange::Settled { card_id, by }),
+        Ok(RoomWork::Released { card_id, by }) => Fed::Board(BoardChange::Released { card_id, by }),
+        Ok(RoomWork::Claimed { card_id, owner, .. }) => Fed::Board(BoardChange::Moved { card_id, by: owner }),
+        Ok(RoomWork::Submitted { card_id, publisher, .. }) => Fed::Board(BoardChange::Moved { card_id, by: publisher }),
+        Ok(RoomWork::Other { kind }) => Fed::OtherWork(kind),
+        Err(reason) => Fed::NotPerception(reason),
     }
 }
 
@@ -69,10 +98,21 @@ pub const FEED: TopicName = TopicName("node/feed");
 /// task on whichever runtime first heard an event, and when that runtime ended (a test's) every later
 /// event went nowhere: CI's core suite hung for an hour on a resident that never woke (2026-11-23).
 /// An emit never waits (each subscriber has its own window), so the lock is held only for the append.
-static FEED_EMITTER: OnceLock<Option<parking_lot::Mutex<Emitter<Arrival>>>> = OnceLock::new();
+static FEED_EMITTER: OnceLock<Option<parking_lot::Mutex<Said>>> = OnceLock::new();
 
-fn feed() -> &'static Option<parking_lot::Mutex<Emitter<Arrival>>> {
-    FEED_EMITTER.get_or_init(|| continuum_sage::component::node().emitter::<Arrival>(FEED).ok().map(parking_lot::Mutex::new))
+/// What the feed says each event on, under one lock so both topics keep the order events came in.
+struct Said {
+    arrivals: Emitter<Arrival>,
+    work: Emitter<Worked>,
+}
+
+fn feed() -> &'static Option<parking_lot::Mutex<Said>> {
+    FEED_EMITTER.get_or_init(|| {
+        let node = continuum_sage::component::node();
+        let arrivals = node.emitter::<Arrival>(FEED).ok()?;
+        let work = node.emitter::<Worked>(WORK).ok()?;
+        Some(parking_lot::Mutex::new(Said { arrivals, work }))
+    })
 }
 
 /// The node's bus: topics every resident shares (the one feed).
@@ -87,8 +127,15 @@ pub fn node_bus() -> &'static Bus {
 pub async fn hear(event: ConversationEvent) {
     match feed() {
         Some(feed) => {
-            let fed = classify(event.event());
-            feed.lock().emit(Arrival { event, fed });
+            // decoded and classified outside the lock
+            let (fed, work) = taken(event.event());
+            let worked = work.map(|work| Worked { room: event.event().room_id, lamport: event.event().lamport, event: work });
+            let mut feed = feed.lock();
+            // The board's copy first: a part a line wakes finds its board already on the way.
+            if let Some(worked) = worked {
+                feed.work.emit(worked);
+            }
+            feed.arrivals.emit(Arrival { event, fed });
         }
         None => continuum_base::probe!(class = "mind.feed.stopped", "the one feed's topic is claimed elsewhere; no resident hears this event"),
     }

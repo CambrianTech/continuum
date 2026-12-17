@@ -152,7 +152,7 @@ impl crate::persona::held_work::AircWorkReader for AircHandleAdapter {
     }
 
     async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, AircError> {
-        crate::persona::work_board::board_index::boards(self.inner.as_ref()).await
+        crate::persona::work_board::her_boards::boards(self.inner.as_ref()).await
     }
 }
 
@@ -204,12 +204,12 @@ impl AircCitizen for AircHandleAdapter {
         crate::persona::airc_citizen::publish_line_in_room(&self.inner, room_id, continuum_airc_protocol::LineKind::Spoken, text).await
     }
 
-    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
-        crate::persona::work_board::board_index::standing(&self.inner).await
+    async fn standing(&self) -> Result<crate::persona::work_board::her_boards::Standing, AircError> {
+        crate::persona::work_board::her_boards::standing(&self.inner).await
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
-        Ok(crate::persona::work_board::board_index::scoped_board_held_by(&self.inner)
+        Ok(crate::persona::work_board::her_boards::scoped_board_held_by(&self.inner)
             .await?
             .into_iter()
             .map(|(room, card)| (room.channel.as_uuid(), card))

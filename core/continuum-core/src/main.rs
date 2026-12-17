@@ -276,6 +276,13 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         }));
     }
 
+    // launchd opens this file for our stderr and nothing else bounds it. Said, never fatal: a log is not worth a boot.
+    if let Ok(home) = continuum_core::paths::continuum_home() {
+        if let Err(error) = continuum_host::durable::keep_newest_beside(&home.join("logs/service.err.log"), continuum_core::routing::capped_appender::MAX_LOG_BYTES) {
+            eprintln!("[continuum-core-server] service.err.log could not be trimmed: {error}");
+        }
+    }
+
     let probe_install = install_probe_tracing(
         ProbeTracingConfig::from_env("info"),
         continuum_core::modules::logger_clog_sink::LoggerQueueSink,
@@ -517,6 +524,8 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
     let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
     continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
+    // every followed room's work board, folded from the one feed and said as state
+    continuum_core::persona::work_board::boards::start_on(&mut node_parts);
     // what this process holds of the files it maps, walked at a cadence its own cost sets (ONE-FRAME step 1a)
     continuum_core::resources::mapped::start_on(&mut node_parts);
     // the run's account: it hears the engine's typed topics from boot, so every window of this process is covered

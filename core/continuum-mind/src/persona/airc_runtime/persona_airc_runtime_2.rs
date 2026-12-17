@@ -271,7 +271,7 @@ impl crate::persona::wall_source::WallReader for PersonaAircRuntime {
     /// board is unchanged (it was one full board read per act).
     async fn card_labels(&self, room: Option<uuid::Uuid>) -> Option<crate::persona::wall_source::CardLabels> {
         let board =
-            crate::persona::work_board::board_index::room_board(self.airc.as_ref(), Some(room?)).await.ok()?;
+            crate::persona::work_board::her_boards::room_board(self.airc.as_ref(), Some(room?)).await.ok()?;
         Some(board.cards.iter().map(|card| (card.card_id.as_uuid(), (card.title.clone(), card.state))).collect())
     }
 }
@@ -296,18 +296,18 @@ impl crate::persona::held_work::AircWorkReader for PersonaAircRuntime {
         // django-15467, so the pull took her a SECOND card (matplotlib-21568) while a
         // teammate sat with none. The board carries owner, lease and claim id; nothing
         // the roster adds is needed to know her held work.
-        crate::persona::work_board::board_index::board_held_by(self.airc.as_ref()).await
+        crate::persona::work_board::her_boards::board_held_by(self.airc.as_ref()).await
     }
 
     /// The board's own row for one card, from every room she is in, through her board
     /// index: a wake's "what became of my card" reads the truth the renewal loop reads.
     /// Every board of her subscribed rooms, through her board index (card 7f8c248e).
     async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, AircError> {
-        crate::persona::work_board::board_index::boards(self.airc.as_ref()).await
+        crate::persona::work_board::her_boards::boards(self.airc.as_ref()).await
     }
 
     async fn card(&self, card_id: uuid::Uuid) -> Option<airc_lib::WorkCard> {
-        crate::persona::work_board::board_index::card(
+        crate::persona::work_board::her_boards::card(
             self.airc(),
             airc_work::WorkCardId::from_uuid(card_id),
         )
@@ -324,7 +324,7 @@ impl crate::persona::room_board_source::RoomBoardReader for PersonaAircRuntime {
         &self,
         room: Option<uuid::Uuid>,
     ) -> Result<airc_work::BoardSnapshot, AircError> {
-        let board = crate::persona::work_board::board_index::room_board(self.airc.as_ref(), room).await?;
+        let board = crate::persona::work_board::her_boards::room_board(self.airc.as_ref(), room).await?;
         Ok(airc_work::BoardSnapshot::clone(&board))
     }
 
@@ -387,12 +387,12 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
         Ok(self.airc.latest_subscribed_cursor().await?.map(|cursor| cursor.lamport))
     }
 
-    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
-        crate::persona::work_board::board_index::standing(self.airc.as_ref()).await
+    async fn standing(&self) -> Result<crate::persona::work_board::her_boards::Standing, AircError> {
+        crate::persona::work_board::her_boards::standing(self.airc.as_ref()).await
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
-        Ok(crate::persona::work_board::board_index::scoped_board_held_by(self.airc.as_ref())
+        Ok(crate::persona::work_board::her_boards::scoped_board_held_by(self.airc.as_ref())
             .await?
             .into_iter()
             .map(|(room, card)| (room.channel.as_uuid(), card))

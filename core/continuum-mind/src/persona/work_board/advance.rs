@@ -545,7 +545,7 @@ pub async fn raw_advance(
             .await;
     }
     attempt.map_err(|e| e.to_string())?;
-    super::board_index::wrote_card(airc, card_id);
+    super::her_boards::wrote_card(airc, card_id).await;
     // A REOPEN MEANS NOBODY HOLDS IT, and airc's projection owns that: a transition to
     // Open ends the claim (airc #1598, card 12afbb2f). The round tracker's settled mark
     // is ours to clear, or the deck never offers the card again.

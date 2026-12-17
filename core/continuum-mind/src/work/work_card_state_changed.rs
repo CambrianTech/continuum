@@ -151,7 +151,7 @@ pub(crate) async fn claim_following_card_room(
     follow_card_room(airc, card_id, "work/claim").await?;
     let claimed = airc.claim_work_card_with_origin(ClaimWorkCard { card_id, ttl_ms }, origin).await;
     if claimed.is_ok() {
-        crate::persona::work_board::board_index::wrote_card(airc, card_id);
+        crate::persona::work_board::her_boards::wrote_card(airc, card_id).await;
     }
     Some(claimed)
 }

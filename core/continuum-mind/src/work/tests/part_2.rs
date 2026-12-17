@@ -116,7 +116,7 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
         .await
         .expect("she claims the slice card");
         // A raw airc claim, not her verb: mark it as her verb (and her stream's echo) would.
-        crate::persona::work_board::board_index::wrote_card(&airc, held);
+        crate::persona::work_board::her_boards::wrote_card(&airc, held).await;
         let slice = WorkCreate::create(
             &airc,
             WorkCreateParams {

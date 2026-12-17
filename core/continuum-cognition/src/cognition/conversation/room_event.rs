@@ -50,9 +50,15 @@ pub fn room_work_from_event(event: &TranscriptEvent) -> Result<Option<RoomWork>,
     {
         return Ok(None);
     }
-    let work = airc_work::decode_work_event(&event.headers, event.body.as_ref()).map_err(|_| "work_event_decode_error")?;
+    let work = airc_work::decode_transcript_work_event(event).map_err(|_| "work_event_decode_error")?.event;
+    room_work_of(&work).map(Some)
+}
+
+/// What a mind perceives of a decoded work event. The event comes from airc's transcript decoder, which checks it
+/// against the peer that signed it: a verdict in another reviewer's name is a refused one here, as on the board.
+pub fn room_work_of(work: &airc_work::WorkEvent) -> Result<RoomWork, &'static str> {
     use airc_work::WorkEvent as W;
-    Ok(Some(match &work {
+    Ok(match work {
         // 2dcaacc1: a lease extension changes the durable board's expiry, not
         // the citizen's task. Both the one-feed classifier and catch-up pump
         // use this decoder, so renewal traffic cannot bypass source perception
@@ -83,11 +89,11 @@ pub fn room_work_from_event(event: &TranscriptEvent) -> Result<Option<RoomWork>,
         _ => RoomWork::Other {
             // Project the decoded variant through the SDK owner, never trust an
             // optional (or contradictory) routing hint as the board fact.
-            kind: airc_work::work_event_headers(&work)
+            kind: airc_work::work_event_headers(work)
                 .remove(airc_work::HEADER_FORGE_WORK_EVENT_KIND)
                 .ok_or("work_event_decode_error")?,
         },
-    }))
+    })
 }
 
 pub fn room_turn_from_event(event: &TranscriptEvent) -> Result<(uuid::Uuid, String), &'static str> {

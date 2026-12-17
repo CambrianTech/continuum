@@ -181,7 +181,7 @@ pub fn not_found_in(
         return CommandError::NotFound(format!(
             "claim {requested}: no claims at all on the boards of the rooms you are in ({}) — \
              a claim that is gone from the board has EXPIRED or been released; if it was \
-             yours, re-claim the card (work/claim) and retry — YOUR WORK IS UNTOUCHED, a lapsed claim takes nothing from your checkout",
+             yours, claim the card again and retry — YOUR WORK IS UNTOUCHED, a lapsed claim takes nothing from your checkout",
             readable_rooms.join(", ")
         ));
     }
@@ -196,30 +196,29 @@ pub async fn board_horizon(airc: &Arc<Airc>) -> Result<BoardHorizon, airc_lib::A
     board_horizon_for_card(airc, None).await
 }
 
-/// A fully identified card needs only its first containing board, as the existing
-/// resolver's first match does. Prefixes need the complete horizon to detect ambiguity.
-/// Keep one walk and one read-failure policy for both; unrelated later rooms must not
-/// delay an already located card (44c5612e: Intel work/get took 121–161 seconds while
-/// its containing board read in under one second).
+/// A card whose room is already known is read from that one room's log: the truth a write is decided on, at the cost
+/// of one board. A card no known board holds, and a prefix (which must see every board to be unambiguous), reads
+/// every room at once, so one slow room costs its own time and no other's (44c5612e: Intel work/get took 121-161 s
+/// walking them in turn, while the board that held the card read in under one).
 pub async fn board_horizon_for_card(
     airc: &Arc<Airc>,
     card_id: Option<WorkCardId>,
 ) -> Result<BoardHorizon, airc_lib::AircError> {
-    let set = airc.subscription_set().await?;
-    let mut horizon = BoardHorizon {
-        boards: Vec::new(),
-        unreadable: Vec::new(),
-    };
-    for sub in set.all() {
-        let room = sub.as_room();
-        match airc.work_board_in(&room).await {
-            Ok(board) => {
-                let found = card_id.is_some_and(|id| board.card(id).is_some());
-                horizon.boards.push((room, board));
-                if found {
-                    break;
-                }
+    if let Some(id) = card_id {
+        if let Some((room, _)) = super::her_boards::card(airc, id).await {
+            let board = airc.work_board_in(&room).await?;
+            if board.card(id).is_some() {
+                return Ok(BoardHorizon { boards: vec![(room, board)], unreadable: Vec::new() });
             }
+        }
+    }
+    let set = airc.subscription_set().await?;
+    let rooms: Vec<airc_lib::Room> = set.all().map(|sub| sub.as_room()).collect();
+    let read = futures::future::join_all(rooms.into_iter().map(|room| async move { (airc.work_board_in(&room).await, room) })).await;
+    let mut horizon = BoardHorizon { boards: Vec::new(), unreadable: Vec::new() };
+    for (board, room) in read {
+        match board {
+            Ok(board) => horizon.boards.push((room, board)),
             Err(e) => horizon.unreadable.push((room.name, e.to_string())),
         }
     }

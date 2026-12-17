@@ -310,7 +310,7 @@ impl ActionCommand for WorkSubmit {
             instance: candidate.instance, base_sha: candidate.base_sha, head: published_head.clone(), artifact: candidate.artifact,
         }).await.map_err(|e| CommandError::Internal(format!(
             "submission {submission_id} publication was not acknowledged; retry with submission_id={submission_id} and the same selection: {e}")))?;
-        crate::persona::work_board::board_index::wrote(airc, &room);
+        crate::persona::work_board::her_boards::wrote(&room).await;
         // Her work reaches the merger only through a pull request linked to the card: ensured
         // here, at the head just published, so the reviewed head and the PR head are one.
         let landing = super::card_pull_request::land_submission(airc, &room, card, super::card_pull_request::Submitted {

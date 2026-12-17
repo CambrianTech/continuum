@@ -489,7 +489,7 @@ impl PersonaAircRuntime {
                     {
                         let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: nothing recorded / a pre-epoch clock = 0, never a guess
                         if let Ok(board) =
-                            crate::persona::work_board::board_index::room_board(hb_airc.as_ref(), None)
+                            crate::persona::work_board::her_boards::room_board(hb_airc.as_ref(), None)
                                 .await
                         {
                             let me = hb_airc.peer_id();
@@ -562,10 +562,7 @@ impl PersonaAircRuntime {
                                     .await
                                 {
                                     Ok(_) => {
-                                        crate::persona::work_board::board_index::wrote_card(
-                                            hb_airc.as_ref(),
-                                            card.card_id,
-                                        );
+                                        crate::persona::work_board::her_boards::wrote_card(hb_airc.as_ref(), card.card_id).await;
                                         continuum_base::probe!(
                                             class = "persona.claim.recovered",
                                             agent_name = %hb_name,
@@ -587,7 +584,7 @@ impl PersonaAircRuntime {
                     // Renew what the BOARD says she holds (board_held_by) — the roster
                     // reads empty right after a boot, and a lease not renewed in that
                     // window lapses out from under her.
-                    match crate::persona::work_board::board_index::scoped_board_held_by(hb_airc.as_ref()).await {
+                    match crate::persona::work_board::her_boards::scoped_board_held_by(hb_airc.as_ref()).await {
                         Ok(mine) => {
                             let mut renewed = 0usize;
                             let mut failed = 0usize;
@@ -653,8 +650,7 @@ impl PersonaAircRuntime {
                                 // 21 acts and 0 writes an hour. Read the card in the room
                                 // the claim landed in; settled forgets the record. An
                                 // unreadable board renews as before.
-                                if let Ok(board) = crate::persona::work_board::board_index::for_peer(hb_airc.peer_id())
-                                    .board(hb_airc.as_ref(), &h.room, EpochMs::now().millis())
+                                if let Ok(board) = crate::persona::work_board::her_boards::board_in(hb_airc.as_ref(), &h.room)
                                     .await
                                 {
                                     let settled = board

@@ -33,7 +33,7 @@ pub enum Sensed {
     /// a board read must not hold her stream back (Joel 2026-12-01: "routing is to be done quickly").
     ReadStanding(Arc<dyn crate::persona::airc_citizen::AircCitizen>),
     /// What that read ended with.
-    StandingRead(Result<Result<crate::persona::work_board::board_index::Standing, airc_lib::AircError>, continuum_sage::component::Panicked>),
+    StandingRead(Result<Result<crate::persona::work_board::her_boards::Standing, airc_lib::AircError>, continuum_sage::component::Panicked>),
     /// Her turn took in `room` through `cursor`.
     Perceived { room: Uuid, cursor: ActivityCursor },
     /// Her act: what she works on next. Saved to her mind state in `dir`; the outcome is answered.
@@ -158,7 +158,7 @@ impl Senses {
     /// Her standing board, taken in: her cards seed, and what opened while she was away is perceived
     /// now through the one path a live opening takes, so salience judges it the same way. One fold
     /// per room, never per review: a room's openings arrive as one delta.
-    fn take_standing(&mut self, standing: crate::persona::work_board::board_index::Standing, now: u64) {
+    fn take_standing(&mut self, standing: crate::persona::work_board::her_boards::Standing, now: u64) {
         self.region.seed_her_cards(standing.her_cards);
         self.region.link_reviews(standing.review_links);
         let mut by_room: std::collections::BTreeMap<Uuid, Vec<_>> = std::collections::BTreeMap::new();

@@ -153,7 +153,7 @@ impl ActionCommand for WorkRelease {
                 .await;
         }
         attempt.map_err(|e| CommandError::Internal(e.to_string()))?;
-        crate::persona::work_board::board_index::wrote_card(&airc, card_id);
+        crate::persona::work_board::her_boards::wrote_card(&airc, card_id).await;
         crate::persona::held_claims::forget(airc.peer_id().as_uuid(), airc.home(), card_id.as_uuid());
         Ok(WorkReleaseResult { released: true })
     }
@@ -232,7 +232,7 @@ impl ActionCommand for WorkState {
                 .claim_work_card_with_provenance_in(room, ClaimWorkCard { card_id, ttl_ms: DEFAULT_CLAIM_TTL_MS }, airc_work::ClaimOrigin::Explicit, None)
                 .await
                 .map_err(|e| CommandError::Internal(e.to_string()))?;
-            crate::persona::work_board::board_index::wrote(&airc, room);
+            crate::persona::work_board::her_boards::wrote(room).await;
             continuum_base::probe!(
                 class = "work.state.taken_over",
                 card_id = %card_id.as_uuid(),

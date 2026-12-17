@@ -203,14 +203,14 @@ pub trait AircCitizen:
     async fn subscribed_tip(&self) -> Result<Option<u64>, AircError>;
 
     /// The cards she HOLDS, each with the room whose board carries it. Production reads
-    /// her board index (`work_board::board_index`), so the self-tick learns her focus room
+    /// her board index (`work_board::her_boards`), so the self-tick learns her focus room
     /// without walking a single board while nothing changed. No default: a citizen that
     /// answered "none" by default would read idle while holding work.
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError>;
 
-    /// Her standing board when she joins (`board_index::Standing`): her cards, Review included,
+    /// Her standing board when she joins (`her_boards::Standing`): her cards, Review included,
     /// and the open review cards in her rooms. Seeds her senses; they keep it from what she hears after.
-    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError>;
+    async fn standing(&self) -> Result<crate::persona::work_board::her_boards::Standing, AircError>;
 }
 
 /// Where a reply for `room_id` should be published — the ONE place
@@ -532,8 +532,8 @@ impl AircCitizen for StubAircCitizen {
     }
 
     /// Her seeded claims' cards; a stub board opens no reviews.
-    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
-        Ok(crate::persona::work_board::board_index::Standing {
+    async fn standing(&self) -> Result<crate::persona::work_board::her_boards::Standing, AircError> {
+        Ok(crate::persona::work_board::her_boards::Standing {
             her_cards: self.held.iter().map(|card| card.card_id.as_uuid()).collect(),
             open_reviews: Vec::new(),
             review_links: Vec::new(),
