@@ -230,3 +230,39 @@ pub enum Loaded<T, C> {
 - **A save receipt binds what was written:** the generation and a digest of the placed bytes, never a bare confirmed flag.
 - **Captures (append segments):** an append receipt binds the segment generation, the entry's offset, length and digest, and the index commit. A payload written before its index leaves a detectable unindexed tail; reopen reconciles or truncates it under the existing writer lock before any retry.
 - **`ExternalBlob` (KV pages):** `Matched` metadata means eligible to try, never an engine-confirmed restore or prefix reuse. `confirm` binds the operation, the engine incarnation, the slot and the page revision, and the entry is invalidated before any overwrite. `Diverged { at }` comes only from the engine's report of what it reused, never fabricated from a low cached count.
+
+## 7. Binary, read the header, decode the body once (Joel, 2026-12-06)
+
+> "Would a game engine be shitting into json for no reason ... It's a huge waste of performance." "Parsing if you might not need
+> the contents, is a cardinal sin. And once parsed the string moves by reference, never repeatedly parsed." "Just build the
+> objects and extend so you get it (or are forced to override abstract methods/properties) to comply."
+
+Measured, the M5, build 4d7916c436, 18:06-18:22Z: her volatile checkpoint (C1) was rewritten whole as JSON 79 times in 16 minutes,
+3.2-4.6 MB and 24-60 ms each (`persona.volatile.checkpoint`). The trunk's own envelope was JSON too: every load parsed the whole
+document into a `serde_json::Value` to read five header fields, re-encoded the live contract to JSON to compare it, and handed each
+load a clone of the value.
+
+**The envelope** is a fixed little-endian header, then the body:
+
+```text
+[magic "CSV\x01"][u32 header length][header][u32 body length][body]
+header = [u32 format][u64 generation][u64 saved_at_ms][u8 len, kind][u8 len, build][u16 len, key bytes][u32 len, contract bytes]
+```
+
+A load reads the header only. The kind and format are compared as integers and bytes. The key is compared as the bytes of the
+asked key's encoding, so nothing is decoded. The contract is decoded and asked which field diverged. The body is decoded only on
+a match, once per process, and held as an `Arc`: every later load gets that same handle, never a clone or a second decode.
+
+**The parent forces each kind to comply** (`continuum_saved_state::Encoded`, `Contract`): a value, a key and a contract each
+implement `encode(&self, &mut Vec<u8>)` and `decode(&[u8])`; a contract also implements `diverged(&self, saved) ->
+Option<&'static str>`. Nothing has a default. A byte value (`Vec<u8>`) is copied in place; a structured value may encode
+positionally (`positional::encode`, MessagePack arrays: no field names written) and says so in its own impl.
+
+**Migration, once:** a file that does not start with the magic is a JSON file from before this format. It is read once through the
+kind's `upgrade`, loads as `Upgraded`, and the next save writes it in binary. The JSON reader is deleted when no node reports
+`state.load.upgraded` over a deploy cycle (the same card as `adopt_bare`, bf0574a4).
+
+**Next, C1 on the trunk:** her checkpoint becomes sections (working memory, actions, thoughts, views by activity, act times, held
+tools, her continuation and checkpoint ladder, her sealed private part), each a block with the same kind of header. A save
+appends only the sections that changed since the last one. A restore reads the headers and decodes a section only when its
+owner asks for it; a parked activity's view stays bytes until she returns to it. The file compacts at an epoch start.
