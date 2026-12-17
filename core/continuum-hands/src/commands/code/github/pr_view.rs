@@ -10,16 +10,36 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::pr_head::PrAddress;
 use super::{run_gh_owned, workspace_root_for, GhRunError};
 use crate::modules::code::CodeState;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubPrViewParams.ts")]
 pub struct GithubPrViewParams {
+    /// `owner/name`; omit for your workspace's. Needs `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repo: Option<String>,
     /// The pull request number. Omit for the newest PR of your current branch (open or not).
     #[serde(default)]
     #[ts(optional, type = "number")]
     pub number: Option<u64>,
+}
+
+impl GithubPrViewParams {
+    /// `gh pr view` for what was asked: a number, or her workspace's branch without one. A repository
+    /// with no number is `gh`'s to refuse, and it says the number is missing.
+    fn gh_args(&self) -> Vec<String> {
+        let mut args = match self.number {
+            Some(number) => return PrAddress { repo: self.repo.as_deref(), number }.gh_args(&["pr", "view"]),
+            None => ["pr", "view"].map(str::to_string).to_vec(),
+        };
+        for repo in &self.repo {
+            args.extend(["--repo".to_string(), repo.clone()]);
+        }
+        args
+    }
 }
 
 /// Where a pull request stands.
@@ -147,19 +167,16 @@ fn read_view(viewed: &str, inline: &str) -> Result<GithubPrViewResult, String> {
     })
 }
 
-/// Read pull request `number` (or the current branch's) from `root`.
-pub async fn view_pull_request(root: &Path, number: Option<u64>) -> Result<GithubPrViewResult, GhRunError> {
-    let mut args = vec!["pr".to_string(), "view".to_string()];
-    if let Some(number) = number {
-        args.push(number.to_string());
-    }
+/// Read the pull request `asked` names, with `root` as the workspace.
+pub async fn view_pull_request(root: &Path, asked: &GithubPrViewParams) -> Result<GithubPrViewResult, GhRunError> {
+    let mut args = asked.gh_args();
     args.extend(["--json".to_string(), "number,url,title,state,headRefName,baseRefName,comments,reviews".to_string()]);
     let viewed = run_gh_owned(root, &args, None).await?;
-    let pr: u64 = serde_json::from_str::<serde_json::Value>(&viewed)
+    let number: u64 = serde_json::from_str::<serde_json::Value>(&viewed)
         .ok()
         .and_then(|v| v.get("number").and_then(serde_json::Value::as_u64))
         .ok_or_else(|| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note: "no PR number in gh pr view's answer".into() })?;
-    let inline_args = vec!["api".to_string(), "--paginate".to_string(), format!("repos/{{owner}}/{{repo}}/pulls/{pr}/comments")];
+    let inline_args = vec!["api".to_string(), "--paginate".to_string(), format!("repos/{}/pulls/{number}/comments", PrAddress { repo: asked.repo.as_deref(), number }.api_repo())];
     let inline = run_gh_owned(root, &inline_args, None).await?;
     read_view(&viewed, &inline).map_err(|note| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note })
 }
@@ -178,13 +195,23 @@ crate::action_command! {
     output: GithubPrViewResult,
     run(this, ctx, p) => {
         let root = workspace_root_for(&this.state, ctx).await?;
-        Ok(view_pull_request(&root, p.number).await?)
+        Ok(view_pull_request(&root, &p).await?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (2026-12-17): a number read in the workspace's repository when the caller named
+    // another, and a repository with no number read as the workspace's own branch.
+    #[test]
+    fn a_named_repository_is_the_one_read() {
+        let asked = |repo: Option<&str>, number| GithubPrViewParams { repo: repo.map(str::to_string), number }.gh_args();
+        assert_eq!(asked(Some("acme/widgets"), Some(7)), ["pr", "view", "7", "--repo", "acme/widgets"]);
+        assert_eq!(asked(None, None), ["pr", "view"]);
+        assert_eq!(asked(Some("acme/widgets"), None), ["pr", "view", "--repo", "acme/widgets"], "gh asks for the number");
+    }
 
     // what this catches: a closed PR read as a wall: its state, the comment that closed it and the
     // inline threads must reach her whole, and a deleted reviewer must not drop the comment.
