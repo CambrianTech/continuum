@@ -385,7 +385,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Err(refused(mind, "this context has no storage for her KV file"));
         }
         // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::restored(mind, kv.to_path_buf(), live.clone(), bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        let (mut memory, at, len) = KvMemory::restored(mind, kv_home::Restoring { kept: kv, live: &live }, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.

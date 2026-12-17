@@ -30,6 +30,14 @@ pub enum KvHome {
     Native,
 }
 
+/// Where a restore finds her KV file and where she runs.
+pub(super) struct Restoring<'a> {
+    /// What the last stop left, as the manifest names it.
+    pub(super) kept: &'a Path,
+    /// Her place in this core's own directory.
+    pub(super) live: &'a Path,
+}
+
 /// A mind's KV memory, held beside her fork blocks and dropped after them.
 pub(super) enum KvMemory {
     Native,
@@ -64,15 +72,15 @@ impl KvMemory {
     /// and 51.7 GB in all, went with its directory, and ~892k tokens were prefilled again). Elsewhere she is mapped where
     /// she lies and moved by [`Self::adopt`]. A file that is not exactly the length `bytes` of storage maps (another
     /// layout, a torn one) is refused before either. No byte is read until a page is touched.
-    pub(super) fn restored(mind: MindId, kept: PathBuf, live: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    pub(super) fn restored(mind: MindId, Restoring { kept, live }: Restoring<'_>, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
-        let found = std::fs::metadata(&kept)?.len();
+        let found = std::fs::metadata(kept)?.len();
         if found != len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", kept.display())));
         }
-        let (path, owned) = match clone_file(&kept, &live)? {
-            FileClone::Shared => (live, true),
-            FileClone::Unsupported => (kept, false),
+        let (path, owned) = match clone_file(kept, live)? {
+            FileClone::Shared => (live.to_path_buf(), true),
+            FileClone::Unsupported => (kept.to_path_buf(), false),
         };
         let region = match Region::mapped(TierKind::Unified, &path, len) {
             Ok(region) => region,
@@ -149,10 +157,10 @@ mod tests {
         write(bytes, 1);
         assert!(first.hand_over(&at("kept")).expect("handed over"));
 
-        assert!(KvMemory::restored(mind, at("kept"), at("torn.live"), len * 2).is_err(), "another length is refused");
+        assert!(KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("torn.live") }, len * 2).is_err(), "another length is refused");
         assert!(!at("torn.live").exists());
 
-        let (mut dies, bytes, _) = KvMemory::restored(mind, at("kept"), at("dies.live"), len).expect("restored");
+        let (mut dies, bytes, _) = KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("dies.live") }, len).expect("restored");
         dies.adopt(&at("dies.live")).expect("adopted");
         write(bytes, 2);
         drop(dies);
@@ -160,7 +168,7 @@ mod tests {
             assert!(!cfg!(target_os = "macos"), "APFS clones");
             return; // this filesystem clones nothing: her one copy moved
         }
-        let (mut next, bytes, _) = KvMemory::restored(mind, at("kept"), at("next.live"), len).expect("restored again");
+        let (mut next, bytes, _) = KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("next.live") }, len).expect("restored again");
         assert_eq!(unsafe { bytes.as_ptr().read() }, 1, "what the stop wrote, never what the dead core did"); // SAFETY: as above
         next.adopt(&at("next.live")).expect("adopted");
         write(bytes, 3);
