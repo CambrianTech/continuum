@@ -42,7 +42,7 @@ pub use chunk_curve::{ChunkAsk, ChunkCurve};
 pub use open::Open;
 pub use measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
-pub use linear_ucb::{Anchor, Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
+pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, Value, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
 pub use selection::{Alias, Selected, Selection, NAME as SELECTION};
 pub use ridge::{Predicted, Ridge};
 pub use slack::Slack;

@@ -32,13 +32,21 @@ fn a_copy_does_not_buy_the_next_voluntary_switch() {
     assert_eq!(offers(24, 990, ms(80)).0, Gate::Forced(lane::Action::Switch(0)));
 }
 
-const STEP: Duration = Duration::from_millis(30);
-const COPY: Duration = Duration::from_millis(247);
+/// The 5090's contended Core: two decoding minds with `left` tokens to go, one on it for `held` ms, one waiting
+/// `waited` ms, a 30 ms step and a 247 ms switch.
+#[derive(Clone, Copy)]
+struct Contended {
+    left: u64,
+    held: u64,
+    waited: u64,
+}
 
-/// The 5090's contended Core: two decoding minds with `left` tokens to go, one on it for `held` ms, one waiting `waited` ms.
-fn between_two_decoding(left: u64, held: u64, waited: u64) -> lane::Situation<u8> {
-    let decoding = |id, waited| lane::Mind { remaining: hers(left), step: hers(STEP), switch_in: hers(COPY), ..mind(id, waited) };
-    lane::Situation { running: Some(lane::Mind { on_core: hers(Duration::from_millis(held)), ..decoding(1, 0) }), ready: vec![decoding(2, waited)], batch_width: 1, background_owed: false }
+impl Contended {
+    fn situation(self) -> lane::Situation<u8> {
+        let ms = Duration::from_millis;
+        let decoding = |id, waited| lane::Mind { remaining: hers(self.left), step: hers(ms(30)), switch_in: hers(ms(247)), ..mind(id, waited) };
+        lane::Situation { running: Some(lane::Mind { on_core: hers(ms(self.held)), ..decoding(1, 0) }), ready: vec![decoding(2, self.waited)], batch_width: 1, background_owed: false }
+    }
 }
 
 /// The learner after 2,400 of that Core's steps, each `slowed` by how long the waiter had waited.
@@ -49,13 +57,13 @@ fn taught(slowed: impl Fn(Duration) -> f64) -> LinearUcb<Lane<u8>, FEATURES, TAR
     // a mind near her end is met early in a hold, a mind far from it at every age of one
     for round in 0..400_u64 {
         for (left, held, waited) in [(2, 30, 60), (9, 60, 120), (2_000, 268, 517), (700, 150, 400), (350, 268, 517), (1_200, 90, 700)] {
-            let situation = between_two_decoding(left + round % 3, held, waited);
+            let situation = Contended { left: left + round % 3, held, waited }.situation();
             let action = if held >= 247 && round % 4 == 0 { lane::Action::Switch(0) } else { lane::Action::Continue };
-            let switching = if action == lane::Action::Continue { Duration::ZERO } else { COPY };
+            let switching = if action == lane::Action::Continue { Duration::ZERO } else { ms(247) };
             decided += 1;
             let mut record = Record::<Lane<u8>> { id: DecisionId(decided), issued: decided, closed: None, read: Vec::new(), policy: policy.id(), verdict: Verdict::Forced(action), outcome: None, violation: None };
             policy.issued(&record, &situation);
-            let engine = switching + STEP.mul_f64(slowed(ms(waited)));
+            let engine = switching + ms(30).mul_f64(slowed(ms(waited)));
             record.outcome = Some(lane::Outcome { tokens: Measured::Value(1), engine, waited: lane::Waited::Bounded { wait: ms(waited) + engine, bound: Duration::from_secs(1) }, switching, served: lane::served(1, hers(left + round % 3)) });
             policy.learn(&record);
         }
@@ -69,11 +77,10 @@ fn taught(slowed: impl Fn(Duration) -> f64) -> LinearUcb<Lane<u8>, FEATURES, TAR
 // prices both actions at what the steps measure and keeps the mind on the Core.
 #[test]
 fn continuing_is_never_priced_below_nothing_and_beats_a_dear_switch() {
-    let at = between_two_decoding;
     let mut policy = taught(|_| 1.0);
     let mut priced = Vec::new();
     for left in [2, 40, 350, 900, 2_000] {
-        let situation = at(left, 268, 517);
+        let situation = Contended { left, held: 268, waited: 517 }.situation();
         policy.estimates(&situation, &[lane::Action::Continue, lane::Action::Switch(0)], &mut priced);
         let (stay, go) = (priced[0], priced[1]);
         let (measured_stay, measured_go) = (1.0 / left as f64 / 0.030, 1.0 / left as f64 / 0.277);
@@ -82,17 +89,18 @@ fn continuing_is_never_priced_below_nothing_and_beats_a_dear_switch() {
     }
 }
 
-// what this catches (Codex on 654774d37c, the same record): the factor learned as a share that is added, so a
-// situation far past what taught it was priced at -97.7. Taught on steps that slow as a waiter waits, no situation prices
-// a step that finishes work at or below nothing.
+// what this catches (Codex on 654774d37c, the same record): a learned correction of the rate, which a
+// waiter 374 s past anything that taught it carried to -97.7. Taught on steps that slow as a waiter waits, how long she
+// has waited changes no action's value.
 #[test]
-fn no_situation_prices_a_step_that_finishes_work_below_nothing() {
+fn how_long_a_waiter_has_waited_changes_no_steps_value() {
     let policy = taught(|waited| 1.0 + waited.as_secs_f64());
-    let mut priced = Vec::new();
-    for waited in [0, 1_000, 30_000, 300_000] {
-        let mut situation = between_two_decoding(40, 268, waited);
+    let (mut priced, mut values) = (Vec::new(), Vec::new());
+    for waited in [0, 1_000, 30_000, 374_000] {
+        let mut situation = Contended { left: 40, held: 268, waited }.situation();
         situation.running = situation.running.map(|running| lane::Mind { phase: Phase::Prefill { remaining: 40, at: 90_000 }, ..running });
         policy.estimates(&situation, &[lane::Action::Continue, lane::Action::Switch(0)], &mut priced);
-        assert!(priced.iter().all(|one| one.mean[0] > 0.0 && one.mean[0].is_finite()), "waited {waited} ms: {priced:?}");
+        values.push((priced[0].value, priced[1].value));
+        assert!(values[0] == values[values.len() - 1] && values[0].1 > 0.0, "waited {waited} ms: {values:?}");
     }
 }

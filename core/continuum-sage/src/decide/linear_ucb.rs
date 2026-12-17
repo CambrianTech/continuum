@@ -30,9 +30,9 @@ use super::use_case::UseCase;
 pub trait Featured<const D: usize, const M: usize>: UseCase {
     fn features(situation: &Self::Situation, action: Self::Action) -> [f64; D];
 
-    /// What the value (target 0) is learned against, where the use case can state it from what it measured.
-    fn anchor(_situation: &Self::Situation, _action: Self::Action) -> Anchor {
-        Anchor::Origin
+    /// Where the action's value (target 0) comes from.
+    fn value(_situation: &Self::Situation, _action: Self::Action) -> Value {
+        Value::Learned
     }
 
     /// What the outcome measured: target 0 maximized, the rest loads kept at or under one. `None`
@@ -40,34 +40,30 @@ pub trait Featured<const D: usize, const M: usize>: UseCase {
     fn measured(outcome: &Self::Outcome) -> Option<[f64; M]>;
 }
 
-/// What an action's value is learned against. A value that spans orders of magnitude (the lane's finishing rate, one
-/// over the work left) fitted as itself follows its few largest outcomes and prices the rest at anything, below zero
-/// included; fitted as the factor off a stated rate, every outcome weighs alike, no price reaches zero and an unlearned
-/// action is priced at the rate itself.
+/// Where an action's value (target 0) comes from. The loads are always learned.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Anchor {
-    /// Nothing is stated: the value is learned as it is measured.
-    Origin,
-    /// The value the use case's own measurements state for this action: what is learned is the logarithm of
-    /// the factor off it, so twice and half are one distance and the factor is always above zero.
-    Rate(f64),
+pub enum Value {
+    /// The learner predicts it from the features, as it is measured.
+    Learned,
+    /// The use case's own measurements state it for this action, and nothing is learned about it. On the 5090's record
+    /// (Codex, 2026-12-17, 4,887 held-out steps) the lane's stated rate missed by 0.00083 on average and a learned
+    /// correction of it by 0.023: the features that predict a load, a waiter's pressure among them, say nothing of it.
+    Stated(f64),
 }
 
-impl Anchor {
-    /// The learner's output as a value in the use case's unit.
-    fn value(self, learned: f64) -> f64 {
+impl Value {
+    fn of(self, learned: f64) -> f64 {
         match self {
-            Anchor::Origin => learned,
-            Anchor::Rate(rate) => rate * learned.exp(),
+            Value::Learned => learned,
+            Value::Stated(value) => value,
         }
     }
 
-    /// What the learner is taught for a measured value; `None` when either is nothing, which no
-    /// factor describes.
-    fn taught(self, value: f64) -> Option<f64> {
+    /// What the learner is taught for it: nothing to learn is a constant zero, so its weights and residual stay zero.
+    fn taught(self, measured: f64) -> f64 {
         match self {
-            Anchor::Origin => Some(value),
-            Anchor::Rate(rate) => (rate > 0.0 && value > 0.0).then(|| (value / rate).ln()),
+            Value::Learned => measured,
+            Value::Stated(_) => 0.0,
         }
     }
 }
@@ -77,8 +73,8 @@ pub struct LinearUcb<U, const D: usize, const M: usize> {
     model: Ridge<D, M>,
     revision: u64,
     exploration: Exploration<M>,
-    /// The taken action's feature row and anchor per open decision, taken from the situation at issue.
-    open: Open<([f64; D], Anchor)>,
+    /// The taken action's feature row and value per open decision, taken from the situation at issue.
+    open: Open<([f64; D], Value)>,
     use_case: PhantomData<fn() -> U>,
 }
 
@@ -164,11 +160,11 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> LinearUcb<U, D, M> {
     /// One action priced: the one computation both `choose` and a trace read.
     fn estimate(&self, situation: &U::Situation, action: U::Action) -> Estimate<M> {
         let mut predicted = self.model.predict(&U::features(situation, action));
-        let anchor = U::anchor(situation, action);
+        let stated = U::value(situation, action);
         let load = (1..M).map(|m| predicted.mean[m] + self.scale(m) * predicted.width).fold(f64::NEG_INFINITY, f64::max);
         let mean_load = (1..M).map(|m| predicted.mean[m]).fold(f64::NEG_INFINITY, f64::max);
-        let value = anchor.value(predicted.mean[0] + self.value_scale() * predicted.width);
-        predicted.mean[0] = anchor.value(predicted.mean[0]);
+        let value = stated.of(predicted.mean[0] + self.value_scale() * predicted.width);
+        predicted.mean[0] = stated.of(predicted.mean[0]);
         Estimate { mean: predicted.mean, width: predicted.width, value, load, mean_load, feasible: load <= 1.0 }
     }
 
@@ -206,15 +202,14 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
 
     fn issued(&mut self, record: &Record<U>, situation: &U::Situation) {
         if let Some(action) = record.action() {
-            self.open.hold(record.id, (U::features(situation, action), U::anchor(situation, action)));
+            self.open.hold(record.id, (U::features(situation, action), U::value(situation, action)));
         }
     }
 
     fn learn(&mut self, record: &Record<U>) {
-        let Some((features, anchor)) = self.open.take(record.id) else { return };
+        let Some((features, value)) = self.open.take(record.id) else { return };
         let Some(mut measured) = record.outcome.as_ref().and_then(U::measured) else { return };
-        let Some(taught) = anchor.taught(measured[0]) else { return };
-        measured[0] = taught;
+        measured[0] = value.taught(measured[0]);
         match self.model.observe(&features, &measured) {
             Ok(()) => self.revision += 1,
             Err(refused) => continuum_base::probe!(class = "sage.decide.unlearned", use_case = U::NAME, refused = ?refused, "an outcome the linear learner could not take"),

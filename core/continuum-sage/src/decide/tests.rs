@@ -699,7 +699,7 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
     let mean = |slice: &[f64]| slice.iter().sum::<f64>() / slice.len() as f64;
     let (early, late) = (mean(&errors[..tenth]), mean(&errors[errors.len() - tenth..]));
     println!("linear-ucb prediction error: first tenth {early:.3}, last tenth {late:.3} relative over {} choices", errors.len());
-    assert!(late < early, "it learns what its actions move: {early} -> {late}");
+    assert!(early.max(late) < 0.05, "the stated rate is what the steps measure: {early}, {late}");
 
     // a restart resumes what it learned: the same choice and expectation in the same situation
     let mut saved = Vec::new();
@@ -714,7 +714,10 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
     let (_, admissible) = envelope::<Lane<u8>>(&contended);
     let fresh = registry.create("linear-ucb").expect("test: registered").choose(&contended, &admissible); // expect: the test's own precondition
     assert_eq!(restarted.choose(&contended, &admissible), learned.choose(&contended, &admissible));
-    assert_ne!(learned.choose(&contended, &admissible).expected, fresh.expected, "what was learned differs from the unlearned start");
+    assert_eq!(learned.choose(&contended, &admissible).expected, fresh.expected, "an action's value is stated, not learned");
+    let mut unlearned = Vec::new();
+    registry.create("linear-ucb").expect("test: registered").save(&mut unlearned); // expect: the test's own precondition
+    assert_ne!(saved, unlearned, "what was learned (the loads) differs from the unlearned start");
 }
 
 // what this catches (the M5, 2026-11-25 19:40 to 19:50Z: other minds 7 to 9 s without a step under a

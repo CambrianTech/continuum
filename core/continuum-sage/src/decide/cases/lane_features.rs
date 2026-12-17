@@ -5,8 +5,8 @@
 //! What the lane serves is turns finished soon, under every mind's wait bound. Finishing the mind
 //! with the least work left first (shortest remaining processing time) is what minimizes the mean
 //! time to finish, so the value is the share of the stepped mind's remaining phase finished per
-//! second of the Core. Each action is anchored at that rate as her history predicts it, a switch's
-//! time in it, and the learner learns how far the prediction holds ([`Anchor`]). The M5 on
+//! second of the Core. That value is stated from what her history measured, a switch's time in it
+//! ([`Value::Stated`]); what is learned is the load, the worst wait an action leads to. The M5 on
 //! 2026-11-25 (19:24Z, build 82750a4e27) showed why: valued only by the Core's transition time, which
 //! a pointer swap makes about 1 ms, switching looked free and lowered the worst wait, so the learner
 //! rotated minds every step (25 to 378 switches a turn) and turn p50 rose to 117 s.
@@ -18,12 +18,12 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use super::super::linear_ucb::{Anchor, Featured};
+use super::super::linear_ucb::{Featured, Value};
 use super::lane::{Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
 
 /// The features: bias; continuing, with her step, the most pressed waiter's pressure, and whether she
 /// prefills; switching, with the target's switch cost, wait, step and prefill, and the pressure left
-/// on the others; batching. The finishing rate is the anchor, never a feature: added to the others, a
+/// on the others; batching. The finishing rate is stated, never a feature: added to the others, a
 /// waiter's pressure outweighed it and continuing was priced below zero (the 5090, 2026-12-17: 494 of 599
 /// chosen switches, each measured worse than the step before it, the Core half spent moving KV).
 pub const FEATURES: usize = 12;
@@ -93,8 +93,8 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
         x
     }
 
-    /// Her finishing rate. A batch steps the running mind too, so it is anchored at hers.
-    fn anchor(situation: &Situation<K>, action: Action) -> Anchor {
+    /// Her finishing rate. A batch steps the running mind too, so it is worth hers.
+    fn value(situation: &Situation<K>, action: Action) -> Value {
         let continuing = || situation.running.as_ref().map(|running| finishing(situation, running, Duration::ZERO));
         let rate = match action {
             Action::Continue | Action::Batch(_) => continuing(),
@@ -102,8 +102,8 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
             Action::Idle => None,
         };
         match rate {
-            Some(rate) => Anchor::Rate(rate),
-            None => Anchor::Rate(0.0), // no mind steps, so nothing is finished
+            Some(rate) => Value::Stated(rate),
+            None => Value::Stated(0.0), // no mind steps, so nothing is finished
         }
     }
 
