@@ -20,6 +20,13 @@
 //!
 //! `gh` must be installed + authenticated (`gh auth login`) on the host. A missing/uauthed
 //! `gh` FAILS LOUD naming the fix — never a silent no-op ([[fallbacks-are-illegal-fail-loud]]).
+//!
+//! ## Budget
+//!
+//! Every invocation is reserved first in the account's shared GitHub budget, airc's governor
+//! ([`reserve_gh`]): one budget per machine, shared with airc's registry, beacons and PR verbs,
+//! so a resident's checks poll and the node's deploy tracker never spend the limit the mesh needs.
+//! GitHub's rate-limit replies are read back into the same budget.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -83,11 +90,61 @@ pub enum GhRunError {
     /// the bound (and may still be writing what it was writing), or the read failed.
     #[error("`gh {args}` exited (exit {code:?}) but its output is not whole: {note}")]
     Incomplete { args: String, code: Option<i32>, note: String },
+    /// The account's GitHub budget holds this request back; it was never sent.
+    #[error("`gh {args}` held by the account's GitHub budget for {retry_after_secs} s: {reason}")]
+    Held { args: String, retry_after_secs: i64, reason: String },
+    /// The account's GitHub budget could not be read, so this request was never sent. A fault of
+    /// this machine, not a hold: no wait makes it pass, so it is never reported as one.
+    #[error("`gh {args}` not sent: the account's GitHub budget could not be read: {error}")]
+    BudgetUnreadable { args: String, error: String },
+}
+
+/// Reserve one `gh` request in the account's shared GitHub budget (airc's governor, the one owner
+/// every GitHub caller on this machine shares) before it is sent. A request the budget holds
+/// back is [`GhRunError::Held`]; a budget that cannot be read is [`GhRunError::BudgetUnreadable`].
+/// Neither is sent.
+pub fn reserve_gh(args: &[String], class: airc_lib::gh::governor::GhClass) -> Result<(), GhRunError> {
+    use airc_lib::gh::governor::{now_seconds, GhBudget, Reservation};
+    match GhBudget::account_default().reserve_class(args, now_seconds(), class) {
+        Ok(Reservation::Allowed) => Ok(()),
+        Ok(Reservation::Denied { retry_after_secs, reason }) => Err(GhRunError::Held { args: args.join(" "), retry_after_secs, reason }),
+        Err(unreadable) => Err(GhRunError::BudgetUnreadable { args: args.join(" "), error: unreadable.to_string() }),
+    }
+}
+
+/// Read gh's account of a refusal back into the account's shared budget. gh without `--include`
+/// prints no headers on stdout (a `pr diff` there is megabytes of patch); a rate limit reaches it
+/// as its message on stderr, so stderr is all the budget reads.
+pub fn note_gh_reply(stderr: &[u8]) {
+    airc_lib::gh::governor::GhBudget::account_default().note_rate_limit(&String::from_utf8_lossy(stderr));
+}
+
+/// A `gh` call the account's GitHub budget held back, as the refusal its caller reads: how long,
+/// and why, so she waits it out instead of repeating the call into the same hold.
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub is held for this account for {retry_after_secs} s ({reason}); `gh {args}` was not sent")]
+pub struct GithubBudgetHeld {
+    args: String,
+    retry_after_secs: i64,
+    reason: String,
+}
+
+impl crate::sdk_codegen::RefusalCause for GithubBudgetHeld {
+    fn category(&self) -> crate::sdk_codegen::Category {
+        crate::sdk_codegen::Category::Denied
+    }
 }
 
 impl From<GhRunError> for CommandError {
     fn from(e: GhRunError) -> Self {
-        CommandError::Internal(format!("code/github: {e}"))
+        use crate::sdk_codegen::{NextMoves, NoMove, Refusal};
+        match e {
+            GhRunError::Held { args, retry_after_secs, reason } => CommandError::Refused(std::sync::Arc::new(Refusal::new(
+                GithubBudgetHeld { args, retry_after_secs, reason },
+                NextMoves::None(NoMove::BudgetHeld),
+            ))),
+            other => CommandError::Internal(format!("code/github: {other}")),
+        }
     }
 }
 
@@ -100,7 +157,14 @@ impl From<GhRunError> for CommandError {
 async fn run_gh_owned(root: &Path, args: &[String], bound: Option<std::time::Duration>) -> Result<String, GhRunError> {
     use continuum_process::{run_owned, Ended};
     let joined = args.join(" ");
+    // A resident or operator asked for this one-shot: the Interactive share of the budget. The
+    // reservation is file I/O under the budget's cross-process lock, so it runs on the blocking pool.
+    let reserving = args.to_vec();
+    tokio::task::spawn_blocking(move || reserve_gh(&reserving, airc_lib::gh::governor::GhClass::Interactive))
+        .await
+        .map_err(|stopped| GhRunError::BudgetUnreadable { args: joined.clone(), error: stopped.to_string() })??;
     let out = run_owned(gh_command(root, args), bound, "gh", std::sync::Arc::default()).await.map_err(|e| GhRunError::Spawn(e.to_string()))?;
+    note_gh_reply(&out.stderr.bytes);
     match out.ended {
         Ended::Exited(status) => match out.capture_note() {
             Some(note) => Err(GhRunError::Incomplete { args: joined, code: status.code(), note }),
@@ -125,7 +189,7 @@ pub async fn run_gh(root: PathBuf, args: Vec<String>) -> Result<String, CommandE
             "code/github: could not run `gh` — is the GitHub CLI installed and \
              authenticated? Install it, then `gh auth login`. ({e})"
         )),
-        other => CommandError::Internal(format!("code/github: {other}")),
+        other => other.into(),
     })
 }
 
@@ -166,6 +230,20 @@ pub fn command_objects(state: Arc<CodeState>) -> Vec<Arc<dyn DynCommand>> {
 
 #[cfg(test)]
 mod tests {
+    // what this catches: a gh call the account's budget held reaching the resident as an opaque
+    // internal error (she retries at once into the same hold, and loops) instead of a refusal
+    // that names the wait and says a sooner repeat is held again.
+    #[test]
+    fn a_held_gh_call_reaches_her_as_a_refusal_naming_the_wait() {
+        use crate::sdk_codegen::{Category, CommandError, NextMoves, NoMove};
+        let held = super::GhRunError::Held { args: "pr checks 7".into(), retry_after_secs: 42, reason: "budget exceeded".into() };
+        let CommandError::Refused(refusal) = CommandError::from(held) else { panic!("a hold is a refusal") };
+        assert_eq!(refusal.category(), Category::Denied);
+        assert_eq!(refusal.next(), &NextMoves::None(NoMove::BudgetHeld));
+        let said = refusal.to_string();
+        assert!(said.contains("42 s") && said.contains("pr checks 7") && said.contains("held again"), "{said}");
+    }
+
     use crate::sdk_codegen::ActionCommand;
 
     // what this catches: the wire names mirror the file paths (the routing keys), and
