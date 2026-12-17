@@ -1,0 +1,842 @@
+diff --git a/core/continuum-core/src/commands/health/check.rs b/core/continuum-core/src/commands/health/check.rs
+index 8d2419b6d6..b9f8e933f9 100644
+--- a/core/continuum-core/src/commands/health/check.rs
++++ b/core/continuum-core/src/commands/health/check.rs
+@@ -23,6 +23,8 @@
+ use std::sync::Arc;
+ use std::time::Instant;
+ 
++use crate::inference::backends::persona_scheduler::{Doing, Work};
++use crate::inference::in_process_engine::node_engine;
+ use crate::runtime::{ModuleReadiness, ModuleReadinessRow};
+ use schemars::JsonSchema;
+ use serde::{Deserialize, Serialize};
+@@ -56,13 +58,46 @@ pub struct HealthCheckReport {
+     /// initialized, so this is where a degraded module (initialize past its deadline, its
+     /// commands refused) is read.
+     pub modules: Vec<ModuleReadinessRow>,
++    /// What the engine's one thread is doing. A device call that never returns leaves every other reading
++    /// healthy, so this is where a stuck engine is read. Absent while no engine serves.
++    #[ts(optional)]
++    pub engine: Option<EngineWorkRow>,
++}
++
++/// The engine thread's work now, against the longest it has taken over that kind of work.
++#[derive(Debug, Clone, Serialize, TS)]
++#[ts(
++    export,
++    export_to = "../../../protocol/typescript/health/EngineWorkRow.ts"
++)]
++pub struct EngineWorkRow {
++    pub doing: Doing,
++    #[ts(type = "number")]
++    pub for_ms: u64,
++    /// Absent before any work finished to judge it by.
++    #[ts(optional, type = "number")]
++    pub longest_ms: Option<u64>,
++    /// It has run longer than any of its kind before it.
++    pub overrun: bool,
++}
++
++impl EngineWorkRow {
++    fn of(work: Work, now: Instant) -> Self {
++        Self {
++            doing: work.doing,
++            for_ms: now.saturating_duration_since(work.since).as_millis() as u64,
++            longest_ms: work.longest.map(|longest| longest.as_millis() as u64),
++            overrun: work.outlasted(now).is_some(),
++        }
++    }
+ }
+ 
+ crate::action_command! {
+     /// Confirm the substrate is alive. Returns `healthy: true` along with how long
+     /// the core has been up (seconds since boot), the build version, and each
+     /// module's initialization state (initializing, ready, failed, or degraded with
+-    /// its reason). A pure liveness probe — spends no compute and mutates nothing.
++    /// its reason), and what the engine is doing, for how long, and whether that has
++    /// outlasted all such work before it. A pure liveness probe — spends no compute and mutates nothing.
+     pub struct HealthCheck {
+         started_at: Instant,
+         readiness: Arc<ModuleReadiness>,
+@@ -78,6 +113,7 @@ crate::action_command! {
+             uptime_seconds: this.started_at.elapsed().as_secs(),
+             version: env!("CARGO_PKG_VERSION").to_string(),
+             modules: this.readiness.report(),
++            engine: node_engine().and_then(|engine| engine.work()).map(|work| EngineWorkRow::of(work, Instant::now())),
+         })
+     }
+ }
+@@ -95,6 +131,17 @@ mod tests {
+         assert!(matches!(HealthCheck::ACCESS, AccessLevel::AiSafe));
+     }
+ 
++    // what this catches (the M5, 2026-12-17): an engine stuck for hours beside a health that says nothing of it
++    #[test]
++    fn a_step_past_every_one_before_it_reads_as_an_overrun() {
++        let began = Instant::now();
++        let work = Work { doing: Doing::Prefill, since: began, longest: Some(std::time::Duration::from_secs(7)) };
++        let at = |secs| EngineWorkRow::of(work, began + std::time::Duration::from_secs(secs));
++        assert!(!at(6).overrun);
++        let stuck = serde_json::to_value(at(7_200)).expect("test: json");
++        assert_eq!(stuck, serde_json::json!({ "doing": "prefill", "for_ms": 7_200_000, "longest_ms": 7_000, "overrun": true }));
++    }
++
+     // what this catches: the migrated handler reports healthy + a non-decreasing
+     // uptime + the build version, preserving the legacy JSON shape the TS base
+     // client (base.ts::healthCheck reads result.healthy) depends on.
+diff --git a/core/continuum-engine/src/inference/backends/llamacpp/llama_cpp_backend.rs b/core/continuum-engine/src/inference/backends/llamacpp/llama_cpp_backend.rs
+index bb394c878c..fa061e09f4 100644
+--- a/core/continuum-engine/src/inference/backends/llamacpp/llama_cpp_backend.rs
++++ b/core/continuum-engine/src/inference/backends/llamacpp/llama_cpp_backend.rs
+@@ -533,12 +533,12 @@ impl LlamaCppBackend {
+         }
+     }
+ 
+-    /// Start the persona scheduler for `allocation` (idempotent) and return its lifecycle.
++    /// Start the persona scheduler for `allocation` (idempotent) and return its lifecycle and its work.
+     pub fn start_scheduler(
+         &self,
+         allocation: GenerationAllocation,
+-    ) -> Result<continuum_sage::component::StateReader<super::super::persona_scheduler::EngineState>, String> {
+-        Ok(self.scheduler(allocation)?.state())
++    ) -> Result<super::super::persona_scheduler::Started, String> {
++        Ok(self.scheduler(allocation)?.started())
+     }
+ 
+     /// Prepare and enqueue on a blocking worker. The caller owns the returned event receiver.
+diff --git a/core/continuum-engine/src/inference/backends/llamacpp/tests.rs b/core/continuum-engine/src/inference/backends/llamacpp/tests.rs
+index 7f355a83da..1cdad5d6e4 100644
+--- a/core/continuum-engine/src/inference/backends/llamacpp/tests.rs
++++ b/core/continuum-engine/src/inference/backends/llamacpp/tests.rs
+@@ -125,8 +125,8 @@
+         }
+         let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
+         let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
+-        let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
+-        state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
++        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
++        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
+         let turn = |text: &'static str, tokens: usize| {
+             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
+             let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+@@ -218,8 +218,8 @@
+             }
+             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads");
+             let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN);
+-            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+-            state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
++            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
++            started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
+ 
+             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
+@@ -336,8 +336,8 @@
+             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads");
+             let nonzero = |n| std::num::NonZeroU32::new(n).expect("test: nonzero");
+             let allocation = GenerationAllocation::new(nonzero(backend.capabilities().n_ctx_train.min(4096)), std::num::NonZeroU32::MIN);
+-            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+-            state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
++            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
++            started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
+             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
+             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
+@@ -532,8 +532,8 @@
+             // BENCH_WINDOW: each mind's window (the model's full window is the live shape); else just what the turn needs
+             let window = std::num::NonZeroU32::new(env("BENCH_WINDOW").unwrap_or(u32::try_from(depth + tokens + 512).expect("test: a window fits u32"))).expect("test: nonzero"); // unwrap_or: the bench's own default
+             let allocation = GenerationAllocation::new(window, streams);
+-            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+-            let settled = state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
++            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
++            let settled = started.state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
+             assert!(settled.ready().is_some(), "the engine did not start: {settled:?}");
+             // each mind her own text, sharing no prefix with another, about `depth` tokens long
+             let paragraph = "The mill stood by the river, and its wheel turned through every season of the year. ";
+diff --git a/core/continuum-engine/src/inference/backends/persona_scheduler.rs b/core/continuum-engine/src/inference/backends/persona_scheduler.rs
+index 57837ac422..c82d15a825 100644
+--- a/core/continuum-engine/src/inference/backends/persona_scheduler.rs
++++ b/core/continuum-engine/src/inference/backends/persona_scheduler.rs
+@@ -31,6 +31,8 @@ pub use record::Progress;
+ mod reuse;
+ mod geometry;
+ mod admission;
++mod busy;
++pub use busy::{Doing, Work, ENGINE_WORK};
+ pub(crate) use admission::Capacity;
+ mod transition;
+ pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
+@@ -354,11 +356,21 @@ pub struct Suspended {
+     pub retained: Vec<(Uuid, String)>,
+ }
+ 
++/// A started engine as its holders read it, both readable while its thread is stuck.
++#[derive(Clone)]
++pub struct Started {
++    /// Its lifecycle: `Ready` holds the geometry its context measured.
++    pub state: continuum_sage::component::StateReader<EngineState>,
++    /// What its thread is doing now (busy.rs).
++    pub work: continuum_sage::component::StateReader<Work>,
++}
++
+ /// Public handle. Cloneable; clones share the one driver thread and context.
+ #[derive(Clone)]
+ pub struct Scheduler {
+     request_tx: tokio::sync::mpsc::UnboundedSender<Submission>,
+     state: continuum_sage::component::StateReader<EngineState>,
++    work: continuum_sage::component::StateReader<Work>,
+     snapshot: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
+     progress: tokio::sync::watch::Receiver<Option<record::Progress>>,
+ }
+@@ -440,6 +452,11 @@ impl Scheduler {
+             .map_err(SchedulerError::StateTaken)?;
+         let state_tx = continuum_sage::component::State::of(source, EngineState::Starting(incarnation));
+         let state = state_tx.reader();
++        let busy = busy::Busy::on(continuum_sage::component::node(), incarnation.key()).map_err(SchedulerError::StateTaken)?;
++        let work = busy.reader();
++        // its judge lives as long as the thread, a stuck one's included
++        let overrun = continuum_sage::component::start(busy::Overrun::of(&busy, incarnation.key()), continuum_sage::component::node(),
++            continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), incarnation.get());
+         let runtime = tokio::runtime::Handle::current();
+         std::thread::Builder::new()
+             .name("persona-scheduler".to_string())
+@@ -449,7 +466,8 @@ impl Scheduler {
+                     Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
+                     Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
+                 }
+-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
++                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
++                drop(overrun);
+                 // No stop: the stages end once their last producer is gone and they have drained, so
+                 // answer ends a closing driver handed to its drain owner still reach their callers.
+                 let (emit, record) = runtime.block_on(driver::finish(emit_worker, record_worker));
+@@ -460,7 +478,7 @@ impl Scheduler {
+             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
+         *SUSPENDS.lock() = Some(request_tx.clone());
+         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
+-        Ok(Self { request_tx, state, snapshot, progress })
++        Ok(Self { request_tx, state, work, snapshot, progress })
+     }
+ 
+     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job
+@@ -485,8 +503,8 @@ impl Scheduler {
+ 
+     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The
+     /// one place serving reads the window, the batch and the KV layout from.
+-    pub fn state(&self) -> continuum_sage::component::StateReader<EngineState> {
+-        self.state.clone()
++    pub fn started(&self) -> Started {
++        Started { state: self.state.clone(), work: self.work.clone() }
+     }
+ 
+     /// Enqueue a turn. Refused once the driver thread has exited.
+diff --git a/core/continuum-engine/src/inference/backends/persona_scheduler/busy.rs b/core/continuum-engine/src/inference/backends/persona_scheduler/busy.rs
+new file mode 100644
+index 0000000000..b0c57e1de5
+--- /dev/null
++++ b/core/continuum-engine/src/inference/backends/persona_scheduler/busy.rs
+@@ -0,0 +1,259 @@
++//! What the engine thread is doing and since when, and the part that says so when one piece of work outlasts every
++//! piece of its kind before it.
++//!
++//! The thread that would report a fault is the one that is stuck: a device call that never returns refuses nothing, so
++//! the engine's state stays Ready and serving reads a healthy engine (the M5, 2026-12-17 09:22Z: a residency request
++//! never returned and every mind was silent for hours with no alarm). So the thread says what it began ([`Work`]), and
++//! [`Overrun`], on its own worker, judges it. There is no limit to choose: the measure is the longest this engine has
++//! taken over that kind of work. Each time a piece passes it, or doubles what was last said, it is said once; a piece
++//! that then ends becomes the new longest. It reports and stops nothing: a second engine beside a stuck one would load
++//! the model twice.
++
++use std::time::{Duration, Instant};
++
++use continuum_flow::dataflow::{Snapshot, TopicName};
++use continuum_flow::Qos;
++use continuum_sage::component::{Component, Ctx, Key, Source, State, StateReader, Taken, Wiring};
++
++/// What the engine thread is doing.
++pub const ENGINE_WORK: TopicName = TopicName("engine/work");
++
++/// The kinds of work the thread does, each judged against its own history.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
++#[serde(rename_all = "snake_case")]
++#[ts(export, export_to = "../../../protocol/typescript/health/Doing.ts")]
++pub enum Doing {
++    /// Making its context and resuming minds.
++    Starting,
++    /// Waiting for a submission: it may wait for ever.
++    Waiting,
++    /// Admitting submissions, a stop's suspend among them.
++    Admitting,
++    Learning,
++    /// One piece of a prompt, its mind's switch included.
++    Prefill,
++    /// One token of one or more minds, the switch included.
++    Decode,
++    /// Ending its turns and handing its minds over.
++    Stopping,
++}
++
++impl Doing {
++    const KINDS: usize = Self::Stopping as usize + 1;
++}
++
++/// One piece of work: what, since when, and the longest any finished piece of its kind took (of any kind, before one of
++/// its own finished; `None` before any did).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Work {
++    pub doing: Doing,
++    pub since: Instant,
++    pub longest: Option<Duration>,
++}
++
++impl Work {
++    /// How long it has run past the longest before it: `None` while it has not, or nothing says what long is.
++    pub fn outlasted(&self, now: Instant) -> Option<Duration> {
++        if self.doing == Doing::Waiting {
++            return None;
++        }
++        let ran = now.saturating_duration_since(self.since);
++        self.longest.filter(|longest| ran > *longest).map(|_| ran)
++    }
++}
++
++/// The engine thread's own account of its work: said at every change, kept nowhere else.
++pub(super) struct Busy {
++    state: State<Work>,
++    longest: [Option<Duration>; Doing::KINDS],
++}
++
++impl Busy {
++    pub(super) fn on(bus: &continuum_sage::component::Bus, key: Key) -> Result<Self, Taken> {
++        let source = Source::on(bus, ENGINE_WORK, key, "persona-engine-work")?;
++        Ok(Self { state: State::of(source, Work { doing: Doing::Starting, since: Instant::now(), longest: None }), longest: [None; Doing::KINDS] })
++    }
++
++    pub(super) fn reader(&self) -> StateReader<Work> {
++        self.state.reader()
++    }
++
++    /// The piece it was on has ended and `doing` begins.
++    pub(super) fn begin(&mut self, doing: Doing) {
++        self.begin_at(doing, Instant::now());
++    }
++
++    fn begin_at(&mut self, doing: Doing, now: Instant) {
++        let ended = self.state.now();
++        // waiting is no work: how long it lasted says nothing of how long work takes
++        if ended.doing != Doing::Waiting {
++            let took = now.saturating_duration_since(ended.since);
++            let longest = &mut self.longest[ended.doing as usize];
++            *longest = (*longest).max(Some(took));
++        }
++        let longest = self.longest[doing as usize].or_else(|| self.longest.iter().flatten().max().copied());
++        self.state.replace(Work { doing, since: now, longest });
++    }
++}
++
++impl Drop for Busy {
++    /// The thread has ended: nothing runs any more.
++    fn drop(&mut self) {
++        self.begin(Doing::Waiting);
++    }
++}
++
++/// What wakes it: new work, or the time one piece was to be judged again.
++pub(super) enum Wake {
++    Began(Work),
++    Judge,
++}
++
++impl From<Snapshot<Work>> for Wake {
++    fn from(work: Snapshot<Work>) -> Self {
++        Wake::Began(*work.value)
++    }
++}
++
++/// Judges the work the engine thread is on.
++pub(super) struct Overrun {
++    key: Key,
++    work: StateReader<Work>,
++    /// Whether a time to judge is set: one at a time, so a step costs it no alarm.
++    set: bool,
++    /// The piece last said to have outlasted the rest, and how long it had run by then.
++    said: Option<(Work, Duration)>,
++}
++
++/// What judging the work now comes to.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Judged {
++    /// Nothing to judge: it waits, or nothing has finished to judge it by.
++    Nothing,
++    /// Judge again after this long.
++    Later(Duration),
++    /// It outlasted every one before it, or doubled what was last said of it: say so, and judge again after this long.
++    Say { ran: Duration, again: Duration },
++}
++
++fn judge(work: &Work, said: Option<(Work, Duration)>, now: Instant) -> Judged {
++    let (Some(longest), false) = (work.longest, work.doing == Doing::Waiting) else { return Judged::Nothing };
++    let ran = now.saturating_duration_since(work.since);
++    let due = match said {
++        Some((of, at)) if of == *work => at.saturating_mul(2),
++        Some(_) | None => longest,
++    };
++    match due.checked_sub(ran) {
++        Some(left) if !left.is_zero() => Judged::Later(left),
++        Some(_) | None => Judged::Say { ran, again: ran },
++    }
++}
++
++impl Overrun {
++    pub(super) fn of(busy: &Busy, key: Key) -> Self {
++        Self { key, work: busy.reader(), set: false, said: None }
++    }
++}
++
++impl Component for Overrun {
++    type Input = Wake;
++    const NAME: &'static str = "engine-overrun";
++    const QOS: Qos = Qos::Utility;
++
++    fn wire(&self, wiring: &mut Wiring<'_, Self>) {
++        wiring.watch::<Work>(ENGINE_WORK, self.key);
++    }
++
++    async fn handle(&mut self, wake: Wake, ctx: &mut Ctx<Self>) {
++        match wake {
++            Wake::Judge => self.set = false,
++            Wake::Began(_) => {
++                let now = self.work.now();
++                if let Some((of, _)) = self.said.take_if(|(of, _)| *of != *now) {
++                    continuum_base::probe!(class = "persona.engine.overrun_ended", doing = ?of.doing,
++                        took_ms = now.since.saturating_duration_since(of.since).as_millis() as u64, "the engine's long work ended");
++                }
++                if self.set {
++                    return;
++                }
++            }
++        }
++        let work = *self.work.now();
++        let again = match judge(&work, self.said, Instant::now()) {
++            Judged::Nothing => return,
++            Judged::Later(left) => left,
++            Judged::Say { ran, again } => {
++                self.said = Some((work, ran));
++                continuum_base::probe!(class = "persona.engine.overrun", doing = ?work.doing, ran_ms = ran.as_millis() as u64,
++                    longest_ms = work.longest.map(|longest| longest.as_millis() as u64),
++                    "the engine has been on one piece of work longer than on any of its kind before it");
++                again
++            }
++        };
++        self.set = true;
++        ctx.after(Key::ONE, again, Wake::Judge);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn secs(s: u64) -> Duration {
++        Duration::from_secs(s)
++    }
++
++    // what this catches (the M5, 2026-12-17 09:22Z): a step that never returns, silent because only a returned refusal
++    // was heard. It is said once past its kind's longest, then at each doubling, never at every look.
++    #[test]
++    fn work_that_never_ends_is_said_past_the_longest_before_it_and_at_each_doubling() {
++        let began = Instant::now();
++        let work = Work { doing: Doing::Prefill, since: began, longest: Some(secs(7)) };
++        assert_eq!(judge(&work, None, began + secs(3)), Judged::Later(secs(4)));
++        assert_eq!(judge(&work, None, began + secs(7)), Judged::Say { ran: secs(7), again: secs(7) });
++        let said = Some((work, secs(7)));
++        assert_eq!(judge(&work, said, began + secs(10)), Judged::Later(secs(4)));
++        assert_eq!(judge(&work, said, began + secs(14)), Judged::Say { ran: secs(14), again: secs(14) });
++        // another piece is judged by its kind, not by what was said of the last
++        let next = Work { since: began + secs(20), ..work };
++        assert_eq!(judge(&next, said, began + secs(21)), Judged::Later(secs(6)));
++    }
++
++    // what this catches: an engine with no turn called stuck, or work judged with nothing finished to judge it by
++    #[test]
++    fn waiting_is_never_long_and_the_first_work_is_not_judged() {
++        let began = Instant::now();
++        for work in [Work { doing: Doing::Waiting, since: began, longest: Some(secs(1)) }, Work { doing: Doing::Decode, since: began, longest: None }] {
++            assert_eq!(judge(&work, None, began + secs(9_000)), Judged::Nothing);
++            assert_eq!(work.outlasted(began + secs(9_000)), None);
++        }
++    }
++
++    // what this catches: a long wait read as a long step, or one kind judged by another's history once it has its own
++    #[test]
++    fn each_kind_keeps_its_own_longest_and_a_wait_counts_for_none() {
++        let mut busy = Busy::on(&continuum_sage::component::Bus::new(), Key::ONE).expect("test: the first claim");
++        let reader = busy.reader();
++        let t = reader.now().since;
++        busy.begin_at(Doing::Waiting, t + secs(30)); // started in 30 s
++        busy.begin_at(Doing::Prefill, t + secs(900));
++        assert_eq!(reader.now().longest, Some(secs(30)), "no prefill yet: judged by what did finish");
++        busy.begin_at(Doing::Decode, t + secs(906));
++        busy.begin_at(Doing::Prefill, t + secs(907));
++        assert_eq!(reader.now().longest, Some(secs(6)));
++        busy.begin_at(Doing::Decode, t + secs(909));
++        assert_eq!(reader.now().longest, Some(secs(1)));
++    }
++
++    // what this catches: the part not hearing the thread, so a stuck engine is judged by nobody
++    #[tokio::test]
++    async fn the_part_sets_its_time_from_the_work_it_hears() {
++        let bus = continuum_sage::component::Bus::new();
++        let mut busy = Busy::on(&bus, Key::ONE).expect("test: the first claim");
++        let mut part = bus.reader::<continuum_sage::component::Telemetry>(continuum_sage::component::TELEMETRY, continuum_sage::component::presence_key(Overrun::NAME));
++        let _running = continuum_sage::component::start(Overrun::of(&busy, Key::ONE), &bus, continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
++        busy.begin(Doing::Decode);
++        // the first judged piece (its longest is the start's microseconds) comes due by itself: more inputs than it was told
++        part.wait_for(|t| t.handled >= 3).await.expect("test: the part lives");
++    }
++}
+diff --git a/core/continuum-engine/src/inference/backends/persona_scheduler/driver.rs b/core/continuum-engine/src/inference/backends/persona_scheduler/driver.rs
+index 2ffba6bfe1..546d113007 100644
+--- a/core/continuum-engine/src/inference/backends/persona_scheduler/driver.rs
++++ b/core/continuum-engine/src/inference/backends/persona_scheduler/driver.rs
+@@ -15,6 +15,7 @@ use continuum_persona_llama::{Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
+ use llama::{ContextParams, FlashAttn, Model, Pos};
+ use uuid::Uuid;
+ 
++use super::busy::{Busy, Doing};
+ use super::geometry::StopsOnExit;
+ use continuum_sage::decide::cases::lane_history::Observation;
+ use continuum_sage::decide::Measured;
+@@ -287,6 +288,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
+ pub(super) struct Start {
+     pub(super) incarnation: Incarnation,
+     pub(super) state: continuum_sage::component::State<EngineState>,
++    /// What this thread is doing, said at every change (busy.rs).
++    pub(super) busy: Busy,
+     pub(super) requests: Receiver<Submission>,
+     /// The queue, held weakly, that the residents' need registry wakes.
+     pub(super) wake: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
+@@ -299,7 +302,7 @@ pub(super) struct Start {
+ /// Run until every handle is dropped.
+ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
+     let log = runtime::logger("persona-scheduler");
+-    let Start { incarnation, state, mut requests, wake, emit, record, stages_on } = start;
++    let Start { incarnation, state, mut busy, mut requests, wake, emit, record, stages_on } = start;
+     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
+     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
+     let _stops = StopsOnExit { state: &state, incarnation };
+@@ -438,10 +441,12 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
+         // Learning between generations: with no turn, or when the lane owed the background class a step at its last
+         // choice and no generation is running. A running generation is never stepped around.
+         if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
++            busy.begin(Doing::Learning);
+             driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
+             continue;
+         }
+         if holding || turns.is_empty() {
++            busy.begin(Doing::Waiting);
+             let parked_at = Instant::now();
+             let emit_pending = driver.emit.waiting();
+             let record_pending = driver.record.waiting();
+@@ -472,6 +477,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
+                     "engine thread resumed after parking"
+                 );
+             }
++            busy.begin(Doing::Admitting);
+             match woke {
+                 Some(Some(submission)) => {
+                     if let Some(stop) = driver.take(submission, &mut turns) {
+@@ -479,17 +485,25 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
+                     }
+                 }
+                 // Every handle dropped: every admitted turn ends and its caller is told.
+-                Some(None) => return driver.close(&mut turns, &stages_on),
++                Some(None) => {
++                    busy.begin(Doing::Stopping);
++                    return driver.close(&mut turns, &stages_on);
++                }
+                 None => {} // the stages took what waited
+             }
+             continue;
+         }
+         while let Ok(submission) = requests.try_recv() {
++            busy.begin(Doing::Admitting);
+             if let Some(stop) = driver.take(submission, &mut turns) {
+                 driver.acknowledge(stop, &stages_on);
+             }
+         }
+         let Some(index) = driver.pick(&turns) else { continue };
++        busy.begin(match turns[index].phase {
++            Phase::Decoding { .. } => Doing::Decode,
++            Phase::Prefilling { .. } | Phase::Waiting => Doing::Prefill,
++        });
+         if driver.streams > 1 {
+             // every bound mind mid-generation decodes in one step; a prefilling active mind's chunk leads it
+             let outcomes = match turns[index].phase {
+@@ -539,6 +553,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
+                     continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
+                         refusal = %reason, "the device failed a batch compute: every turn ends and serving recreates the engine");
+                     state.replace(EngineState::Faulted { incarnation, reason: reason.into() });
++                    busy.begin(Doing::Stopping);
+                     driver.preserve_after_fault(&mut turns);
+                     return driver.close(&mut turns, &stages_on);
+                 }
+@@ -562,6 +577,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
+                     refusal = %refused, "the device failed a compute: every turn ends and serving recreates the engine");
+                 state.replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
+                 driver.end(turns.remove(index), Ending::Refused(refused));
++                busy.begin(Doing::Stopping);
+                 driver.preserve_after_fault(&mut turns);
+                 return driver.close(&mut turns, &stages_on);
+             }
+diff --git a/core/continuum-engine/src/inference/in_process_engine.rs b/core/continuum-engine/src/inference/in_process_engine.rs
+index 5dd94a70af..553a32ed8c 100644
+--- a/core/continuum-engine/src/inference/in_process_engine.rs
++++ b/core/continuum-engine/src/inference/in_process_engine.rs
+@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
+ use async_trait::async_trait;
+ 
+ use crate::ai::adapter::AIProviderAdapter;
+-use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState};
++use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Started, Work};
+ use crate::inference::llama_server::{
+     LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
+ };
+@@ -58,7 +58,7 @@ pub enum InProcessRefusal {
+ struct Loaded {
+     model_id: String,
+     adapter: Arc<LlamaCppAdapter>,
+-    state: continuum_sage::component::StateReader<EngineState>,
++    started: Started,
+ }
+ 
+ /// The Core's micro-batch for `model`: the engine's own batch ([`crate::inference::lane_args::micro_batch`]), lowered (never raised) by the model's own
+@@ -72,7 +72,7 @@ impl Loaded {
+     /// Whether this engine is or will be serving. One whose context was refused, whose driver exited
+     /// or whose device failed is held by nothing but this slot: serving replaces it.
+     fn lives(&self) -> bool {
+-        self.state.now().lives()
++        self.started.state.now().lives()
+     }
+ }
+ 
+@@ -92,9 +92,9 @@ pub struct InProcessEngine {
+     /// Raised when the engine serving now faults, so serving's next tick publishes it not-ready and recreates it:
+     /// the one lane-health seam serving already reads (`take_reported_wedge`), never a second watcher of its own.
+     wedge: crate::inference::wedge::WedgeFlag,
+-    /// The state of the engine serving now (its `engine/state` topic), readable without awaiting the load lock:
++    /// The engine serving now (its `engine/state` and `engine/work` topics), readable without awaiting the load lock:
+     /// serving's tick reads it through [`LlamaServerControl::wedge_flag`], so a fault needs no task watching it.
+-    serving_state: parking_lot::RwLock<Option<continuum_sage::component::StateReader<EngineState>>>,
++    serving: parking_lot::RwLock<Option<Started>>,
+ }
+ 
+ static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
+@@ -127,6 +127,11 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
+ }
+ 
+ impl InProcessEngine {
++    /// What the engine serving now is doing, and since when: answered while its thread is stuck.
++    pub fn work(&self) -> Option<Work> {
++        self.serving.read().as_ref().map(|started| *started.work.now())
++    }
++
+     /// The engine, its lanes capturing their decisions through `lane_capture`, every mind's prefill learning into a
+     /// shadow grown with `in_work` (`None`: minds serve without learning).
+     pub fn new(lane_capture: LaneCapture, in_work: Option<crate::inference::learning::InWorkPolicy>) -> Self {
+@@ -144,7 +149,7 @@ impl InProcessEngine {
+         let loaded = guard
+             .as_ref()
+             .ok_or_else(|| LlamaServerError::Unreachable("the in-process engine is not loaded".into()))?;
+-        let state = loaded.state.now();
++        let state = loaded.started.state.now();
+         match &*state {
+             EngineState::Ready(geometry) => Ok(geometry.clone()),
+             EngineState::Starting(_) => Err(LlamaServerError::Unreachable("the in-process engine is still starting".into())),
+@@ -207,21 +212,21 @@ impl InProcessEngine {
+         let adapter = Arc::new(LlamaCppAdapter::for_engine(launch));
+         let starting = adapter.clone();
+         // Loading the weights and making the context is blocking native work: never on the runtime.
+-        let mut state = tokio::task::spawn_blocking(move || starting.start_engine())
++        let mut started = tokio::task::spawn_blocking(move || starting.start_engine())
+             .await
+             .map_err(InProcessRefusal::LoadTask)?
+             .map_err(InProcessRefusal::Start)?;
+-        if state.wait_for(|s| !matches!(s, EngineState::Starting(_))).await.is_err() {
++        if started.state.wait_for(|s| !matches!(s, EngineState::Starting(_))).await.is_err() {
+             return Err(InProcessRefusal::DriverExited.into());
+         }
+         continuum_base::probe!(
+             class = "serving.engine.in_process.loaded",
+             model = %model_id,
+             gguf = %gguf.display(),
+-            state = ?*state.now(),
++            state = ?*started.state.now(),
+             "the node's one engine loaded in process"
+         );
+-        Ok(Loaded { model_id, adapter, state })
++        Ok(Loaded { model_id, adapter, started })
+     }
+ }
+ 
+@@ -253,7 +258,7 @@ impl LlamaServerControl for InProcessEngine {
+                 // Its driver ended (a device failure, a refused context, an exit): its context is gone with
+                 // it. Unpublish it before loading, so its weights are freed before the new engine claims memory,
+                 // then serve a new incarnation; every mind resumes from what her checkpoints kept.
+-                let ended = dead.state.now();
++                let ended = dead.started.state.now();
+                 continuum_base::probe!(class = "serving.in_process.relaunch", model = %dead.model_id, ended = ?ended,
+                     "the in-process engine ended: serving recreates it");
+                 *self.published.write() = None;
+@@ -263,7 +268,7 @@ impl LlamaServerControl for InProcessEngine {
+             None => {}
+         }
+         let loaded = Self::load(target, &self.lane_capture, self.in_work.as_ref()).await?;
+-        let state = loaded.state.now();
++        let state = loaded.started.state.now();
+         if state.ready().is_none() {
+             return Err(InProcessRefusal::NotReady { model: loaded.model_id, state: EngineState::clone(&state) }.into());
+         }
+@@ -273,7 +278,7 @@ impl LlamaServerControl for InProcessEngine {
+         // (`wedge_flag`) instead of trusting a ready it published before. 2026-12-12 16:41Z, the M5: the engine
+         // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
+         // stopped" until an operator restart.
+-        *self.serving_state.write() = Some(loaded.state.clone());
++        *self.serving.write() = Some(loaded.started.clone());
+         *guard = Some(loaded);
+         Ok(())
+     }
+@@ -327,10 +332,10 @@ impl LlamaServerControl for InProcessEngine {
+     /// Serving's tick reads the engine's state here: a device failure it says raises the wedge, so serving publishes
+     /// it not-ready and recreates it. Raised once per incarnation: the slot is cleared with it.
+     fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
+-        let faulted = self.serving_state.read().as_ref().map(|state| state.now()).filter(|state| matches!(**state, EngineState::Faulted { .. }));
++        let faulted = self.serving.read().as_ref().map(|started| started.state.now()).filter(|state| matches!(**state, EngineState::Faulted { .. }));
+         if let Some(state) = faulted {
+             continuum_base::probe!(class = "serving.in_process.faulted", state = ?*state, "the engine's device failed: serving recreates it");
+-            *self.serving_state.write() = None;
++            *self.serving.write() = None;
+             self.wedge.raise();
+         }
+         Some(self.wedge.clone())
+diff --git a/core/continuum-engine/src/inference/llamacpp_adapter.rs b/core/continuum-engine/src/inference/llamacpp_adapter.rs
+index 524454dfa0..f384cd4d19 100644
+--- a/core/continuum-engine/src/inference/llamacpp_adapter.rs
++++ b/core/continuum-engine/src/inference/llamacpp_adapter.rs
+@@ -132,7 +132,7 @@ pub struct LlamaCppAdapter {
+     backend: Arc<RwLock<Option<Arc<LlamaCppBackend>>>>,
+     /// The lifecycle of the engine this adapter started (`start_engine`): its `Ready` geometry is the one
+     /// truth of the Core's window, the window every mind it serves is swapped in with.
+-    engine: Arc<RwLock<Option<continuum_sage::component::StateReader<crate::inference::backends::persona_scheduler::EngineState>>>>,
++    engine: Arc<RwLock<Option<crate::inference::backends::persona_scheduler::Started>>>,
+     model_path: PathBuf,
+     last_throughput_tok_s: Arc<RwLock<f64>>,
+     /// The model id this adapter serves. Resolved from the registry at
+diff --git a/core/continuum-engine/src/inference/llamacpp_adapter/engine_start.rs b/core/continuum-engine/src/inference/llamacpp_adapter/engine_start.rs
+index 271e49c859..8d648481c0 100644
+--- a/core/continuum-engine/src/inference/llamacpp_adapter/engine_start.rs
++++ b/core/continuum-engine/src/inference/llamacpp_adapter/engine_start.rs
+@@ -10,7 +10,7 @@ use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
+ use std::num::NonZeroU32;
+ 
+ use super::*;
+-use crate::inference::backends::persona_scheduler::EngineState;
++use crate::inference::backends::persona_scheduler::Started;
+ use llama::KvCacheType;
+ 
+ /// How an adapter's backend is configured when it loads.
+@@ -146,16 +146,16 @@ impl LlamaCppAdapter {
+     /// Load the model and start the persona scheduler now. The receiver carries the engine's
+     /// lifecycle: `Ready` holds the geometry its context measured (per-mind window, sequences),
+     /// which is what serving publishes; a refusal names why.
+-    pub fn start_engine(&self) -> Result<continuum_sage::component::StateReader<EngineState>, String> {
++    pub fn start_engine(&self) -> Result<Started, String> {
+         let allocation = self.allocation()?;
+-        let state = self.ensure_loaded()?.start_scheduler(allocation)?;
+-        *self.engine.write() = Some(state.clone());
+-        Ok(state)
++        let started = self.ensure_loaded()?.start_scheduler(allocation)?;
++        *self.engine.write() = Some(started.clone());
++        Ok(started)
+     }
+ 
+     /// The Core's window: the per-sequence window its context applied (`n_ctx_seq`), while its engine is ready.
+     /// Every mind it serves is swapped in with the whole of it, never a share (THE-LANE-ON-SAGE, "How the Core works").
+     pub(crate) fn core_window(&self) -> Option<u32> {
+-        self.engine.read().as_ref().and_then(|state| state.now().ready().map(|geometry| geometry.n_ctx_seq))
++        self.engine.read().as_ref().and_then(|started| started.state.now().ready().map(|geometry| geometry.n_ctx_seq))
+     }
+ }
+diff --git a/docs/architecture/CONTINUUM-ENGINE.md b/docs/architecture/CONTINUUM-ENGINE.md
+index ccd27b6bed..ae5c7773e9 100644
+--- a/docs/architecture/CONTINUUM-ENGINE.md
++++ b/docs/architecture/CONTINUUM-ENGINE.md
+@@ -399,6 +399,13 @@ other's prefills, and a five-seat pool paged 4,191 times in 15 minutes).
+ - **Proposed: overlap.** The next mind's switch, her tokens and her graph are prepared while the current step runs,
+   and her new tail is prefilled while she is in a tool. Gate: GPU idle between steps near zero (§3).
+ 
++**A step that never ends is heard from outside the thread.** A device call that never returns refuses nothing, so the
++engine's state stays Ready (the M5, 2026-12-17: hours, with no alarm). The thread says what it is doing and since when
++on `engine/work` (`persona_scheduler/busy.rs`); the `engine-overrun` component probes `persona.engine.overrun` once that
++outlasts the longest finished piece of its kind, and again each time it doubles; `health-check` answers with the same
++reading. No limit is chosen. It stops nothing: an engine recreated beside a stuck one would load the model twice.
++Before any work has finished nothing is judged, and `health-check` still says what it is on and for how long.
++
+ ### 5.1 A mind's activities: one mind, a stream per activity, nothing severed
+ 
+ Joel, 2026-12-01: "a mind needs to have a context awareness of all activities simultaneously … you don't want the
+diff --git a/protocol/typescript/health/Doing.ts b/protocol/typescript/health/Doing.ts
+new file mode 100644
+index 0000000000..d9b286bdcc
+--- /dev/null
++++ b/protocol/typescript/health/Doing.ts
+@@ -0,0 +1,6 @@
++// This file was generated by [ts-rs](https://github.com/Aleph-Alpha/ts-rs). Do not edit this file manually.
++
++/**
++ * The kinds of work the thread does, each judged against its own history.
++ */
++export type Doing = "starting" | "waiting" | "admitting" | "learning" | "prefill" | "decode" | "stopping";
+diff --git a/protocol/typescript/health/EngineWorkRow.ts b/protocol/typescript/health/EngineWorkRow.ts
+new file mode 100644
+index 0000000000..d317646c9e
+--- /dev/null
++++ b/protocol/typescript/health/EngineWorkRow.ts
+@@ -0,0 +1,15 @@
++// This file was generated by [ts-rs](https://github.com/Aleph-Alpha/ts-rs). Do not edit this file manually.
++import type { Doing } from "./Doing";
++
++/**
++ * The engine thread's work now, against the longest it has taken over that kind of work.
++ */
++export type EngineWorkRow = { doing: Doing, for_ms: number, 
++/**
++ * Absent before any work finished to judge it by.
++ */
++longest_ms?: number, 
++/**
++ * It has run longer than any of its kind before it.
++ */
++overrun: boolean, };
+diff --git a/protocol/typescript/health/HealthCheckReport.ts b/protocol/typescript/health/HealthCheckReport.ts
+index c12b304e22..fa642df30e 100644
+--- a/protocol/typescript/health/HealthCheckReport.ts
++++ b/protocol/typescript/health/HealthCheckReport.ts
+@@ -1,5 +1,6 @@
+ // This file was generated by [ts-rs](https://github.com/Aleph-Alpha/ts-rs). Do not edit this file manually.
+ import type { ModuleReadinessRow } from "../runtime/ModuleReadinessRow";
++import type { EngineWorkRow } from "./EngineWorkRow";
+ 
+ /**
+  * `health-check` output — the substrate is alive, plus uptime and build version.
+@@ -25,4 +26,9 @@ version: string,
+  * initialized, so this is where a degraded module (initialize past its deadline, its
+  * commands refused) is read.
+  */
+-modules: Array<ModuleReadinessRow>, };
++modules: Array<ModuleReadinessRow>, 
++/**
++ * What the engine's one thread is doing. A device call that never returns leaves every other reading
++ * healthy, so this is where a stuck engine is read. Absent while no engine serves.
++ */
++engine?: EngineWorkRow, };
