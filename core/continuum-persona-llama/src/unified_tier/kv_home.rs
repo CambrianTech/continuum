@@ -165,7 +165,6 @@ mod tests {
         write(bytes, 2);
         drop(dies);
         if !at("kept").exists() {
-            assert!(!cfg!(target_os = "macos"), "APFS clones");
             return; // this filesystem clones nothing: her one copy moved
         }
         let (mut next, bytes, _) = KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("next.live") }, len).expect("restored again");

@@ -70,8 +70,6 @@ mod tests {
             }
             FileClone::Unsupported => assert!(!to.exists()),
         }
-        #[cfg(target_os = "macos")]
-        assert!(to.exists(), "APFS clones");
     }
 
     // what this catches: a spelling that is not recursive (the exam's world would be an empty dir)

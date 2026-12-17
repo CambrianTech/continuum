@@ -29,7 +29,7 @@ pub fn clone_file(from: &Path, to: &Path) -> io::Result<FileClone> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn clone_file(from: &Path, to: &Path) -> io::Result<FileClone> {
     use std::os::fd::AsRawFd;
     let source = std::fs::File::open(from)?;
@@ -45,4 +45,10 @@ pub fn clone_file(from: &Path, to: &Path) -> io::Result<FileClone> {
         Some(libc::EOPNOTSUPP | libc::EXDEV | libc::EINVAL | libc::ENOTTY) => Ok(FileClone::Unsupported),
         Some(_) | None => Err(why),
     }
+}
+
+/// No cloning call is known here, so the caller is told and nothing is made.
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+pub fn clone_file(_from: &Path, _to: &Path) -> io::Result<FileClone> {
+    Ok(FileClone::Unsupported)
 }
