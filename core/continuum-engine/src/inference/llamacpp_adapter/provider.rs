@@ -163,8 +163,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, InferenceError> {
-        // The monotonic origin of every later transition's `since_enter` (`inference.generate.enter`).
-        let entered = Instant::now();
         let allocation = self.allocation()?;
         // Her think term: a stated zero budget renders no thinking; any other budget is bounded by
         // the template's own thinking tags below; none stated is the model's default.
@@ -283,7 +281,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let render_body = |body: &serde_json::Value| -> Result<llama::ChatRender, super::chat_turn::ChatTurnError> {
             Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto)?)
         };
-        let render_started = Instant::now();
         // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
         // template refuses is said, and her turn renders whole from text.
         let spliced = match dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
@@ -307,7 +304,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         } else if !super::chat_turn::carries_media(&request) {
             let rendered = continuum_base::time_sync!("inference.render_chat", {
                 match dispatched.terms().after {
-                    Some(_) => super::chat_turn::continuation_request(&request, thinking),
+                    Some(_) => super::chat_turn::continuation_request(&request, &request.messages, thinking),
                     None => super::chat_turn::thinking_request(&request, thinking),
                 }
                 .and_then(|body| render_body(&body))
@@ -394,7 +391,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let sampling = sampling_config_from_request(&request);
         // Where her next act stops matching this prompt (her view, CONTINUUM-ENGINE 4.15): the engine
         // checkpoints her there and her next act prefills only what follows.
-        let rendered_at = Instant::now();
         // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
         // a spliced prompt is checkpointed at the seam after her last span (`HeldViews::spliced`), never rendered again
         let (stable_prefix, settled_prefix) = match (&chat_render, dispatched.terms().after, &spliced_parts) {
@@ -404,11 +400,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
             ),
             _ => (None, None),
         };
-        // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
-        // queue 0.6 to 9.5 s at 70k to 226k tokens): her prompt's render, and her view's second render.
-        continuum_base::probe!(class = "inference.submit.render", request = %request.request_id, prompt_chars = prompt.len() as u64,
-            view_chars = ?stable_prefix.as_ref().map(super::chat_turn::View::chars), render_ms = render_started.elapsed().saturating_sub(rendered_at.elapsed()).as_millis() as u64,
-            view_render_ms = rendered_at.elapsed().as_millis() as u64, "an act's prompt rendered, and her view rendered again");
         // Stop sequences = caller-supplied + model's registry-declared
         // text-form stops. Some GGUFs (the forged qwen3.5 included) carry
         // the wrong tokenizer.ggml.eos_token_id, so is_eog_token never
@@ -432,7 +423,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
 
         let gen_start = Instant::now();
         let backend_for_blocking = backend.clone();
-        let prompt_for_blocking = prompt.clone();
+        let prompt_for_blocking = prompt;
         let (stable_for_blocking, settled_for_blocking) = (stable_prefix, settled_prefix);
         let after_for_blocking = dispatched.terms().after;
         let spliced_for_blocking = spliced_parts;
@@ -490,14 +481,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 "inference.forward.text",
                 async move {
                     let answer = tokio::task::spawn_blocking(move || {
-                    // Brackets for the wait between entry and the engine's admission: a full
-                    // blocking pool delays this line, a gene load delays the next.
-                    continuum_base::probe!(
-                        class = "inference.generate.worker_started",
-                        request = %request_for_blocking,
-                        since_enter = ?entered.elapsed(),
-                        "the blocking worker began this generation"
-                    );
                     let stop_refs: Vec<&str> =
                         stop_for_closure.iter().map(|s| s.as_str()).collect();
                     // Page in each requested gene (idempotent) before generation.
@@ -507,13 +490,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         .iter()
                         .map(|gene| backend_for_blocking.wear_gene(gene))
                         .collect::<Result<Vec<_>, _>>()?;
-                    continuum_base::probe!(
-                        class = "inference.generate.genes_ready",
-                        request = %request_for_blocking,
-                        genes = genes_for_closure.len(),
-                        since_enter = ?entered.elapsed(),
-                        "her genes are loaded for this generation"
-                    );
                     backend_for_blocking.submit_for_persona(
                         allocation, persona_id, stream,
                         crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {

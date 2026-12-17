@@ -294,7 +294,7 @@ impl LlmDeliberationFaculty {
                     let request = self.build_request_within(
                         &binding,
                         allowance,
-                        view.messages.clone(),
+                        Vec::new(), // the template holds no messages: each attempt gets hers below
                         tools,
                         view.system.clone(),
                         {
@@ -311,7 +311,6 @@ impl LlmDeliberationFaculty {
 
                     let mut template = request;
                     template.tail_tools = (!tail.is_empty()).then_some(tail);
-                    template.messages.clear();
                     request_template.insert(template).clone()
                 }
             };

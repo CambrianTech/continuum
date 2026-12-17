@@ -15,7 +15,7 @@ use continuum_tool_protocol::GenerationEnd;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::ai::types::{ToolCall, ToolChoice};
+use crate::ai::types::{ChatMessage, ToolCall, ToolChoice};
 use crate::inference::native_tool_calls;
 use crate::inference::request_body::{openai_tools, wire_messages};
 use crate::inference::sse_stream::StreamToolAccum;
@@ -70,7 +70,7 @@ pub(super) fn view_text(
     thinking: bool,
     render: impl FnOnce(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<View>, ChatTurnError> {
-    prefix_text(request, full, |view| render(&thinking_request(view, thinking)?), request.view_messages)
+    prefix_text(request, full, |held| render(&thinking_request_of(request, held, thinking)?), request.view_messages)
 }
 
 /// Her settled front's text (`request.settled_messages`, what her next epoch start renders again), rendered as her view
@@ -81,7 +81,7 @@ pub(super) fn settled_text(
     thinking: bool,
     render: impl FnOnce(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<View>, ChatTurnError> {
-    prefix_text(request, full, |view| render(&thinking_request(view, thinking)?), request.settled_messages)
+    prefix_text(request, full, |held| render(&thinking_request_of(request, held, thinking)?), request.settled_messages)
 }
 
 /// The text of her first `held` messages as her prompt renders them (`render`, under her turn's thinking), the
@@ -89,24 +89,23 @@ pub(super) fn settled_text(
 fn prefix_text(
     request: &TextGenerationRequest,
     full: &llama::ChatRender,
-    render: impl FnOnce(&TextGenerationRequest) -> Result<llama::ChatRender, ChatTurnError>,
+    render: impl FnOnce(&[ChatMessage]) -> Result<llama::ChatRender, ChatTurnError>,
     held: Option<u32>,
 ) -> Result<Option<View>, ChatTurnError> {
     let Some(held) = held.and_then(|held| usize::try_from(held).ok()) else { return Ok(None) };
     if held >= request.messages.len() {
         return Ok(full.held().map(|held| View::Held(held.len())));
     }
-    let view = TextGenerationRequest { messages: request.messages[..held].to_vec(), ..request.clone() };
-    Ok(render(&view)?.held().map(|held| View::Rendered(held.to_owned())))
+    Ok(render(&request.messages[..held])?.held().map(|held| View::Rendered(held.to_owned())))
 }
 
-/// The OpenAI-shaped request her template renders: her wire messages, her tools when she has
+/// The OpenAI-shaped request her template renders, for `messages` under `request`'s terms: her wire messages, her tools when she has
 /// any, and the JSON schema her answer must follow when the caller asked for one: the template turns
 /// it into the turn's grammar (wrapped so it constrains her answer, never her thinking), exactly as
 /// llama-server did.
-pub(super) fn chat_request(request: &TextGenerationRequest) -> Result<Value, ChatTurnError> {
+pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMessage]) -> Result<Value, ChatTurnError> {
     let mut body = json!({
-        "messages": wire_messages(&request.messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID),
+        "messages": wire_messages(messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID),
         "add_generation_prompt": true,
     });
     if let Some(tools) = request.tools.as_deref().filter(|tools| !tools.is_empty()) {
@@ -129,7 +128,13 @@ pub(super) fn chat_request(request: &TextGenerationRequest) -> Result<Value, Cha
 /// Her request with the turn's thinking term: off only when the turn states a zero think budget, so
 /// the template renders no thinking for it; otherwise the template's default, on.
 pub fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Result<Value, ChatTurnError> {
-    let mut body = chat_request(request)?;
+    thinking_request_of(request, &request.messages, thinking)
+}
+
+/// [`thinking_request`] for `messages`, a part of hers read in place: a prompt rendered in pieces copied her whole
+/// conversation for every turn she had written (2026-12-17).
+pub(super) fn thinking_request_of(request: &TextGenerationRequest, messages: &[ChatMessage], thinking: bool) -> Result<Value, ChatTurnError> {
+    let mut body = chat_request(request, messages)?;
     body["enable_thinking"] = json!(thinking);
     Ok(body)
 }
@@ -141,14 +146,14 @@ pub fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Resu
 const STUB_ASK: &str = "\u{E000}";
 const STUB_TURN: &str = "\u{E001}";
 
-/// [`thinking_request`] for a request that follows a generation of hers (`after_generation`): its messages are
+/// [`thinking_request`] for a request that follows a generation of hers (`after_generation`): `following` is
 /// only what comes after her turn, rendered after the stub turn.
-pub(super) fn continuation_request(request: &TextGenerationRequest, thinking: bool) -> Result<Value, ChatTurnError> {
-    let mut messages = Vec::with_capacity(request.messages.len() + 2);
-    messages.push(crate::ai::types::ChatMessage::text("user", STUB_ASK));
-    messages.push(crate::ai::types::ChatMessage::text("assistant", STUB_TURN));
-    messages.extend(request.messages.iter().cloned());
-    thinking_request(&TextGenerationRequest { messages, ..request.clone() }, thinking)
+pub(super) fn continuation_request(request: &TextGenerationRequest, following: &[ChatMessage], thinking: bool) -> Result<Value, ChatTurnError> {
+    let mut messages = Vec::with_capacity(following.len() + 2);
+    messages.push(ChatMessage::text("user", STUB_ASK));
+    messages.push(ChatMessage::text("assistant", STUB_TURN));
+    messages.extend(following.iter().cloned());
+    thinking_request_of(request, &messages, thinking)
 }
 
 /// What a continuation's render holds after the stub turn's words: her turn's end (the template's own
@@ -360,13 +365,13 @@ pub(super) mod tests {
             tool_choice: Some(ToolChoice::Mode("auto".into())),
             ..TextGenerationRequest::mint(Vec::new())
         };
-        let body = chat_request(&request);
+        let body = chat_request(&request, &request.messages);
         let expected_messages = json!(wire_messages(&request.messages, Some("be brief"), false, false, LLAMACPP_PROVIDER_ID));
         assert!(matches!(&body, Ok(body) if body["messages"] == expected_messages), "{body:?}");
         assert!(matches!(&body, Ok(body) if body["tools"] == json!(openai_tools(&[spec("code_read")]))), "{body:?}");
         assert!(matches!(&body, Ok(body) if body["tool_choice"] == json!("auto")), "{body:?}");
 
-        let bare = chat_request(&TextGenerationRequest::mint(Vec::new()));
+        let bare = chat_request(&TextGenerationRequest::mint(Vec::new()), &[]);
         assert!(matches!(&bare, Ok(body) if Offered::of(body) == Offered::default()), "{bare:?}");
     }
 
@@ -382,8 +387,8 @@ pub(super) mod tests {
             }),
             ..TextGenerationRequest::mint(Vec::new())
         };
-        assert!(matches!(chat_request(&request), Ok(body) if body["json_schema"] == schema));
-        assert!(matches!(chat_request(&TextGenerationRequest::mint(Vec::new())), Ok(body) if Offered::of(&body).json_schema.is_none()));
+        assert!(matches!(chat_request(&request, &request.messages), Ok(body) if body["json_schema"] == schema));
+        assert!(matches!(chat_request(&TextGenerationRequest::mint(Vec::new()), &[]), Ok(body) if Offered::of(&body).json_schema.is_none()));
     }
 
     // what this catches: a named tool choice silently widened to any tool (the model's own parser
@@ -396,7 +401,7 @@ pub(super) mod tests {
             ..TextGenerationRequest::mint(Vec::new())
         };
         assert!(matches!(
-            chat_request(&request),
+            chat_request(&request, &request.messages),
             Err(ChatTurnError::SpecificToolChoice { choice: ToolChoice::Specific { name } }) if name == "code_read"
         ));
     }
@@ -416,7 +421,7 @@ pub(super) mod tests {
     // the chat render.
     #[test]
     fn only_a_turn_with_media_takes_the_media_path() {
-        use crate::ai::types::{ChatMessage, ContentPart};
+        use crate::ai::types::ContentPart;
         let turn = |content: MessageContent| TextGenerationRequest {
             messages: vec![ChatMessage { role: "user".into(), content, name: None, generated: None  }],
             ..TextGenerationRequest::mint(Vec::new())

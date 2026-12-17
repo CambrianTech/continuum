@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::chat_turn::{continuation_request, tail_of, thinking_request, ChatTurnError};
+use super::chat_turn::{continuation_request, tail_of, thinking_request_of, ChatTurnError};
 use crate::ai::types::TextGenerationRequest;
 use crate::inference::backends::persona_scheduler::PromptPart;
 
@@ -32,13 +32,12 @@ pub(super) fn spliced(
         .filter_map(|(at, message)| message.generated.clone().filter(|span| span.vocabulary() == vocabulary.revision).map(|span| (at, span)))
         .collect();
     let Some(&(first, _)) = spans.first() else { return Ok(None) };
-    let part_of = |range: std::ops::Range<usize>| TextGenerationRequest { messages: messages[range].to_vec(), ..request.clone() };
     // her settled front, in messages: what her next epoch start renders again (`View::settled_front`)
     let settled = request.settled_messages.and_then(|at| usize::try_from(at).ok()).filter(|&at| at > 0);
     let mut parts = Vec::with_capacity(2 * spans.len() + 3);
-    let head = render(&thinking_request(&part_of(0..first), thinking)?)?.prompt().to_owned();
+    let head = render(&thinking_request_of(request, &messages[..first], thinking)?)?.prompt().to_owned();
     match settled.filter(|&at| at <= first) {
-        Some(at) => parts.extend(settled_within(head, render(&thinking_request(&part_of(0..at), thinking)?)?.held(), at, vocabulary.model)),
+        Some(at) => parts.extend(settled_within(head, render(&thinking_request_of(request, &messages[..at], thinking)?)?.held(), at, vocabulary.model)),
         None => parts.push(PromptPart::Text(head)),
     }
     let mut last = None;
@@ -49,7 +48,7 @@ pub(super) fn spliced(
         if settled.is_some_and(|front| *at < front && front <= next && front > first) {
             parts.push(PromptPart::Settled);
         }
-        let rendered = render(&continuation_request(&part_of(at + 1..next), thinking)?)?;
+        let rendered = render(&continuation_request(request, &messages[at + 1..next], thinking)?)?;
         parts.push(PromptPart::Text(tail_of(rendered.prompt())?.to_owned()));
         last = Some(rendered);
     }
@@ -92,7 +91,7 @@ mod tests {
     use crate::ai::types::{ChatMessage, ContentPart, MessageContent};
     use crate::inference::backends::llamacpp::{TurnBlocks, Vocabulary};
     use crate::inference::backends::persona_scheduler::HeldViews;
-    use crate::inference::llamacpp_adapter::chat_turn::{parse_turn, tests::recorded, ParsedTurn};
+    use crate::inference::llamacpp_adapter::chat_turn::{parse_turn, tests::recorded, thinking_request, ParsedTurn};
 
     /// Host memory for a test's blocks, a page per region at least.
     struct Heap;

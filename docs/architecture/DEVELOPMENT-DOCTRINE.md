@@ -132,6 +132,17 @@ module per concept, a file per object, a parent with leaves for differences. Nev
 `misc` drawer, never a function appended to whatever file was open, never a crate that exists to hold leftovers. Many
 small crates, modules and files are the expected shape; a file holds one thought.
 
+**How data is passed, in this order** (Joel, 2026-12-17: "assume pass const/unmutable POINTER to memory unless
+absolutely necessary, then mutable after that, and then RARELY a copy, and even if so, often just part of it"):
+
+1. **`&T` or a slice `&[T]`, read in place.** The default. Across threads or parts, a shared handle (`Arc`) to the
+   same bytes.
+2. **`&mut T`**, only when the callee must change it, or a move when the caller is done with it.
+3. **A copy, rarely, and only the part that is needed**: the range, the field, the rows. Never the whole value to
+   change or drop one field (`T { field, ..whole.clone() }`).
+
+`copies_where_minds_run` holds the count in the engine, prompt and turn directories: it only falls.
+
 ## Completion includes deletion and proof
 
 Before implementation, name the invariant, owning crate, public contract, callers,
