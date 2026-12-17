@@ -2,7 +2,8 @@
 //! step and commits at that step, so most commits learn from one row (M5, 2026-12-17: 62 of 108). Each arm here reads the
 //! same text in the same decodes, labels the same rows, and starts from the same weights and empty moments, through the
 //! live path (`select`, `open_lesson`, `push_labelled`). Only the rows per commit and the learning rate differ. What
-//! each arm learned is then scored on text no arm trained on.
+//! each arm learned is then scored three ways: on the very rows it was labelled with (`learned`: did the steps take at
+//! all), on rows of the same text no label touched, halfway between them (`beside`), and on text no arm read.
 //! One line per number, so two runs compare by diff.
 //! Run: cargo run -p llama --release --features metal --example lesson_rows -- <model.gguf> <train.txt> <rows> <read> <rows_per_commit:learning_rate,...> <held_out.txt>...
 //! e.g. ... -- base.gguf train.txt 256 64 1:1e-4,64:1e-4,64:8e-4 near.txt far.txt
@@ -31,6 +32,13 @@ struct Admits;
 impl OptimizerLease for Admits {
     fn admit(&self, _: Slot, _: u64) -> bool { true }
     fn release(&self, _: Slot, _: u64) {}
+}
+
+/// Tokens, and which of their rows are scored on the token after them.
+struct Scored {
+    name: String,
+    tokens: Vec<i32>,
+    rows: Vec<usize>,
 }
 
 /// One arm: the rows each optimizer step learns from, and its rate.
@@ -63,14 +71,15 @@ fn main() -> Result<(), Failure> {
     let text = model.tokenize(&std::fs::read_to_string(train)?, false, false)?;
     // each read's newest row is labelled with the token after it
     let lesson = text.get(..rows * read + 1).ok_or_else(|| format!("{train} holds {} tokens, and {rows} reads of {read} need one more than {}", text.len(), rows * read))?;
-    let held: Vec<(&String, Vec<i32>)> = held_out
-        .iter()
-        .map(|path| {
-            let tokens = model.tokenize(&std::fs::read_to_string(path)?, false, false)?;
-            let scored = tokens.get(..SCORED).ok_or_else(|| format!("{path} holds {} tokens, fewer than {SCORED}", tokens.len()))?;
-            Ok((path, scored.to_vec()))
-        })
-        .collect::<Result<_, Failure>>()?;
+    let mut texts = vec![
+        Scored { name: "learned".into(), tokens: lesson.to_vec(), rows: (1..=rows).map(|row| row * read - 1).collect() },
+        Scored { name: "beside".into(), tokens: lesson.to_vec(), rows: (1..=rows).map(|row| row * read - 1 - read / 2).collect() },
+    ];
+    for path in held_out {
+        let tokens = model.tokenize(&std::fs::read_to_string(path)?, false, false)?;
+        let scored = tokens.get(..SCORED).ok_or_else(|| format!("{path} holds {} tokens, fewer than {SCORED}", tokens.len()))?;
+        texts.push(Scored { name: path.clone(), tokens: scored.to_vec(), rows: (0..SCORED - 1).collect() });
+    }
     println!("geometry rank {RANK} alpha {ALPHA} targets {} seed {SEED} rows {rows} read {read}", TARGETS.join(","));
 
     let scratch = std::env::temp_dir().join(format!("lesson-rows-{}", std::process::id()));
@@ -78,9 +87,9 @@ fn main() -> Result<(), Failure> {
     let fresh = scratch.join("fresh.gguf");
     model.write_fresh_shadow(&fresh, &FreshGeometry { rank: RANK, alpha: ALPHA, targets: &TARGETS.map(str::to_owned), seed: SEED, top_layers: 0 })?;
 
-    let base = scores(&model, None, &held)?;
-    for ((path, _), score) in held.iter().zip(&base) {
-        println!("base {path} {:.6}", mean(score));
+    let base = scores(&model, None, &texts)?;
+    for (text, score) in texts.iter().zip(&base) {
+        println!("base {} {:.6}", text.name, mean(score));
     }
     for (at, arm) in arms.iter().enumerate() {
         let started = std::time::Instant::now();
@@ -89,9 +98,9 @@ fn main() -> Result<(), Failure> {
         let name = format!("rows_per_commit {} lr {:e}", arm.per_commit, arm.learning_rate);
         println!("{name} commits {steps} seconds {}", started.elapsed().as_secs());
         let adapter = model.load_lora(&saved)?;
-        for (((path, _), before), after) in held.iter().zip(&base).zip(scores(&model, Some(&adapter), &held)?) {
+        for ((text, before), after) in texts.iter().zip(&base).zip(scores(&model, Some(&adapter), &texts)?) {
             let change: Vec<f64> = after.iter().zip(before).map(|(after, before)| after - before).collect();
-            println!("{name} {path} {:.6} change {:+.6} stderr {:.6}", mean(&after), mean(&change), stderr(&change));
+            println!("{name} {} {:.6} change {:+.6} stderr {:.6}", text.name, mean(&after), mean(&change), stderr(&change));
         }
     }
     std::fs::remove_dir_all(&scratch)?;
@@ -141,27 +150,29 @@ fn learn(model: &Model, fresh: &Path, lesson: &[i32], read: usize, arm: &Arm, sa
     Ok(steps)
 }
 
-/// Each held-out text's negative log-likelihood, in nats, token by token, under `adapter` or the base alone.
-fn scores(model: &Model, adapter: Option<&LoraAdapter>, held: &[(&String, Vec<i32>)]) -> Result<Vec<Vec<f64>>, Failure> {
-    let mut ctx = context(model, SCORED)?;
+/// Each text's negative log-likelihood, in nats, at each of its scored rows, under `adapter` or the base alone.
+fn scores(model: &Model, adapter: Option<&LoraAdapter>, texts: &[Scored]) -> Result<Vec<Vec<f64>>, Failure> {
+    let deepest = texts.iter().map(|text| text.tokens.len()).max().ok_or("no text to score")?;
+    let mut ctx = context(model, deepest)?;
     if let Some(adapter) = adapter {
         ctx.set_loras(&[(adapter, 1.0)])?;
     }
     let mut batch = Batch::allocated(i32::try_from(SCORED_AT_ONCE)?, 1);
-    let mut all = Vec::with_capacity(held.len());
-    for (_, tokens) in held {
+    let mut all = Vec::with_capacity(texts.len());
+    for text in texts {
         ctx.memory_clear(true);
-        let mut score = Vec::with_capacity(tokens.len());
-        for (chunk, rows) in tokens.chunks(SCORED_AT_ONCE).enumerate() {
+        let wanted: std::collections::BTreeSet<usize> = text.rows.iter().copied().collect();
+        let mut score = Vec::with_capacity(wanted.len());
+        for (chunk, read) in text.tokens.chunks(SCORED_AT_ONCE).enumerate() {
             let from = chunk * SCORED_AT_ONCE;
             batch.clear();
-            for (i, &token) in rows.iter().enumerate() {
-                batch.push(token, Pos::at(0).advanced(from + i)?, &[0], true);
+            for (i, &token) in read.iter().enumerate() {
+                batch.push(token, Pos::at(0).advanced(from + i)?, &[0], wanted.contains(&(from + i)));
             }
             ctx.decode(&batch)?;
-            for i in 0..rows.len() {
-                let Some(&target) = tokens.get(from + i + 1) else { break };
-                let logits = ctx.logits_ith(i32::try_from(i)?);
+            for &row in wanted.range(from..from + read.len()) {
+                let target = *text.tokens.get(row + 1).ok_or_else(|| format!("{}: row {row} has no token after it", text.name))?;
+                let logits = ctx.logits_ith(i32::try_from(row - from)?);
                 let top = f64::from(logits.iter().copied().fold(f32::NEG_INFINITY, f32::max));
                 let log_sum = top + logits.iter().map(|&logit| (f64::from(logit) - top).exp()).sum::<f64>().ln();
                 score.push(log_sum - f64::from(logits[usize::try_from(target)?]));
