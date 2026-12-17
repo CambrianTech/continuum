@@ -115,6 +115,7 @@ enum Tenure {
 mod ending;
 mod history;
 mod lane;
+pub use lane::learned_lane;
 mod learning;
 mod lesson_stream;
 mod in_work;

@@ -103,6 +103,21 @@ pub(super) struct Lanes {
     algorithm: &'static str,
 }
 
+/// Where and under what the lane keeps what `algorithm` learned on `model`: the one answer, for the lane that resumes
+/// it and the replay that reads it.
+fn kept(home: &Path, model: &str, algorithm: &str) -> (Store<LearnedLane>, uuid::Uuid, LaneContract) {
+    let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
+    let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
+    (store, class, LaneContract { algorithm: algorithm.to_owned(), model: model.to_owned(), streams: ONE_STREAM }) // cold: once, at start
+}
+
+/// The bytes a node's lane kept for `algorithm` on `model` under `home`, as `LaneCore::load` takes them, so a replay
+/// decides with what the live lane had learned. Empty when nothing that matches is kept there.
+pub fn learned_lane(home: &Path, model: &str, algorithm: &str) -> std::sync::Arc<Vec<u8>> {
+    let (store, class, contract) = kept(home, model, algorithm);
+    store.load_rebuildable(&class, &contract)
+}
+
 impl Lanes {
     /// The lane running the algorithm registered as `algorithm`; refused when no such one exists.
     pub(super) fn new(algorithm: &'static str, capture: &super::super::lane_capture::LaneCapture) -> Result<Self, Unknown> {
@@ -131,9 +146,7 @@ impl Lanes {
     /// another algorithm's or model's state, starts unlearned (the store has probed what it
     /// found); bytes the algorithm refuses are probed and it starts there too.
     pub(super) fn resume(&mut self, home: &Path, model: &str) {
-        let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
-        let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
-        let contract = LaneContract { algorithm: self.algorithm.to_owned(), model: model.to_owned(), streams: ONE_STREAM }; // cold: once, at start
+        let (store, class, contract) = kept(home, model, self.algorithm);
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);

@@ -19,6 +19,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::disallowed_methods)] // her swap and follow path: no guess compiles (Joel 12-09)
 
 mod driver;
+pub use driver::learned_lane;
 /// Where a lane's decisions are captured, passed in by the engine's owner.
 pub mod lane_capture;
 mod emit;

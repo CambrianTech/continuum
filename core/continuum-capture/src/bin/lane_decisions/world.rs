@@ -388,7 +388,7 @@ pub struct NodeCosts {
 }
 
 /// Run the world for `span` of simulated time with the lane algorithm `algorithm`.
-fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool, gaps_busy: bool) -> Option<Result> {
+fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool, gaps_busy: bool, learned: &[u8]) -> Option<Result> {
     #[derive(Clone, Copy)]
     enum State {
         Thinking { until: Duration },
@@ -398,6 +398,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     let decider = Decider::new(lane::algorithms::<PersonaId>().ok()?.create(algorithm).ok()?, lane::DECISIONS);
     let sizing = Decider::new(chunk::algorithms().ok()?.create(chunk::RACE).ok()?, chunk::DECISIONS);
     let mut core = LaneCore::new(decider, sizing);
+    if !learned.is_empty() {
+        let loaded = core.load(learned);
+        println!("  {algorithm} starts from what the live lane had learned: algorithm {:?}, history {:?}, {} trailing bytes", loaded.decider, loaded.history, loaded.trailing);
+    }
     // as wide as the widest batch the node recorded (its streams), or one
     core.batch_up_to(std::num::NonZeroU32::new(recorded.batch.keys().copied().max().unwrap_or(1))?); // unwrap_or: no batch recorded is a one-stream Core
     // in one order every run: the map's order is per process, and the lane breaks ties by slot, so an unordered offer made runs of one policy differ by 2x
@@ -636,8 +640,28 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     println!("  switch transfers recorded: {} over {} minds, median {} ms", transfers.len(), recorded.switch_in.len(), shown(median(&transfers).map(|secs| secs * 1e3), 3));
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
     let Some(most) = NonZeroU64::new(2048) else { return };
+    // `--learned <home> <model>`: every algorithm starts from what that node's lane had kept for it. Without it each starts
+    // unlearned, which is not the lane that made the record: linear UCB then switched 376 times where the 5090's, trained,
+    // switched 1,396 (2026-12-17), and three algorithms replayed to one and the same run.
+    let args: Vec<String> = std::env::args().collect();
+    let kept = args.iter().position(|arg| arg == "--learned").map(|at| (args.get(at + 1), args.get(at + 2)));
+    let kept = match kept {
+        Some((Some(home), Some(model))) => Some((std::path::PathBuf::from(home), model)),
+        Some(_) => {
+            println!("--learned takes the node's saved-state home and the model the lane was resumed under");
+            return;
+        }
+        None => None,
+    };
     for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
-        let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole, gaps_busy) else {
+        let learned = match &kept {
+            Some((home, model)) => continuum_engine::inference::backends::persona_scheduler::learned_lane(home, model, algorithm),
+            None => std::sync::Arc::new(Vec::new()),
+        };
+        if kept.is_some() && learned.is_empty() {
+            println!("  {algorithm}: nothing kept there for it, so it starts unlearned");
+        }
+        let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole, gaps_busy, &learned) else {
             println!("  {algorithm}: could not run");
             continue;
         };
