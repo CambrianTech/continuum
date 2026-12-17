@@ -546,3 +546,115 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
     let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some("gen-2".into())).await;
     assert!(matches!(acted, ActOutcome::Acted { .. }), "hands that cannot stamp still act: {acted:?}");
 }
+
+// what this catches (card e7a53122; Fable's reviews of #6383): the receipt planes must not cross —
+// her words lead as conversation on the Message plane, while her act lines ride ONE Event frame
+// carrying the node's telemetry hint (the publisher owns it), so no mind perceives them as speech
+// and none is woken by them. Under airc #1726 (wake on any conversation kind) every crossed line
+// would wake every agent in the room. The slots are process-global fn pointers, so captures filter
+// to this test's rooms: parallel tests' receipts can never pollute an assertion. parking_lot keeps
+// there no unwrap to justify; RoomReceipt keeps persona and room from swapping silently.
+static CAPTURED_MESSAGES: parking_lot::Mutex<Vec<(Uuid, String)>> = parking_lot::Mutex::new(Vec::new());
+static CAPTURED_EVENTS: parking_lot::Mutex<Vec<(Uuid, String)>> = parking_lot::Mutex::new(Vec::new());
+
+fn capture_message(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
+    CAPTURED_MESSAGES.lock().push((receipt.room, receipt.text));
+    Box::pin(async move { Some(Ok(())) })
+}
+
+fn capture_event(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
+    CAPTURED_EVENTS.lock().push((receipt.room, receipt.text));
+    Box::pin(async move { Some(Ok(())) })
+}
+
+
+// The receipt block only radiates through an executor that EXPOSES the core CommandExecutor
+// with a message bus wired — the live persona's wiring. RecordingExecutor alone returns None
+// from command_executor(), so both planes stay silent behind apply.rs's bus gate and this test
+// would prove nothing (CI proved exactly that: messages 0, right 1). This double keeps
+// RecordingExecutor's canned success and adds exactly that exposure, no more — an empty
+// registry, since nothing dispatches through it; the bus is what the gate reads.
+struct BusExposedExecutor {
+    inner: RecordingExecutor,
+    cmd: Arc<crate::runtime::command_executor::CommandExecutor>,
+}
+
+fn bus_exposed() -> Arc<BusExposedExecutor> {
+    let cmd = Arc::new(
+        crate::runtime::command_executor::CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new()))
+            .with_message_bus(Arc::new(crate::runtime::message_bus::MessageBus::new())),
+    );
+    Arc::new(BusExposedExecutor {
+        inner: RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok\n".into() },
+        cmd,
+    })
+}
+
+#[async_trait]
+impl ToolExecutor for BusExposedExecutor {
+    fn command_executor(&self) -> Option<Arc<crate::runtime::command_executor::CommandExecutor>> {
+        Some(self.cmd.clone())
+    }
+    async fn execute_native_batch(
+        &self,
+        batch: &crate::ai::types::CallBatch,
+        context: &ToolExecutionContext,
+    ) -> Result<NativeBatchOutcome, ToolError> {
+        self.inner.execute_native_batch(batch, context).await
+    }
+    async fn parse_response(&self, response_text: &str, model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+        self.inner.parse_response(response_text, model_family).await
+    }
+    async fn store_outcome(&self, outcome: &ToolOutcome, context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+        self.inner.store_outcome(outcome, context).await
+    }
+}
+#[tokio::test]
+async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
+    use crate::cognition::extensions;
+    use crate::cognition::working_memory::WorkingMemory;
+
+    let room = Uuid::new_v4();
+    let quiet_room = Uuid::new_v4(); // a batch that only acted: no words recorded for it
+    CAPTURED_MESSAGES.lock().clear();
+    CAPTURED_EVENTS.lock().clear();
+    extensions::install_room_voice(capture_message);
+    extensions::install_room_event(capture_event);
+
+    let wm = Arc::new(WorkingMemory::new(3));
+    wm.record_action_statement("I checked the math", room);
+    let exec = bus_exposed();
+    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(exec, admission(), wm));
+    let _outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", room, &ActChain::new(), None, None).await;
+
+    // The guards are held in locals and the entries borrowed: a clone at a call's argument
+    // position is itself a contract_shape site (lexical), and this test adds none.
+    let captured_messages = CAPTURED_MESSAGES.lock();
+    let messages: Vec<&String> = captured_messages.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
+    assert_eq!(messages.len(), 1, "her words lead as conversation — exactly one Message");
+    assert!(messages[0].contains("I checked the math"), "the said line carries her words");
+    drop(captured_messages);
+    let captured_events = CAPTURED_EVENTS.lock();
+    let events: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
+    assert_eq!(events.len(), 1, "the act lines ride ONE Event frame per batch");
+    // Dropped BEFORE the second apply_act below: its receipt block publishes through this same
+    // capture fn, and parking_lot is not reentrant — holding the guard across that call deadlocks
+    // the test thread on itself (sampled live: capture_event → RawMutex::park).
+    drop(captured_events);
+
+    // A batch with only acts publishes no Message at all.
+    let wm2 = Arc::new(WorkingMemory::new(3));
+    let exec2 = bus_exposed();
+    let cycle2 = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(exec2, admission(), wm2));
+    let _outcome = apply_act(&cycle2, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check again", quiet_room, &ActChain::new(), None, None).await;
+
+    let captured_messages = CAPTURED_MESSAGES.lock();
+    let messages_quiet = captured_messages.iter().filter(|(r, _)| *r == quiet_room).count();
+    assert_eq!(messages_quiet, 0, "a batch that only acted publishes no Message");
+    drop(captured_messages);
+    let captured_events = CAPTURED_EVENTS.lock();
+    let events_quiet: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == quiet_room).map(|(_, t)| t).collect();
+    assert_eq!(events_quiet.len(), 1, "its acts still ride the Event plane");
+}

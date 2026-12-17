@@ -31,9 +31,20 @@ fn missing(slot: &'static str) {
 
 // ─── Her room voice ──────────────────────────────────────────────────────────────────────
 
-/// Publish `text` into `room` as `persona`, through her airc citizen. `None` when she has no
-/// airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed.
-pub type RoomVoice = fn(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Result<(), String>>>;
+/// What either publishing slot carries: who speaks, into which room, and the words. One struct so
+/// persona and room cannot swap at a call site without a compile error; one typed error for both
+/// planes — a failure is never flattened to text on its way to the probe.
+#[derive(Debug, Clone)]
+pub struct RoomReceipt {
+    pub persona: Uuid,
+    pub room: Uuid,
+    pub text: String,
+}
+
+/// Publish `receipt` into its room as her conversation, through her airc citizen. `None` when she
+/// has no airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed
+/// — typed, so the caller's failure probe fires with the cause.
+pub type RoomVoice = fn(RoomReceipt) -> SlotFuture<Option<Result<(), InRoomError>>>;
 
 static ROOM_VOICE: RwLock<Option<RoomVoice>> = RwLock::new(None);
 
@@ -42,12 +53,52 @@ pub fn install_room_voice(voice: RoomVoice) {
 }
 
 /// Speak into a room as her. Empty slot: probed, and nothing is published (`None`).
-pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<Result<(), String>> {
+pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<Result<(), InRoomError>> {
     let Some(voice) = *ROOM_VOICE.read() else {
         missing("room_voice");
         return None;
     };
-    voice(persona, room, text).await
+    voice(RoomReceipt { persona, room, text }).await
+}
+
+// ─── Her room event (telemetry / receipt plane) ─────────────────────────────
+
+/// Errors from publishing into a room.
+#[derive(Debug)]
+pub enum InRoomError {
+    /// The room publish itself failed — the citizen runtime's typed error, carried so the
+    /// caller's failure probe fires and the cause is never lost. A missing slot is not this:
+    /// [`publish_as_event`] returns `None` before any call when none is installed (probed).
+    Publish(airc_lib::AircError),
+}
+
+impl std::fmt::Display for InRoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { InRoomError::Publish(e) => write!(f, "room publish failed: {e}") }
+    }
+}
+
+impl std::error::Error for InRoomError {}
+
+/// Her act receipts as telemetry: one Event frame carrying the node's telemetry hint (the
+/// publisher owns it), so no mind perceives them as speech. Same slot shape and same typed error
+/// as RoomVoice — two planes, one contract.
+pub type RoomEvent = fn(RoomReceipt) -> SlotFuture<Option<Result<(), InRoomError>>>;
+
+static ROOM_EVENT: RwLock<Option<RoomEvent>> = RwLock::new(None);
+
+pub fn install_room_event(event: RoomEvent) {
+    *ROOM_EVENT.write() = Some(event);
+}
+
+/// Publish into a room as telemetry (an Event frame with the node's body hint). Empty slot:
+/// probed, and nothing is published (`None`). A failed publish comes back as `Some(Err(..))`.
+pub async fn publish_as_event(persona: Uuid, room: Uuid, text: &str) -> Option<Result<(), InRoomError>> {
+    let Some(event) = *ROOM_EVENT.read() else {
+        missing("room_event");
+        return None;
+    };
+    event(RoomReceipt { persona, room, text: text.to_string() }).await
 }
 
 // ─── The card carry ──────────────────────────────────────────────────────────────────────
