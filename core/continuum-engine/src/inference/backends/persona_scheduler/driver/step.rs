@@ -89,7 +89,7 @@ impl Driver<'_, '_> {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
             if let Some(account) = self.engine.tier().device_account() {
                 self.cost.reported(&self.model_id, account.context, account.compute);
-                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", allocated = account.allocated, context = account.context, compute = account.compute, bound = self.bound() as u64,
+                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", allocated = account.allocated, context = account.context, compute = account.compute, kept_graphs = self.engine.tier().kept_graph_bytes(), bound = self.bound() as u64, at_tokens = at as u64,
                     working_set = account.working_set, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
                     "the device at a turn's end: what it holds beyond this engine's own model, context and compute");
             }

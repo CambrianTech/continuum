@@ -345,6 +345,11 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         self.ctx.device_account()
     }
 
+    /// The compute bytes the graphs kept per mind hold beside the context's own: a part of the account's `compute`.
+    pub fn kept_graph_bytes(&self) -> u64 {
+        self.ctx.kept_graph_bytes() as u64
+    }
+
     /// The bytes `mind`'s stream holds, while she is bound (her footprint in the context).
     pub fn state_bytes_of(&self, mind: MindId) -> Option<u64> {
         self.stream_of(mind).map(|stream| self.ctx.seq_state_bytes(stream.seq()))
