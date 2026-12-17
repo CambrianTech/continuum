@@ -103,15 +103,15 @@ impl Drop for Busy {
     }
 }
 
-/// What wakes it: new work, or the time one piece was to be judged again.
+/// What wakes it: new work, read from the engine's state where it is judged, or the time one piece was to be judged again.
 pub(super) enum Wake {
-    Began(Work),
+    Began,
     Judge,
 }
 
 impl From<Snapshot<Work>> for Wake {
-    fn from(work: Snapshot<Work>) -> Self {
-        Wake::Began(*work.value)
+    fn from(_: Snapshot<Work>) -> Self {
+        Wake::Began
     }
 }
 
@@ -167,7 +167,7 @@ impl Component for Overrun {
     async fn handle(&mut self, wake: Wake, ctx: &mut Ctx<Self>) {
         match wake {
             Wake::Judge => self.set = false,
-            Wake::Began(_) => {
+            Wake::Began => {
                 let now = self.work.now();
                 if let Some((of, _)) = self.said.take_if(|(of, _)| *of != *now) {
                     continuum_base::probe!(class = "persona.engine.overrun_ended", doing = ?of.doing,
