@@ -346,19 +346,25 @@ pub(super) fn git_in(repo: &Path, args: &[&str]) -> Result<String, String> {
         .map_err(|why| format!("git {} — {why}", args.join(" ")))
 }
 
-/// A git step's outcome as its owner reads it: the trimmed stdout on a clean exit, or the failure
-/// [`capture_failure`] composes — an exit code with git's own stderr, an unstartable child with its
-/// error. Never a bare word that loses the cause (Codex review of #6365, item 3).
+/// A git step's outcome as its owner reads it: the trimmed stdout on a clean exit, and for every
+/// other outcome the facts composed HERE — an exit code with git's own stderr (a signal named as
+/// such), a timeout, an unstartable child with its error. Never a bare word that loses the cause
+/// (Codex review of #6365, item 3). The match is exhaustive on purpose (Fable review): there is no
+/// fallback arm answering for a case that cannot happen — [`capture_failure`] is DERIVED from this
+/// function, and an answer to an impossible case becomes a silent lie the day the facts move.
 pub(super) fn git_outcome(
     outcome: &continuum_core::system_resources::bounded_command::Captured,
 ) -> Result<String, String> {
     use continuum_core::system_resources::bounded_command::Captured;
     match outcome {
         Captured::Exited { code: Some(0), stdout, .. } => Ok(stdout.trim().to_string()),
-        other => Err(match capture_failure(other) {
-            Some(why) => why,
-            None => "git ended without a reportable cause".into(),
-        }),
+        Captured::Exited { code, stderr, .. } => Err(format!(
+            "git exited {}: {}",
+            code.map_or_else(|| "by signal".to_string(), |c| c.to_string()),
+            String::from_utf8_lossy(stderr.as_bytes()).trim()
+        )),
+        Captured::TimedOut => Err("git timed out".to_string()),
+        Captured::Unstartable { error } => Err(format!("git could not run: {error}")),
     }
 }
 
@@ -408,19 +414,10 @@ pub(super) async fn running_build_sha() -> Option<String> {
 /// clean. A step that only decides what comes next (`worktree remove`, `submodule sync`) does not
 /// propagate; but a dropped failure is reported where its owner reads (swallowed_errors), so the
 /// reason lands in the deploy note and any refusal that follows arrives with a cause attached.
+/// DERIVED from [`git_outcome`] — the one exhaustive match owns every fact, so this cannot drift
+/// into answering for a case that already has an arm there (Fable review of #6365).
 pub(super) fn capture_failure(outcome: &continuum_core::system_resources::bounded_command::Captured) -> Option<String> {
-    use continuum_core::system_resources::bounded_command::Captured;
-    match outcome {
-        Captured::Exited { code, stderr, .. } => (*code != Some(0)).then(|| {
-            format!(
-                "git exited {}: {}",
-                code.map_or_else(|| "by signal".to_string(), |c| c.to_string()),
-                String::from_utf8_lossy(stderr.as_bytes()).trim()
-            )
-        }),
-        Captured::TimedOut => Some("git timed out".to_string()),
-        Captured::Unstartable { error } => Some(format!("git could not run: {error}")),
-    }
+    git_outcome(outcome).err()
 }
 
 /// Ensure a detached worktree exists at [continuum_core::runtime::tracked_checkout::deploy_worktree_path] for the given `tip`.
