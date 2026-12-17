@@ -319,10 +319,10 @@ impl ToolSurface {
     }
 
     /// An epoch's retained selection rebuilt from [`Self::names_of`]: the same schemas, in the
-    /// same order, charged the level the epoch's start chose. A name this surface no longer
+    /// same order; its cost is that of the levels it is then sent at ([`SelectedSurface::at_levels`]). A name this surface no longer
     /// offers (the registry was rebuilt) goes as it was sent (`sent`: its text by position in `names`),
     /// or not at all when no text of it is held.
-    pub fn retained(&self, names: &[String], reason: SurfaceReason, tokens: usize, sent: Option<&SentHead>) -> SelectedSurface {
+    pub fn retained(&self, names: &[String], reason: SurfaceReason, sent: Option<&SentHead>) -> SelectedSurface {
         let mut withdrawn = Vec::new();
         let specs: Vec<NativeToolSpec> = names
             .iter()
@@ -338,9 +338,9 @@ impl ToolSurface {
             .collect();
         SelectedSurface {
             specs: (reason != SurfaceReason::NoTools).then(|| specs.into()),
-            tokens,
+            tokens: 0,
             reason,
-            demand: tokens,
+            demand: 0,
             tail: Vec::new(),
             withdrawn,
         }

@@ -199,7 +199,7 @@ impl LlmDeliberationFaculty {
                         "a held card's transition changed the moves in her hands: her tool set changes at her head's next epoch; its new verbs ride the tail until then"
                     );
                 }
-                let mut sent = self.surface.retained(&held.names, held.reason, 0, sent_head.as_ref());
+                let mut sent = self.surface.retained(&held.names, held.reason, sent_head.as_ref());
                 let resent = self.surface.names_of(&sent);
                 let unheld: Vec<&str> = held.names.iter().filter(|name| !resent.contains(name)).map(String::as_str).collect();
                 if !unheld.is_empty() {
@@ -220,7 +220,7 @@ impl LlmDeliberationFaculty {
                     // The verbs her new moves add that the held head lacks ride the tail now.
                     let head = self.surface.names_of(&sent);
                     let added = self.surface.names_of(&fresh).into_iter().filter(|name| !head.contains(name)).collect::<Vec<_>>();
-                    let riding = self.surface.retained(&added, fresh.reason, 0, None).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
+                    let riding = self.surface.retained(&added, fresh.reason, None).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
                     let riding: Vec<_> = riding.into_iter().filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name)).collect();
                     sent.tail.extend(riding);
                 }
@@ -415,7 +415,7 @@ impl LlmDeliberationFaculty {
         let mut epoch = self.tools_epoch.lock();
         if let Some(memory) = self.working_memory.as_deref() {
             memory.keep_tools(Some(tools.clone()));
-            memory.keep_sent_head(sent.clone());
+            memory.keep_sent_head(&sent);
         }
         *self.sent_head.lock() = Some(sent);
         *epoch = Some(tools);

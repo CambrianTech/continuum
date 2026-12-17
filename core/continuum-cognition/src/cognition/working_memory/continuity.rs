@@ -268,9 +268,9 @@ impl WorkingMemory {
     }
 
     /// Keep the text her held head was sent with, for the checkpoint.
-    pub(crate) fn keep_sent_head(&self, sent: super::held_tools::SentHead) {
+    pub(crate) fn keep_sent_head(&self, sent: &super::held_tools::SentHead) {
         self.touch();
-        *self.sent_head.lock() = Some(sent);
+        *self.sent_head.lock() = Some(sent.clone());
     }
 
     /// The text her held head was sent with, as last kept (or restored).

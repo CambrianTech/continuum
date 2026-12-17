@@ -637,7 +637,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     let mut held = Held::of(fixture_card(airc_work::CardState::InProgress, Some(her), None, "fix the thing"), her, FIXTURE_NOW_MS, 1).expect("test: she holds it");
     held.in_hand = vec![verb];
     let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork { holds: vec![held], ..Default::default() });
-    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, 0, None).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
+    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, None).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
 
     let second = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
