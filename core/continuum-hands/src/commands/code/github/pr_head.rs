@@ -90,15 +90,16 @@ pub enum GithubFailedLogRead {
     Unavailable { why: String },
 }
 
-/// How much of a failed job's log `code/github/pr-checks` reads.
+// How much of a failed job's log `code/github/pr-checks` reads. Plain comments: a doc here rides in every prompt's
+// tool schema, and the one field that takes this says it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubLogDetail.ts")]
 pub enum GithubLogDetail {
-    /// Why each check failed: each failing step's failure section.
+    // why each check failed: each failing step's failure section
     #[default]
     Failure,
-    /// Every line, to scan the whole run.
+    // every line, to scan the whole run
     Whole,
 }
 

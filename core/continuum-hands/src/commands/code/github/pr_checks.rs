@@ -25,7 +25,7 @@ pub struct GithubPrChecksParams {
     /// PR number.
     #[ts(type = "number")]
     pub number: u64,
-    /// `failure` (omitted): why each check failed. `whole`: every line of each failed job's log.
+    /// `whole`: every line, not just why it failed.
     #[serde(default)]
     pub log: GithubLogDetail,
 }
@@ -115,7 +115,7 @@ pub async fn checks_of(root: &Path, pr: &PrAddress<'_>, detail: GithubLogDetail)
 }
 
 crate::action_command! {
-    /// A PR's CI at its head: checks failed first, each failed job's annotations and why it failed (`log: "whole"` for every line).
+    /// A PR's CI at its head: checks failed first, each failed job's annotations and log.
     pub struct CodeGithubPrChecks { state: Arc<CodeState> }
     name: "code/github/pr-checks",
     access: AiSafe,

@@ -11,6 +11,6 @@ repo?: string,
  */
 number: number, 
 /**
- * `failure` (omitted): why each check failed. `whole`: every line of each failed job's log.
+ * `whole`: every line, not just why it failed.
  */
 log: GithubLogDetail, };
