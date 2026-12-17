@@ -1,3 +1,4 @@
+mod switch_cost;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
@@ -450,7 +451,7 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     let sahar = lane::Mind { switch_in: hers(Duration::from_millis(820)), on_core: on_core(0), ..mind(2, 280) };
     let at = |running| lane::Situation { running: Some(running), ready: vec![sahar], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&at(kimi(100))).0, Gate::Forced(lane::Action::Continue), "100 ms served against an 820 ms switch: the switch would buy only transitions");
-    assert_eq!(envelope::<Lane<u8>>(&at(kimi(830))).0, Gate::Forced(lane::Action::Switch(0)), "served longer than the switch costs: she is brought in");
+    assert_eq!(envelope::<Lane<u8>>(&at(kimi(1_900))).0, Gate::Forced(lane::Action::Switch(0)), "served as long as the switch and its pause are worth: she is brought in");
     let cheap = lane::Mind { switch_in: hers(Duration::from_micros(10)), ..sahar };
     let unified = lane::Situation { running: Some(kimi(26)), ready: vec![lane::Mind { waited: Duration::from_millis(990), ..cheap }], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&unified).0, Gate::Forced(lane::Action::Switch(0)), "a pointer switch is paid for by one step: the bound decides as before");
@@ -463,12 +464,12 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     let cold = lane::Mind { switch_in: hers(Duration::from_secs(14)), on_core: on_core(0), ..mind(2, 13_000) };
     let trading = |waited| lane::Situation { running: Some(kimi(40)), ready: vec![lane::Mind { waited: Duration::from_millis(waited), ..cold }], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&trading(13_000)).0, Gate::Forced(lane::Action::Continue), "13 s of service against a 14 s switch: not yet");
-    assert_eq!(envelope::<Lane<u8>>(&trading(14_000)).0, Gate::Forced(lane::Action::Switch(0)), "the Core served as long as her switch costs while she waited: she comes in, however short the running mind's own hold");
+    assert_eq!(envelope::<Lane<u8>>(&trading(16_000)).0, Gate::Forced(lane::Action::Switch(0)), "the Core served as long as her switch is worth while she waited: she comes in, however short the running mind's own hold");
     // never offered a switch the running mind's service has not yet paid for, only a forced one was held to it
     let calm = |running| lane::Situation { running: Some(running), ready: vec![lane::Mind { waited: Duration::ZERO, ..sahar }], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(100)));
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue]), "unpaid: the policy may only continue her");
-    let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(830)));
+    let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(1_900)));
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue, lane::Action::Switch(0)]), "paid: the switch is the policy's to weigh");
 }
 
