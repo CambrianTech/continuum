@@ -76,7 +76,10 @@ where
 
     /// Submit one step for several bound minds (the active one and minds beside her), each her own work: one decode,
     /// in flight like any other. Refused, submitting nothing, while the previous step is on the device or a named
-    /// mind is not bound here.
+    /// mind is not bound here. The first named leads the step, so she is the active mind from it: a step that left
+    /// another active kept that one "running" in the lane's eyes, which no waiting rule reaches, while the others
+    /// decoded (the M5 on 355a08f436, 2026-12-17 21:17Z: 114.7 s and 3,362 steps with 630 tokens left to prefill;
+    /// 3,917 of 6,799 decisions had the running mind unserved over a second).
     pub fn submit_batch(&mut self, work: &[(PersonaId, &T::Work)]) -> Result<(), DecodeError> {
         let active = self.roles.active().map(Identified::persona).ok_or(DecodeError::NoneActive)?;
         if !self.decode_landed() {
@@ -86,6 +89,11 @@ where
         for &(persona, step) in work {
             let mind = self.roles.bound_mut(persona).map(|unit| unit.mind()).ok_or(DecodeError::NotBound { persona })?;
             steps.push((mind, step));
+        }
+        if let Some(&(lead, _)) = work.first() {
+            if lead != active {
+                self.roles.swap_active(lead).map_err(|_| DecodeError::NotBound { persona: lead })?;
+            }
         }
         let began = std::time::Instant::now(); // as `submit`: the tier's own part of the step is service
         self.decoding = Some(self.tier.submit_batch(&steps)?);

@@ -440,3 +440,25 @@ fn every_bind_names_who_holds_the_core_and_her_steps_are_her_service() {
     assert_eq!(h.engine.swap_active(id(3)), Ok(()));
     assert_eq!(h.engine.holding(), Some((id(3), zero)), "a swap with a mind beside names her, unserved");
 }
+
+// what this catches: the M5 on 355a08f436, 2026-12-17: minds beside decoded in step after step while the active one,
+// prefilling, was in none of them; she stayed the holder, their time was booked as her service, and no waiting rule
+// reached her for 114.7 s. Whoever leads a step holds the Core from it, with her service starting there and nothing
+// moved; the mind she took it from waits beside like any other. A lead not bound here changes nothing.
+#[test]
+fn the_mind_who_leads_a_batch_holds_the_core() {
+    let mut h = with_one_active();
+    bind_beside_now(&mut h, 2);
+    bind_beside_now(&mut h, 3);
+    let moves = h.moves.borrow().len();
+    assert_eq!(h.engine.submit(()), Ok(()));
+    assert_eq!(h.engine.settle(), Ok(()));
+    assert_eq!(h.engine.submit_batch(&[(id(9), &()), (id(3), &())]), Err(DecodeError::NotBound { persona: id(9) }));
+    assert_eq!(h.engine.active(), Some(id(1)), "a refused step changes nothing");
+    assert_eq!(h.engine.submit_batch(&[(id(2), &()), (id(3), &())]), Ok(()));
+    assert_eq!(h.engine.holding(), Some((id(2), std::time::Duration::ZERO)), "she leads, so she holds it, unserved until it lands");
+    assert_eq!(h.engine.settle(), Ok(()));
+    assert!(h.engine.holding().is_some_and(|(holder, served)| holder == id(2) && !served.is_zero()), "the step is her service");
+    assert!(h.engine.beside().any(|beside| beside == id(1)), "the mind she took it from waits beside");
+    assert_eq!(h.moves.borrow().len(), moves, "no transfer");
+}
