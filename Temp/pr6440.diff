@@ -1,0 +1,771 @@
+diff --git a/core/continuum-cognition/src/cognition/llm_deliberation_faculty.rs b/core/continuum-cognition/src/cognition/llm_deliberation_faculty.rs
+index b06e61583..61ea21d65 100644
+--- a/core/continuum-cognition/src/cognition/llm_deliberation_faculty.rs
++++ b/core/continuum-cognition/src/cognition/llm_deliberation_faculty.rs
+@@ -220,6 +220,8 @@ pub struct LlmDeliberationFaculty {
+     views: prompt::Views,
+     /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
+     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
++    /// The text that head was sent with, changed only where her head is (`prompt/tools_epoch.rs`).
++    sent_head: parking_lot::Mutex<Option<crate::cognition::working_memory::held_tools::SentHead>>,
+     /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
+     tools_resumed: std::sync::atomic::AtomicBool,
+     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
+@@ -260,6 +262,7 @@ impl LlmDeliberationFaculty {
+             working_set: None,
+             views: prompt::Views::default(),
+             tools_epoch: parking_lot::Mutex::new(None),
++            sent_head: parking_lot::Mutex::new(None),
+             tools_resumed: std::sync::atomic::AtomicBool::new(false),
+             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
+             reading: Default::default(),
+diff --git a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/tools_epoch.rs b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/tools_epoch.rs
+index 2498f40a9..3b6fc6645 100644
+--- a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/tools_epoch.rs
++++ b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/tools_epoch.rs
+@@ -44,6 +44,14 @@
+ //! anyway; until then the epoch keeps its set, and the verbs the new moves add ride the tail
+ //! (`tail_tools`, after her messages, outside the prefix), callable natively at once.
+ //!
++//! # A build's changes wait for the epoch too
++//!
++//! Her head's TEXT is held as it was sent (`SentHead`), not only which verbs and levels it shows: a build that
++//! adds one optional parameter renders other bytes for the same set, and every resident re-read her whole context
++//! from there (the M5, 2026-12-17 17:20Z: five minds, 1.05M tokens). While her epoch holds, the text sent goes
++//! again byte for byte; what the build changed is a block of her view ([`HEAD_CHANGES`]), appended once, and her
++//! head renders the new text at its next epoch. A call is always checked against the verb as it is now.
++//!
+ //! The trade, stated: a verb whose affordance appears later, or that her learned head would add,
+ //! is not in her head until one of those changes. On a server that takes `tail_tools` her learned
+ //! head's loaded verbs still ride the tail every act (after the messages, never in the prefix),
+@@ -52,12 +60,14 @@
+ //! set: its command refuses a call that no longer applies.
+ 
+ use std::collections::BTreeSet;
++use std::sync::Arc;
+ 
+ use continuum_context::allocation::{id, ActPlan, Head};
+ 
+ use super::framing::FramingOffer;
+ use super::*;
+-use crate::cognition::tool_surface::{SelectedSurface, ToolSet, ToolsLeveled};
++use crate::cognition::tool_surface::{tool_surface_tokens_of, SelectedSurface, ToolSet, ToolsLeveled, VerbChange};
++use crate::cognition::working_memory::held_tools::SentHead;
+ use crate::cognition::work_preconditions::WorkVerb;
+ 
+ /// What her head holds for its epoch: one type with what her checkpoint keeps
+@@ -110,10 +120,15 @@ pub(in super::super) struct NextHead {
+     pub(in super::super) growth: usize,
+ }
+ 
+-/// The menu an act's head renders: the verbs it lists and the categories it shows expanded.
+-pub(in super::super) struct HeldMenu {
+-    pub(in super::super) listed: Vec<String>,
+-    pub(in super::super) expanded: BTreeSet<String>,
++/// The block of her view that says what a build changed of the head she holds.
++pub(in super::super) const HEAD_CHANGES: &str = "Changed tools";
++
++/// Her head as an act sends it, published once the act is accepted ([`LlmDeliberationFaculty::commit_tools`]): what
++/// it holds and the text it was sent with.
++#[derive(Clone, Debug)]
++pub struct HeldHead {
++    tools: ToolsEpoch,
++    sent: SentHead,
+ }
+ 
+ /// This act's hands after the allocation.
+@@ -125,6 +140,8 @@ pub(in super::super) struct ToolsChoice {
+     moves: Vec<String>,
+     /// Her menu's expanded categories this act.
+     pub(in super::super) menu: BTreeSet<String>,
++    /// Her system message this act: as her head was sent, or composed where no text of it is held.
++    pub(in super::super) system: Arc<str>,
+     /// What her head adopts at its next epoch: her changed moves' set, or her held levels risen.
+     pub(in super::super) next: Option<NextHead>,
+ }
+@@ -141,15 +158,9 @@ impl LlmDeliberationFaculty {
+     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
+     /// never depends on a grant.
+     pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
+-        let held = {
+-            let mut held = self.tools_epoch.lock();
+-            // a restart resumes the head her checkpoint kept, as `advance_view` resumes her view: once, at this
+-            // faculty's first offer, so a surface rebuilt later is chosen afresh and never re-adopts it
+-            if !self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) && held.is_none() {
+-                *held = self.working_memory.as_deref().and_then(|memory| memory.held_tools());
+-            }
+-            held.clone()
+-        };
++        self.resume_head();
++        let held = self.tools_epoch.lock().clone();
++        let sent_head = self.sent_head.lock().clone();
+         let moves = ws.held.move_commands();
+         let fresh = self.select_tool_surface(ws);
+         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
+@@ -188,11 +199,11 @@ impl LlmDeliberationFaculty {
+                         "a held card's transition changed the moves in her hands: her tool set changes at her head's next epoch; its new verbs ride the tail until then"
+                     );
+                 }
+-                let mut sent = self.surface.retained(&held.names, held.reason, 0);
++                let mut sent = self.surface.retained(&held.names, held.reason, sent_head.as_ref());
+                 let resent = self.surface.names_of(&sent);
+                 let unheld: Vec<&str> = held.names.iter().filter(|name| !resent.contains(name)).map(String::as_str).collect();
+                 if !unheld.is_empty() {
+-                    // A held verb her surface no longer authorizes leaves her head shorter than the
++                    // With no text of it held, a verb her surface no longer authorizes leaves her head shorter than the
+                     // bytes her engine holds: every token after it re-prefills (the M5, 2026-12-16
+                     // 02:56Z: Aiko diverged at 6,977 of 294,344, her engine holding `code_git_merge`).
+                     continuum_base::probe!(
+@@ -209,9 +220,12 @@ impl LlmDeliberationFaculty {
+                     // The verbs her new moves add that the held head lacks ride the tail now.
+                     let head = self.surface.names_of(&sent);
+                     let added = self.surface.names_of(&fresh).into_iter().filter(|name| !head.contains(name)).collect::<Vec<_>>();
+-                    let riding = self.surface.retained(&added, fresh.reason, 0).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
++                    let riding = self.surface.retained(&added, fresh.reason, None).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
+                     let riding: Vec<_> = riding.into_iter().filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name)).collect();
+                     sent.tail.extend(riding);
++                }
++                // Her next epoch renders this build's text, whether her moves or the build changed it.
++                if changed || sent_head.as_ref().is_some_and(|sent| self.head_is_stale(held, sent)) {
+                     adopt = Some(fresh);
+                 }
+                 (sent, true, adopt)
+@@ -224,6 +238,64 @@ impl LlmDeliberationFaculty {
+         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
+     }
+ 
++    /// A restart resumes the head her checkpoint kept, as `advance_view` resumes her view: once, at this faculty's
++    /// first read of it, so a surface rebuilt later is chosen afresh and never re-adopts it. A verb this build no
++    /// longer offers has one level, the text it was sent with.
++    fn resume_head(&self) {
++        let mut held = self.tools_epoch.lock();
++        if self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) || held.is_some() {
++            return;
++        }
++        let Some(memory) = self.working_memory.as_deref() else { return };
++        *self.sent_head.lock() = memory.sent_head();
++        *held = memory.held_tools().map(|mut tools| {
++            for (name, level) in tools.names.iter().zip(tools.levels.iter_mut()) {
++                if self.surface.offered(name).is_none() {
++                    *level = 0;
++                }
++            }
++            tools
++        });
++    }
++
++    /// Whether this build renders other text for the head she holds.
++    fn head_is_stale(&self, held: &ToolsEpoch, sent: &SentHead) -> bool {
++        *sent.system != *self.compose_head(&held.listed, &held.menu, None).stable || !self.surface.changes_since(held, sent).is_empty()
++    }
++
++    /// What this build changed of the tools in the head she holds, said as her view's block; `None` when nothing did.
++    pub(in super::super) fn head_changes(&self) -> Option<String> {
++        self.resume_head();
++        let held = self.tools_epoch.lock().clone()?;
++        let sent = self.sent_head.lock().clone()?;
++        let changes = self.surface.changes_since(&held, &sent);
++        if changes.is_empty() {
++            return None;
++        }
++        let mut said = String::from("The tool list at the top is the one your context began with. These are different now; use them as they are here:");
++        for change in &changes {
++            match change {
++                VerbChange::Changed { now } => {
++                    // boundary: her prompt reads a schema as JSON, as the list at the top shows it
++                    let parameters = now.input_schema.properties.to_string();
++                    said.push_str(&format!("\n{}: {}\nparameters: {parameters}", now.name, now.description));
++                    if let Some(required) = now.input_schema.required.as_ref().filter(|required| !required.is_empty()) {
++                        said.push_str(&format!("\nrequired: {}", required.join(", ")));
++                    }
++                }
++                VerbChange::Withdrawn { verb } => said.push_str(&format!("\n{verb}: no longer available")),
++            }
++        }
++        Some(said)
++    }
++
++    /// The text her held head was sent with, when this act sends that same head.
++    fn held_text(&self, surface: &SelectedSurface, levels: &[usize], menu: &BTreeSet<String>) -> Option<SentHead> {
++        let names = self.surface.names_of(surface);
++        let same = self.tools_epoch.lock().as_ref().is_some_and(|held| held.names == names && held.levels == levels && held.menu == *menu);
++        if same { self.sent_head.lock().clone() } else { None }
++    }
++
+     /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
+     fn tool_set_of(&self, surface: &SelectedSurface, moves: &[String]) -> ToolSet {
+         let head = self.working_memory.as_ref().and_then(|wm| wm.tool_head().held()).unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
+@@ -248,7 +320,17 @@ impl LlmDeliberationFaculty {
+             );
+         }
+         let demand = set.render(&set.whole()).1;
+-        let sent = surface.clone().at_levels(&set, &levels).with_demand(demand);
++        let mut sent = surface.clone().at_levels(&set, &levels).with_demand(demand);
++        let system = match self.held_text(&sent, &levels, &menu) {
++            Some(held) => {
++                if let Some(specs) = sent.specs.as_mut() {
++                    *specs = held.specs;
++                    sent.tokens = tool_surface_tokens_of(specs);
++                }
++                held.system
++            }
++            None => Arc::from(self.compose_head(&self.menu_listed(), &menu, ws.now_ms).stable),
++        };
+         // Her learned head reserves the head her next epoch would hold, within this act's grant.
+         self.reserve_next_head(ws, act.granted(id::TOOLS));
+         let rise_menu = act.rise(id::FRAMING).map(|choice| framing.expanded(&choice.rungs));
+@@ -274,13 +356,13 @@ impl LlmDeliberationFaculty {
+         // What the next head adds, measured in ONE place for every head part: the head it renders
+         // (system message at its menu, plus its tool surface) against this act's, in the
+         // allocation's unit, so a rise of any head consumer is funded before it is adopted.
+-        let now = charge(self.head_tokens(ws, &self.menu_listed(), &menu, &sent));
++        let now = charge(Self::framing_cost(&system).saturating_add(sent.tokens));
+         let next = next.map(|(surface, levels, next_menu)| {
+             let listed = self.registry_listed();
+             let growth = charge(self.head_tokens(ws, &listed, &next_menu, &surface)).saturating_sub(now) as usize;
+             NextHead { surface, levels, menu: next_menu, listed, growth }
+         });
+-        ToolsChoice { sent, levels, kept, moves, menu, next }
++        ToolsChoice { sent, levels, kept, moves, menu, system, next }
+     }
+ 
+     /// What her head costs as it renders: the system message listing `listed` at `menu`, and the tool `surface`.
+@@ -293,38 +375,50 @@ impl LlmDeliberationFaculty {
+     /// levels unless this act started an epoch of her view that funded her head's next epoch
+     /// (`head_funded`): then the next head (her changed moves' set, or her levels risen) is adopted
+     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
+-    /// it sends. Its menu lists the verbs the head it sends lists (`HeldMenu`).
+-    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, HeldMenu, Option<ToolsEpoch>) {
+-        let ToolsChoice { sent, levels, kept, moves, menu, next } = choice;
++    /// it sends. Returns the surface, the system message and the head to publish once the act is accepted.
++    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, Arc<str>, Option<HeldHead>) {
++        let ToolsChoice { sent, levels, kept, moves, menu, system, next } = choice;
+         if refused {
+-            return (sent, HeldMenu { listed: self.menu_listed(), expanded: menu }, None);
++            return (sent, system, None);
+         }
+-        let (sent, levels, menu, listed, moves) = match next {
+-            Some(next) if head_funded => (next.surface, next.levels, next.menu, next.listed, moves),
++        let (sent, levels, menu, listed, moves, system) = match next {
++            Some(next) if head_funded => {
++                let system = Arc::from(self.compose_head(&next.listed, &next.menu, None).stable);
++                (next.surface, next.levels, next.menu, next.listed, moves, system)
++            }
+             Some(_) if kept => {
+-                let mut epoch = self.tools_epoch.lock().clone();
+-                if let Some(held) = epoch.as_mut() {
+-                    held.waiting = moves;
+-                    held.levels = levels;
+-                    held.menu = menu.clone();
+-                }
+-                return (sent, HeldMenu { listed: self.menu_listed(), expanded: menu }, epoch);
++                let held = self.tools_epoch.lock().clone();
++                let head = held.map(|held| HeldHead { tools: ToolsEpoch { waiting: moves, levels, menu, ..held }, sent: Self::sent_as(&system, &sent) });
++                return (sent, system, head);
+             }
+             // her held epoch continues (its menu lists what it listed), or her first one begins (every verb)
+-            _ => (sent, levels, menu, self.menu_listed(), moves),
++            _ => (sent, levels, menu, self.menu_listed(), moves, system),
++        };
++        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu, listed };
++        let head = HeldHead { tools: epoch, sent: Self::sent_as(&system, &sent) };
++        (sent, system, Some(head))
++    }
++
++    /// The text an act sends for its head.
++    fn sent_as(system: &Arc<str>, surface: &SelectedSurface) -> SentHead {
++        let specs = match &surface.specs {
++            Some(specs) => Arc::clone(specs),
++            None => Arc::from(Vec::new()),
+         };
+-        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone(), listed: listed.clone() };
+-        (sent, HeldMenu { listed, expanded: menu }, Some(epoch))
++        SentHead { system: Arc::clone(system), specs }
+     }
+ 
+     /// Publish only after the final fit and budget check accept the prompt. A refused fit
+     /// has no new tool head to resume, even when its allocation proposed cheaper levels.
+-    pub(in super::super) fn commit_tools(&self, held: ToolsEpoch) {
++    pub(in super::super) fn commit_tools(&self, head: HeldHead) {
++        let HeldHead { tools, sent } = head;
+         let mut epoch = self.tools_epoch.lock();
+         if let Some(memory) = self.working_memory.as_deref() {
+-            memory.keep_tools(Some(held.clone()));
++            memory.keep_tools(Some(tools.clone()));
++            memory.keep_sent_head(&sent);
+         }
+-        *epoch = Some(held);
++        *self.sent_head.lock() = Some(sent);
++        *epoch = Some(tools);
+     }
+ }
+ 
+diff --git a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/types.rs b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/types.rs
+index 8ca2bac80..9be70d009 100644
+--- a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/types.rs
++++ b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/types.rs
+@@ -614,7 +614,7 @@ pub use crate::cognition::workspace::PromptCapacityError;
+ #[derive(Debug, Clone)]
+ pub struct DeliberationPromptView {
+     /// The tool head this exact request will publish when generation succeeds.
+-    pub pending_tools: Option<crate::cognition::working_memory::held_tools::HeldTools>,
++    pub pending_tools: Option<super::tools_epoch::HeldHead>,
+     // Source-owned boundaries over this exact assembled snapshot, never re-inferred
+     // from prose or refreshed from working memory during corrective admission.
+     pub refit: PromptRefit,
+diff --git a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/view.rs b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/view.rs
+index 0d39235c8..6cd80c1ed 100644
+--- a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/view.rs
++++ b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/prompt/view.rs
+@@ -230,6 +230,10 @@ impl LlmDeliberationFaculty {
+         all_messages.streams.blocks.extend(contracts.into_iter().map(|contract| {
+             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, contract.name, contract.body)
+         }));
++        // What this build changed of the head she holds: the head keeps its text, so a change is said once, in her view.
++        all_messages.streams.blocks.extend(self.head_changes().map(|changes| {
++            crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::HEAD_CHANGES, changes)
++        }));
+         // Her view leads the history: this act appends to it, and everything after it (the clock,
+         // the ask, her newest act) is this act's tail, judged by her view now (what the allocation
+         // prices) and joining it once served.
+@@ -425,9 +429,7 @@ impl LlmDeliberationFaculty {
+         let tools_grant = calibration.prompt_budget(act.granted(claim_id::TOOLS) as usize);
+         let tools_choice = self.granted_tools(ws, tools_offer, &framing_offer, &act, &claim);
+         // Her framing at the menu levels the allocation chose: what the budget below charges.
+-        let framing_tokens = Self::framing_cost(
+-            &self.compose_system_split(&tools_choice.menu, ws.now_ms).stable,
+-        );
++        let framing_tokens = Self::framing_cost(&tools_choice.system);
+         // Her reply's grant is her measured need from the one allocation, the reserve her view is
+         // sized beside (a pass's `max_tokens`; an act's cap is its room, `request_allowance`).
+         // What no claim took is her view's to grow into by appends (`fit_view`), never the
+@@ -505,9 +507,9 @@ impl LlmDeliberationFaculty {
+         }
+         // The surface this act sends: her head's held set and levels, or, when this act started an
+         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
+-        let (selected, menu, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
+-        // The system message at the menu her head holds (its verbs and their levels), composed once.
+-        let system = self.compose_head(&menu.listed, &menu.expanded, ws.now_ms).stable;
++        // The system message is the head's too: as it was sent while her epoch holds, composed where one begins.
++        let (selected, system, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
++        let system = system.to_string();
+         let framing_tokens = Self::framing_cost(&system);
+         // Her view as the allocation sized it: the fit below never cuts it.
+         let view_len = all_messages.grounding_at;
+diff --git a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tests/prompt_shaping/tool_surface_and_fit.rs b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tests/prompt_shaping/tool_surface_and_fit.rs
+index 9ba1a5eb6..73bafd364 100644
+--- a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tests/prompt_shaping/tool_surface_and_fit.rs
++++ b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tests/prompt_shaping/tool_surface_and_fit.rs
+@@ -637,7 +637,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
+     let mut held = Held::of(fixture_card(airc_work::CardState::InProgress, Some(her), None, "fix the thing"), her, FIXTURE_NOW_MS, 1).expect("test: she holds it");
+     held.in_hand = vec![verb];
+     let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork { holds: vec![held], ..Default::default() });
+-    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, 0).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
++    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, None).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
+ 
+     let second = served_tools_view(&faculty, &moved, 200_000);
+     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
+@@ -686,6 +686,46 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
+     assert!(begun.contains("\nsage: observe") && !head.contains("\nsage"), "a new epoch lists the verb registered since: {begun}");
+ }
+ 
++// what this catches (card 5492f7a5; the M5, 2026-12-17 17:20Z on 81ee5cff88): a build that added one optional parameter to
++// one verb rewrote the head of every resumed resident, and five contexts re-read 1.05M tokens. A resumed head is sent
++// byte for byte whatever the build changed, added, removed or reworded of it; the change is a block of her view, and the
++// new text is her head's at its next epoch.
++#[test]
++fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
++    use crate::cognition::working_memory::WorkingMemory;
++    let memory = Arc::new(WorkingMemory::new(8));
++    let ws = Workspace::new("what changed on the board?");
++    let before = asha_with_hands().with_working_memory(Arc::clone(&memory));
++    let mut first = served_tools_view(&before, &ws, 200_000);
++    if let Some(head) = first.pending_tools.take() {
++        before.commit_tools(head);
++    }
++    let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
++    assert!(!said(&first).contains("[Changed tools]"), "nothing changed yet");
++    // the next build, over the working memory she checkpointed: one held verb gains a parameter, one is gone
++    let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
++    let resumed = Arc::new(WorkingMemory::new(8));
++    resumed.restore(serde_json::from_str(&encoded).expect("decode"));
++    let held = resumed.held_tools().expect("her first act held a head");
++    let (changed, removed) = (held.names[0].clone(), held.names[1].clone());
++    let mut after = asha_with_hands().with_working_memory(resumed);
++    let wire = after.surface.offered(&changed).expect("test: her surface offers it").name.clone();
++    after.surface = after.surface.rebuilt_for_test(&changed, &removed);
++    let next = served_tools_view(&after, &ws, 200_000);
++    assert_eq!(next.system, first.system, "her system message as it was sent");
++    assert_eq!(next.tools.specs, first.tools.specs, "her tools as they were sent, the removed one too");
++    let text = said(&next);
++    assert!(text.contains("[Changed tools]") && text.contains(&format!("\n{wire}: ")) && text.contains("added_by_this_build"), "{text}");
++    assert!(text.contains("no longer available"), "{text}");
++    // her head's next epoch renders this build's text
++    let (choice, _) = tools_within(&after, &ws, 200_000);
++    let (adopted, _, head) = after.prepare_tools(choice, false, true);
++    after.commit_tools(head.expect("admitted tools"));
++    let names = after.surface.names_of(&adopted);
++    assert!(names.contains(&changed) && !names.contains(&removed), "{names:?}");
++    assert_eq!(after.head_changes(), None, "nothing is left to say");
++}
++
+ // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone
+ // deep-copying her tool head. A request built from her view carries the view's schemas by pointer,
+ // its clone shares them, and its wire JSON is byte-identical to the same schemas as an owned list.
+diff --git a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tool_surface.rs b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tool_surface.rs
+index 5f0c31e29..e79004c57 100644
+--- a/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tool_surface.rs
++++ b/core/continuum-cognition/src/cognition/llm_deliberation_faculty/tool_surface.rs
+@@ -8,6 +8,7 @@ impl LlmDeliberationFaculty {
+     /// reflex (`read_file`) still resolves inbound. [[joel-boundary-design-values]]
+     pub(super) fn rebuild_tool_surface(&mut self) {
+         self.prompt_feedback.store(None); // New schema bytes invalidate prior prompt observations.
++        *self.sent_head.get_mut() = None;
+         *self.tools_epoch.get_mut() = None; // a new surface is selected afresh, never rebuilt from the old one's names
+         if self.tools.is_empty() {
+             self.surface = ToolSurface::default();
+diff --git a/core/continuum-cognition/src/cognition/tool_surface.rs b/core/continuum-cognition/src/cognition/tool_surface.rs
+index edcd7986d..479c98a17 100644
+--- a/core/continuum-cognition/src/cognition/tool_surface.rs
++++ b/core/continuum-cognition/src/cognition/tool_surface.rs
+@@ -42,6 +42,7 @@ use continuum_base::token_estimate::estimate_tool_schema_tokens;
+ use continuum_base::tool_disclosure::Disclosure;
+ 
+ use crate::ai::types::NativeToolSpec;
++use crate::cognition::working_memory::held_tools::{HeldTools, SentHead};
+ 
+ /// WHY a turn's tool surface is what it is.
+ ///
+@@ -163,12 +164,7 @@ impl ToolSurface {
+     /// now (`moves`), then the verbs her learned head holds (`head`: her measured use), then the
+     /// rest. A verb nothing expands (`Always`) floors at its summary.
+     pub fn tool_set(&self, selected: &SelectedSurface, moves: &[String], head: &[String]) -> ToolSet {
+-        let finder = self
+-            .authorized_names
+-            .iter()
+-            .zip(self.authorized.specs.iter())
+-            .find(|(name, _)| name.as_str() == crate::cognition::tool_head::FINDER)
+-            .map_or(crate::cognition::tool_head::FINDER, |(_, spec)| spec.name.as_str()); // map_or: a surface without the finder names it canonically
++        let finder = self.finder();
+         let names = self.names_of(selected);
+         let specs = selected.specs.as_deref().unwrap_or(&[]); // unwrap_or: no surface sends no verbs
+         ToolSet::new(
+@@ -184,8 +180,7 @@ impl ToolSurface {
+                     } else {
+                         u8::from(head.contains(&name))
+                     };
+-                    let floor = if always { Floor::Summary } else { Floor::Pointer };
+-                    let levels = VerbLevels::of(spec, &name, finder, floor);
++                    let levels = VerbLevels::of(spec, &name, finder, self.floor_of(&name));
+                     (name, levels, rank)
+                 })
+                 .collect(),
+@@ -315,29 +310,109 @@ impl ToolSurface {
+             return Vec::new();
+         };
+         sent.iter()
+-            .filter_map(|spec| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name))
+-            .map(|(name, _)| name.clone())
++            .filter_map(|spec| {
++                let offered = self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name);
++                offered.map(|(name, _)| name).or_else(|| selected.withdrawn.iter().find(|(_, sent)| sent.name == spec.name).map(|(name, _)| name))
++            })
++            .cloned()
+             .collect()
+     }
+ 
+     /// An epoch's retained selection rebuilt from [`Self::names_of`]: the same schemas, in the
+-    /// same order, charged the level the epoch's start chose. A name this surface no longer
+-    /// offers (the registry was rebuilt) has no schema to send and is not sent.
+-    pub fn retained(&self, names: &[String], reason: SurfaceReason, tokens: usize) -> SelectedSurface {
++    /// same order; its cost is that of the levels it is then sent at ([`SelectedSurface::at_levels`]). A name this surface no longer
++    /// offers (the registry was rebuilt) goes as it was sent (`sent`: its text by position in `names`),
++    /// or not at all when no text of it is held.
++    pub fn retained(&self, names: &[String], reason: SurfaceReason, sent: Option<&SentHead>) -> SelectedSurface {
++        let mut withdrawn = Vec::new();
+         let specs: Vec<NativeToolSpec> = names
+             .iter()
+-            .filter_map(|name| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(canonical, _)| *canonical == name))
+-            .map(|(_, spec)| spec.clone())
++            .enumerate()
++            .filter_map(|(position, name)| {
++                if let Some(spec) = self.offered(name) {
++                    return Some(spec.clone());
++                }
++                let spec = sent?.specs.get(position)?.clone();
++                withdrawn.push((name.clone(), spec.clone()));
++                Some(spec)
++            })
+             .collect();
+         SelectedSurface {
+             specs: (reason != SurfaceReason::NoTools).then(|| specs.into()),
+-            tokens,
++            tokens: 0,
+             reason,
+-            demand: tokens,
++            demand: 0,
+             tail: Vec::new(),
++            withdrawn,
+         }
+     }
+ 
++    /// The verb `name` as this build offers it, whole.
++    pub(crate) fn offered(&self, name: &str) -> Option<&NativeToolSpec> {
++        self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(canonical, _)| canonical.as_str() == name).map(|(_, spec)| spec)
++    }
++
++    /// What this build changed of the head `sent` holds (`held`: its verbs and levels): each verb whose text at its
++    /// held level is no longer the text sent, as it is now, and each verb no longer offered. Her head keeps its text,
++    /// so this is how she learns of it.
++    pub(crate) fn changes_since(&self, held: &HeldTools, sent: &SentHead) -> Vec<VerbChange> {
++        let finder = self.finder();
++        held.names
++            .iter()
++            .zip(&held.levels)
++            .zip(sent.specs.iter())
++            .filter_map(|((name, &level), was)| {
++                let Some(now) = self.offered(name) else {
++                    return Some(VerbChange::Withdrawn { verb: was.name.clone() });
++                };
++                // the same whole text needs no levels built; any other is judged at the level she holds
++                let same = now == was || {
++                    let levels = VerbLevels::of(now, name, finder, self.floor_of(name));
++                    level < levels.len() && levels.spec(level) == was
++                };
++                (!same).then(|| VerbChange::Changed { now: now.clone() })
++            })
++            .collect()
++    }
++
++    /// This surface as a later build would offer it: `changed` with one more optional parameter, `removed` gone.
++    #[cfg(test)]
++    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: &str) -> Self {
++        let rebuild = |names: &[String], offer: &Offer| {
++            let kept: Vec<(String, NativeToolSpec)> = names
++                .iter()
++                .zip(offer.specs.iter())
++                .filter(|(name, _)| name.as_str() != removed)
++                .map(|(name, spec)| {
++                    let mut spec = spec.clone();
++                    if name == changed {
++                        spec.input_schema.properties["added_by_this_build"] = serde_json::json!({ "type": "string" });
++                    }
++                    (name.clone(), spec)
++                })
++                .collect();
++            let (names, specs): (Vec<String>, Vec<NativeToolSpec>) = kept.into_iter().unzip();
++            (names, Offer::of(specs))
++        };
++        let (names, registry) = rebuild(&self.names, &self.registry);
++        let (authorized_names, authorized) = rebuild(&self.authorized_names, &self.authorized);
++        let (hands_names, hands) = rebuild(&self.hands_names, &self.hands);
++        // the core hands' names are the names their specs carry on the wire
++        let core_names: Vec<String> = self.core.specs.iter().map(|spec| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name).map_or_else(|| spec.name.clone(), |(name, _)| name.clone())).collect();
++        let (_, core) = rebuild(&core_names, &self.core);
++        Self { names, registry, authorized_names, authorized, hands_names, hands, core, ..self.clone() }
++    }
++
++    /// The expand verb's wire name.
++    fn finder(&self) -> &str {
++        let canonical = crate::cognition::tool_head::FINDER;
++        self.offered(canonical).map_or(canonical, |spec| spec.name.as_str()) // map_or: a surface without the finder names it canonically
++    }
++
++    /// Where a verb's levels end: one nothing expands (`Always`) at its summary.
++    fn floor_of(&self, name: &str) -> Floor {
++        if self.always.iter().any(|always| always == name) { Floor::Summary } else { Floor::Pointer }
++    }
++
+     /// Her learned head: `floor` (her activity's surface, from [`Self::select`]) as it is, then the
+     /// `held` verbs it lacks appended in canonical order, so the floor's bytes lead whatever her
+     /// head learns and learning only adds; the `loaded` verbs the head lacks ride the tail.
+@@ -361,6 +436,7 @@ impl ToolSurface {
+             reason: SurfaceReason::LearnedHead,
+             demand: tokens,
+             tail,
++            withdrawn: Vec::new(),
+         }
+     }
+ 
+@@ -412,11 +488,14 @@ pub struct SelectedSurface {
+     demand: usize,
+     /// Verbs loaded into the tail: callable through the request's `tail_tools`, never in the head.
+     pub tail: Vec<NativeToolSpec>,
++    /// Verbs her held head names that this build no longer offers her, by canonical name, as they were sent:
++    /// their text stays in the head until its next epoch, and a call to one is refused by its dispatch.
++    withdrawn: Vec<(String, NativeToolSpec)>,
+ }
+ 
+ impl SelectedSurface {
+     fn shared(specs: &Arc<[NativeToolSpec]>, tokens: usize, reason: SurfaceReason, demand: usize) -> Self {
+-        Self { specs: (reason != SurfaceReason::NoTools).then(|| Arc::clone(specs)), tokens, reason, demand, tail: Vec::new() }
++        Self { specs: (reason != SurfaceReason::NoTools).then(|| Arc::clone(specs)), tokens, reason, demand, tail: Vec::new(), withdrawn: Vec::new() }
+     }
+ 
+     /// What an UNTRUNCATED demand measurement prices for this turn.
+@@ -430,7 +509,7 @@ impl SelectedSurface {
+ 
+     /// No surface: a turn refused for capacity before it could be offered one.
+     pub fn none() -> Self {
+-        Self { specs: None, tokens: 0, reason: SurfaceReason::NoTools, demand: 0, tail: Vec::new() }
++        Self { specs: None, tokens: 0, reason: SurfaceReason::NoTools, demand: 0, tail: Vec::new(), withdrawn: Vec::new() }
+     }
+ 
+     pub(crate) fn with_demand(mut self, demand: usize) -> Self {
+@@ -451,6 +530,13 @@ impl SelectedSurface {
+     }
+ }
+ 
++/// One verb of her held head this build changed ([`ToolSurface::changes_since`]).
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum VerbChange {
++    Changed { now: NativeToolSpec },
++    Withdrawn { verb: String },
++}
++
+ /// One natively offered verb and where its command declares it sits in her hands
+ /// (`CommandSpec::DISCLOSURE`): the value the tool carries, like its permissions, never a name
+ /// list this surface keeps (Joel, 2026-11-04: "values associated with the tool just like perms").
+diff --git a/core/continuum-cognition/src/cognition/working_memory.rs b/core/continuum-cognition/src/cognition/working_memory.rs
+index afbe949d3..27aab2bef 100644
+--- a/core/continuum-cognition/src/cognition/working_memory.rs
++++ b/core/continuum-cognition/src/cognition/working_memory.rs
+@@ -292,6 +292,8 @@ pub struct WorkingMemory {
+     /// The tool set her head holds across her view's turnovers ([`held_tools`]): checkpointed beside her views,
+     /// taken once by the act that resumes it.
+     held_tools: Mutex<Option<held_tools::HeldTools>>,
++    /// The text that head was sent with ([`held_tools::SentHead`]).
++    sent_head: Mutex<Option<held_tools::SentHead>>,
+     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
+     /// reads and adopts the head at each epoch turnover ([`super::tool_head`]).
+     tool_head: Arc<super::tool_head::ToolHead>,
+@@ -460,6 +462,10 @@ pub struct VolatileSnapshot {
+     /// decodes (written before its menu's verbs were held) is dropped and never fails the checkpoint it rides in.
+     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+     pub held_tools: Option<held_tools::HeldTools>,
++    /// The text her held head was sent with. `None` when no head was held, or the build that wrote this did not keep it:
++    /// her first act then keeps what it renders.
++    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
++    pub sent_head: Option<held_tools::SentHead>,
+     /// Her private part (what she did and thought in her mind room), sealed under her key, in this
+     /// same file. `None` when she held nothing private.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+diff --git a/core/continuum-cognition/src/cognition/working_memory/continuity.rs b/core/continuum-cognition/src/cognition/working_memory/continuity.rs
+index f2c9bc410..573bc860a 100644
+--- a/core/continuum-cognition/src/cognition/working_memory/continuity.rs
++++ b/core/continuum-cognition/src/cognition/working_memory/continuity.rs
+@@ -232,6 +232,7 @@ impl WorkingMemory {
+             open_views: self.open_views.lock().saved(),
+             act_times: self.act_times.lock().clone(),
+             held_tools: self.held_tools.lock().clone(),
++            sent_head: self.sent_head.lock().clone(),
+             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
+             sealed_private: None,
+         }
+@@ -266,6 +267,17 @@ impl WorkingMemory {
+         *self.held_tools.lock() = held;
+     }
+ 
++    /// Keep the text her held head was sent with, for the checkpoint.
++    pub(crate) fn keep_sent_head(&self, sent: &super::held_tools::SentHead) {
++        self.touch();
++        *self.sent_head.lock() = Some(sent.clone());
++    }
++
++    /// The text her held head was sent with, as last kept (or restored).
++    pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
++        self.sent_head.lock().clone()
++    }
++
+     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
+     /// `keep_tools` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
+     /// it chose a head loses nothing (Codex's review of 14dc1da320).
+@@ -352,6 +364,7 @@ impl WorkingMemory {
+         *self.views.lock() = snap.context_views.into_iter().collect();
+         *self.act_times.lock() = snap.act_times;
+         *self.held_tools.lock() = snap.held_tools;
++        *self.sent_head.lock() = snap.sent_head;
+         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
+         // Restored bodies stay resident until the memory owner sheds: neither the window (a
+         // floor here once folded what the served window held, card df0035bf; FLOW §2d) nor a
+diff --git a/core/continuum-cognition/src/cognition/working_memory/held_tools.rs b/core/continuum-cognition/src/cognition/working_memory/held_tools.rs
+index 77aed08ed..f7cf02cc7 100644
+--- a/core/continuum-cognition/src/cognition/working_memory/held_tools.rs
++++ b/core/continuum-cognition/src/cognition/working_memory/held_tools.rs
+@@ -6,7 +6,9 @@
+ //! the head the way it resumes the view: exactly like a swap.
+ 
+ use std::collections::BTreeSet;
++use std::sync::Arc;
+ 
++use crate::ai::types::NativeToolSpec;
+ use crate::cognition::tool_surface::SurfaceReason;
+ 
+ /// What her head holds for its epoch: her verbs as canonical names in the order sent, each at its level, why, the
+@@ -29,3 +31,28 @@ pub struct HeldTools {
+     /// one new `sage/observe` in an expanded category rewrote 181k, 276k and 365k tokens of three residents' heads).
+     pub(crate) listed: Vec<String>,
+ }
++
++/// Her head's text exactly as her engine holds it: the system message and each of [`HeldTools`]'s verbs, in its
++/// order. A build that changes a description, adds a parameter or removes a verb renders other text for the same
++/// held set, at the first bytes of her prompt: one optional field on one verb made five residents re-read 1.05M
++/// tokens (the M5, 2026-12-17 17:20Z, all five at token 2,252). So the text is held too, and changes only at her
++/// head's next epoch; until then each change reaches her as a block of her view (`ToolSurface::changes_since`).
++/// Shared: a checkpoint and a request point at the same text.
++#[derive(Clone, Debug, PartialEq)]
++pub struct SentHead {
++    pub(crate) system: Arc<str>,
++    pub(crate) specs: Arc<[NativeToolSpec]>,
++}
++
++impl serde::Serialize for SentHead {
++    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        (&*self.system, &*self.specs).serialize(serializer)
++    }
++}
++
++impl<'de> serde::Deserialize<'de> for SentHead {
++    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
++        let (system, specs) = <(String, Vec<NativeToolSpec>)>::deserialize(deserializer)?;
++        Ok(Self { system: system.into(), specs: specs.into() })
++    }
++}
+diff --git a/core/continuum-cognition/src/cognition/working_memory/ledger.rs b/core/continuum-cognition/src/cognition/working_memory/ledger.rs
+index 4644b6204..328e63d5a 100644
+--- a/core/continuum-cognition/src/cognition/working_memory/ledger.rs
++++ b/core/continuum-cognition/src/cognition/working_memory/ledger.rs
+@@ -93,6 +93,7 @@ impl WorkingMemory {
+             open_views: Mutex::new(Default::default()),
+             act_times: Mutex::new(Default::default()),
+             held_tools: Mutex::new(None),
++            sent_head: Mutex::new(None),
+             tool_head: Default::default(),
+             generation: AtomicU64::new(0),
+             archive: Mutex::new(Default::default()),
+diff --git a/core/continuum-cognition/src/cognition/working_memory/tests/trail.rs b/core/continuum-cognition/src/cognition/working_memory/tests/trail.rs
+index 24ab857d5..e1d1ba1b3 100644
+--- a/core/continuum-cognition/src/cognition/working_memory/tests/trail.rs
++++ b/core/continuum-cognition/src/cognition/working_memory/tests/trail.rs
+@@ -273,6 +273,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
+         open_views: Vec::new(),
+         act_times: Default::default(),
+         held_tools: None,
++        sent_head: None,
+         sealed_private: None,
+     });
+     assert!(quiet.recent().is_empty(), "an empty snapshot restores an empty window");
+diff --git a/docs/architecture/CONTINUUM-ENGINE.md b/docs/architecture/CONTINUUM-ENGINE.md
+index ae5c7773e..45f652124 100644
+--- a/docs/architecture/CONTINUUM-ENGINE.md
++++ b/docs/architecture/CONTINUUM-ENGINE.md
+@@ -472,6 +472,9 @@ architecture: every rule below follows from where a change lands.
+    middle (her history, results, what reached her rooms), and a tail that alone may
+    change (this act's facts, the clock, the newest result). Whatever can change sits
+    after everything that cannot.
++   The head is held as the TEXT that was sent, not as the choices it was rendered from: a build that rewords a tool
++   or adds a parameter sends the old text until the head's next epoch, and the change is one appended block
++   (`SentHead`, 2026-12-17: one optional parameter had made five minds re-read 1.05M tokens).
+ 2. **Never re-place what exists.** An item already sent stays where it was sent. Moving
+    it, reordering it, or re-rendering it in new words re-sends everything behind it.
+ 3. **Page by position.** The head is one copy shared by every mind; the middle is cold
