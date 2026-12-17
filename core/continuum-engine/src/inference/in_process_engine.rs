@@ -108,6 +108,25 @@ impl InProcessEngine {
         self.published.read().clone()
     }
 
+    /// Detect which GPU backend this node targets, for micro-batch watchdog sizing.
+    fn detect_device_class() -> crate::inference::micro_batch_sizing::DeviceClass {
+        use crate::inference::micro_batch_sizing::DeviceClass;
+        #[cfg(all(target_os = "macos", feature = "metal"))] // os_branches_in_logic: compile-time Metal detection
+        {
+            if cfg!(target_arch = "x86_64") {
+                return DeviceClass::MetalIntelMac;
+            }
+            if cfg!(target_arch = "aarch64") {
+                return DeviceClass::MetalAppleSilicon;
+            }
+        }
+        #[cfg(feature = "cuda")]
+        {
+            return DeviceClass::Cuda;
+        }
+        DeviceClass::Cpu
+    }
+
     /// The geometry the engine's context measured, while it serves.
     async fn geometry(&self) -> Result<EngineGeometry, LlamaServerError> {
         let guard = self.loaded.lock().await;
@@ -139,7 +158,14 @@ impl InProcessEngine {
         // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
         // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
         let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
-        let n_ubatch = NonZeroU32::new(ceiling).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
+        // Micro-batch watchdog bound: size the ubatch so ggml-metal never hits its command-buffer timeout.
+        // On IntelMac Metal, a single large buffer at ub=2048 runs ~175 s and times out; at ub=512 it runs ~39 s and passes.
+        // The formula: max_ubatch = floor(B / (0.9 * r)) where B is the device-class watchdog bound and
+        // r = 1/tps (per-row prefill time in seconds). Uses the lane's live prefill rate if available.
+        let device_class = Self::detect_device_class();
+        let tps = crate::inference::prefill_rate::rate_for(&target.model.id).unwrap_or(0.0); // unjustified_unwrap: rate_for returns None when no measurement exists; 0 triggers default ubatch
+        let watchdog_ubatch = crate::inference::micro_batch_sizing::max_ubatch_from_prefill_tps(tps, device_class);
+        let n_ubatch = NonZeroU32::new(ceiling.min(watchdog_ubatch)).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
             .engine_cache_type()
