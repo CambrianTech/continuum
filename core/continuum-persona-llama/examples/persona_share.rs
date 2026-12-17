@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
-use continuum_persona_llama::{base_genes, KvHome, Step, Tokens, UnifiedTier};
+use continuum_persona_llama::{base_genes, KvHome, LiveFiles, Step, Tokens, UnifiedTier};
 use llama::{ContextParams, FlashAttn, KvLayout, Model, ModelParams, PersonaCheckpoint, Pos};
 
 /// The most tokens one step submits: the context's batch.
@@ -95,7 +95,7 @@ fn run() -> Result<(), String> {
         let mut ctx = pool()?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let (home, _) = continuum_blocks::Instance::join(dir.path(), "persona-share").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
         let her = mind();
         let mut blocks = tier.blocks_for(her).map_err(|e| e.to_string())?;
         let _landed = tier.begin(her, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -112,7 +112,7 @@ fn run() -> Result<(), String> {
     let mut ctx = pool()?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (home, _) = continuum_blocks::Instance::join(dir.path(), "persona-share").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
     let (donor, her) = (mind(), mind());
     let mut donor_blocks = tier.blocks_for(donor).map_err(|e| e.to_string())?;
     let _donor_in = tier.begin(donor, &mut donor_blocks, Direction::In).map_err(|e| e.to_string())?;

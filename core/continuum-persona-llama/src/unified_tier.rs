@@ -31,7 +31,7 @@ mod gene_block;
 mod paging;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
-pub use kv_home::KvHome;
+pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
@@ -288,16 +288,14 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// host and her rows are copied between it and the stream, so the context's one backing is still the only
     /// device memory any mind uses (UNIFIED-PAGING.md, "One kind of block").
     fn kv_memory(&mut self, mind: MindId, native: &mut PersonaBlocks) -> Result<KvMemory, TierRefusal> {
-        let KvHome::Mapped { instance } = &mut self.home else { return Ok(KvMemory::Native) };
-        let dir = instance.dir().to_path_buf();
+        let KvHome::Mapped(files) = &self.home else { return Ok(KvMemory::Native) };
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
         if bytes == 0 {
             continuum_base::probe!(class = "persona.kv_home.native", "this context is not the Core's shape: minds' KV moves by row copy");
             self.home = KvHome::Native;
             return Ok(KvMemory::Native);
         }
-        let path = dir.join(live_name(mind));
-        let (memory, at, len) = KvMemory::mapped(mind, path, bytes).map_err(|_| refused(mind, "her KV file could not be mapped"))?;
+        let (memory, at, len) = KvMemory::mapped(mind, files.file(mind), bytes).map_err(|_| refused(mind, "her KV file could not be mapped"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the
         // fork blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV storage", refusal))?;
@@ -365,10 +363,10 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     }
 
     /// Her blocks back from what a stop handed over (UNIFIED-PAGING slice 2), bound when she is next
-    /// scheduled. With her KV file (`kv`): this core's clone of it (or the file itself, where the filesystem
-    /// clones none) attached as her storage, and her record read over it, so the fork checks owner, epoch,
+    /// scheduled. With her KV file (`kv`): taken over as this core's filesystem allows
+    /// (`takeover.rs`), attached as her storage, and her record read over it, so the fork checks owner, epoch,
     /// generation, layout and the storage's bytes before she runs (`KvMemory::restored`). A refused restore
-    /// leaves the file where the manifest names it, and so does a restored one that was cloned. Without one, her record carries her rows (a record
+    /// leaves the file where the manifest names it. Without one, her record carries her rows (a record
     /// from before her storage was attached on this node, or a format-1 record migrated once) and they are
     /// copied into her storage.
     pub fn restore(&mut self, mind: MindId, record: &std::path::Path, kv: Option<&std::path::Path>, generation: u64) -> Result<Blocks, TierRefusal> {
@@ -378,20 +376,19 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             blocks.saved = Saved::Restored;
             return Ok(blocks);
         };
-        let KvHome::Mapped { instance, .. } = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
-        let live = live_file(instance, mind);
+        let KvHome::Mapped(files) = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
         if bytes == 0 {
             return Err(refused(mind, "this context has no storage for her KV file"));
         }
         // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::restored(mind, kv_home::Restoring { kept: kv, live: &live }, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        let (mut memory, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
-        memory.adopt(&live).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
+        memory.adopt(mind, files).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
         Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0 })
     }
 
@@ -634,16 +631,6 @@ impl Execute for UnifiedTier<'_, '_> {
 }
 
 const TIER: &str = "unified";
-
-/// Her KV file's name in a core's own directory: one per generation of her, so an earlier epoch never maps it.
-fn live_name(mind: MindId) -> String {
-    format!("{}.{}.kv", mind.persona.0, mind.epoch.0)
-}
-
-/// Her KV file in `instance`'s directory.
-fn live_file(instance: &continuum_blocks::Instance, mind: MindId) -> std::path::PathBuf {
-    instance.dir().join(live_name(mind))
-}
 
 fn stream_at(slot: usize) -> Stream {
     Stream(slot as i32)

@@ -8,8 +8,12 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use continuum_blocks::{Backing, Block, Region, TierKind};
-use continuum_host::cow_clone::{clone_file, FileClone};
 use continuum_persona_engine::persona::MindId;
+
+use takeover::{KvFile, Takeover};
+
+#[path = "takeover.rs"]
+mod takeover;
 
 /// Whole pages of every platform the block is mapped on: 16 KiB on Apple silicon, 64 KiB the Windows
 /// allocation granularity.
@@ -25,26 +29,42 @@ pub enum KvHome {
     /// 5090, 2026-11-27: every resumed mind's stream-sized reservation beside the stream's own oversubscribed the
     /// card), nor a private host buffer beside her file (the 5090, 2026-12-07: the fork's doubling parked rows,
     /// on no ledger, behind five host guards).
-    Mapped { instance: continuum_blocks::Instance },
+    Mapped(LiveFiles),
     /// The fork's own memory, moved by copy (a context that is not the Core's shape; examples).
     Native,
 }
 
-/// Where a restore finds her KV file and where she runs.
-pub(super) struct Restoring<'a> {
-    /// What the last stop left, as the manifest names it.
-    pub(super) kept: &'a Path,
-    /// Her place in this core's own directory.
-    pub(super) live: &'a Path,
+/// This core's own directory of minds' live KV files, and how a restored mind takes over the file the last stop left,
+/// which its filesystem decides once, here ([`takeover`]).
+#[derive(Debug)]
+pub struct LiveFiles {
+    instance: continuum_blocks::Instance,
+    takeover: &'static dyn Takeover,
+}
+
+impl LiveFiles {
+    /// Over `instance`'s directory, held under its lease while this lives.
+    pub fn over(instance: continuum_blocks::Instance) -> io::Result<Self> {
+        let takeover = takeover::on(instance.dir())?;
+        continuum_base::probe!(class = "persona.kv_home.takeover", dir = %instance.dir().display(), by = ?takeover, "how a restored mind takes over the file the last stop left");
+        Ok(Self { instance, takeover })
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.instance.dir()
+    }
+
+    /// `mind`'s KV file here.
+    pub(super) fn file(&self, mind: MindId) -> PathBuf {
+        self.dir().join(format!("{}.{}.kv", mind.persona.0, mind.epoch.0))
+    }
 }
 
 /// A mind's KV memory, held beside her fork blocks and dropped after them.
 pub(super) enum KvMemory {
     Native,
-    /// Her mapped file. `owned` while it is this core's (in its instance directory: it goes with her); not while a
-    /// restore verifies a file still at the path a manifest names, nor once a stop has handed it over (either way
-    /// it is the next start's, and is never removed here).
-    Mapped { block: Option<Block<MindId>>, path: PathBuf, owned: bool },
+    /// Her mapped file. The block is declared first so it drops first: Windows refuses to delete a mapped file.
+    Mapped { block: Option<Block<MindId>>, file: KvFile },
 }
 
 impl KvMemory {
@@ -63,80 +83,43 @@ impl KvMemory {
         let len = Self::mapped_len(bytes);
         let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?;
         let at = region.as_ptr();
-        Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: true }, at, len))
+        Ok((Self::Mapped { block: Some(Block::new(mind, region)), file: KvFile::ours(path) }, at, len))
     }
 
-    /// Her memory over what the last stop left at `kept`, to run at `live`. Where the filesystem clones files she runs on
-    /// a clone, and `kept` stays as the stop wrote it until the next stop's manifest replaces it, so a core that dies
-    /// loses only what came after that stop (the M5, 2026-12-17 14:17Z: five minds' files, moved here by the core before
-    /// and 51.7 GB in all, went with its directory, and ~892k tokens were prefilled again). Elsewhere she is mapped where
-    /// she lies and moved by [`Self::adopt`]. A file that is not exactly the length `bytes` of storage maps (another
-    /// layout, a torn one) is refused before either. No byte is read until a page is touched.
-    pub(super) fn restored(mind: MindId, Restoring { kept, live }: Restoring<'_>, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    /// Her memory over what the last stop left at `kept`, to run in `home`. A file that is not exactly the length `bytes`
+    /// of storage maps (another layout, a torn one) is refused before it is taken. No byte is read until a page is touched.
+    pub(super) fn restored(mind: MindId, kept: &Path, home: &LiveFiles, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
         let found = std::fs::metadata(kept)?.len();
         if found != len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", kept.display())));
         }
-        let (path, owned) = match clone_file(kept, live)? {
-            FileClone::Shared => (live.to_path_buf(), true),
-            FileClone::Unsupported => (kept.to_path_buf(), false),
-        };
-        let region = match Region::mapped(TierKind::Unified, &path, len) {
-            Ok(region) => region,
-            Err(refused) => {
-                if owned {
-                    std::fs::remove_file(&path)?;
-                }
-                return Err(io::Error::other(refused.to_string()));
-            }
-        };
+        let file = home.takeover.open(kept, &home.file(mind))?;
+        let region = Region::mapped(TierKind::Unified, file.path(), len).map_err(|refused| io::Error::other(refused.to_string()))?;
         let at = region.as_ptr();
-        Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned }, at, len))
+        Ok((Self::Mapped { block: Some(Block::new(mind, region)), file }, at, len))
     }
 
-    /// Her restore verified: a clone is this core's already; a file mapped where the stop left it is moved to `to`, one
-    /// durable rename before any byte of it can change, and from there a crash starts her cold.
-    pub(super) fn adopt(&mut self, to: &Path) -> io::Result<()> {
-        let Self::Mapped { path, owned: owned @ false, .. } = self else { return Ok(()) };
-        continuum_host::durable::replace(path, to)?;
-        *path = to.to_path_buf();
-        *owned = true;
-        continuum_base::probe!(class = "persona.kv_home.moved", path = %to.display(), "this filesystem clones no files: her only copy was moved, and a crash starts her cold");
-        Ok(())
+    /// Her restore is verified: from here she runs on her file in `home`, and it is this core's.
+    pub(super) fn adopt(&mut self, mind: MindId, home: &LiveFiles) -> io::Result<()> {
+        match self {
+            Self::Native => Ok(()),
+            Self::Mapped { file, .. } => home.takeover.keep(file, &home.file(mind)),
+        }
     }
 
     /// Hand her file to the next start at `to`: every dirty page written and the file synced, the
     /// mapping dropped (Windows refuses to rename a file mapped here), then one durable rename. The
     /// caller has released the fork's view of it. `false` when her storage is no file of hers.
     pub(super) fn hand_over(&mut self, to: &Path) -> io::Result<bool> {
-        let Self::Mapped { block, path, owned } = self else { return Ok(false) };
+        let Self::Mapped { block, file } = self else { return Ok(false) };
         if let Some(held) = block.take() {
             if let Backing::Mapped(map) = held.region().backing() {
                 map.flush()?;
             }
         }
-        continuum_host::durable::fence_path(path)?;
-        continuum_host::durable::replace(path, to)?;
-        *path = to.to_path_buf();
-        *owned = false;
+        file.hand_over(to)?;
         Ok(true)
-    }
-}
-
-impl Drop for KvMemory {
-    // A file of this core's holds only this run's KV, so it goes with her; a handed-over one is the next
-    // start's and stays. The mapping is released first: Windows refuses to delete a mapped file.
-    fn drop(&mut self) {
-        if let Self::Mapped { block, path, owned } = self {
-            drop(block.take());
-            if !*owned {
-                return;
-            }
-            if let Err(why) = std::fs::remove_file(&*path) {
-                continuum_base::probe!(class = "persona.kv_home.not_removed", path = %path.display(), why = %why, "a mind's KV file was not removed");
-            }
-        }
     }
 }
 
@@ -145,34 +128,61 @@ mod tests {
     use super::*;
     use continuum_persona_engine::persona::{Epoch, PersonaId};
 
-    // what this catches: a core that ends without a stop taking with it what the last stop wrote, and a stop after a
-    // restore that does not hand over what she has now.
-    #[test]
-    fn a_core_that_dies_leaves_what_the_last_stop_wrote() {
-        let dir = tempfile::tempdir().expect("a directory");
+    fn home(root: &Path, name: &str, takeover: &'static dyn Takeover) -> LiveFiles {
+        let (instance, _) = continuum_blocks::Instance::join(&root.join("live"), name).expect("joined");
+        LiveFiles { instance, takeover }
+    }
+
+    fn write(to: NonNull<u8>, byte: u8) {
+        unsafe { to.as_ptr().write(byte) } // SAFETY: the mapping's first byte, held by the caller's memory
+    }
+
+    // what this catches: an adapter that loses her file at a refusal, hands over something other than what she has now,
+    // or is wrong about what a core that ends without a stop leaves. Each adapter keeps the one contract; `survives` is
+    // the one thing they differ in.
+    fn a_takeover_keeps_its_contract(takeover: &'static dyn Takeover, survives: bool) {
+        let root = tempfile::tempdir().expect("a directory");
         let mind = MindId { persona: PersonaId(uuid::Uuid::now_v7()), epoch: Epoch(1) };
-        let at = |name: &str| dir.path().join(name);
-        let write = |to: NonNull<u8>, byte: u8| unsafe { to.as_ptr().write(byte) }; // SAFETY: the mapping's first byte, held by its memory
-        let (mut first, bytes, len) = KvMemory::mapped(mind, at("first.live"), MAPPING_GRANULE).expect("mapped");
+        let kept = root.path().join("kept");
+        let first = home(root.path(), "first", takeover);
+        let (mut hers, bytes, len) = KvMemory::mapped(mind, first.file(mind), MAPPING_GRANULE).expect("mapped");
         write(bytes, 1);
-        assert!(first.hand_over(&at("kept")).expect("handed over"));
+        assert!(hers.hand_over(&kept).expect("handed over"));
 
-        assert!(KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("torn.live") }, len * 2).is_err(), "another length is refused");
-        assert!(!at("torn.live").exists());
-
-        let (mut dies, bytes, _) = KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("dies.live") }, len).expect("restored");
-        dies.adopt(&at("dies.live")).expect("adopted");
+        let dying = home(root.path(), "dying", takeover);
+        assert!(KvMemory::restored(mind, &kept, &dying, len * 2).is_err(), "another length is refused");
+        drop(KvMemory::restored(mind, &kept, &dying, len).expect("restored, then refused by its record"));
+        assert!(kept.exists() && !dying.file(mind).exists(), "a refused restore leaves her file where the manifest names it");
+        let (mut hers, bytes, _) = KvMemory::restored(mind, &kept, &dying, len).expect("restored");
+        hers.adopt(mind, &dying).expect("adopted");
         write(bytes, 2);
-        drop(dies);
-        if !at("kept").exists() {
-            return; // this filesystem clones nothing: her one copy moved
+        std::mem::forget(hers); // the core ends without a stop: nothing of hers is dropped
+        drop(dying);
+
+        let next = home(root.path(), "next", takeover);
+        assert_eq!(kept.exists(), survives);
+        if survives {
+            let (mut hers, bytes, _) = KvMemory::restored(mind, &kept, &next, len).expect("restored again");
+            assert_eq!(unsafe { bytes.as_ptr().read() }, 1, "what the stop wrote, never what the dead core did"); // SAFETY: as above
+            hers.adopt(mind, &next).expect("adopted");
+            write(bytes, 3);
+            let again = root.path().join("kept.2");
+            assert!(hers.hand_over(&again).expect("handed over"));
+            assert_eq!(std::fs::read(again).expect("read")[0], 3);
+            assert_eq!(std::fs::read(&kept).expect("read")[0], 1, "the last generation stands until the manifest drops it");
         }
-        let (mut next, bytes, _) = KvMemory::restored(mind, Restoring { kept: &at("kept"), live: &at("next.live") }, len).expect("restored again");
-        assert_eq!(unsafe { bytes.as_ptr().read() }, 1, "what the stop wrote, never what the dead core did"); // SAFETY: as above
-        next.adopt(&at("next.live")).expect("adopted");
-        write(bytes, 3);
-        assert!(next.hand_over(&at("kept.2")).expect("handed over"));
-        assert_eq!(std::fs::read(at("kept.2")).expect("read")[0], 3);
-        assert_eq!(std::fs::read(at("kept")).expect("read")[0], 1, "the last generation stands until the manifest drops it");
+    }
+
+    #[test]
+    fn a_moved_file_is_hers_until_a_core_dies() {
+        a_takeover_keeps_its_contract(&takeover::Moves, false);
+    }
+
+    #[test]
+    fn a_cloned_file_outlives_a_core_that_dies() {
+        let dir = tempfile::tempdir().expect("a directory");
+        if continuum_host::cow_clone::clones_files(dir.path()).expect("answered") {
+            a_takeover_keeps_its_contract(&takeover::Clones, true);
+        }
     }
 }

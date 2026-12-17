@@ -354,7 +354,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     // Each mind's KV is a block over her own mapped file in this node's home. With no home, or no
     // instance in it, the engine refuses to start: never the fork's row-copy memory (a 3 ms CPU copy
     // per switch on the 35B) and never minds that a stop cannot preserve.
-    let (mut store, instance) = match preserve::Preserved::at_home().and_then(|store| store.live_kv().map(|kv| (store, kv))) {
+    let (mut store, files) = match preserve::Preserved::at_home().and_then(|store| store.live_kv().map(|kv| (store, kv))) {
         Ok(found) => found,
         Err(why) => {
             let refused = StartError::Home(why);
@@ -365,7 +365,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     };
     let mut lane = lane;
     lane.resume(store.dir(), &config.model);
-    let live = instance.dir().to_path_buf();
+    let live = files.dir().to_path_buf();
     // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
     // `allocated` past this context's own model, context and compute
     let cost = crate::inference::stream_cost::Engine {
@@ -384,7 +384,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         None => continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
             "this device says nothing of its allocations"),
     }
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(files));
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
     log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));

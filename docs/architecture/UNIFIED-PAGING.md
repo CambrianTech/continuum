@@ -344,7 +344,8 @@ preserved directory with her record (custody by rename: metadata only, no byte c
 own instance directory (blocks shared until written: 2 ms and no space for a 7.6 GB file on the M5's APFS, 2026-12-17),
 maps the clone and attaches it, so a core that dies costs only what came after the last stop. Before, the file itself
 moved, and the next start reclaimed it with the dead core's directory (the M5, 2026-12-17 14:17Z: 51.7 GB, five minds).
-NTFS and ext4 clone no files: there it is still renamed, and a crash starts her cold. Measured on the M5 (Metal,
+How a file is taken over is one adapter (`takeover.rs`: `Clones`, `Moves`), picked once by asking this core's own directory
+whether it clones files. NTFS and ext4 do not: there `Moves` renames it, and a crash starts her cold. Measured on the M5 (Metal,
 fork 62923e28b): Qwen2.5-0.5B at 30k, hand-over 14-16 ms and restore 6.8-9.7 ms, her 371 MB file moved by rename,
 the tokens after restore equal to the control's. Recurrent state by pointer took the 35B's switch from 3.16 ms to
 0.01 ms (fork b46a43f93, a08234c04).

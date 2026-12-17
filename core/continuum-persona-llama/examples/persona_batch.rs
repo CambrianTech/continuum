@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
-use continuum_persona_llama::{base_genes, Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
+use continuum_persona_llama::{base_genes, Blocks, Genes, KvHome, LiveFiles, Step, Tokens, UnifiedTier};
 use llama::{ContextParams, FlashAttn, KvLayout, Model, ModelParams, Pos};
 
 fn argmax(logits: &[f32]) -> i32 {
@@ -62,7 +62,7 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
     }
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-batch").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: kv_home });
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home).map_err(|e| e.to_string())?));
 
     // each mind bound in her own stream, prefilled to her depth once, and checkpointed there for every arm
     let mut held: Vec<(MindId, Blocks, Pos, Genes, llama::PersonaCheckpoint)> = Vec::with_capacity(minds);

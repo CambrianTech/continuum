@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use continuum_persona_engine::engine::PersonaEngine;
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId, PersonaParts, PersonaUnit};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
-use continuum_persona_llama::{base_genes, Blocks, KvHome, Rebind, Step, Tokens, UnifiedTier};
+use continuum_persona_llama::{base_genes, Blocks, KvHome, LiveFiles, Rebind, Step, Tokens, UnifiedTier};
 use llama::{Batch, ContextParams, FlashAttn, Model, ModelParams, Pos};
 
 /// Where her decode stands: the next position and her last sampled token.
@@ -131,7 +131,7 @@ fn run() -> Result<(), String> {
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-switch").map_err(|e| e.to_string())?;
     adopted_context_is_refused(&model, &mut ctx)?;
     a_refused_newer_epoch_keeps_her_parked_blocks(&model, &mut ctx)?;
-    let mut engine: PersonaEngine<Mind, UnifiedTier<'_, '_>> = PersonaEngine::new(UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: kv_home }));
+    let mut engine: PersonaEngine<Mind, UnifiedTier<'_, '_>> = PersonaEngine::new(UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home).map_err(|e| e.to_string())?)));
     let genes = base_genes();
 
     let mut parked: Vec<Mind> = (0..minds)
