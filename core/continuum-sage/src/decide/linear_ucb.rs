@@ -42,13 +42,14 @@ pub trait Featured<const D: usize, const M: usize>: UseCase {
 
 /// What an action's value is learned against. A value that spans orders of magnitude (the lane's finishing rate, one
 /// over the work left) fitted as itself follows its few largest outcomes and prices the rest at anything, below zero
-/// included; fitted as its share off a stated rate, every outcome weighs alike and an unlearned action is priced at
-/// the rate itself.
+/// included; fitted as the factor off a stated rate, every outcome weighs alike, no price reaches zero and an unlearned
+/// action is priced at the rate itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Anchor {
     /// Nothing is stated: the value is learned as it is measured.
     Origin,
-    /// The value the use case's own measurements state for this action: what is learned is the share off it.
+    /// The value the use case's own measurements state for this action: what is learned is the logarithm of
+    /// the factor off it, so twice and half are one distance and the factor is always above zero.
     Rate(f64),
 }
 
@@ -57,15 +58,16 @@ impl Anchor {
     fn value(self, learned: f64) -> f64 {
         match self {
             Anchor::Origin => learned,
-            Anchor::Rate(rate) => rate * (1.0 + learned),
+            Anchor::Rate(rate) => rate * learned.exp(),
         }
     }
 
-    /// What the learner is taught for a measured value; `None` against a rate of nothing, which no share describes.
+    /// What the learner is taught for a measured value; `None` when either is nothing, which no
+    /// factor describes.
     fn taught(self, value: f64) -> Option<f64> {
         match self {
             Anchor::Origin => Some(value),
-            Anchor::Rate(rate) => (rate > 0.0).then(|| value / rate - 1.0),
+            Anchor::Rate(rate) => (rate > 0.0 && value > 0.0).then(|| (value / rate).ln()),
         }
     }
 }
