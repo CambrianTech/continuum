@@ -136,7 +136,9 @@ impl Driver<'_, '_> {
                     took_ms = took.as_millis() as u64, "her prefill committed optimizer steps into her shadow as she served");
                 self.keep_at_commit(persona, &shadow, steps);
             }
-            Ok(_) => {}
+            // a lesson commits at the step that carries its rows, unless its update was not finite and was put back
+            Ok(steps) => continuum_base::probe!(class = "learning.in_work.update_undone", persona = %persona.0, steps, rows, labelled = labelled.get(),
+                "her update left a value that is not finite and was undone: her shadow stands at its last commit (the engine's log names the tensor)"),
             Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %persona.0, refusal = %refusal,
                 "her shadow's committed steps could not be read"),
         }
