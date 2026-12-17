@@ -70,6 +70,9 @@ pub const HEURISTIC_PROVIDER_ID: &str = "heuristic";
 pub const HEURISTIC_DEFAULT_MODEL: &str = "heuristic-echo-v1";
 
 
+/// The need each warmup was asked at, in order; its length is how many ran.
+pub type WarmupNeeds = std::sync::Arc<parking_lot::Mutex<Vec<continuum_sage::component::Urgency>>>;
+
 /// The adapter struct itself. No mutable state, no clock access, no
 /// external resources — instances are cheap and interchangeable.
 ///
@@ -112,7 +115,7 @@ pub struct HeuristicInferenceAdapter {
     /// hook that lets the supervisor tests verify the
     /// init-once-handle-then-lease contract without resorting to
     /// bespoke FakeAdapter types.
-    warmup_observer: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    warmup_observer: Option<WarmupNeeds>,
     /// Same shape for `generate_text` — counts substrate-side hot-path
     /// inference calls so tests can assert per-turn counts.
     generate_observer: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
@@ -171,14 +174,14 @@ impl HeuristicInferenceAdapter {
     }
 
     /// Register a shared counter that increments on every `warmup()`
-    /// call. The same `Arc<AtomicUsize>` can be passed to multiple
-    /// adapters so tests can assert substrate-wide warmup invocation
-    /// counts without bespoke factory state.
+    /// call. The same [`WarmupNeeds`] can be passed to multiple
+    /// adapters so tests can assert substrate-wide warmups, and the need
+    /// each one stated, without bespoke factory state.
     pub fn with_warmup_observer(
         mut self,
-        counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        needs: WarmupNeeds,
     ) -> Self {
-        self.warmup_observer = Some(counter);
+        self.warmup_observer = Some(needs);
         self
     }
 
@@ -422,8 +425,8 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
     async fn warmup(&self) -> Result<(), String> {
         // Observer fires before the failure check so tests can assert
         // "warmup was attempted" independent of "warmup succeeded."
-        if let Some(c) = &self.warmup_observer {
-            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(needs) = &self.warmup_observer {
+            needs.lock().push(crate::inference::need::current());
         }
         // Production: succeeds with no-op (default `warmup_failure: None`).
         // Test / diagnostic: caller used `.with_warmup_failure(reason)`

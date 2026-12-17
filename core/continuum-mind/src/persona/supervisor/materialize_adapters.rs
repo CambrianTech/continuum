@@ -1,4 +1,5 @@
 use super::*;
+use continuum_sage::component::Urgency;
 
 pub async fn materialize_adapters(
     plans: Vec<MaterializedPersonaPlan>,
@@ -81,7 +82,10 @@ pub async fn materialize_adapters(
         // message. Per [[no-fallbacks-ever]] warmup failure surfaces
         // as a typed slot failure — the persona doesn't reach
         // "hosted" state if her adapter refuses to warm.
-        if let Err(message) = adapter.warmup().await {
+        // She waits on this answer to be hosted, so it says so: unsaid, it is served as a dream, after every mind that
+        // wants the engine, and the one hosting pass waits behind it (the M5, 2026-12-17 15:04Z: Atlas and Benchy
+        // unhosted for over 18 minutes behind one 23-token warmup).
+        if let Err(message) = crate::inference::need::with_urgency(Urgency::Want, adapter.warmup()).await {
             out.push(Err(SupervisorError::AdapterWarmup {
                 slot_index,
                 role: plan.role,
