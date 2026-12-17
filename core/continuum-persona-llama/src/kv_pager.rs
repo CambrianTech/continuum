@@ -57,8 +57,8 @@ pub struct KvPager {
     order: Vec<PersonaId>,
     /// The parked minds relief keeps resident now.
     keep: HashSet<PersonaId>,
-    /// The host as the last pass read it: whether the OS displaced pages since is read against it.
-    last_host: Option<HostMemoryReading>,
+    /// What the OS has displaced and relief has not yet answered.
+    displaced: Displaced,
 }
 
 impl KvPager {
@@ -80,36 +80,40 @@ impl KvPager {
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
         let host = continuum_host::host_memory::read();
-        let room = match host_room(host, self.last_host, resident) {
-            Some(host) => room(device, parked).min(host),
-            None => room(device, parked),
-        };
-        self.last_host = host;
         // the resident keep their places before any comes back: minds take the Core in turn, so trading a resident
         // mind for a sooner-needed one misses at every bind (the M5, 2026-12-12 21:50Z: 77 let go and 77 missed a
         // minute at a steady room, each miss's step 93 ms against 33)
         let order: Vec<(PersonaId, u64, bool)> = self.by_need().into_iter()
             .filter_map(|mind| self.held.get(&mind).filter(|held| !held.bound).map(|held| (mind, held.reached, held.residency.resident() == Some(true))))
             .collect();
+        let room = match host.and_then(|reading| host_room(reading, self.displaced.unanswered(reading), resident, &order)) {
+            Some(host) => room(device, parked).min(host),
+            None => room(device, parked),
+        };
         let (keep, kept) = keep_within(&order, room);
         self.keep = keep;
-        let (mut ended, mut away) = (0u32, 0u64);
+        let (mut ended, mut away, mut given) = (0u32, 0u64, 0u64);
         for (mind, reached, _) in order {
             let Some(held) = self.held.get(&mind).filter(|_| !self.keep.contains(&mind)) else { continue };
             away += reached;
             match held.residency.set_resident(false) {
-                Ok(Residency::Changed) => ended += 1,
+                Ok(Residency::Changed) => {
+                    ended += 1;
+                    given += reached;
+                }
                 Ok(Residency::Unchanged) => {}
                 // bound since she parked (her bind told us after): her pages stay, and the next fact says so
                 Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => {}
             }
         }
         if ended > 0 {
+            self.displaced.answered(given);
             continuum_base::probe!(
                 class = "persona.kv_pager.relieved",
                 room = room,
                 kept = kept,
                 away = away,
+                given = given,
                 ended = ended,
                 working_set = device.working_set as u64,
                 allocated = device.allocated as u64,
@@ -216,28 +220,63 @@ fn room(device: DeviceMemory, parked: u64) -> u64 {
     (device.working_set as u64).saturating_sub(others)
 }
 
-/// What the host leaves them. On unified memory a parked mind's wired pages are taken from the host and are its
-/// cheapest memory to give back (file-backed, brought back ahead of her bind). The OS's own verdict and what it did
-/// since the last pass decide, both ways:
+/// What the OS displaced (compressed, or swapped out and not back in) that relief has not answered with pages of its own.
+#[derive(Debug, Default)]
+struct Displaced {
+    /// The displaced bytes relief has answered for, never more than are displaced now. `None` before the first reading.
+    answered_for: Option<u64>,
+}
+
+impl Displaced {
+    /// The bytes displaced beyond what relief answered for. What was displaced before the first reading is not ours to
+    /// answer, and what the OS brought back is no longer asked for.
+    fn unanswered(&mut self, reading: HostMemoryReading) -> u64 {
+        let now = reading.compressed_bytes.saturating_add(reading.swapped_out_bytes.saturating_sub(reading.swapped_in_bytes));
+        let answered_for = match self.answered_for {
+            Some(before) => before.min(now),
+            None => now,
+        };
+        self.answered_for = Some(answered_for);
+        now - answered_for
+    }
+
+    /// Relief gave `bytes` back.
+    fn answered(&mut self, bytes: u64) {
+        self.answered_for = self.answered_for.map(|before| before.saturating_add(bytes));
+    }
+}
+
+/// What the host leaves them. On unified memory a parked mind's wired pages are taken from the host and are file-backed,
+/// so they are cheap to give back, but a mind goes and comes back whole: her next bind asks the device for all of her.
 /// - critical: the parked resident bytes less the shortfall and at least one byte, so each pass lets the latest-needed
 ///   mind go until it is not;
-/// - warn: the same while the OS displaced pages since the last pass (swapped or compressed more); with nothing
-///   displaced, what is resident holds and nothing more comes back. The M5, 2026-12-12: warn is this 64 GiB host's
-///   steady state with four minds, and giving back at every warn pass let a mind go each pass and paged one back in
-///   at nearly every bind;
-/// - normal, or no verdict: short of the OS's free target, less the shortfall; otherwise unbounded, so they come back.
-/// `None`: the host bounds nothing (no reading, or a calm host short of nothing); the device's own working set still does.
-fn host_room(host: Option<HostMemoryReading>, last: Option<HostMemoryReading>, resident: u64) -> Option<u64> {
-    let reading = host?;
+/// - warn, or short of the OS's free target: the latest-needed minds whose whole bytes the host asked for, which is its
+///   shortfall and what it displaced unanswered. A smaller ask waits until it has grown to a mind;
+/// - otherwise unbounded, so they come back.
+///
+/// `None`: the host bounds nothing; the device's own working set still does. `order` is soonest needed first.
+fn host_room(reading: HostMemoryReading, unanswered: u64, resident: u64, order: &[(PersonaId, u64, bool)]) -> Option<u64> {
     let shortfall = reading.shortfall_bytes();
-    let displaced = last.is_some_and(|last| reading.swapped_out_bytes > last.swapped_out_bytes || reading.compressed_bytes > last.compressed_bytes);
     match reading.pressure {
         Some(OsMemoryPressure::Critical) => Some(resident.saturating_sub(shortfall.max(1))),
-        Some(OsMemoryPressure::Warn) if displaced => Some(resident.saturating_sub(shortfall.max(1))),
-        Some(OsMemoryPressure::Warn) => Some(resident),
-        Some(OsMemoryPressure::Normal) | None if shortfall > 0 => Some(resident.saturating_sub(shortfall)),
+        Some(OsMemoryPressure::Warn) => Some(resident.saturating_sub(whole_minds(order, shortfall.saturating_add(unanswered)))),
+        Some(OsMemoryPressure::Normal) | None if shortfall > 0 => {
+            Some(resident.saturating_sub(whole_minds(order, shortfall.saturating_add(unanswered))))
+        }
         Some(OsMemoryPressure::Normal) | None => None,
     }
+}
+
+/// The bytes of the latest-needed resident minds that `asked` covers whole.
+fn whole_minds(order: &[(PersonaId, u64, bool)], asked: u64) -> u64 {
+    let mut given = 0u64;
+    for &(_, reached, _) in order.iter().rev().filter(|(_, _, resident)| *resident) {
+        if given + reached > asked {
+            break;
+        }
+        given += reached;
+    }
+    given
 }
 
 #[cfg(test)]
@@ -259,28 +298,44 @@ mod tests {
         assert_eq!(room(device, 10 * GB as u64), 0);
     }
 
-    // what this catches: a calm host bounding the parked minds (it never does), or a host the OS reads under pressure
-    // left unrelieved because its free target is met
-    #[test]
-    fn the_host_bounds_the_room_only_when_short() {
-        let resident = 20 * GB as u64;
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Normal)), None, resident), None);
-        assert_eq!(host_room(Some(reading(2 * GB as u64, 5 * GB as u64, OsMemoryPressure::Normal)), None, resident), Some(17 * GB as u64));
-        assert_eq!(host_room(Some(reading(10, 5, OsMemoryPressure::Critical)), None, resident), Some(resident - 1));
-        assert_eq!(host_room(None, None, resident), None);
+    fn minds(reached: &[u64]) -> Vec<(PersonaId, u64, bool)> {
+        reached.iter().map(|&bytes| (PersonaId(uuid::Uuid::now_v7()), bytes, true)).collect()
     }
 
-    // what this catches (the M5 2026-12-12): a host steady at warn letting a parked mind go every pass and paging one
-    // back at nearly every bind, or a host displacing pages at warn left unrelieved
+    // what this catches: a calm host bounding the parked minds (it never does), or a critical host left unrelieved
+    // because its free target is met
     #[test]
-    fn warn_gives_back_only_while_the_os_displaces_pages() {
-        let resident = 20 * GB as u64;
-        let calm = reading(10, 5, OsMemoryPressure::Warn);
-        assert_eq!(host_room(Some(calm), Some(calm), resident), Some(resident), "nothing displaced: what is resident holds");
-        let swapping = HostMemoryReading { swapped_out_bytes: calm.swapped_out_bytes + 1, ..calm };
-        assert_eq!(host_room(Some(swapping), Some(calm), resident), Some(resident - 1), "swapping: a mind goes");
-        let compressing = HostMemoryReading { compressed_bytes: calm.compressed_bytes + 1, ..calm };
-        assert_eq!(host_room(Some(compressing), Some(calm), resident), Some(resident - 1), "compressing: a mind goes");
+    fn the_host_bounds_the_room_only_when_it_asks() {
+        let order = minds(&[4, 4]);
+        assert_eq!(host_room(reading(10, 5, OsMemoryPressure::Normal), 9, 8, &order), None);
+        assert_eq!(host_room(reading(10, 5, OsMemoryPressure::Critical), 0, 8, &order), Some(7));
+        assert_eq!(host_room(reading(1, 5, OsMemoryPressure::Normal), 0, 8, &order), Some(4), "short of a whole mind: she goes");
+    }
+
+    // what this catches (the M5, 2026-12-17 16:02Z and 09:22Z): a host at warn and short of nothing, or short 62 MB, let a
+    // whole 0.9-3.3 GB mind go for one displaced byte; her next bind asked for all of her 8 s later, 19 times of 19, and
+    // twice that request never returned
+    #[test]
+    fn a_mind_goes_only_once_the_host_asked_for_all_of_her() {
+        let order = minds(&[943, 3_303]);
+        let warn = reading(10, 5, OsMemoryPressure::Warn);
+        assert_eq!(host_room(warn, 1, 4_246, &order), Some(4_246), "one byte: nobody goes");
+        assert_eq!(host_room(warn, 3_302, 4_246, &order), Some(4_246), "a sooner, smaller mind never goes in her place");
+        assert_eq!(host_room(warn, 3_303, 4_246, &order), Some(943), "asked for all of her: the latest-needed goes");
+    }
+
+    // what this catches: an ask answered twice (every pass letting another mind go for the same displaced bytes), and one
+    // kept after the OS brought the pages back
+    #[test]
+    fn displaced_bytes_are_answered_once_and_forgotten_when_they_come_back() {
+        let at = |compressed, out, back| HostMemoryReading { compressed_bytes: compressed, swapped_out_bytes: out, swapped_in_bytes: back, ..reading(10, 5, OsMemoryPressure::Warn) };
+        let mut displaced = Displaced::default();
+        assert_eq!(displaced.unanswered(at(100, 50, 20)), 0, "displaced before we looked");
+        assert_eq!(displaced.unanswered(at(130, 60, 20)), 40);
+        displaced.answered(40);
+        assert_eq!(displaced.unanswered(at(130, 60, 20)), 0);
+        assert_eq!(displaced.unanswered(at(110, 60, 60)), 0, "brought back");
+        assert_eq!(displaced.unanswered(at(125, 60, 60)), 15, "displaced again since");
     }
 
     // what this catches (the M5, 2026-12-12 21:50Z): a steady room refilled soonest-first traded a resident mind for a

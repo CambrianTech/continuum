@@ -314,7 +314,9 @@ readiness on its own worker. It hears the lane's horizon (`Readies::heard`), so 
 minds' pages resident within the device's own working set and the host's free target, ends the rest's residency
 (fork `llama_persona_set_resident`, on her pages or her whole storage's buffer) latest-needed first, and brings a
 let-go mind back while the Core decodes another; a bind that finds her away brings her itself and is counted
-(`persona.kv_pager.missed`). The driver tells it facts (Parked, Bound, Grew) and decides no memory. It is the law
+(`persona.kv_pager.missed`). A mind goes and comes back whole, so short of critical pressure she goes only once the
+host's ask (its shortfall and what it displaced unanswered) covers all of her (2026-12-17: one displaced byte let
+0.9-3.3 GB go 19 times, each bind asked for it again, and twice that request never returned). The driver tells it facts (Parked, Bound, Grew) and decides no memory. It is the law
 above at its coarsest, on one link and a mind as the unit; each step below refines it in place:
 1. *Granularity is the page, not the mind.* Her storage is already pages (fork `persona_reach`); relief lets go her
    oldest tiles first and never her newest, so a mind due back soon keeps the rows her next step reads and reloads
