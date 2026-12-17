@@ -168,6 +168,7 @@ fn a_receipt_s_per_call_results_stay_reachable_as_long_as_the_receipt() {
             verb: ToolVerb::classify("code/read"),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     };
@@ -284,6 +285,7 @@ fn each_call_s_saved_result_is_live_once_its_receipt_is_recorded() {
             verb: ToolVerb::classify("code/read"),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     };

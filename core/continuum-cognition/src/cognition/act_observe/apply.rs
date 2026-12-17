@@ -422,6 +422,7 @@ pub async fn apply_act(
                 verb: ToolVerb::classify(&call.name),
                 paths: extract_paths(&call.input),
                 verdict,
+                parts: projected.map(|v| v.parts.clone()).unwrap_or_default(), // JUSTIFIED: no record for this call is a result of one output
             },
             status: ActStatus::Executed,
         };
@@ -775,6 +776,7 @@ fn append_dispatched_observations(acts: &mut Vec<Observation>, dispatched_calls:
                     verdict: crate::sdk_codegen::ActVerdict::Declared(
                         crate::sdk_codegen::ToolVerdict::Running,
                     ),
+                    parts: Vec::new(),
                 },
                 status: ActStatus::Executed,
             });

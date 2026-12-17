@@ -441,6 +441,9 @@ fn ledger_line(seq: u64, result: &str, acts: &[Observation]) -> String {
 /// result her view cannot hold whole (`prompt/newest_result.rs`).
 pub(crate) fn operation_level(text: &str, act: Option<&Observation>) -> Option<String> {
     use continuum_context::levels::{summarize, Shape};
+    if let Some(level) = act.and_then(|act| super::result_outputs::outputs_level(text, act)) {
+        return Some(level);
+    }
     let read = act.is_some_and(|act| act.output.verb == crate::cognition::act_observe::ToolVerb::Read);
     let code = read.then(|| summarize(text, Shape::Code(&crate::code::file_engine::gutter_split))).flatten();
     code.or_else(|| summarize(text, Shape::Output))

@@ -338,6 +338,7 @@ fn act(name: &str, input: serde_json::Value, content: String) -> crate::cognitio
             verb: ToolVerb::classify(name),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     }

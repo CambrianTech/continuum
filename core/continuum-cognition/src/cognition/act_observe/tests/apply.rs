@@ -253,6 +253,7 @@ impl ToolExecutor for FoldedRunningExecutor {
                     ),
                     dispatch_handle: Some(self.handle),
                     next_commands: Vec::new(),
+                    parts: Vec::new(),
                 })
                 .collect(),
         })
@@ -379,6 +380,7 @@ impl ToolExecutor for RefusingExecutor {
                     verdict: crate::sdk_codegen::ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
                     dispatch_handle: None,
                     next_commands: self.next.clone(),
+                    parts: Vec::new(),
                 })
                 .collect(),
         })

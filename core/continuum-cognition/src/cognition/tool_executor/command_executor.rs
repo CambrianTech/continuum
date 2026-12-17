@@ -738,14 +738,6 @@ impl ToolExecutor for CommandToolExecutor {
                     let mut images = images.into_iter();
                     let image = images.next();
                     let additional_images: Vec<_> = images.collect();
-                    verdicts.push(CallVerdict {
-                        image,
-                        additional_images: (!additional_images.is_empty()).then_some(additional_images),
-                        tool_use_id: tool_use_id.clone(),
-                        verdict,
-                        dispatch_handle,
-                        next_commands: Vec::new(),
-                    });
 
                     // boundary: tool-result transcript now contains a durable image reference.
                     // The result goes on as TEXT: a result whose body is one long string field
@@ -757,14 +749,21 @@ impl ToolExecutor for CommandToolExecutor {
                     let cause = (status == super::answer::Status::Failed).then(|| super::answer::exit_cause(&value)).flatten();
                     super::answer::without_empty_fields(&mut value);
                     let task = dispatch_handle.filter(|_| status == super::answer::Status::Running).map(|h| h.to_string());
-                    let full = super::answer::render(
-                        status,
-                        &call.name,
-                        &call.input,
-                        cause.as_deref(),
-                        &crate::cognition::result_store::result_text(&value),
-                        task.as_deref(),
-                    );
+                    let rendered = crate::cognition::result_store::result_text(&value);
+                    let full = super::answer::render(status, &call.name, &call.input, cause.as_deref(), &rendered.text, task.as_deref());
+                    // Each output a result carries, by its lines in the whole that is saved: a reopen's
+                    // result is a view numbered as its source, so only a fresh save has them.
+                    let body_line = super::answer::body_line(status, &call.name, &call.input, cause.as_deref());
+                    let parts = if reopened.is_some() { Vec::new() } else { rendered.parts.into_iter().map(|part| part.saved_at(body_line)).collect() };
+                    verdicts.push(CallVerdict {
+                        image,
+                        additional_images: (!additional_images.is_empty()).then_some(additional_images),
+                        tool_use_id: tool_use_id.clone(),
+                        verdict,
+                        dispatch_handle,
+                        next_commands: Vec::new(),
+                        parts,
+                    });
                     {
                         // Saved whole and handed back whole with its handle: never a
                         // fragment. The HANDLE rides the result type-level so working
@@ -845,6 +844,7 @@ impl ToolExecutor for CommandToolExecutor {
                         verdict: ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
                         dispatch_handle: None,
                         next_commands,
+                        parts: Vec::new(),
                     });
                     // Nothing ran, so there is no output to save: the refusal reaches her in this
                     // act's result only (`ResultCustody::Refused`), never under an id she could

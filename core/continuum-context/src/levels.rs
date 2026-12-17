@@ -22,6 +22,11 @@
 //! - [`Shape::Output`]: a log or tool output: its head and its tail (errors live at both ends),
 //!   with the count of lines between.
 //! - [`Shape::List`]: entries one per line: the first entries and how many more.
+//! - [`Shape::Outputs`]: one item that carries several outputs (a CI result with a log per failed
+//!   job): each part under its header at its own `Output` level, so every log keeps its own ends.
+//!   The ends of the whole would be the ends of none of them (the M5, 2026-12-11: a 536k-char
+//!   `pr-checks` result whose summary showed GitHub's token permissions, with every failure in
+//!   the elided middle).
 
 /// A numbered line split into its number and its code, by the producer that owns the format.
 pub type NumberedLine<'a> = &'a dyn Fn(&str) -> Option<(u32, &str)>;
@@ -31,6 +36,14 @@ pub enum Shape<'a> {
     Code(NumberedLine<'a>),
     Output,
     List,
+    Outputs(&'a [Part<'a>]),
+}
+
+/// One output inside an item of [`Shape::Outputs`]: the line that names it (what it is and how to
+/// reopen it, its producer's words) and its text.
+pub struct Part<'a> {
+    pub header: &'a str,
+    pub text: &'a str,
 }
 
 /// Whether `level` is worth a version of what it stands for (`whole`): it is smaller. Characters,
@@ -62,6 +75,14 @@ pub fn summarize(full: &str, shape: Shape<'_>) -> Option<String> {
             let level = head(full, budget)?;
             (level.chars().count() <= budget).then_some(level)?
         }
+        // Each part's budget is its own rung, so the split across parts follows their sizes.
+        Shape::Outputs(parts) => parts
+            .iter()
+            .map(|part| {
+                let shown = summarize(part.text, Shape::Output).unwrap_or_else(|| part.text.to_owned()); // unwrap_or: a part with no smaller level is its own
+                format!("{}\n{shown}\n", part.header)
+            })
+            .collect(),
     };
     is_a_level(&summary, full).then_some(summary)
 }
@@ -325,5 +346,29 @@ mod tests {
         assert_eq!(summarize("fn a() {}\n", Shape::Code(&split)), None);
         assert_eq!(summarize("one\ntwo\n", Shape::Output), None);
         assert_eq!(summarize("one\ntwo\n", Shape::List), None);
+    }
+
+    // what this catches: one item carrying several logs summarized by the ends of the whole, which
+    // are the ends of none of them (the M5, 2026-12-11: a pr-checks result's 4 clippy errors and 6
+    // failed tests all sat in the elided middle). Each part keeps its own ends under its header.
+    #[test]
+    fn several_outputs_keep_each_parts_own_ends() {
+        let log = |name: &str, error: &str| {
+            let noise: String = (0..400).map(|i| format!("{name} step {i} ok\n")).collect();
+            format!("{name} begins\n{noise}{error}\n")
+        };
+        let (first, middle, last) = (log("a", "a passed"), log("b", "error: used `unwrap()` on an `Option` value"), log("c", "c passed"));
+        let whole = format!("checks\n{first}{middle}{last}");
+        let parts = [
+            Part { header: "[part checks[0].log]", text: &first },
+            Part { header: "[part checks[1].log]", text: &middle },
+            Part { header: "[part checks[2].log]", text: &last },
+        ];
+        let Some(level) = summarize(&whole, Shape::Outputs(&parts)) else { panic!("several long logs have a level") };
+        assert!(level.contains("error: used `unwrap()` on an `Option` value"), "the middle log's tail survives: {level}");
+        assert!(level.contains("[part checks[1].log]\nb begins"), "each part opens under its header: {level}");
+        assert!(is_a_level(&level, &whole));
+        let Some(ends_of_whole) = summarize(&whole, Shape::Output) else { panic!("a long log has ends") };
+        assert!(!ends_of_whole.contains("error: used"), "the defect this replaces: the whole's ends lose it");
     }
 }

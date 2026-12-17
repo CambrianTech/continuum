@@ -30,6 +30,7 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
             verb: ToolVerb::Search,
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     };
@@ -143,6 +144,7 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
             verb: ToolVerb::classify(name),
             paths: Vec::new(),
             verdict: Default::default(),
+            parts: Vec::new(),
         },
         status: ActStatus::Executed,
     };

@@ -224,6 +224,7 @@ async fn own_history_preserves_corrections_at_each_inference_step() {
                     verb: ToolVerb::classify("code/run"),
                     paths: Vec::new(),
                     verdict: Default::default(),
+                    parts: Vec::new(),
                 },
                 status: ActStatus::Executed,
             }],

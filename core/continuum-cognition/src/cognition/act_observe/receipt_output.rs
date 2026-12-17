@@ -112,6 +112,7 @@ mod tests {
                 verb: ToolVerb::classify(name),
                 paths: Vec::new(),
                 verdict: Default::default(),
+                parts: Vec::new(),
             },
             status: ActStatus::Executed,
         }

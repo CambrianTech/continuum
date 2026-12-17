@@ -245,6 +245,7 @@ pub mod test_support {
                 verb: ToolVerb::classify(name),
                 paths: extract_paths(&input),
                 verdict: Default::default(),
+                parts: Vec::new(),
             },
             status: ActStatus::Executed,
         }
