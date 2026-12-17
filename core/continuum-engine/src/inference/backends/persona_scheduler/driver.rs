@@ -191,6 +191,8 @@ struct Driver<'c, 'm> {
     /// Where the stop preserves minds and the start resumes them (`None`: this node has no home to
     /// write them to, and its minds are dropped at a stop, said once at start).
     store: Option<preserve::Preserved>,
+    /// What each mind learned on this model, kept at every commit (driver/in_work/kept.rs).
+    kept: in_work::kept::KeptShadows,
     /// This core's own live directory (`live/<instance>`, held under its lease while it runs): what lasts only as long
     /// as this process, its seats' optimizer blocks, lives here, so a stop that never releases them (a kill, a
     /// panic) leaves nothing the next core does not reclaim with the instance (Cormac on #6334, 6fd550ebdc: a
@@ -259,7 +261,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) {
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
-                let parts = Parts { blocks, tokens, genome, learning: in_work::InWork::resumed(mind.shadow), decode: Tenure::Resident };
+                let parts = Parts { blocks, tokens, genome, learning: in_work::InWork::default(), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
@@ -397,6 +399,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         record: Outbox::new(record),
         log_failures: continuum_base::probe_writes::Reading::now(),
         answers: 0,
+        kept: in_work::kept::KeptShadows::at(store.dir(), &config.model),
         store: Some(store),
         live,
         model_id: config.model.clone(),

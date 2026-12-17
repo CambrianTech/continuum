@@ -573,11 +573,12 @@ step) and learned nothing: it trained only a shadow held by a *continuous seat*,
   every device and learning holds no VRAM on the 5090 (host vs device step cosine 0.9999, M5; CUDA passed at
   510f7a6d8, Codex 13:16Z). Every mind's optimizer is bound to her own block, the first on a context and each switch
   alike (`opt_new_optimizer`, fork fddb3ed86).
-- *Kept with her across a restart* (`driver/in_work/kept.rs`): a stop that finds her shadow stepped writes her weights
-  and her flushed block as one generation's pair, durable, and her preserved entry names it (`PreservedMind.shadow`),
-  so the stop's one publish commits it with her blocks and sweeps the pair it replaced. A pair that fails is said and
-  her entry names the one she had. Her next growth resumes from the pair her entry names: on the M5 e5f4141d committed
-  step 42, was kept at the 14:20:43Z stop, restored at 14:21:19Z and committed step 43 (145c8a2c24).
+- *Kept with her across a restart* (`driver/in_work/kept.rs`): every commit writes her weights and her flushed block as
+  one pair, durable, and names it in her own saved record (`kept-shadows`, one per mind and model), then removes the
+  pair it replaced. Her next growth resumes from it. Her record is never part of her saved context: that entry is gone
+  whenever a core ends without a stop (her KV file was moved out to be served from), and while her pair hung from it
+  she lost both. On the M5, 2026-12-17 01:23Z, 6c50a2f1 went from step 96 to step 1, and her next 20 commits were
+  refused for want of an entry.
 - *Paced by time* as above (`pace.rs`), and every committed step said on `learning.in_work.committed`, the stats topic
   `mind/learned/stats` once §6's export lands.
 - *Next, in order:* her rows' weight from her amygdala (`label_weight`); adoption, so what she learned is what she

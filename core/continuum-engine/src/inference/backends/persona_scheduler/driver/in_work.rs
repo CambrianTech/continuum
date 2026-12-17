@@ -15,24 +15,16 @@ use llama::{FreshGeometry, Shadow, Walk};
 
 use super::Driver;
 use crate::inference::learning::InWorkPolicy;
-use super::super::preserve::{Generation, PreservedShadow};
+use super::super::preserve::Preserved;
 
 pub(super) mod kept;
 mod pace;
 
-/// Her learning slot in her unit: her shadow's growth this run, and the pair a stop last kept for her (her preserved
-/// entry's), which her shadow grows from and which a stop that writes no new pair names again.
+/// Her learning slot in her unit: her shadow's growth this run. What she learned before is her own record's
+/// (`kept.rs`), read when her shadow grows, never her saved context's.
 #[derive(Default)]
 pub(crate) struct InWork {
-    kept: Option<PreservedShadow>,
     now: Growth,
-}
-
-impl InWork {
-    /// A mind resumed from her preserved entry: her shadow grows from `kept` when she has one.
-    pub(super) fn resumed(kept: Option<PreservedShadow>) -> Self {
-        Self { kept, now: Growth::default() }
-    }
 }
 
 /// Her shadow this run.
@@ -64,8 +56,6 @@ enum Ungrowable {
 /// Why her kept pair could not be resumed: she grows a fresh shadow instead.
 #[derive(Debug, thiserror::Error)]
 enum Unresumable {
-    #[error("this engine has no preserved home to read her kept pair from")]
-    Unhoused,
     #[error("her kept moments could not be copied into her block: {0}")]
     Moments(std::io::Error),
     #[error("her kept weights could not be loaded: {0}")]
@@ -99,10 +89,9 @@ impl Driver<'_, '_> {
         let allowed = self.lane.slack_beside(persona); // a learning step holds the Core: it fits every other mind's slack
         let her = self.engine.active_mut().filter(|her| her.id() == persona)?;
         let mind = MindId { persona, epoch: her.epoch() };
-        let kept = her.parts().learning.kept.clone();
         if let Growth::Ungrown { shrink } = her.parts().learning.now {
             let rank = halved(policy.rank, shrink);
-            let grown = self.grow(&policy, rank, mind, kept).map(|shadow| (shadow, self.ceiling()));
+            let grown = self.grow(&policy, rank, mind).map(|shadow| (shadow, self.ceiling()));
             let her = self.engine.active_mut()?;
             her.parts_mut().learning.now = match grown {
                 Ok((shadow, ceiling)) => {
@@ -158,14 +147,13 @@ impl Driver<'_, '_> {
         self.live.join(format!("{}.in-work.opt", persona.0))
     }
 
-    /// Her shadow, retained on the context: grown from `kept`, the pair her preserved entry names, when she has one (her
-    /// weights read from it, her block copied from it and restored), fresh otherwise. A kept pair that cannot be read
-    /// (unreadable files, or no preserved home to read them from) is said and she grows a fresh one: what she learned
-    /// before is lost, her learning is not.
-    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, mind: MindId, kept: Option<PreservedShadow>) -> Result<Arc<Shadow>, Ungrowable> {
+    /// Her shadow, retained on the context: grown from the pair of her last commit when she has one (her weights read
+    /// from it, her block copied from it and restored), fresh otherwise. A kept pair that cannot be read is said and she
+    /// grows a fresh one.
+    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, mind: MindId) -> Result<Arc<Shadow>, Ungrowable> {
         let persona = mind.persona;
         let block = self.block_path(persona);
-        let resumed = match kept {
+        let resumed = match self.kept.last(persona.0) {
             Some(pair) => match self.resume_kept(persona, &block, pair) {
                 Ok(resumed) => Some(resumed),
                 Err(why) => {
@@ -197,71 +185,55 @@ impl Driver<'_, '_> {
         Ok(shadow)
     }
 
-    /// Her shadow from the pair her last stop kept: her weights loaded, her moments copied into her block and restored.
-    fn resume_kept(&self, persona: PersonaId, block: &std::path::Path, pair: PreservedShadow) -> Result<(llama::LoraAdapter, continuum_persona_llama::GeneBlock), Unresumable> {
-        let store = self.store.as_ref().ok_or(Unresumable::Unhoused)?;
-        let (weights, moments) = (store.dir().join(pair.adapter), store.dir().join(pair.optimizer));
+    /// Her shadow from the pair of her last commit: her weights loaded, her moments copied into her block and restored.
+    fn resume_kept(&self, persona: PersonaId, block: &std::path::Path, pair: kept::PairPaths) -> Result<(llama::LoraAdapter, continuum_persona_llama::GeneBlock), Unresumable> {
+        let kept::PairPaths { weights, moments } = pair;
         std::fs::copy(&moments, block).map_err(Unresumable::Moments)?;
         let adapter = self.model.load_shadow(&weights).map_err(Unresumable::Weights)?;
         continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %weights.display(),
-            "her shadow resumes from the pair her last stop kept: her weights and her moments of one generation");
+            "her shadow resumes from her last commit: her weights and her moments of one generation");
         Ok((adapter, continuum_persona_llama::GeneBlock::restore(block)))
     }
 
-    /// The pair her entry names at a stop of `generation`: a shadow that committed a step this run is written as a new
-    /// pair in `home`; any other keeps the pair she had. A pair that could not be written is said, and she keeps the pair
-    /// she had: her weights and her moments are never of two generations, and her blocks are preserved either way.
-    pub(super) fn keep_in_work(&self, persona: PersonaId, learning: InWork, home: &std::path::Path, generation: Generation) -> Option<PreservedShadow> {
-        // only a shadow that committed a step has learned anything: one grown and never stepped (unpriced, or no step
-        // yet, so her block was never mapped) has nothing newer than the pair she had
-        let shadow = match learning.now {
-            Growth::Learning { shadow, said, kept, .. } if said > kept => shadow,
-            Growth::Learning { .. } | Growth::Ungrown { .. } => return learning.kept,
-        };
-        let flush = || flushed(&shadow);
-        match kept::write(home, persona.0, generation, &shadow.adapter, &self.block_path(persona), flush) {
-            Ok(pair) => {
-                continuum_base::probe!(class = "learning.in_work.kept", persona = %persona.0, generation = generation.number(), "her shadow was kept with her: her next start resumes it");
-                Some(pair)
-            }
-            Err(why) => {
-                continuum_base::probe!(class = "learning.in_work.unkept", persona = %persona.0, why = %why, kept_before = learning.kept.is_some(),
-                    "her shadow's pair was not written at this stop: her entry names the pair she had, if any");
-                learning.kept
-            }
+    /// At her stop: the steps her last commit's pair does not hold yet are kept. One that could not be is said, and her
+    /// record names the pair it had.
+    pub(super) fn keep_in_work(&self, persona: PersonaId, learning: &InWork, custody: &mut Preserved) {
+        // only a shadow that committed a step has learned anything since: one grown and never stepped has no block yet
+        let Growth::Learning { shadow, said, kept, .. } = &learning.now else { return };
+        if said <= kept {
+            return;
+        }
+        match self.keep_pair(persona, shadow, custody) {
+            Ok(()) => continuum_base::probe!(class = "learning.in_work.kept", persona = %persona.0, steps = said, "her shadow was kept at her stop: her next start resumes it"),
+            Err(why) => continuum_base::probe!(class = "learning.in_work.unkept", persona = %persona.0, steps = said, kept_steps = kept, why = %why,
+                "her shadow's pair was not kept at this stop: her next start resumes the one before"),
         }
     }
 
-    /// Her pair at a commit, written and published at once: a crash loses only the steps since, never pairs her weights
-    /// with another generation's moments (Codex, 2026-12-14; failpoints in `preserve.rs`). A pair not kept here is said,
-    /// and her stop writes it with her blocks.
+    /// At a commit: her pair is kept at once, so a core that ends without a stop loses only the steps since (Codex,
+    /// 2026-12-14). One that could not be is said, and her next commit or her stop keeps it.
     fn keep_at_commit(&mut self, persona: PersonaId, shadow: &Shadow, steps: u64) {
-        let Some(store) = self.store.as_ref() else { return }; // no preserved home: her stop says so
+        let Some(mut custody) = self.store.take() else { return }; // stopping: her stop keeps it
         let started = std::time::Instant::now();
-        let pair = match kept::write(store.dir(), persona.0, Generation::fresh(), &shadow.adapter, &self.block_path(persona), || flushed(shadow)) {
-            Ok(pair) => pair,
-            Err(why) => {
-                continuum_base::probe!(class = "learning.in_work.commit_unkept", persona = %persona.0, steps, why = %why, "her pair was not written at this commit: her stop writes it");
-                return;
-            }
-        };
-        let served = super::super::preserve::ServedModel { model: self.model_id.clone() };
-        let Some(store) = self.store.as_mut() else { return };
-        match store.keep_shadow(&served, persona.0, &pair) {
-            Ok(unremoved) => {
-                if let Some(her) = self.engine.active_mut().filter(|her| her.id() == persona) {
-                    let learning = &mut her.parts_mut().learning;
-                    learning.kept = Some(pair);
-                    if let Growth::Learning { kept, .. } = &mut learning.now {
-                        *kept = steps;
-                    }
+        let written = self.keep_pair(persona, shadow, &mut custody);
+        self.store = Some(custody);
+        match written {
+            Ok(()) => {
+                if let Some(Growth::Learning { kept, .. }) = self.engine.active_mut().filter(|her| her.id() == persona).map(|her| &mut her.parts_mut().learning.now) {
+                    *kept = steps;
                 }
                 continuum_base::probe!(class = "learning.in_work.commit_kept", persona = %persona.0, steps, took_ms = started.elapsed().as_millis() as u64,
-                    unremoved = unremoved.len() as u64, "her pair was published at this commit: a crash resumes these steps");
+                    "her pair was kept at this commit: a crash resumes these steps");
             }
-            Err(why) => continuum_base::probe!(class = "learning.in_work.commit_unpublished", persona = %persona.0, steps, why = %why,
-                "her pair was written but not named: the next publish sweeps it, her stop writes her pair"),
+            Err(why) => continuum_base::probe!(class = "learning.in_work.commit_unkept", persona = %persona.0, steps, why = %why, "her pair was not kept at this commit: her next one, or her stop, keeps it"),
         }
+    }
+
+    /// Her shadow as it is now, kept as her record's pair, under her custody: a core that does not hold her never
+    /// replaces what she learned in the one that does.
+    fn keep_pair(&self, persona: PersonaId, shadow: &Shadow, custody: &mut Preserved) -> Result<(), kept::Unkept> {
+        custody.take_custody(persona.0).map_err(kept::Unkept::Custody)?;
+        self.kept.keep(persona.0, &self.block_path(persona), || flushed(shadow), |weights| shadow.adapter.save(weights))
     }
 
     /// The most rows a step of hers labels: one ubatch, the engine's own step. Never memory: her pace sets the share.

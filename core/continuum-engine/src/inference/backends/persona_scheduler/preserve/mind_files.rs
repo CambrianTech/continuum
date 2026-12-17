@@ -74,8 +74,6 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub held: &'a [i32],
     /// Every checkpoint she keeps under the genes her blocks were computed under.
     pub checkpoints: Vec<LeavingCheckpoint<'a>>,
-    /// Her shadow's pair, already durable: written this stop, or the one she kept before.
-    pub shadow: Option<super::PreservedShadow>,
     /// The generation her blocks end with, while they do (`History::ends_with`).
     pub answered: Option<(crate::ai::RequestId, usize)>,
 }
@@ -132,7 +130,7 @@ fn holds_exactly(checkpoint: &PersonaCheckpoint, end: usize, held: usize) -> Res
 impl Preserved {
     /// Hold `persona`'s custody for the rest of this process: an OS lock beside her files, taken without
     /// waiting, so a core that finds it held leaves her files alone. Held already is held.
-    fn take_custody(&mut self, persona: uuid::Uuid) -> io::Result<()> {
+    pub(in crate::inference::backends::persona_scheduler) fn take_custody(&mut self, persona: uuid::Uuid) -> io::Result<()> {
         if self.custody.contains_key(&persona) {
             return Ok(());
         }
@@ -191,7 +189,7 @@ impl Preserved {
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoints, shadow, answered } = her;
+        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoints, answered } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
@@ -221,7 +219,6 @@ impl Preserved {
             kv: in_kv.then_some(kv),
             tokens: Tokens { name: tokens, count: held.len() as u64 },
             checkpoints,
-            shadow,
             answered: answered.map(|(request, end)| super::PreservedAnswer { request, end: end as u64 }),
         })
     }
