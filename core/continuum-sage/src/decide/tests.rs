@@ -1,3 +1,5 @@
+mod switch_cost;
+
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
@@ -470,6 +472,22 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue]), "unpaid: the policy may only continue her");
     let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(830)));
     assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue, lane::Action::Switch(0)]), "paid: the switch is the policy's to weigh");
+}
+
+// A copy on the 5090 used most of the next wait before the first plain step.
+// Replay d7fadec4ae424755, decisions 929 and 930, times rounded to microseconds.
+#[test]
+fn an_incoming_copy_cannot_pay_for_a_forced_return_before_the_bound() {
+    for (served, price, waited) in [(61_000, 474_963, 519_358), (34_000, 469_160, 510_780)] {
+        let running = lane::Mind { on_core: hers(Duration::from_micros(served)), step: hers(Duration::from_millis(31)), ..mind(1, 0) };
+        let waiter = lane::Mind { switch_in: hers(Duration::from_micros(price)), waited: Duration::from_micros(waited), ..mind(2, 0) };
+        let at = |peer| lane::Situation { running: Some(running), ready: vec![peer], batch_width: 1, batch_tokens: 2_048, background_owed: false };
+        assert_eq!(envelope::<Lane<u8>>(&at(waiter)).0, Gate::Forced(lane::Action::Continue));
+        let due = lane::Mind { waited: Duration::from_secs(1), ..waiter };
+        assert_eq!(envelope::<Lane<u8>>(&at(due)).0, Gate::Forced(lane::Action::Switch(0)));
+        let urgent = lane::Mind { urgency: Urgency::Urgent, ..waiter };
+        assert_eq!(envelope::<Lane<u8>>(&at(urgent)).0, Gate::Forced(lane::Action::Switch(0)));
+    }
 }
 
 // what this catches: a Core whose minds are always switched in never measures a plain step, so it never learns a
