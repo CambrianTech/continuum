@@ -76,7 +76,7 @@ pub(super) fn register_ai_provider_and_genome_modules(
         // The serving engine's gene catalog changes only through the genome's owner of loaded genes,
         // under the same authority and custody as learning (CONTINUUM-ENGINE 4.10 P4a).
         if crate::inference::llama_server::genome_catalog::install(
-            crate::genome::gene_residency::catalog::GeneCatalog::new(authority()),
+            crate::genome::gene_catalog::GeneCatalog::new(authority()),
         )
         .is_err()
         {

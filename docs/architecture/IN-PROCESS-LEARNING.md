@@ -64,7 +64,7 @@ The form on canary at 5138272ccc cannot work on an edge node:
 | Learning from work waits behind a credit gate | `continuum-mind/src/persona/training_producer/` | M5 health line, 2026-11-27: "credit accepted 0" |
 | Dreams are a `BrainRegion` | `continuum-academy/src/cognition/dream_consolidation/region.rs` | |
 | Learning state leaves the device as an encoding | `llama_opt_shadow_state_write` (a serialized write to a `FILE`) | a page move that serializes |
-| Genes have a private memory owner beside the placer | `continuum-genome/src/genome/gene_residency.rs` (`DeviceTenant`, `PressureBroker`, LRU-2) | |
+| Genes have a private memory owner beside the placer (deleted 2026-12-17: the engine loads a worn gene and leases its buffers) | `continuum-engine/src/inference/backends/llamacpp/gene_load.rs` | |
 | The form that matched the engine was closed | #6203, "A lesson is her ordinary decode with labels", closed unmerged 2026-11-25 as superseded by the seat form | |
 
 The tiled exact walk was built in the fork (`llama-context-learn-tiles.cpp`, `llama_opt_learn_tile`,
@@ -375,8 +375,8 @@ sparser checkpoints (more replay), then the lesson spread over more frames (0.4,
 the whole node is over budget, the placer raises one bias that steps every holder down a level a little (0.2, "Over
 budget, lower detail everywhere a little"), learning's tile among them.
 
-**One placer for genes too.** `gene_residency` becomes a `Resident` under the placer, its pages moved by the
-Streamer. Its `DeviceTenant`, its `PressureBroker` path and its own LRU-2 are deleted; a gene's heat is its weight in
+**One placer for genes too.** The engine's gene table (`llamacpp/gene_load.rs`) becomes a `Resident` under the placer,
+its pages moved by the Streamer (`gene_residency`, its `DeviceTenant` and LRU-2 were deleted 2026-12-17); a gene's heat is its weight in
 the phenotypes that wear it, read from the one importance (0.2, "What many depend on streams first").
 
 ## On and off
@@ -410,7 +410,7 @@ Each principle of the engine (CONTINUUM-ENGINE.md §1, SAGE.md, object model 0.2
 | Streaming designed to keep up: prefetch by predicted need | the walk names its pages in reverse order, an exact forecast | |
 | Never a hole, a lower level instead | smaller tile, sparser checkpoints, more frames, the global bias | |
 | Archetypes separate from instances | stable genes are shared archetypes; the shadow is her instance | |
-| What many depend on streams first | a gene's heat is its weight across wearers | `gene_residency` under the placer (slice 3) |
+| What many depend on streams first | a gene's heat is its weight across wearers | the engine's gene table under the placer (slice 3) |
 | Persistence never stalls the frame | the generation's write is throughput work | |
 | The worst cost is recomputing what did not change | context from her cache, lessons from captures, never a rebuilt prompt | |
 | Simulate, never play back; salience is compression | spans weighted by her own appraisal; dreams recombine her engrams | perception and the amygdala as components (THE-WHOLE-MIND §12, gap 2) |
@@ -437,7 +437,6 @@ Proposed; nothing lands until Joel has seen this list. In the change that lands 
 - `DreamConsolidationRegion` (`continuum-academy/src/cognition/dream_consolidation/`): her hippocampus's dreamer
   becomes a `LabelSource`.
 - The academy's `bench_round` and `held_out` feeding training.
-- `gene_residency`'s `DeviceTenant`, `PressureBroker` path and LRU-2.
 - llama-server's learn endpoint (`tools/server/server-context-learn.inc`), its HTTP adapter and the grant ledger
   (`llama_server/learn_ledger.rs`).
 

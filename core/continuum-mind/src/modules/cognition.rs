@@ -26,7 +26,7 @@
 //! - `cognition/check-adequacy`: Batch adequacy check
 //!
 //! The TS-era `cognition/genome-*` family and `sync-domain-classifier` are deleted: which genes
-//! a turn runs is `genome::composer`, where they live is `genome::gene_residency`.
+//! a turn runs is `genome::composer`, where they live is the engine (`llamacpp/gene_load.rs`).
 //! - `inbox/create`: Create persona inbox (alias for create-engine)
 //!
 //! Every command is a typed object whose params serde decodes at the boundary: a required field

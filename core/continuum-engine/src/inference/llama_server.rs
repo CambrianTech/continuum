@@ -88,8 +88,6 @@ mod learn_ledger;
 pub use learn_ledger::{LearningEngine, GrantRefusal, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
 mod learn_residency;
 pub use learn_residency::{CoveringLease, LeaseKind, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
-mod gene_pages;
-pub use gene_pages::{gene_seats, page_gene, GeneMove, GenePageError, GeneSeat};
 pub(crate) use genome::gene_stage_name;
 #[cfg(test)]
 use genome::genome_paths_of;

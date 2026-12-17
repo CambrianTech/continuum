@@ -262,15 +262,12 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
             return None;
         }
     };
-    let residency = crate::genome::gene_residency::GeneResidency::global();
-    let now_ms = continuum_base::time::EpochMs::now().millis();
     let all = crate::genome::gene_trial::her_genes(&trials, persona, &base);
     let blocks = held_phenotype(persona, all.iter().map(|(gene, _)| gene));
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> =
         all.into_iter().filter(|(_, standing)| standing.may_run()).map(|(gene, _)| gene).collect();
     if genes.is_empty() {
-        residency.record_turn(persona, &Phenotype::default(), now_ms);
         return Some(Composed { proposed: Phenotype::default(), held: blocks });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
@@ -300,13 +297,10 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
     };
     let need = embedded.as_ref().and_then(|(id, vector, null)| perceived(persona, id, vector, *null));
     let held = Held::of(persona);
-    // Capacity: every gene she may run. Each is loaded in the engine (her trial loaded it), and
-    // one in host RAM pages back in on demand; the residency owner keeps her current ones on the
-    // device and pages the cold ones out under the one device budget.
+    // Capacity: every gene she may run. The engine loads one when a turn first wears it and leases its
+    // memory on the node's board (`llamacpp/gene_load.rs`).
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
-    residency.record_turn(persona, &selection.phenotype, now_ms);
-    residency.schedule_reconcile();
     Some(Composed { proposed: selection.phenotype, held: blocks })
 }
 

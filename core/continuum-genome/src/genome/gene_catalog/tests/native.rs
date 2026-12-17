@@ -43,7 +43,7 @@ fn required(var: &str) -> String {
 /// [`GENE`]: the gene the catalog loads and retires. (The engine wrote it over HTTP once; that writer
 /// was the trainer's and left with it, card 28aac827.)
 fn place_gene(train_dir: &std::path::Path) {
-    std::fs::copy(required("CONTINUUM_NATIVE_ENGINE_GENE"), train_dir.join(GENE)).expect("test: the gene is placed in the train dir");
+    std::fs::copy(required("CONTINUUM_NATIVE_ENGINE_GENE"), train_dir.join(GENE)).expect("test: the gene is placed in the train dir"); // test: a copy into our own temp dir
 }
 
 fn free_port() -> u16 {

@@ -1,5 +1,4 @@
-//! The node's one owner of which genes the serving engine holds (CONTINUUM-ENGINE 4.10 P4a), the tier
-//! above [`super::GeneResidency`]'s paging: a gene joins through the seat path every learner uses
+//! The node's one owner of which genes a serving engine's catalog holds (CONTINUUM-ENGINE 4.10 P4a): a gene joins through the seat path every learner uses
 //! (measured, leased into custody, registered as a residency, loaded inside it) and leaves bound to
 //! the engine identity the change was read under. The engine decides what changes and asks here
 //! through [`GenomeCatalog`]; nothing else mutates its catalog.
