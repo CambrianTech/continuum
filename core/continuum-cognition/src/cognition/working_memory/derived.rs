@@ -31,3 +31,15 @@ pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializ
         }
     }
 }
+
+/// [`or_none`] for a derived field whose absent value is its empty one (her act-time fits): one that
+/// no longer decodes is dropped to empty, exactly as a checkpoint written before the field reads.
+/// On 2026-12-11 the IntelMac hosted none of its eight residents ("workspace registration failed:
+/// missing field `min_x`"): their checkpoints held the fit of another build, and the fit is
+/// measured again from her next acts.
+pub(crate) fn or_empty<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<T, D::Error> {
+    Ok(match or_none(deserializer)? {
+        Some(value) => value,
+        None => T::default(),
+    })
+}

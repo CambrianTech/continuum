@@ -97,7 +97,7 @@ pub(crate) async fn decide(
 
 /// The buckets with a pending submission, split by whether `served_model` names their base: keys
 /// only (a projected scan of the pending journal), so a pass never holds another bucket's rows. A
-/// pass reads one bucket's rows when it takes that bucket's gate (`DurableStore::arrivals_in`).
+/// pass counts one bucket's rows when it takes that bucket's gate (`DurableStore::pending_counts`).
 pub(crate) struct Waiting {
     /// On the base this engine serves: what a pass may seat.
     pub(crate) here: Vec<BucketKey>,

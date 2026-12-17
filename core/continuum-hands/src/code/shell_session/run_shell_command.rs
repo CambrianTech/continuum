@@ -52,44 +52,8 @@ pub(super) async fn run_shell_command(
             return;
         }
     };
-    // Run as the USER'S LOGIN SHELL so every persona inherits the user's COMPLETE
-    // environment — their PATH and every program they've installed (uv, cargo, node,
-    // pyenv, git…) — exactly like Claude Code runs in the user's own shell. A bare
-    // non-login `bash -c` only sees whatever env the CORE happened to launch with and
-    // never sources the profile, so a persona could be missing the user's whole
-    // toolchain (measured 2026-08-11: a login zsh resolves uv/cargo/node; a non-login
-    // shell resolves none). On Unix use `$SHELL` (the user's own shell) as a login
-    // shell; fall back to the located POSIX bash. Windows keeps the located bash (the
-    // shell_portable WSL-shim guard) — its env model differs and $SHELL is absent.
-    //
-    // The ENVIRONMENT comes from the user's login shell; the LANGUAGE is always bash.
-    // Citizens (and every model) write bash: `echo '===' ; grep … | head`. Running that
-    // text in a login zsh broke whole commands on `==`/`=word` expansion ("zsh: ==
-    // not found", M5 2026-10-17, three residents, a lost turn each). So the login shell
-    // only loads the profile and then execs the located bash on the command, which
-    // travels in the environment (`CONTINUUM_SHELL_COMMAND`) so no quoting layer can
-    // mangle it.
-    let (shell_bin, shell_args): (PathBuf, Vec<std::ffi::OsString>) = if cfg!(windows) {
-        (bash, vec!["-c".into()])
-    } else {
-        match std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.is_empty() && Path::new(s).exists())
-        {
-            Some(user_shell) => (
-                PathBuf::from(user_shell),
-                vec![
-                    "-lc".into(),
-                    format!(
-                        "exec '{}' -c \"$CONTINUUM_SHELL_COMMAND\"",
-                        bash.display().to_string().replace('\'', "'\\''")
-                    )
-                    .into(),
-                ],
-            ),
-            None => (bash, vec!["-lc".into()]),
-        }
-    };
+    // The user's login environment, the language always bash (`continuum_host::login_shell`).
+    let continuum_host::login_shell::Invocation { program: shell_bin, args: shell_args } = continuum_host::login_shell::invocation(bash);
     let command_in_env = shell_args.len() == 2;
 
     // Layer the per-task PATH prefix (the era venv's bin) ON TOP of the login-loaded
@@ -160,6 +124,7 @@ pub(super) async fn run_shell_command(
             return;
         }
     };
+    crate::system_resources::child_class::lower(child.id(), "shell_session");
 
     // Store PID for external kill capability
     if let Some(pid) = child.id() {
@@ -246,9 +211,7 @@ pub(super) async fn run_shell_command(
             // Branch 3: Timeout fires
             _ = tokio::time::sleep(Duration::from_millis(timeout)) => {
                 // Check if already killed
-                let already_done = state_wait.lock()
-                    .map(|s| s.status != ShellExecutionStatus::Running)
-                    .unwrap_or(false);
+                let already_done = state_wait.lock().is_ok_and(|s| s.status != ShellExecutionStatus::Running);
 
                 if !already_done {
                     if let Ok(mut s) = state_wait.lock() {
