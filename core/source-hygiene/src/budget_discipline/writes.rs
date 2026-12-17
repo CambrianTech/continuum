@@ -39,3 +39,46 @@ impl SourceRule for WritesOutsideAClass {
         sites(file, self.name(), |code| WRITES.iter().find(|w| code.contains(**w)).map(|w| format!("writes with `{w}`")))
     }
 }
+
+/// `uncapped_appends`: a file opened to append outside the writers that bound one. A log nobody bounded is never
+/// missed until the disk is full: 8 GB of module logs and a 1.9 GB stderr file on the M5 (2026-12-17). Append through
+/// `continuum_kernel::routing::capped_appender::CappedAppender`.
+pub struct UncappedAppends;
+
+const APPENDERS: &[&str] = &[
+    "core/continuum-kernel/src/routing/capped_appender.rs",
+    "core/continuum-kernel/src/system_resources/disk_reporters",
+    "core/continuum-host/src/",
+];
+
+impl SourceRule for UncappedAppends {
+    fn name(&self) -> &'static str {
+        "uncapped_appends"
+    }
+
+    fn check(&self, file: &SourceFile) -> Vec<Violation> {
+        if is_vendored(file) || owned_by(file, APPENDERS) {
+            return Vec::new();
+        }
+        sites(file, self.name(), |code| code.contains(".append(true)").then(|| "appends with no bound".to_owned()))
+    }
+}
+
+/// `log_statements`: every statement that writes a log line. On 2026-12-17 production code held 1,437 probe classes and
+/// no code or script read 1,376 of them; nobody ever took one out. A new one is paid for by deleting an old one.
+pub struct LogStatements;
+
+const LOGS: &[&str] = &["probe!(", "trace!(", "debug!(", "info!(", "warn!(", "error!(", "println!(", "_debug!(", "_info!(", "_warn!(", "_error!("];
+
+impl SourceRule for LogStatements {
+    fn name(&self) -> &'static str {
+        "log_statements"
+    }
+
+    fn check(&self, file: &SourceFile) -> Vec<Violation> {
+        if is_vendored(file) {
+            return Vec::new();
+        }
+        sites(file, self.name(), |code| LOGS.iter().any(|log| code.contains(log)).then(|| "writes a log line".to_owned()))
+    }
+}

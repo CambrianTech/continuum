@@ -150,13 +150,11 @@ impl Embed for NoEmbedder {
     }
 }
 
-/// The cache her spans tell their changes to: until a cache system schedules their forms, each change is a probe.
+/// The cache her spans tell their changes to: none schedules their forms yet, so a change is heard by nobody.
 struct Told;
 
 impl Watch for Told {
-    fn changed(&self, block: Weak<MemoryBlock>, change: Change) {
-        let id = block.upgrade().map(|block| block.id());
-        continuum_base::probe!(class = "blocks.generated.changed", block = ?id, change = ?change, "a generated span's form changed");
+    fn changed(&self, _block: Weak<MemoryBlock>, _change: Change) {
     }
 }
 

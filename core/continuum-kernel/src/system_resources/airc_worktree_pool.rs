@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use super::bounded_command::{capture, Captured};
 use super::checkout_output::{checkouts_by_touch, git, shed_idle_output};
-use super::disk_reporters::{dir_size_bytes, TrackedDir};
+use super::disk_reporters::TrackedDir;
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 
 // event-exempt: airc's drain reads each card's PR from GitHub, which may never answer; the drain's
@@ -102,8 +102,7 @@ impl ResourcePool for AircWorktreePool {
         self.tracked.bytes()
     }
 
-    /// One drain per scope. Each checkout is sized before the drains (a walk per relief pass with a
-    /// scope to drain; relief asks again only on news), and the receipt is the ones that went.
+    /// One drain per scope. Each checkout's size is the scanner's, and the receipt is the ones that went.
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
         let found = checkouts_by_touch(self.tracked.path());
         // The first rung, no card decision needed: idle checkouts give back the output their project
@@ -120,11 +119,10 @@ impl ResourcePool for AircWorktreePool {
         if homes.is_empty() {
             return shed;
         }
-        let sized: Vec<(PathBuf, u64)> = checkouts.into_iter().map(|checkout| {
-            let bytes = dir_size_bytes(&checkout);
-            (checkout, bytes)
-        }).collect();
-        let bound = match u32::try_from(sized.len()) {
+        // The scanner's own sizes: walking every checkout here read 3.5 million entries a drain (the M5, 2026-12-17).
+        // One too small to be measured apart is drained all the same; the scanner's next pass credits its room.
+        let sized: Vec<(PathBuf, u64)> = checkouts.iter().filter_map(|checkout| Some((checkout.clone(), self.tracked.held(checkout)?))).collect();
+        let bound = match u32::try_from(checkouts.len()) {
             Ok(count) => DRAIN_PER_CHECKOUT.saturating_mul(count),
             Err(_) => Duration::MAX, // more checkouts than a u32 counts: no bound shorter than their drain
         };
@@ -153,6 +151,7 @@ impl ResourcePool for AircWorktreePool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::disk_reporters::dir_size_bytes;
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {

@@ -184,6 +184,11 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // pruned (preciousObjects), so its size is the class to watch.
         TrackedDir::derived("airc-mirrors", home.join(".airc/mirrors")),
         TrackedDir::derived("logs", continuum.join("logs")),
+        // Every module's log (`modules::logger`): 8.0 GB on the M5 (2026-12-17) in no class, two files dead since
+        // November, while the pool meant for it watched `jtag/logs/probes`, a directory nothing writes.
+        TrackedDir::derived("module-logs", continuum.join("jtag/logs")),
+        // What agents keep by hand to prove a finding: 46 GB on the M5 (2026-12-17) in no class.
+        kept(continuum, "evidence"),
         // Run ledgers (`<continuum>/progress/<kind>/<run>.json`): a detached job's live progress
         // row and its terminal result, read by `*/status` across processes. Written through the
         // class (genome::teach::progress::write_teach_ledger for teach runs).
@@ -201,10 +206,6 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // orphaned a full clone that no reporter could see, the silent-class shape
         // the 2026-07-13 incident was about.
         TrackedDir::derived("eval-roots", std::env::temp_dir().join("continuum-eval")),
-        // Diagnostic captures: cognition kv-diag snapshots. Opt-in writers,
-        // bounded by operator attention in practice — tracked so "in practice"
-        // never becomes the 2026-07-13 silent-class shape.
-        kept(continuum, "eval-captures"),
         // KV disk pages (restore economy): one file per activity, overwritten on
         // each save, under one subdir per MODEL (any window restores from it).
         // Bounded by residents × rooms per model, and by the save-side store

@@ -100,6 +100,25 @@ fn a_private_probe_is_found_and_the_authority_is_not() {
     assert_eq!(found(&PrivateProbes, "core/continuum-kernel/src/gpu/monitor.rs", "Command::new(\"nvidia-smi\")"), 0);
 }
 
+// what this catches: a log opened with no bound (8 GB of them on the M5, 2026-12-17). The count only falls, and a
+// touched file ends with none.
+#[test]
+fn uncapped_appends_fall_and_touched_files_have_none() {
+    assert_eq!(found(&UncappedAppends, CONSUMER, "let f = OpenOptions::new().create(true).append(true).open(p)?;"), 1);
+    assert_eq!(found(&UncappedAppends, "core/continuum-kernel/src/routing/capped_appender.rs", "OpenOptions::new().append(true).open(p)"), 0);
+    judge(&UncappedAppends, "Append through continuum_kernel::routing::capped_appender::CappedAppender, which rotates at a cap.");
+}
+
+// what this catches: log statements only ever being added (1,376 of 1,437 probe classes read by nothing, 2026-12-17).
+#[test]
+fn log_statements_only_fall() {
+    assert_eq!(found(&LogStatements, CONSUMER, "continuum_base::probe!(class = \"a.b\", \"said\");"), 1);
+    let sites = scan(&[&LogStatements]);
+    crate::ratchet::hold_sites("log_statements", &sites, crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::SweptByCrate), || {
+        "log statements rose. Delete one nothing reads for each you add.".to_owned()
+    });
+}
+
 // what this catches: a write to a path the writer chose, and the ORM and the disk classes
 // staying quiet.
 #[test]

@@ -210,41 +210,15 @@ pub(super) fn register_pressure_broker(
             "ResourceDaemon lease pools registered with PressureBroker (VRAM/RAM/disk leases)"
         );
 
-        // Register a `FilesystemTierPool` for the probe JSONL
-        // rotation dir — closes the broker → pool → real eviction
-        // loop end-to-end. When disk pressure crosses the broker's
-        // act_above threshold, the broker walks the registered pools
-        // and asks each to free bytes; this pool actually does it
-        // (deletes oldest probe files until want_bytes are freed).
-        //
-        // The probe sink's own `tracing_appender::rolling` handles
-        // the time axis (daily rotation, 7-day retention); this pool
-        // handles the space-pressure axis (broker-driven eviction
-        // when disk is hot). Both bounds active simultaneously.
-        //
-        // Soft cap = 500 MB. Picked to be larger than a typical
-        // 7-day probe window (probably < 100 MB even under heavy
-        // capture) but bounded so a runaway sprinkle / leak gets
-        // visible to the broker before disk fills.
-        const PROBE_POOL_SOFT_CAP_BYTES: u64 = 500 * 1024 * 1024;
-        if let Ok(home) = crate::paths::continuum_home() {
-            let probe_dir = home.join("jtag/logs/probes");
-            broker.register(Arc::new(crate::paging::FilesystemTierPool::new(
-                "probe-jsonl",
-                probe_dir,
-                PROBE_POOL_SOFT_CAP_BYTES,
-            )) as Arc<dyn crate::paging::pool::ResourcePool>);
-            log_info!(
-                "ipc",
-                "server",
-                "FilesystemTierPool 'probe-jsonl' registered with PressureBroker (soft cap 500 MB)"
-            );
-        } else {
-            log_error!(
-                "ipc",
-                "server",
-                "no HOME — probe-jsonl FilesystemTierPool not registered"
-            );
+        // Every module's log, oldest first when the disk is tight. The probe ledger has its own owner
+        // (`RotationLogPool`, above); this one has the same ceiling.
+        match crate::system_resources::tracked_dir("module-logs") {
+            Some(logs) => {
+                let pool = crate::paging::FilesystemTierPool::new("module-logs", logs.path().to_path_buf(), crate::routing::capped_appender::rotation_budget_bytes())
+                    .removing_with(Arc::new(crate::modules::logger::evict_unless_open));
+                broker.register(Arc::new(pool) as Arc<dyn crate::paging::pool::ResourcePool>);
+            }
+            None => log_error!("ipc", "server", "module-logs is not a tracked class: no pool evicts it"),
         }
 
         // Register a `FilesystemTierPool` for the tool-output spill dir — the

@@ -173,6 +173,11 @@ impl SizeTree {
         self.0.lock().mark_all();
     }
 
+    /// What `path` held when last measured; `None` when it is small enough to be counted within its parent.
+    pub(crate) fn held(&self, path: &Path) -> Option<u64> {
+        self.0.lock().find(path).map(|node| node.total().bytes)
+    }
+
     /// Walk what changed, store it, and split what grew large.
     pub(crate) fn refresh(&self, claim: Option<Claim<'_>>) -> Refresh {
         let mut work = Vec::new();

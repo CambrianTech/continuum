@@ -80,6 +80,26 @@ impl<U: UseCase> Record<U> {
     }
 }
 
+/// One constraint's broken outcomes so far: how many, and the one furthest past its limit.
+#[derive(Clone, Copy)]
+struct Broken {
+    times: u64,
+    worst: Violation,
+}
+
+impl Broken {
+    /// `so_far` with one more; another constraint starts its own count.
+    fn with(so_far: Option<Self>, violation: Violation) -> Self {
+        let past = |v: &Violation| (v.measured - v.limit).abs();
+        match so_far {
+            Some(Self { times, worst }) if worst.constraint == violation.constraint => {
+                Self { times: times + 1, worst: if past(&violation) > past(&worst) { violation } else { worst } }
+            }
+            Some(_) | None => Self { times: 1, worst: violation },
+        }
+    }
+}
+
 /// Envelope, then policy, then record. The executor carries out the action and reports its outcome
 /// by id; the closed record is what the policy learns from, at that moment, and what replay reads.
 pub struct Decider<U: UseCase> {
@@ -88,6 +108,8 @@ pub struct Decider<U: UseCase> {
     ring: Vec<Record<U>>,
     next: u64,
     clock: u64,
+    /// The constraint being broken, not yet said in full.
+    broken: Option<Broken>,
     /// Where its decisions are captured, issue and outcome each at its boundary, and its run there; `None`: nothing is done.
     capture: Option<(super::capture::Sink<U>, super::capture::Run)>,
 }
@@ -95,7 +117,7 @@ pub struct Decider<U: UseCase> {
 impl<U: UseCase> Decider<U> {
     /// `capacity`: how many records it keeps, declared (a view's window, charged like any memory).
     pub fn new(policy: Box<dyn Policy<U>>, capacity: NonZeroUsize) -> Self {
-        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0, capture: None } // cold: the decider is built once; its buffers are reused at every decision
+        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0, broken: None, capture: None } // cold: the decider is built once; its buffers are reused at every decision
     }
 
     /// Capture every decision from now on: its issue when it is written, its outcome when it arrives.
@@ -204,8 +226,14 @@ impl<U: UseCase> Decider<U> {
         self.clock += 1;
         slot.closed = Some(self.clock);
         slot.violation = U::constraint(&outcome);
-        if let Some(violation) = &slot.violation {
-            continuum_base::probe!(class = "sage.decide.violated", use_case = U::NAME, constraint = violation.constraint, measured = violation.measured, limit = violation.limit, "an outcome broke its use case's constraint");
+        if let Some(violation) = slot.violation {
+            let broken = Broken::with(self.broken.take(), violation);
+            // Said at its 1st, 2nd, 4th, 8th... outcome with its count and its worst: every decision is already in the
+            // capture, and one record each was 5,678 of one ledger's 52,101 (the M5, 2026-12-17).
+            if broken.times.is_power_of_two() {
+                continuum_base::probe!(class = "sage.decide.violated", use_case = U::NAME, constraint = violation.constraint, measured = violation.measured, worst = broken.worst.measured, limit = broken.worst.limit, times = broken.times, decided = id.0 + 1, "outcomes broke their use case's constraint");
+            }
+            self.broken = Some(broken);
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);

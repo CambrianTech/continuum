@@ -117,13 +117,6 @@ impl Component for MappedResidency {
                 self.last = Some((began, frame.as_ref().map_or(began.elapsed(), |frame| frame.took)));
                 if let Some(frame) = frame {
                     *LATEST.lock() = Some(MappedReading { resident: frame.resident, observed: frame.observed });
-                    continuum_base::probe!(
-                        class = "resources.mapped",
-                        resident = frame.resident,
-                        files = frame.files.len() as u64,
-                        took_ms = frame.took.as_millis() as u64,
-                        "this process's mapped files, resident now"
-                    );
                     ctx.publish(&mut self.said, frame);
                 }
                 ctx.need(Urgency::Content);

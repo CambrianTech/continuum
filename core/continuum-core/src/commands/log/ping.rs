@@ -59,7 +59,6 @@ crate::action_command! {
             .state
             .file_cache
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .len();
         Ok(LoggerPingResult {
             uptime_ms: this.state.started_at.elapsed().as_millis() as u64,

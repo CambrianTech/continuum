@@ -19,6 +19,7 @@ use continuum_sage::component::{node, Component, Ctx, Key, Owner, Source, Urgenc
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
 
+mod drains;
 mod holder;
 mod rank;
 
@@ -26,7 +27,7 @@ pub use holder::{Holder, Kept, Pinned, Stored};
 
 use super::disk_pressure::DiskPressureLevel;
 use super::drives::{drive_holding, DriveInfo};
-use crate::paging::pool::ResourcePool;
+use crate::paging::pool::{FreesBy, ResourcePool};
 
 /// Every drive, as the disk monitor measured it on one poll.
 pub const DISK: TopicName = TopicName("resources/disk");
@@ -102,14 +103,11 @@ pub fn relieve(drives: &[DriveInfo], holders: &[Arc<dyn Holder>], pools: &[Arc<d
         }
         let mut here: Vec<&Arc<dyn ResourcePool>> = pools
             .iter()
-            .filter(|pool| pool.root().is_some_and(|root| on_volume(&root)))
+            .filter(|pool| pool.frees_by() == FreesBy::OwnFiles && pool.root().is_some_and(|root| on_volume(&root)))
             .collect();
-        // Pools that delete their own files before any that waits on a drain, and within each the most to give
-        // first (the fewest pools disturbed for the room). On the M5 (2026-12-11) the pass sat 5 to 14 minutes in
-        // each of four `airc work cleanup` drains, every one freeing nothing, while 53 pools behind them were never
-        // asked and the volume stayed past the line that refuses a block its region: 9,100 acts failed.
+        // The most to give first: the fewest pools disturbed for the room.
         let sizing = std::time::Instant::now();
-        here.sort_by_cached_key(|pool| (pool.frees_by(), std::cmp::Reverse(pool.usage_bytes())));
+        here.sort_by_cached_key(|pool| std::cmp::Reverse(pool.usage_bytes()));
         continuum_base::probe!(class = "disk.relief.sized", mount = %drive.mount.display(), pools = here.len() as u64, took_ms = sizing.elapsed().as_millis() as u64, "relief read the size of every pool on a pressured volume");
         for pool in here {
             if freed >= want {
@@ -250,6 +248,7 @@ pub fn start_on(node: &mut Owner) {
     match node.bus().publisher::<Vec<Relief>>(RELIEF, Key::ONE) {
         Ok(said) => {
             node.start(DiskRelief { said, spent: HashMap::new(), relieving: false });
+            node.start(drains::Drains::default());
         }
         Err(taken) => continuum_base::probe!(class = "disk.relief.not_started", topic = taken.0 .0, "disk relief's topic is claimed elsewhere; it does not run"),
     }
@@ -271,7 +270,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use crate::paging::pool::{FreesBy, ResourcePoolEntry};
+    use crate::paging::pool::ResourcePoolEntry;
     use crate::system_resources::drives::{DriveKind, DriveRole};
 
     struct Held {
@@ -345,24 +344,17 @@ mod tests {
         assert!(relieve(&[drive("/", 1_000, 300)], &[], &pools, 0).is_empty(), "70% used asks nothing");
     }
 
-    // what this catches (the M5 2026-12-11): the pool with the most bytes is a drain that takes minutes, asked
-    // first, so the pools that free by a delete wait behind it. Own files are asked first whatever the drain
-    // holds, and a drain is asked only for what they could not give.
+    // what this catches (the M5 2026-12-11 and 2026-12-17): a drain that takes minutes asked inside relief's pass, so
+    // every later pass waits for it. Relief asks only pools that delete their own files, and says what is still short.
     #[test]
-    fn a_drain_is_asked_after_every_pool_that_deletes_its_own_files() {
+    fn a_drain_is_never_asked_inside_a_relief_pass() {
         let drives = vec![DriveInfo { mount: "/".into(), total_bytes: 1_000, available_bytes: 80, role: DriveRole::System, kind: DriveKind::Flash }];
         let drain = Arc::new(Held { name: "card-worktrees", root: "/home/.airc/worktrees".into(), bytes: AtomicU64::new(500), asked: AtomicU64::new(0), frees_by: FreesBy::Drain });
         let builds = held("build-output", "/home/.continuum/cache/cargo-target", 50);
-        let logs = held("logs", "/home/.continuum/logs", 30);
-        let pools: Vec<Arc<dyn ResourcePool>> = vec![drain.clone(), logs.clone(), builds.clone()];
+        let pools: Vec<Arc<dyn ResourcePool>> = vec![drain.clone(), builds];
         let relief = &relieve(&drives, &[], &pools, 0)[0];
-        assert_eq!(relief.asked, vec![("build-output".to_owned(), 50), ("logs".to_owned(), 30), ("card-worktrees".to_owned(), 40)]);
-
-        let enough = held("build-output", "/home/.continuum/cache/cargo-target", 200);
-        let pools: Vec<Arc<dyn ResourcePool>> = vec![drain.clone(), enough.clone()];
-        drain.asked.store(0, Ordering::Relaxed);
-        assert_eq!(relieve(&drives, &[], &pools, 0)[0].asked, vec![("build-output".to_owned(), 120)]);
-        assert_eq!(drain.asked.load(Ordering::Relaxed), 0, "own files gave the room: the drain never runs");
+        assert_eq!((relief.asked.as_slice(), relief.want, relief.freed), ([("build-output".to_owned(), 50)].as_slice(), 120, 50));
+        assert_eq!(drain.asked.load(Ordering::Relaxed), 0);
     }
 
     // what this catches: the M5's relief loop (2026-11-23): every frame a 24 s pass asked every pool,

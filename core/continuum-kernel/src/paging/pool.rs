@@ -209,9 +209,8 @@ pub trait ResourcePool: Send + Sync {
         None
     }
 
-    /// What this pool's eviction spends its time on. Disk relief asks every pool that deletes its own files before
-    /// any that waits on a drain, so room a delete gives in milliseconds never waits behind minutes of another
-    /// process's work.
+    /// What this pool's eviction spends its time on. Disk relief's pass asks only pools that delete their own files;
+    /// a drain runs apart from it (`disk_relief::drains`), so nothing waits behind minutes of another process's work.
     fn frees_by(&self) -> FreesBy {
         FreesBy::OwnFiles
     }

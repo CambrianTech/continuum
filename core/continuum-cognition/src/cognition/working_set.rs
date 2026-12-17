@@ -558,13 +558,6 @@ impl WorkingSetRegistry {
             // A floor alone is a measurement too: a mind refused on every turn has no peak yet.
             Ok(d) if d.peak_tokens > 0 || d.floor_tokens.is_some() => {
                 self.observed.insert(persona, d);
-                tracing::info!(
-                    probe_class = "working_set.rehydrated",
-                    persona_id = %persona,
-                    peak_tokens = d.peak_tokens,
-                    turns = d.turns,
-                    "re-adopted this mind's measured window demand across the restart"
-                );
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(

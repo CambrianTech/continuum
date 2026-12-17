@@ -134,7 +134,6 @@ impl Regions for Topology {
             false => None,
         };
         let tier = if memory.is_some() { self.memory } else { TierKind::Flash };
-        continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, bytes = wanted, volume = %scratch.volume, "a home's region leased on the board: its backing, and memory if it has room");
         Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted })))
     }
 }

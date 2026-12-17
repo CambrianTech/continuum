@@ -581,7 +581,6 @@ impl LlamaCppBackend {
         };
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
-        let prompt_tokens = prompt.sent();
         let req = GenerationRequest {
             prompt,
             turn: TurnRequest {
@@ -603,15 +602,6 @@ impl LlamaCppBackend {
             return Err(InferenceError::Transient(refused.to_string()));
         }
         let frames = scheduler.snapshot();
-        continuum_base::probe!(
-            class = "persona.engine.enqueued",
-            request = %turn.request,
-            persona = ?persona_id,
-            stream = ?stream,
-            prompt_tokens = prompt_tokens,
-            since_submit = ?gen_start.elapsed(),
-            "a turn was handed to the scheduler"
-        );
 
         let model = Arc::clone(&self.model);
         Ok(TurnAnswer {

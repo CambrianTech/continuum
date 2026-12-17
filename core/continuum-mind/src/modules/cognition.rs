@@ -192,12 +192,6 @@ impl ServiceModule for CognitionModule {
     /// `turn_ingress`'s own contract), so a 0 here means "no citizen turn", not "nothing
     /// executing".
     async fn tick(&self) -> Result<(), String> {
-        continuum_base::probe!(
-            class = "cognition.turn_ingress.depth",
-            in_flight = crate::cognition::turn_ingress::in_flight(),
-            awaited = crate::cognition::turn_ingress::awaited(),
-            "citizens inside a turn right now — the drain budget's competitor, sampled before the drain instead of only at it"
-        );
         checkpoint_residents(CheckpointBoundary::Periodic).await
     }
 

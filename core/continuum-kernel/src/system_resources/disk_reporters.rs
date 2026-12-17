@@ -118,6 +118,11 @@ impl TrackedDir {
         &self.path
     }
 
+    /// What `path` under this class held when last measured ([`size_tree::SizeTree::held`]).
+    pub(crate) fn held(&self, path: &std::path::Path) -> Option<u64> {
+        self.tree.held(path)
+    }
+
     /// One event from the OS change feed on this class's root.
     pub(crate) fn changed(&self, event: notify::Result<notify::Event>) {
         match change_feed::classify(&event) {

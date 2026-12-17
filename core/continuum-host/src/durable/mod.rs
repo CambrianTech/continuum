@@ -19,6 +19,8 @@ mod os;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fault_injection;
 
+mod held_open;
+pub use held_open::keep_newest_beside;
 mod staging;
 pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
 

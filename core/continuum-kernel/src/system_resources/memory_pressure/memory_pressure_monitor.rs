@@ -589,15 +589,6 @@ impl MemoryPressureMonitor {
         // Shed OFF the lock — a slow shedder must never stall the state lock (and
         // thus the next tick's ingest). Synchronous + panic-isolated, fire-and-
         // forget, exactly as before — just hoisted out from under the lock.
-        if !shed_targets.is_empty() {
-            continuum_base::probe!(
-                class = "memory.pressure.shed",
-                level = %level,
-                deficit_mb = deficit / (1024 * 1024),
-                reporters = shed_targets.len(),
-                "the shedders are asked to give back the host's deficit at their priority; each probes what it freed"
-            );
-        }
         for reporter in shed_targets {
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 reporter.shed_load(level);
@@ -661,13 +652,6 @@ impl Daemon for MemoryPressureMonitor {
                     soft_limit = fds.soft_limit.unwrap_or(0), // unwrap_or: is_high needs a limit; 0 never reaches here
                     pct = fds.pct().unwrap_or(0), // unwrap_or: same — the gauge has a limit when it is high
                     "the core's descriptor table is past half its limit — the next pipe or socket fails with EBADF; find the leak before the node goes dark"
-                );
-            } else {
-                continuum_base::probe!(
-                    class = "process.open_fds",
-                    open = fds.open,
-                    soft_limit = fds.soft_limit.unwrap_or(0), // unwrap_or: 0 = unlimited or unreadable
-                    "open descriptors this tick"
                 );
             }
         }

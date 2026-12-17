@@ -30,6 +30,9 @@ pub(super) const OWNED: &[&str] = &[
         "airc-worktrees",
         "genome-models",
         "logs",
+        // Owner: the `module-logs` FilesystemTierPool (pressure_broker_wiring), oldest first, through
+        // `logger::evict_unless_open`: a log this process is writing is never deleted.
+        "module-logs",
         "probes",
         // Owner: perception::eye_reaper. A profile whose browser is gone is dead
         // weight the instant the browser dies, so eviction is not age-based — the
@@ -70,6 +73,12 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         // the class total scales with persona count, so the broker needs an owner it can
         // lower. Deferred, not owned, until that pool exists: a live sink's file must
         // never be deleted beneath it.
+        (
+            "evidence",
+            "fable, PR of fable/boards-on-sage: weighed, not evicted: a finding's only receipts, several agents', kept by \
+             hand. Its owner needs each folder's agent and the card it proves, then evicts what a closed card no longer \
+             needs; never a blind oldest-first",
+        ),
         (
             "fixtures",
             "6fc44bda: FixturesPool — evict rotated capture generations (*.jsonl.1, \
@@ -141,13 +150,6 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "a5d4c876/#155: age-based sweep — every run is a re-creatable measurement \
              (expert-activation traces, coverage curves); the K3 predictor memories hold \
              the conclusions. Owner when built: a capped appender like the log pool",
-        ),
-        (
-            "eval-captures",
-            "#155: age-based sweep — every file is a re-creatable diagnostic (kv-diag \
-             snapshots); writers are \
-             opt-in and quiet by default, so the class grows only while an operator is \
-             actively hunting. Owner when built: a capped appender like the log pool",
         ),
         // Measured 2026-09-06 (M5, the day the disk hit zero): 33 workspace copies of the
         // repo (12 resident citizens, 21 dormant), 7–20 GB EACH, none of it hers: a 7.6 GB
