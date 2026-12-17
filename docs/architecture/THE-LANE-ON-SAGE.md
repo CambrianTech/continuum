@@ -113,7 +113,10 @@ At every step boundary the lane chooses one action from an extensible set: `Cont
   take more of the Core than service. The bound is the rate a pause is priced at, not a wall: at 300 ms a switch, one
   copy's worth of service a visit kept two minds inside 1 s and spent ~43% of the Core copying (the 5090 on 78155e1325,
   2026-12-17 09:26Z). Among minds past their bound the longest wait goes next (`Mind::pressed`): their slack ties at
-  zero. Background work has no bound to price a pause by and pays one switch. Where a switch is a pointer this is a
+  zero. Background work has no bound to price a pause by and pays one switch. **A visit is never shorter than the longest
+  step any of the others takes** (`Worth::part`, to the nearest whole step of hers): a step cannot be cut short, so the
+  round is that long already, and a decoding mind given one token of it beside three prefilling minds wrote one token
+  every ~20 s (the M5 on 2050a10ab5, 2026-12-17 14:30Z). Among minds whose steps are alike and whose switch is a pointer this is a
   step or two and the deadline decides as above; where her
   KV crosses PCIe and a switch costs most of the bound, the bound cannot be kept by switching, and forcing it at every
   step only moved KV (the 5090 on 78c8cdc26a, 2026-12-08 00:17-00:32Z: 1000 of 1000 decisions a forced one-token

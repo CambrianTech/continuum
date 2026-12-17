@@ -110,6 +110,15 @@ impl<K> Mind<K> {
         (self.slack(), std::cmp::Reverse(self.waited))
     }
 
+    /// How long her next step takes on a Core whose step carries `batch` tokens: one decoded token, or a whole prefill
+    /// chunk. `None` before a step in her phase is measured.
+    pub(super) fn next_step(&self, batch: u32) -> Option<Duration> {
+        let token = self.step.measured()?;
+        let Phase::Prefill { remaining, .. } = self.phase else { return Some(token) };
+        let tokens = remaining.min(u64::from(batch)) as f64;
+        Some(self.overhead.value() + Duration::from_secs_f64(tokens * (token.as_secs_f64() + self.depth.value() * tokens / 2.0)))
+    }
+
     /// The time her features are measured against: her bound, or for background work the bound acts
     /// are held to, so every mind's times are on one scale.
     pub fn scale(&self) -> Duration {
@@ -154,10 +163,33 @@ pub fn visit(others: NonZeroU32, price: Duration, bound: Duration) -> Duration {
     Duration::from_secs_f64((2.0 * n * s * b + n * n * s * s).sqrt() / f64::from(others.get()))
 }
 
-/// What a switch to `waiter` costs in the running mind's service, and how many others trade the Core with one mind:
+/// What a visit of the running mind's is worth while others trade the Core with her.
+struct Worth {
+    /// In service, what the switch that ends it costs ([`visit`]).
+    price: Duration,
+    /// The longest step any of the others takes. A step cannot be cut short, so the round is already that long for
+    /// each of them, and a visit shorter than it is an unequal part of the round: the M5 on 2050a10ab5, 2026-12-17
+    /// 14:30Z, switches by pointer, gave three minds re-reading their contexts ~6.5 s a visit and a mind writing her
+    /// reply ~40 ms, one token every ~20 s. `None` before a step of theirs is measured.
+    part: Option<Duration>,
+    /// How many others trade the Core with her.
+    others: NonZeroU32,
+}
+
+impl Worth {
+    /// What she still owes of her equal part after `held`, in whole steps of hers: none once another step would carry
+    /// her further past it than she is short of it, so minds whose steps are alike take one each.
+    fn part_left(&self, held: Duration, next: Option<Duration>) -> Duration {
+        let Some(part) = self.part else { return Duration::ZERO };
+        let left = part.saturating_sub(held);
+        if next.is_some_and(|next| left * 2 > next) { left } else { Duration::ZERO }
+    }
+}
+
+/// What ending the running mind's visit for `waiter` is weighed against:
 /// `None` where either mind's cost rests on the initial, nothing to weigh, so the bound decides. Background work has no bound
 /// to weigh a pause against: a switch between two dreams is worth its own price in service (rent or buy).
-fn worth<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<(Duration, NonZeroU32)> {
+fn worth<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<Worth> {
     let price = waiter.switch_in.measured()?;
     running.on_core.measured()?;
     // A round brings each of them in once, so a visit is weighed against their mean price: one mind cold after a
@@ -165,7 +197,8 @@ fn worth<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Op
     let peers = || situation.ready.iter().take(SLOTS).filter(|mind| mind.urgency == waiter.urgency);
     let others = NonZeroU32::new(peers().count() as u32)?;
     let mean = (running.switch_in.value() + peers().map(|mind| mind.switch_in.value()).sum::<Duration>()) / others.saturating_add(1).get();
-    Some((waiter.deadline.map_or(price, |bound| visit(others, mean, bound)), others))
+    let part = peers().filter_map(|mind| mind.next_step(situation.batch_tokens)).max();
+    Some(Worth { price: waiter.deadline.map_or(price, |bound| visit(others, mean, bound)), part, others })
 }
 
 /// How much longer the running mind keeps the Core before her wait makes a switch to `waiter` worth its price
@@ -175,18 +208,24 @@ fn worth<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Op
 /// trading the Core by pointer each kept a hold of milliseconds and a mind priced in seconds (cold after a restart) was
 /// never paid for: the M5 on 27e7375b71, 2026-12-10 14:44:45-14:45:42Z, two minds alternated for 57 s while two waited
 /// to 86.7 s against a 1 s bound. Peers of the same urgency pay for a switch on every tier, including background work.
+/// Her equal part of the round ([`Worth::part`]) is earned by her hold alone: their waits are made of it, so a wait
+/// would always have paid for it. It starves no one: a hold reaches it, and the most pressed goes next.
 /// A higher urgency preempts. `None`: nothing of hers is owed, the bound decides.
 pub fn tenure<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<Duration> {
-    remaining_tenure(running, waiter, worth(situation, running, waiter).map(|(visit, others)| {
-        let waited_through = (waiter.waited / others.get()).saturating_sub(running.switch_in.value());
-        visit.saturating_sub(running.on_core.value().max(waited_through))
+    remaining_tenure(running, waiter, worth(situation, running, waiter).map(|worth| {
+        let held = running.on_core.value();
+        let waited_through = (waiter.waited / worth.others.get()).saturating_sub(running.switch_in.value());
+        worth.price.saturating_sub(held.max(waited_through)).max(worth.part_left(held, running.next_step(situation.batch_tokens)))
     }))
 }
 
 /// The same for a switch a policy chooses: earned by the running mind's service alone. Wall time includes the copy that
 /// brought her in, and counting it lets one copy pay for the next. The deadline path ([`tenure`]) ages cold waiters.
 fn chosen_tenure<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Option<Duration> {
-    remaining_tenure(running, waiter, worth(situation, running, waiter).map(|(visit, _)| visit.saturating_sub(running.on_core.value())))
+    remaining_tenure(running, waiter, worth(situation, running, waiter).map(|worth| {
+        let held = running.on_core.value();
+        worth.price.saturating_sub(held).max(worth.part_left(held, running.next_step(situation.batch_tokens)))
+    }))
 }
 
 fn remaining_tenure<K>(running: &Mind<K>, waiter: &Mind<K>, owed: Option<Duration>) -> Option<Duration> {

@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::*;
 
 // what this catches: a dream swapping at every token, or an urgent act waiting behind a cold copy price.
@@ -70,4 +71,88 @@ fn among_minds_past_their_bound_the_longest_wait_goes_next() {
         let crowd = lane::Situation { running: Some(running), ready, batch_width: 1, batch_tokens: 2_048, background_owed: false };
         assert_eq!(envelope::<Lane<u8>>(&crowd).0, Gate::Forced(lane::Action::Switch(next)), "waits {waits:?}");
     }
+}
+
+/// One mind of a round: prompt tokens still to prefill, then tokens to decode.
+struct Working {
+    prefill: u64,
+    at: u64,
+    decode: u64,
+    ready_since: Duration,
+    worst: Duration,
+    done: Option<Duration>,
+}
+
+impl Working {
+    fn new(prefill: u64, decode: u64) -> Self {
+        Self { prefill, at: 0, decode, ready_since: Duration::ZERO, worst: Duration::ZERO, done: None }
+    }
+}
+
+/// The serving lane on one Core whose switch is a pointer (10 us), a prefill step `prefill` and a decoded token
+/// `decode`, until every mind is done or `most` has passed.
+fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Duration) {
+    use crate::decide::cases::{lane_core::{Closed, LaneCore}, lane_history::Observation};
+    const BATCH: u64 = 2_048;
+    let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane");
+    let mut core = LaneCore::new(crate::decide::Decider::new(policy, lane::DECISIONS));
+    core.batch_carries(std::num::NonZeroU32::new(BATCH as u32).expect("a batch"));
+    let (mut now, mut active, mut held) = (Duration::ZERO, None, Duration::ZERO);
+    while now < most && minds.iter().any(|mind| mind.done.is_none()) {
+        core.begin();
+        let mut slots = Vec::new();
+        for (index, mind) in minds.iter().enumerate().filter(|(_, mind)| mind.done.is_none()) {
+            let phase = if mind.prefill > 0 { Phase::Prefill { remaining: mind.prefill, at: mind.at } } else { Phase::Decode };
+            let running = active == Some(index);
+            assert!(core.offer(lane::Seen { phase, waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running));
+            if !running { slots.push(index); }
+        }
+        let next = match core.decide(now, 0) {
+            Closed::Decided(step) => match step.action {
+                lane::Action::Switch(slot) => slots[usize::from(slot)],
+                lane::Action::Continue => active.expect("one was running"),
+                other => panic!("one stream, work waiting: {other:?}"),
+            },
+            Closed::Undecided => panic!("undecided"),
+        };
+        let switched = active != Some(next);
+        if switched {
+            (active, held) = (Some(next), Duration::ZERO);
+            let took = Duration::from_micros(10);
+            core.observe(Observation::SwitchedIn { mind: next as u8, took });
+            now += took;
+        }
+        let mind = &mut minds[next];
+        mind.worst = mind.worst.max(now - mind.ready_since);
+        let prefilling = mind.prefill > 0;
+        let (tokens, took) = if prefilling { (mind.prefill.min(BATCH), prefill) } else { (1, decode) };
+        core.observe(Observation::Stepped { mind: next as u8, took, tokens, at: mind.at, prefill: prefilling, switched });
+        (now, held, mind.at) = (now + took, held + took, mind.at + tokens);
+        if prefilling { mind.prefill -= tokens } else { mind.decode -= 1 }
+        mind.ready_since = now;
+        if mind.prefill == 0 && mind.decode == 0 {
+            mind.done = Some(now);
+            core.observe(Observation::TurnEnded { mind: next as u8, decoded: 1 });
+            active = None;
+        }
+    }
+}
+
+// what this catches: a reply getting one token a round beside minds re-reading their contexts. The M5 on 2050a10ab5,
+// 2026-12-17 14:30Z: three cold prefills at ~6.5 s a step and one mind decoding at ~40 ms, one token every ~20 s. Each
+// mind's visit is an equal part of the round, and the re-readers are not starved for it.
+#[test]
+fn a_reply_takes_an_equal_part_of_a_round_of_long_steps() {
+    let (step, token) = (Duration::from_millis(6_500), Duration::from_millis(40));
+    let mut minds = [Working::new(140_000, 1), Working::new(214_000, 1), Working::new(400_000, 1), Working::new(0, 400)];
+    round(&mut minds, step, token, Duration::from_secs(4_000));
+    let reply = minds[3].done;
+    let worst = minds.iter().map(|mind| mind.worst).max();
+    // her 16 s of Core are three visits of a step, and one more visit first measures her token: four rounds of four
+    assert!(reply.is_some_and(|done| done <= step * 4 * 4), "her part of every round: {reply:?}");
+    // each of the three others takes two steps in its first visit, the second to price a switch, and one ever after
+    assert!(worst.is_some_and(|worst| worst <= step * 2 * 3 + token), "no one waits longer than the others' visits: {worst:?}");
+    // alone, the re-readers take 69 + 105 + 196 steps: her reply costs them what it took of the Core, no more
+    let all = minds.iter().filter_map(|mind| mind.done).max();
+    assert!(all.is_some_and(|all| all <= step * (69 + 105 + 196) + token * 410), "the reply's own time: {all:?}");
 }
