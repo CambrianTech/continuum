@@ -15,6 +15,8 @@ use continuum_flow::dataflow::{Snapshot, TopicName};
 use continuum_flow::Qos;
 use continuum_sage::component::{Component, Ctx, Key, Source, State, StateReader, Taken, Wiring};
 
+use super::Submission;
+
 /// What the engine thread is doing.
 pub const ENGINE_WORK: TopicName = TopicName("engine/work");
 
@@ -27,19 +29,28 @@ pub enum Doing {
     Starting,
     /// Waiting for a submission: it may wait for ever.
     Waiting,
-    /// Admitting submissions, a stop's suspend among them.
+    /// Taking in a turn, a lesson or a changed need.
     Admitting,
     Learning,
     /// One piece of a prompt, its mind's switch included.
     Prefill,
     /// One token of one or more minds, the switch included.
     Decode,
-    /// Ending its turns and handing its minds over.
+    /// Ending its turns and keeping its minds: a stop's suspend, or the end of the engine.
     Stopping,
 }
 
 impl Doing {
     const KINDS: usize = Self::Stopping as usize + 1;
+
+    /// What taking in `submission` is. A suspend writes every mind to disk, so it is never judged by how long a turn
+    /// took to admit, nor leaves its own time as the measure for one (Sahar's review of #6433).
+    pub(super) fn taking(submission: &Submission) -> Self {
+        match submission {
+            Submission::Suspend(_) => Self::Stopping,
+            Submission::Turn(_) | Submission::Learning(_) | Submission::NeedsChanged => Self::Admitting,
+        }
+    }
 }
 
 /// One piece of work: what, since when, and the longest any finished piece of its kind took (of any kind, before one of
@@ -243,6 +254,15 @@ mod tests {
         assert_eq!(reader.now().longest, Some(secs(6)));
         busy.begin_at(Doing::Decode, t + secs(909));
         assert_eq!(reader.now().longest, Some(secs(1)));
+    }
+
+    // what this catches: a stop that saves every mind counted as admitting work, so a slow stop is reported as a slow
+    // admission and every later admission is judged by how long a stop takes
+    #[test]
+    fn a_suspend_is_stopping_and_never_admitting() {
+        let (reply, _stopped) = tokio::sync::oneshot::channel();
+        assert_eq!(Doing::taking(&Submission::Suspend(reply)), Doing::Stopping);
+        assert_eq!(Doing::taking(&Submission::NeedsChanged), Doing::Admitting);
     }
 
     // what this catches: the part not hearing the thread, so a stuck engine is judged by nobody

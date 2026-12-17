@@ -477,9 +477,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     "engine thread resumed after parking"
                 );
             }
-            busy.begin(Doing::Admitting);
             match woke {
                 Some(Some(submission)) => {
+                    busy.begin(Doing::taking(&submission));
                     if let Some(stop) = driver.take(submission, &mut turns) {
                         driver.acknowledge(stop, &stages_on);
                     }
@@ -489,12 +489,12 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     busy.begin(Doing::Stopping);
                     return driver.close(&mut turns, &stages_on);
                 }
-                None => {} // the stages took what waited
+                None => busy.begin(Doing::Admitting), // the stages took what waited: the wait has ended
             }
             continue;
         }
         while let Ok(submission) = requests.try_recv() {
-            busy.begin(Doing::Admitting);
+            busy.begin(Doing::taking(&submission));
             if let Some(stop) = driver.take(submission, &mut turns) {
                 driver.acknowledge(stop, &stages_on);
             }
