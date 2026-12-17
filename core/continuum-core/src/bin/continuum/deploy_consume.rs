@@ -178,9 +178,6 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     let tip = read_deploy_request_tip(&request_path);
     let running = running_build_sha().await;
     let repo = tracked_repo_dir()?;
-    // An operator's work, judged by the one predicate the tracker reads too: a moved submodule
-    // pointer is this consumer's to align (below), a change inside one is not (card a1e1af51).
-    let dirty = continuum_git::submodules::has_operator_work(&git_in(&repo, &continuum_git::submodules::STATUS_ARGS)?);
     // The deploy claim is the tracker's own input (`deploy_claim::in_flight`). A LIVE owner
     // excludes this consumer whether or not its claim expired: its checkout is its own, and
     // checking out a new tip under it dooms its build (card 634f644d). Only a dead owner's
@@ -225,14 +222,11 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         tip.as_deref(),
         tip_build_key.as_deref(),
         running.as_deref(),
-        dirty,
         build_in_flight,
         prior_failures,
     );
     if let Some(request) = tip.as_deref() {
         let refusal = match &verdict {
-            ConsumeVerdict::RefuseDirty => Some((RefusalKind::CheckoutDirty,
-                "tracked checkout has uncommitted work; consumer preserves it".to_string())),
             ConsumeVerdict::GaveUp => Some((RefusalKind::AttemptsExhausted,
                 format!("requested build exhausted {prior_failures} attempts"))),
             _ => None,
@@ -244,7 +238,7 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         }
     }
     deploy_note(&format!(
-        "deploy-consume: request={} running={} dirty={dirty} in_flight={build_in_flight} prior_failures={prior_failures} → {verdict:?}",
+        "deploy-consume: request={} running={} in_flight={build_in_flight} prior_failures={prior_failures} → {verdict:?}",
         tip.as_deref().unwrap_or("none"), // unwrap_or: display only — "none" is the honest word for no request
         running.as_deref().unwrap_or("none") // unwrap_or: display only — no core answering prints as "none"
     ));
@@ -254,11 +248,6 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
             "deploy-consume: tip {} failed {prior_failures} times on this box — not retrying; \
              the tracker's deploy.stranded is the receipt, and a NEW tip resets this",
             tip.as_deref().unwrap_or("?") // unwrap_or: GaveUp is only returned with a tip present; "?" would mean the verdict lied
-        )),
-        ConsumeVerdict::RefuseDirty => Err(format!(
-            "deploy-consume: {} has uncommitted work — a consumer never stashes an operator's \
-             tree; commit or stash it and the next tick deploys",
-            repo.display()
         )),
         ConsumeVerdict::Deploy => {
             let tip = tip.unwrap_or_default(); // unwrap_or_default: Deploy is only returned with a tip present
@@ -278,9 +267,6 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
             // submodules, the reboot), so a failure in any of them is charged to it, never
             // to the tip (Astra review of #5011).
             let mut selected: Option<String> = None;
-            // The deploy worktree — never the main checkout. Created fresh for this tip,
-            // shared across passes so a superseded request can retry without re-cloning.
-            let worktree = ensure_deploy_worktree(&repo, &tip)?;
             let attempt = async {
                 // The deploy claim, from BEFORE the checkout to the handoff (Fable on #4702).
                 // The CI wait below can run for hours, and without a claim nothing marks
@@ -290,8 +276,15 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // the same claim for this pid, and its guard releases it at the handoff.
                 let _claim = DeployClaimGuard::take(&tip);
                 git_in(&repo, &["fetch", "--quiet", "origin"])?;
-                // The worktree is already created by `ensure_deploy_worktree` above with this tip,
-                // so no checkout needed — the worktree IS detached at the right commit.
+                // The deploy worktree — never the main checkout. Created AFTER the fetch and
+                // inside the attempt: a tip this repo does not have yet gets its chance to arrive
+                // first (the old order ran before the fetch, outside the claim, and failed with
+                // git's "invalid reference" uncharged), and every failure here counts as one of
+                // the tip's attempts. Shared across passes so a superseded request can retry
+                // without re-cloning.
+                let worktree = ensure_deploy_worktree(&repo, &tip)?;
+                // The worktree stands at this tip from the creation above, so no checkout is
+                // needed — it IS detached at the right commit.
                 // A checkout moves gitlinks, not submodule trees: every present submodule
                 // checkout follows the tip's pin, registered or not, and none is cloned
                 // (2026-09-27 #4437; card a1e1af51, enrico's unregistered engine checkout).

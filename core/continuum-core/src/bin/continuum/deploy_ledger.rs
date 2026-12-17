@@ -14,9 +14,9 @@ use super::*;
 // that mattered (2026-09-18: five hand deploys in a day, Fable's count).
 //
 // This verb IS that consumer, in Rust, on EVERY platform: read the request → nothing
-// owed if the running build already is the tip → refuse a dirty checkout (the same law
-// the tracker's RefuseDirty applies; a consumer that stashes an operator's work is a
-// consumer that loses it) → check the tip out detached → `reboot` (`--service` on
+// owed if the running build already is the tip → build from the substrate's own deploy
+// worktree, never the main checkout (an operator's edits there block no deploy and are
+// never stashed — review of #6365) → `reboot` (`--service` on
 // Windows, where the handoff goes to the ContinuumCore supervisor, never a child of
 // this process; on macOS a bare reboot hands the launch to a registered launchd job on
 // its own; Linux has no service arm yet), which stops serving, builds dark and puts the
@@ -72,8 +72,6 @@ pub(super) enum ConsumeVerdict {
     NothingOwed,
     /// The running build already is the requested tip: the tracker retires it.
     AlreadyRunning,
-    /// The checkout has uncommitted work: never stash an operator's tree.
-    RefuseDirty,
     /// Check the tip out and hand it to `reboot --service`.
     Deploy,
     /// A deploy claim is live (its owner alive, under the ceiling): a build is in
@@ -113,7 +111,6 @@ pub(super) fn consume_verdict(
     request_tip: Option<&str>,
     tip_build_key: Option<&str>,
     running_sha: Option<&str>,
-    checkout_dirty: bool,
     build_in_flight: bool,
     prior_failures_for_tip: u32,
 ) -> ConsumeVerdict {
@@ -129,9 +126,6 @@ pub(super) fn consume_verdict(
     }
     if build_in_flight {
         return ConsumeVerdict::BuildInFlight;
-    }
-    if checkout_dirty {
-        return ConsumeVerdict::RefuseDirty;
     }
     if prior_failures_for_tip >= CONSUME_MAX_ATTEMPTS {
         return ConsumeVerdict::GaveUp;
@@ -470,6 +464,23 @@ pub(super) fn ensure_deploy_worktree_at(repo: &Path, tip: &str, worktree: &Path)
         }
     }
 
+    // A worktree whose DIRECTORY was deleted from under its registration (eviction, an
+    // operator's `rm -rf`) cannot simply be re-added: git answers "missing but already
+    // registered" with exit 128, and then no later pass could ever recreate it either. Prune
+    // clears registrations whose directory is gone — Fable ran exactly this sequence on a
+    // scratch repo to prove both the failure and the fix (review of #6365). Unconditional: on
+    // the healthy path it removes nothing and costs one clean exit.
+    let pruned = continuum_core::system_resources::bounded_command::run_to_exit(
+        "git",
+        &["-C", repo_str.as_ref(), "worktree", "prune"],
+    );
+    if let Some(reason) = capture_failure(&pruned) {
+        return Err(format!(
+            "deploy-consume: cannot prune the stale worktree registrations of {}: {reason}",
+            repo.display()
+        ));
+    }
+
     // Create the detached worktree. The refusal carries the path AND git's own words (item 3): the
     // old `"...at {}; check git logs".to_string()` never formatted and lost both.
     let created = continuum_core::system_resources::bounded_command::run_to_exit(
@@ -602,7 +613,8 @@ mod tests {
     // tip). The old tip check sliced `&tip[..current_head.len()]` and panicked on a short tip; the
     // last phase pins that this now refuses cleanly with git's words instead. A timed-out or
     // unstartable submodule step can no longer fall through to success: every outcome is judged, and
-    // these phases run the whole path (sync → per-submodule update → align) on a real tree.
+    // these phases run the whole path (sync → per-submodule update → align) on a real tree, and
+    // a worktree DIRECTORY deleted from under its registration is pruned and recreated (#6365).
     #[test]
     fn ensure_deploy_worktree_is_fresh_reused_and_refreshed() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -631,6 +643,14 @@ mod tests {
         assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip2, "the worktree moved to the new tip");
         assert!(!worktree.join("marker").exists(), "a new tip must clear the stale tree, marker and all");
 
+        // The directory deleted from under a registered worktree (eviction, an operator's rm): git
+        // still holds the registration, so `worktree add` alone refuses with "missing but already
+        // registered" — the prune before the add clears it and the recreate succeeds (review of
+        // #6365: Fable ran exactly this sequence to prove both halves).
+        fs::remove_dir_all(&worktree).expect("delete the worktree directory");
+        ensure_deploy_worktree_at(&repo_dir, &tip2, &worktree).expect("a deleted worktree directory must be recreated");
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip2, "the recreated worktree stands at the tip");
+
         // A tip shorter than the worktree's HEAD used to panic in the comparison; it now refuses with
         // git's own words (item 4: no slice — `starts_with` alone decides).
         match ensure_deploy_worktree_at(&repo_dir, "", &worktree) {
@@ -640,5 +660,29 @@ mod tests {
             ),
             Ok(path) => panic!("an empty tip must not read as a worktree, got {}", path.display()),
         }
+    }
+
+    // what this catches (Fable review of #6365): an operator's tracked edit in the MAIN tree
+    // blocks no deploy and survives one — the consumer builds from its own worktree, so there
+    // is nothing to protect that tree FROM a deploy. The old RefuseDirty verdict returned before
+    // any of this ran, and the request then stood forever behind edits (the card's own receipt:
+    // the main tree sat dirty since 2026-10-25).
+    #[test]
+    fn an_edit_in_the_main_tree_blocks_nothing_and_survives() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo_dir = dir.path().join("repo");
+        fixture_repo(&repo_dir);
+        let tip = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+        // A tracked edit, uncommitted: the operator's work in progress.
+        fs::write(repo_dir.join("README.md"), "# fixture repo\nedited, not committed").expect("edit main tree");
+        let worktree = dir.path().join("checkout");
+
+        ensure_deploy_worktree_at(&repo_dir, &tip, &worktree).expect("a dirty main tree must not block the deploy worktree");
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("README.md")).expect("read the edited file"),
+            "# fixture repo\nedited, not committed",
+            "the deploy leaves the operator's edit exactly as it found it"
+        );
     }
 }
