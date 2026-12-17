@@ -93,6 +93,7 @@ impl WorkingMemory {
             open_views: Mutex::new(Default::default()),
             act_times: Mutex::new(Default::default()),
             held_tools: Mutex::new(None),
+            sent_head: Mutex::new(None),
             tool_head: Default::default(),
             generation: AtomicU64::new(0),
             archive: Mutex::new(Default::default()),

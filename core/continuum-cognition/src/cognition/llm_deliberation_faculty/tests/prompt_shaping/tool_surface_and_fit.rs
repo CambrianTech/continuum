@@ -637,7 +637,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     let mut held = Held::of(fixture_card(airc_work::CardState::InProgress, Some(her), None, "fix the thing"), her, FIXTURE_NOW_MS, 1).expect("test: she holds it");
     held.in_hand = vec![verb];
     let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork { holds: vec![held], ..Default::default() });
-    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, 0).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
+    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, 0, None).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
 
     let second = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
@@ -684,6 +684,46 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
     let fresh = rebuilt();
     let begun = fresh.compose_system_split(&held.menu, None).stable;
     assert!(begun.contains("\nsage: observe") && !head.contains("\nsage"), "a new epoch lists the verb registered since: {begun}");
+}
+
+// what this catches (card 5492f7a5; the M5, 2026-12-17 17:20Z on 81ee5cff88): a build that added one optional parameter to
+// one verb rewrote the head of every resumed resident, and five contexts re-read 1.05M tokens. A resumed head is sent
+// byte for byte whatever the build changed, added, removed or reworded of it; the change is a block of her view, and the
+// new text is her head's at its next epoch.
+#[test]
+fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
+    use crate::cognition::working_memory::WorkingMemory;
+    let memory = Arc::new(WorkingMemory::new(8));
+    let ws = Workspace::new("what changed on the board?");
+    let before = asha_with_hands().with_working_memory(Arc::clone(&memory));
+    let mut first = served_tools_view(&before, &ws, 200_000);
+    if let Some(head) = first.pending_tools.take() {
+        before.commit_tools(head);
+    }
+    let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
+    assert!(!said(&first).contains("[Changed tools]"), "nothing changed yet");
+    // the next build, over the working memory she checkpointed: one held verb gains a parameter, one is gone
+    let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
+    let resumed = Arc::new(WorkingMemory::new(8));
+    resumed.restore(serde_json::from_str(&encoded).expect("decode"));
+    let held = resumed.held_tools().expect("her first act held a head");
+    let (changed, removed) = (held.names[0].clone(), held.names[1].clone());
+    let mut after = asha_with_hands().with_working_memory(resumed);
+    let wire = after.surface.offered(&changed).expect("test: her surface offers it").name.clone();
+    after.surface = after.surface.rebuilt_for_test(&changed, &removed);
+    let next = served_tools_view(&after, &ws, 200_000);
+    assert_eq!(next.system, first.system, "her system message as it was sent");
+    assert_eq!(next.tools.specs, first.tools.specs, "her tools as they were sent, the removed one too");
+    let text = said(&next);
+    assert!(text.contains("[Changed tools]") && text.contains(&format!("\n{wire}: ")) && text.contains("added_by_this_build"), "{text}");
+    assert!(text.contains("no longer available"), "{text}");
+    // her head's next epoch renders this build's text
+    let (choice, _) = tools_within(&after, &ws, 200_000);
+    let (adopted, _, head) = after.prepare_tools(choice, false, true);
+    after.commit_tools(head.expect("admitted tools"));
+    let names = after.surface.names_of(&adopted);
+    assert!(names.contains(&changed) && !names.contains(&removed), "{names:?}");
+    assert_eq!(after.head_changes(), None, "nothing is left to say");
 }
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone

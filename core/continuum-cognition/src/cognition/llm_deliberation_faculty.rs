@@ -220,6 +220,8 @@ pub struct LlmDeliberationFaculty {
     views: prompt::Views,
     /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
+    /// The text that head was sent with, changed only where her head is (`prompt/tools_epoch.rs`).
+    sent_head: parking_lot::Mutex<Option<crate::cognition::working_memory::held_tools::SentHead>>,
     /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
     tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
@@ -260,6 +262,7 @@ impl LlmDeliberationFaculty {
             working_set: None,
             views: prompt::Views::default(),
             tools_epoch: parking_lot::Mutex::new(None),
+            sent_head: parking_lot::Mutex::new(None),
             tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),

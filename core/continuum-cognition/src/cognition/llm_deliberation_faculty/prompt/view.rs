@@ -230,6 +230,10 @@ impl LlmDeliberationFaculty {
         all_messages.streams.blocks.extend(contracts.into_iter().map(|contract| {
             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, contract.name, contract.body)
         }));
+        // What this build changed of the head she holds: the head keeps its text, so a change is said once, in her view.
+        all_messages.streams.blocks.extend(self.head_changes().map(|changes| {
+            crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::HEAD_CHANGES, changes)
+        }));
         // Her view leads the history: this act appends to it, and everything after it (the clock,
         // the ask, her newest act) is this act's tail, judged by her view now (what the allocation
         // prices) and joining it once served.
@@ -425,9 +429,7 @@ impl LlmDeliberationFaculty {
         let tools_grant = calibration.prompt_budget(act.granted(claim_id::TOOLS) as usize);
         let tools_choice = self.granted_tools(ws, tools_offer, &framing_offer, &act, &claim);
         // Her framing at the menu levels the allocation chose: what the budget below charges.
-        let framing_tokens = Self::framing_cost(
-            &self.compose_system_split(&tools_choice.menu, ws.now_ms).stable,
-        );
+        let framing_tokens = Self::framing_cost(&tools_choice.system);
         // Her reply's grant is her measured need from the one allocation, the reserve her view is
         // sized beside (a pass's `max_tokens`; an act's cap is its room, `request_allowance`).
         // What no claim took is her view's to grow into by appends (`fit_view`), never the
@@ -505,9 +507,9 @@ impl LlmDeliberationFaculty {
         }
         // The surface this act sends: her head's held set and levels, or, when this act started an
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
-        let (selected, menu, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
-        // The system message at the menu her head holds (its verbs and their levels), composed once.
-        let system = self.compose_head(&menu.listed, &menu.expanded, ws.now_ms).stable;
+        // The system message is the head's too: as it was sent while her epoch holds, composed where one begins.
+        let (selected, system, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
+        let system = system.to_string();
         let framing_tokens = Self::framing_cost(&system);
         // Her view as the allocation sized it: the fit below never cuts it.
         let view_len = all_messages.grounding_at;

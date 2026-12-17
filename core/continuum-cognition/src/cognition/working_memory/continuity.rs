@@ -232,6 +232,7 @@ impl WorkingMemory {
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
             held_tools: self.held_tools.lock().clone(),
+            sent_head: self.sent_head.lock().clone(),
             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
             sealed_private: None,
         }
@@ -264,6 +265,17 @@ impl WorkingMemory {
     pub(crate) fn keep_tools(&self, held: Option<super::held_tools::HeldTools>) {
         self.touch();
         *self.held_tools.lock() = held;
+    }
+
+    /// Keep the text her held head was sent with, for the checkpoint.
+    pub(crate) fn keep_sent_head(&self, sent: super::held_tools::SentHead) {
+        self.touch();
+        *self.sent_head.lock() = Some(sent);
+    }
+
+    /// The text her held head was sent with, as last kept (or restored).
+    pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
+        self.sent_head.lock().clone()
     }
 
     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
@@ -352,6 +364,7 @@ impl WorkingMemory {
         *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
         *self.held_tools.lock() = snap.held_tools;
+        *self.sent_head.lock() = snap.sent_head;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
         // Restored bodies stay resident until the memory owner sheds: neither the window (a
         // floor here once folded what the served window held, card df0035bf; FLOW §2d) nor a

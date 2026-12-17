@@ -472,6 +472,9 @@ architecture: every rule below follows from where a change lands.
    middle (her history, results, what reached her rooms), and a tail that alone may
    change (this act's facts, the clock, the newest result). Whatever can change sits
    after everything that cannot.
+   The head is held as the TEXT that was sent, not as the choices it was rendered from: a build that rewords a tool
+   or adds a parameter sends the old text until the head's next epoch, and the change is one appended block
+   (`SentHead`, 2026-12-17: one optional parameter had made five minds re-read 1.05M tokens).
 2. **Never re-place what exists.** An item already sent stays where it was sent. Moving
    it, reordering it, or re-rendering it in new words re-sends everything behind it.
 3. **Page by position.** The head is one copy shared by every mind; the middle is cold

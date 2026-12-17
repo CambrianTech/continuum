@@ -292,6 +292,8 @@ pub struct WorkingMemory {
     /// The tool set her head holds across her view's turnovers ([`held_tools`]): checkpointed beside her views,
     /// taken once by the act that resumes it.
     held_tools: Mutex<Option<held_tools::HeldTools>>,
+    /// The text that head was sent with ([`held_tools::SentHead`]).
+    sent_head: Mutex<Option<held_tools::SentHead>>,
     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
     /// reads and adopts the head at each epoch turnover ([`super::tool_head`]).
     tool_head: Arc<super::tool_head::ToolHead>,
@@ -460,6 +462,10 @@ pub struct VolatileSnapshot {
     /// decodes (written before its menu's verbs were held) is dropped and never fails the checkpoint it rides in.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
     pub held_tools: Option<held_tools::HeldTools>,
+    /// The text her held head was sent with. `None` when no head was held, or the build that wrote this did not keep it:
+    /// her first act then keeps what it renders.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    pub sent_head: Option<held_tools::SentHead>,
     /// Her private part (what she did and thought in her mind room), sealed under her key, in this
     /// same file. `None` when she held nothing private.
     #[serde(default, skip_serializing_if = "Option::is_none")]

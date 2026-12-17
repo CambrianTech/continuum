@@ -42,6 +42,7 @@ use continuum_base::token_estimate::estimate_tool_schema_tokens;
 use continuum_base::tool_disclosure::Disclosure;
 
 use crate::ai::types::NativeToolSpec;
+use crate::cognition::working_memory::held_tools::{HeldTools, SentHead};
 
 /// WHY a turn's tool surface is what it is.
 ///
@@ -163,12 +164,7 @@ impl ToolSurface {
     /// now (`moves`), then the verbs her learned head holds (`head`: her measured use), then the
     /// rest. A verb nothing expands (`Always`) floors at its summary.
     pub fn tool_set(&self, selected: &SelectedSurface, moves: &[String], head: &[String]) -> ToolSet {
-        let finder = self
-            .authorized_names
-            .iter()
-            .zip(self.authorized.specs.iter())
-            .find(|(name, _)| name.as_str() == crate::cognition::tool_head::FINDER)
-            .map_or(crate::cognition::tool_head::FINDER, |(_, spec)| spec.name.as_str()); // map_or: a surface without the finder names it canonically
+        let finder = self.finder();
         let names = self.names_of(selected);
         let specs = selected.specs.as_deref().unwrap_or(&[]); // unwrap_or: no surface sends no verbs
         ToolSet::new(
@@ -184,8 +180,7 @@ impl ToolSurface {
                     } else {
                         u8::from(head.contains(&name))
                     };
-                    let floor = if always { Floor::Summary } else { Floor::Pointer };
-                    let levels = VerbLevels::of(spec, &name, finder, floor);
+                    let levels = VerbLevels::of(spec, &name, finder, self.floor_of(&name));
                     (name, levels, rank)
                 })
                 .collect(),
@@ -315,19 +310,31 @@ impl ToolSurface {
             return Vec::new();
         };
         sent.iter()
-            .filter_map(|spec| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name))
-            .map(|(name, _)| name.clone())
+            .filter_map(|spec| {
+                let offered = self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name);
+                offered.map(|(name, _)| name).or_else(|| selected.withdrawn.iter().find(|(_, sent)| sent.name == spec.name).map(|(name, _)| name))
+            })
+            .cloned()
             .collect()
     }
 
     /// An epoch's retained selection rebuilt from [`Self::names_of`]: the same schemas, in the
     /// same order, charged the level the epoch's start chose. A name this surface no longer
-    /// offers (the registry was rebuilt) has no schema to send and is not sent.
-    pub fn retained(&self, names: &[String], reason: SurfaceReason, tokens: usize) -> SelectedSurface {
+    /// offers (the registry was rebuilt) goes as it was sent (`sent`: its text by position in `names`),
+    /// or not at all when no text of it is held.
+    pub fn retained(&self, names: &[String], reason: SurfaceReason, tokens: usize, sent: Option<&SentHead>) -> SelectedSurface {
+        let mut withdrawn = Vec::new();
         let specs: Vec<NativeToolSpec> = names
             .iter()
-            .filter_map(|name| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(canonical, _)| *canonical == name))
-            .map(|(_, spec)| spec.clone())
+            .enumerate()
+            .filter_map(|(position, name)| {
+                if let Some(spec) = self.offered(name) {
+                    return Some(spec.clone());
+                }
+                let spec = sent?.specs.get(position)?.clone();
+                withdrawn.push((name.clone(), spec.clone()));
+                Some(spec)
+            })
             .collect();
         SelectedSurface {
             specs: (reason != SurfaceReason::NoTools).then(|| specs.into()),
@@ -335,7 +342,75 @@ impl ToolSurface {
             reason,
             demand: tokens,
             tail: Vec::new(),
+            withdrawn,
         }
+    }
+
+    /// The verb `name` as this build offers it, whole.
+    pub(crate) fn offered(&self, name: &str) -> Option<&NativeToolSpec> {
+        self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(canonical, _)| canonical.as_str() == name).map(|(_, spec)| spec)
+    }
+
+    /// What this build changed of the head `sent` holds (`held`: its verbs and levels): each verb whose text at its
+    /// held level is no longer the text sent, as it is now, and each verb no longer offered. Her head keeps its text,
+    /// so this is how she learns of it.
+    pub(crate) fn changes_since(&self, held: &HeldTools, sent: &SentHead) -> Vec<VerbChange> {
+        let finder = self.finder();
+        held.names
+            .iter()
+            .zip(&held.levels)
+            .zip(sent.specs.iter())
+            .filter_map(|((name, &level), was)| {
+                let Some(now) = self.offered(name) else {
+                    return Some(VerbChange::Withdrawn { verb: was.name.clone() });
+                };
+                // the same whole text needs no levels built; any other is judged at the level she holds
+                let same = now == was || {
+                    let levels = VerbLevels::of(now, name, finder, self.floor_of(name));
+                    level < levels.len() && levels.spec(level) == was
+                };
+                (!same).then(|| VerbChange::Changed { now: now.clone() })
+            })
+            .collect()
+    }
+
+    /// This surface as a later build would offer it: `changed` with one more optional parameter, `removed` gone.
+    #[cfg(test)]
+    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: &str) -> Self {
+        let rebuild = |names: &[String], offer: &Offer| {
+            let kept: Vec<(String, NativeToolSpec)> = names
+                .iter()
+                .zip(offer.specs.iter())
+                .filter(|(name, _)| name.as_str() != removed)
+                .map(|(name, spec)| {
+                    let mut spec = spec.clone();
+                    if name == changed {
+                        spec.input_schema.properties["added_by_this_build"] = serde_json::json!({ "type": "string" });
+                    }
+                    (name.clone(), spec)
+                })
+                .collect();
+            let (names, specs): (Vec<String>, Vec<NativeToolSpec>) = kept.into_iter().unzip();
+            (names, Offer::of(specs))
+        };
+        let (names, registry) = rebuild(&self.names, &self.registry);
+        let (authorized_names, authorized) = rebuild(&self.authorized_names, &self.authorized);
+        let (hands_names, hands) = rebuild(&self.hands_names, &self.hands);
+        // the core hands' names are the names their specs carry on the wire
+        let core_names: Vec<String> = self.core.specs.iter().map(|spec| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name).map_or_else(|| spec.name.clone(), |(name, _)| name.clone())).collect();
+        let (_, core) = rebuild(&core_names, &self.core);
+        Self { names, registry, authorized_names, authorized, hands_names, hands, core, ..self.clone() }
+    }
+
+    /// The expand verb's wire name.
+    fn finder(&self) -> &str {
+        let canonical = crate::cognition::tool_head::FINDER;
+        self.offered(canonical).map_or(canonical, |spec| spec.name.as_str()) // map_or: a surface without the finder names it canonically
+    }
+
+    /// Where a verb's levels end: one nothing expands (`Always`) at its summary.
+    fn floor_of(&self, name: &str) -> Floor {
+        if self.always.iter().any(|always| always == name) { Floor::Summary } else { Floor::Pointer }
     }
 
     /// Her learned head: `floor` (her activity's surface, from [`Self::select`]) as it is, then the
@@ -361,6 +436,7 @@ impl ToolSurface {
             reason: SurfaceReason::LearnedHead,
             demand: tokens,
             tail,
+            withdrawn: Vec::new(),
         }
     }
 
@@ -412,11 +488,14 @@ pub struct SelectedSurface {
     demand: usize,
     /// Verbs loaded into the tail: callable through the request's `tail_tools`, never in the head.
     pub tail: Vec<NativeToolSpec>,
+    /// Verbs her held head names that this build no longer offers her, by canonical name, as they were sent:
+    /// their text stays in the head until its next epoch, and a call to one is refused by its dispatch.
+    withdrawn: Vec<(String, NativeToolSpec)>,
 }
 
 impl SelectedSurface {
     fn shared(specs: &Arc<[NativeToolSpec]>, tokens: usize, reason: SurfaceReason, demand: usize) -> Self {
-        Self { specs: (reason != SurfaceReason::NoTools).then(|| Arc::clone(specs)), tokens, reason, demand, tail: Vec::new() }
+        Self { specs: (reason != SurfaceReason::NoTools).then(|| Arc::clone(specs)), tokens, reason, demand, tail: Vec::new(), withdrawn: Vec::new() }
     }
 
     /// What an UNTRUNCATED demand measurement prices for this turn.
@@ -430,7 +509,7 @@ impl SelectedSurface {
 
     /// No surface: a turn refused for capacity before it could be offered one.
     pub fn none() -> Self {
-        Self { specs: None, tokens: 0, reason: SurfaceReason::NoTools, demand: 0, tail: Vec::new() }
+        Self { specs: None, tokens: 0, reason: SurfaceReason::NoTools, demand: 0, tail: Vec::new(), withdrawn: Vec::new() }
     }
 
     pub(crate) fn with_demand(mut self, demand: usize) -> Self {
@@ -449,6 +528,13 @@ impl SelectedSurface {
         self.tokens = tokens;
         self
     }
+}
+
+/// One verb of her held head this build changed ([`ToolSurface::changes_since`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum VerbChange {
+    Changed { now: NativeToolSpec },
+    Withdrawn { verb: String },
 }
 
 /// One natively offered verb and where its command declares it sits in her hands

@@ -273,6 +273,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         open_views: Vec::new(),
         act_times: Default::default(),
         held_tools: None,
+        sent_head: None,
         sealed_private: None,
     });
     assert!(quiet.recent().is_empty(), "an empty snapshot restores an empty window");
