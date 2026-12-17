@@ -340,8 +340,11 @@ by priority and traffic beside serving, never a seat that admission can refuse.
 **Built: her storage is hers for life, and the Core's stream is a view of it.** Each mind's KV and recurrent state
 are attached over her own mapped file (`llama_persona_storage_attach`); the stream binds her storage when she is on
 the Core, so a switch moves no row on unified memory. At a stop her storage is flushed and her file renamed into the
-preserved directory with her record (custody by rename: metadata only, no byte copied); a restart renames it back
-into its own instance directory before any byte can change, maps it and attaches it. Measured on the M5 (Metal,
+preserved directory with her record (custody by rename: metadata only, no byte copied); a restart clones it into its
+own instance directory (blocks shared until written: 2 ms and no space for a 7.6 GB file on the M5's APFS, 2026-12-17),
+maps the clone and attaches it, so a core that dies costs only what came after the last stop. Before, the file itself
+moved, and the next start reclaimed it with the dead core's directory (the M5, 2026-12-17 14:17Z: 51.7 GB, five minds).
+NTFS and ext4 clone no files: there it is still renamed, and a crash starts her cold. Measured on the M5 (Metal,
 fork 62923e28b): Qwen2.5-0.5B at 30k, hand-over 14-16 ms and restore 6.8-9.7 ms, her 371 MB file moved by rename,
 the tokens after restore equal to the control's. Recurrent state by pointer took the 35B's switch from 3.16 ms to
 0.01 ms (fork b46a43f93, a08234c04).

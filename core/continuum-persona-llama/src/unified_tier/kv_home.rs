@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use continuum_blocks::{Backing, Block, Region, TierKind};
+use continuum_host::cow_clone::{clone_file, FileClone};
 use continuum_persona_engine::persona::MindId;
 
 /// Whole pages of every platform the block is mapped on: 16 KiB on Apple silicon, 64 KiB the Windows
@@ -57,27 +58,43 @@ impl KvMemory {
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: true }, at, len))
     }
 
-    /// A block over the file a stop handed over at `path`, mapped where it is and not yet this core's: its
-    /// length must be exactly what `bytes` of storage maps (a file of another layout or a torn one is refused
-    /// before it is mapped). No byte is read until a page is touched.
-    pub(super) fn handed(mind: MindId, path: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    /// Her memory over what the last stop left at `kept`, to run at `live`. Where the filesystem clones files she runs on
+    /// a clone, and `kept` stays as the stop wrote it until the next stop's manifest replaces it, so a core that dies
+    /// loses only what came after that stop (the M5, 2026-12-17 14:17Z: five minds' files, moved here by the core before
+    /// and 51.7 GB in all, went with its directory, and ~892k tokens were prefilled again). Elsewhere she is mapped where
+    /// she lies and moved by [`Self::adopt`]. A file that is not exactly the length `bytes` of storage maps (another
+    /// layout, a torn one) is refused before either. No byte is read until a page is touched.
+    pub(super) fn restored(mind: MindId, kept: PathBuf, live: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
-        let found = std::fs::metadata(&path)?.len();
+        let found = std::fs::metadata(&kept)?.len();
         if found != len as u64 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", path.display())));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", kept.display())));
         }
-        let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?;
+        let (path, owned) = match clone_file(&kept, &live)? {
+            FileClone::Shared => (live, true),
+            FileClone::Unsupported => (kept, false),
+        };
+        let region = match Region::mapped(TierKind::Unified, &path, len) {
+            Ok(region) => region,
+            Err(refused) => {
+                if owned {
+                    std::fs::remove_file(&path)?;
+                }
+                return Err(io::Error::other(refused.to_string()));
+            }
+        };
         let at = region.as_ptr();
-        Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: false }, at, len))
+        Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned }, at, len))
     }
 
-    /// Take a verified handed-over file into this core's directory at `to`: one durable rename, before
-    /// any byte of it can change. From here a crash leaves the manifest's path empty, so she starts cold.
+    /// Her restore verified: a clone is this core's already; a file mapped where the stop left it is moved to `to`, one
+    /// durable rename before any byte of it can change, and from there a crash starts her cold.
     pub(super) fn adopt(&mut self, to: &Path) -> io::Result<()> {
-        let Self::Mapped { path, owned, .. } = self else { return Ok(()) };
+        let Self::Mapped { path, owned: owned @ false, .. } = self else { return Ok(()) };
         continuum_host::durable::replace(path, to)?;
         *path = to.to_path_buf();
         *owned = true;
+        continuum_base::probe!(class = "persona.kv_home.moved", path = %to.display(), "this filesystem clones no files: her only copy was moved, and a crash starts her cold");
         Ok(())
     }
 
@@ -112,5 +129,43 @@ impl Drop for KvMemory {
                 continuum_base::probe!(class = "persona.kv_home.not_removed", path = %path.display(), why = %why, "a mind's KV file was not removed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_persona_engine::persona::{Epoch, PersonaId};
+
+    // what this catches: a core that ends without a stop taking with it what the last stop wrote, and a stop after a
+    // restore that does not hand over what she has now.
+    #[test]
+    fn a_core_that_dies_leaves_what_the_last_stop_wrote() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mind = MindId { persona: PersonaId(uuid::Uuid::now_v7()), epoch: Epoch(1) };
+        let at = |name: &str| dir.path().join(name);
+        let write = |to: NonNull<u8>, byte: u8| unsafe { to.as_ptr().write(byte) }; // SAFETY: the mapping's first byte, held by its memory
+        let (mut first, bytes, len) = KvMemory::mapped(mind, at("first.live"), MAPPING_GRANULE).expect("mapped");
+        write(bytes, 1);
+        assert!(first.hand_over(&at("kept")).expect("handed over"));
+
+        assert!(KvMemory::restored(mind, at("kept"), at("torn.live"), len * 2).is_err(), "another length is refused");
+        assert!(!at("torn.live").exists());
+
+        let (mut dies, bytes, _) = KvMemory::restored(mind, at("kept"), at("dies.live"), len).expect("restored");
+        dies.adopt(&at("dies.live")).expect("adopted");
+        write(bytes, 2);
+        drop(dies);
+        if !at("kept").exists() {
+            assert!(!cfg!(target_os = "macos"), "APFS clones");
+            return; // this filesystem clones nothing: her one copy moved
+        }
+        let (mut next, bytes, _) = KvMemory::restored(mind, at("kept"), at("next.live"), len).expect("restored again");
+        assert_eq!(unsafe { bytes.as_ptr().read() }, 1, "what the stop wrote, never what the dead core did"); // SAFETY: as above
+        next.adopt(&at("next.live")).expect("adopted");
+        write(bytes, 3);
+        assert!(next.hand_over(&at("kept.2")).expect("handed over"));
+        assert_eq!(std::fs::read(at("kept.2")).expect("read")[0], 3);
+        assert_eq!(std::fs::read(at("kept")).expect("read")[0], 1, "the last generation stands until the manifest drops it");
     }
 }

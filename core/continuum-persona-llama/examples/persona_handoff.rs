@@ -3,9 +3,11 @@
 //! parks her and hands her blocks over: her record written, her KV file synced, unmapped and renamed out
 //! of its instance directory; then it ends. A new core joins the same root (reclaiming the old core's
 //! directory, which no longer holds her file), refuses a record of another generation with her file left
-//! where it lies, restores her (her file mapped in place, verified, then renamed into its own directory),
-//! refuses a second restore from the path her file has left, and decodes on. Her every token after the
-//! restore must equal the control's: next-token continuity (Codex, 2026-11-25). On a device that cannot
+//! where it lies, restores her (on a clone of her file, where the filesystem makes one), decodes her second half
+//! and ends without a stop. A third core restores her from the same files and decodes that half again. Her every
+//! token after each restore must equal the control's: next-token continuity (Codex, 2026-11-25), and nothing the
+//! core that died wrote reaches what the stop left. Where no clone is made her file moved with the core that died,
+//! and the third restore must be refused. On a device that cannot
 //! view host memory (CUDA: her KV in VRAM) her rows travel in her record and no KV file moves; the same
 //! generation check and continuity hold.
 //!
@@ -133,56 +135,58 @@ fn run() -> Result<(), String> {
         return Err("her first half differs from the control's before any hand-over".into());
     }
 
-    // the new core: joins the same root, so the old core's directory is reclaimed
+    let second = &control[decode_tokens..];
+    let resume = || Turn { prompt: &[], at: Cursor { pos: at.pos, last: at.last }, decode: decode_tokens };
+    // the new core: joins the same root, so the old core's directory is reclaimed; it ends without a stop
+    let (restore_ms, cloned) = {
+        let mut ctx = model.new_context(params())?;
+        let (home, reclaimed) = continuum_blocks::Instance::join(&live, "new").map_err(|e| e.to_string())?;
+        if reclaimed.instances != 1 || reclaimed.bytes != 0 {
+            return Err(format!("the old core's directory should be reclaimed empty, her file handed out of it: {reclaimed:?}"));
+        }
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+        if tier.restore(her, &record, kv.as_deref(), generation + 1).is_ok() {
+            return Err("a record of another generation was taken".into());
+        }
+        if kv.as_ref().is_some_and(|kv| !kv.exists()) {
+            return Err("a refused restore moved her file off the manifest's path".into());
+        }
+        let t = Instant::now();
+        let mut blocks = tier.restore(her, &record, kv.as_deref(), generation).map_err(|e| e.to_string())?;
+        let restore_ms = t.elapsed().as_secs_f64() * 1e3;
+        let cloned = kv.as_ref().is_none_or(|kv| kv.exists());
+        continues(&run_turn(&mut tier, her, &mut blocks, resume())?.0, second, "the restore")?;
+        (restore_ms, cloned)
+    };
+
+    // the third core: what the stop left is all there is
     let mut ctx = model.new_context(params())?;
-    let (home, reclaimed) = continuum_blocks::Instance::join(&live, "new").map_err(|e| e.to_string())?;
-    if reclaimed.instances != 1 || reclaimed.bytes != 0 {
-        return Err(format!("the old core's directory should be reclaimed empty, her file handed out of it: {reclaimed:?}"));
-    }
+    let (home, _) = continuum_blocks::Instance::join(&live, "third").map_err(|e| e.to_string())?;
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
-    if tier.restore(her, &record, kv.as_deref(), generation + 1).is_ok() {
-        return Err("a record of another generation was taken".into());
-    }
-    if kv.as_ref().is_some_and(|kv| !kv.exists()) {
-        return Err("a refused restore moved her file off the manifest's path".into());
-    }
-    let t = Instant::now();
-    let mut blocks = tier.restore(her, &record, kv.as_deref(), generation).map_err(|e| e.to_string())?;
-    let restore_ms = t.elapsed().as_secs_f64() * 1e3;
-    if let Some(kv) = &kv {
-        if kv.exists() {
-            return Err("her restored file is still at the manifest's path: a crash now would restore a changed file".into());
-        }
-        let stale = MindId { persona: her.persona, epoch: Epoch(1) };
-        if tier.restore(stale, &record, Some(kv), generation).is_ok() {
-            return Err("a second restore from the path her file left was taken".into());
-        }
-    }
-    let (second_half, _) = run_turn(&mut tier, her, &mut blocks, Turn { prompt: &[], at, decode: decode_tokens })?;
-    if second_half != control[decode_tokens..] {
-        let differs = second_half.iter().zip(&control[decode_tokens..]).position(|(a, b)| a != b);
-        return Err(format!("next-token continuity broken after the restore: first difference at token {differs:?}"));
+    match (tier.restore(her, &record, kv.as_deref(), generation), cloned) {
+        (Ok(mut blocks), true) => continues(&run_turn(&mut tier, her, &mut blocks, resume())?.0, second, "a core that died without a stop")?,
+        (Err(why), true) => return Err(format!("what the stop left did not survive the core that died: {why}")),
+        (Err(_), false) => {}
+        (Ok(_), false) => return Err("a restore from the path her file left was taken".into()),
     }
     let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0); // unwrap_or: a file not there is 0 bytes in the report
-    let rows = match kv {
-        Some(_) => format!("her rows in her KV file, {:.1} MB moved by rename; the path her file left refused", blocks_bytes(&live) as f64 / 1e6),
+    let rows = match &kv {
+        Some(kv) => format!("her rows in her KV file, {:.1} MB, {}", size(kv) as f64 / 1e6, if cloned { "cloned: she came back after a core died" } else { "moved by rename: refused after a core died" }),
         None => "her rows in her record (device KV)".to_owned(),
     };
     println!(
         "persona_handoff: prompt={prompt_tokens} decode={decode_tokens}+{decode_tokens} | hand-over {handed_ms:.2} ms, restore {restore_ms:.2} ms | record {:.1} KB | {rows} | {} tokens after the restore equal the control's; another generation refused in place",
         size(&record) as f64 / 1e3,
-        second_half.len()
+        second.len()
     );
     Ok(())
 }
 
-/// The bytes of the KV files under `live` (the new core's directory now holds hers).
-fn blocks_bytes(live: &Path) -> u64 {
-    let Ok(dirs) = std::fs::read_dir(live) else { return 0 };
-    dirs.flatten()
-        .filter_map(|dir| std::fs::read_dir(dir.path()).ok())
-        .flat_map(|files| files.flatten())
-        .filter_map(|file| file.metadata().ok())
-        .map(|meta| meta.len())
-        .sum()
+/// Her tokens after `event` are the control's.
+fn continues(got: &[i32], control: &[i32], event: &str) -> Result<(), String> {
+    if got == control {
+        return Ok(());
+    }
+    let differs = got.iter().zip(control).position(|(a, b)| a != b);
+    Err(format!("next-token continuity broken after {event}: first difference at token {differs:?}"))
 }

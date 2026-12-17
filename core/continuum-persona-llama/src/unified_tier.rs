@@ -365,10 +365,10 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     }
 
     /// Her blocks back from what a stop handed over (UNIFIED-PAGING slice 2), bound when she is next
-    /// scheduled. With her KV file (`kv`): mapped where the stop left it, attached as her storage, and her
-    /// record read over it, so the fork checks owner, epoch, generation, layout and the storage's bytes
-    /// before anything moves. Only then is the file renamed into this core's directory: a refused
-    /// restore leaves it where the manifest names it. Without one, her record carries her rows (a record
+    /// scheduled. With her KV file (`kv`): this core's clone of it (or the file itself, where the filesystem
+    /// clones none) attached as her storage, and her record read over it, so the fork checks owner, epoch,
+    /// generation, layout and the storage's bytes before she runs (`KvMemory::restored`). A refused restore
+    /// leaves the file where the manifest names it, and so does a restored one that was cloned. Without one, her record carries her rows (a record
     /// from before her storage was attached on this node, or a format-1 record migrated once) and they are
     /// copied into her storage.
     pub fn restore(&mut self, mind: MindId, record: &std::path::Path, kv: Option<&std::path::Path>, generation: u64) -> Result<Blocks, TierRefusal> {
@@ -385,7 +385,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Err(refused(mind, "this context has no storage for her KV file"));
         }
         // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::handed(mind, kv.to_path_buf(), bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        let (mut memory, at, len) = KvMemory::restored(mind, kv.to_path_buf(), live.clone(), bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.

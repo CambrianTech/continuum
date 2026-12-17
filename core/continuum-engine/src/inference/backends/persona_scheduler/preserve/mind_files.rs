@@ -1,9 +1,9 @@
-//! One mind's files across a restart (UNIFIED-PAGING slice 2, custody by rename): her record, her KV file
-//! and her token history, moved under her custody lock. A restore checks everything it can before her KV
-//! file moves (her token history's exact length here; her record's owner, epoch, generation, layout and
-//! storage bytes in the fork, read over her file mapped where it lies), then renames it into this core's
-//! directory, so a refused restore leaves the last generation whole and a crash after the move leaves her
-//! cold and named. A stop writes her history, then hands her blocks over: her record made durable, her
+//! One mind's files across a restart (UNIFIED-PAGING slice 2): her record, her KV file and her token history,
+//! under her custody lock. A restore runs her on a clone of her KV file in this core's directory, checked first
+//! (her token history's exact length here; her record's owner, epoch, generation, layout and storage bytes in the
+//! fork), so the last generation stays whole through a refused restore and through a core that dies: she comes back
+//! as the last stop left her. A filesystem that clones no files has her one copy renamed instead, after the checks,
+//! and there a crash starts her cold. A stop writes her history, then hands her blocks over: her record made durable, her
 //! file synced, unmapped and renamed into the preserved directory. Only once every mind's files are
 //! durable is the manifest naming them published (`Preserved::publish`). Her checkpoints (view ends, learned
 //! prefixes, ladder) travel the same way, each written beside her record while it is still valid against her blocks
