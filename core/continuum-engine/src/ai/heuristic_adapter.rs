@@ -91,6 +91,8 @@ pub struct HeuristicInferenceAdapter {
     /// the shared fixture for real act-to-observe integration tests.
     responses: Option<std::sync::Mutex<std::collections::VecDeque<TextGenerationResponse>>>,
     request_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<TextGenerationRequest>>>>,
+    /// Holds the need the newest call arrived with (`inference::need`), so a caller's test proves what it states.
+    need_recorder: Option<tokio::sync::watch::Sender<continuum_sage::component::Urgency>>,
     /// Sleep injected before every `generate_text` returns. 0 (default)
     /// is the production-cheap shape. Setting this is useful for
     /// latency-floor regression tests + simulating slow-network
@@ -139,6 +141,13 @@ impl HeuristicInferenceAdapter {
         self.request_recorder = Some(recorder);
         self
     }
+
+    /// Publish the need each call arrives with, the newest kept.
+    pub fn with_need_recorder(mut self, recorder: tokio::sync::watch::Sender<continuum_sage::component::Urgency>) -> Self {
+        self.need_recorder = Some(recorder);
+        self
+    }
+
     /// Zero-config constructor — what production code uses.
     pub fn new() -> Self {
         Self::default()
@@ -445,6 +454,9 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
                 .lock()
                 .map_err(|_| "request recorder lock poisoned".to_string())?
                 .push(request.clone());
+        }
+        if let Some(recorder) = &self.need_recorder {
+            recorder.send_replace(crate::inference::need::current());
         }
         // Inject real wall-clock if the caller configured a delay. Used
         // by latency-floor regression tests to verify the substrate's

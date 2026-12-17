@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use continuum_engine::ai::adapter::{GenerationChunk, InferenceDevice};
 use continuum_engine::ai::{AIProviderAdapter, TextGenerationRequest, TextGenerationResponse};
+use continuum_engine::inference::need::with_urgency;
 
 /// Why a call could not be served, as the status an agent understands.
 #[derive(Debug)]
@@ -52,7 +53,8 @@ pub(crate) fn passthrough() -> continuum_engine::ai::types::DispatchTerms {
 
 /// Generate the whole answer.
 pub(crate) async fn generate(adapter: &Arc<dyn AIProviderAdapter>, request: TextGenerationRequest) -> Result<TextGenerationResponse, RouteError> {
-    adapter.generate_under(request, passthrough()).await.map_err(|e| RouteError::Engine(e.to_string()))
+    let need = crate::need::of(&request);
+    with_urgency(need, adapter.generate_under(request, passthrough())).await.map_err(|e| RouteError::Engine(e.to_string()))
 }
 
 /// Generate, sending each chunk to `sink` as the engine decodes it.
@@ -61,5 +63,6 @@ pub(crate) async fn stream(
     request: TextGenerationRequest,
     sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
 ) -> Result<TextGenerationResponse, RouteError> {
-    adapter.generate_admitted(request, passthrough(), sink).await.map_err(|e| RouteError::Engine(e.to_string()))
+    let need = crate::need::of(&request);
+    with_urgency(need, adapter.generate_admitted(request, passthrough(), sink)).await.map_err(|e| RouteError::Engine(e.to_string()))
 }

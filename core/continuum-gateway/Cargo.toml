@@ -7,6 +7,7 @@ description = "The driver gateway (docs/architecture/DRIVER-GATEWAY.md): one doo
 [dependencies]
 continuum-engine = { workspace = true }
 continuum-base = { workspace = true }
+continuum-sage = { workspace = true }  # a call states its need (component::Urgency)
 continuum-capture = { workspace = true }  # the one capture of every mind's calls
 async-trait = "0.1"
 axum = "0.8"
@@ -16,3 +17,6 @@ tokio.workspace = true
 tokio-stream.workspace = true
 uuid.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+continuum-engine = { workspace = true, features = ["test-fixtures"] }  # HeuristicInferenceAdapter records what a call states

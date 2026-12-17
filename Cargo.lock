@@ -3275,6 +3275,7 @@ dependencies = [
  "continuum-base",
  "continuum-capture",
  "continuum-engine",
+ "continuum-sage",
  "serde",
  "serde_json",
  "tokio",
