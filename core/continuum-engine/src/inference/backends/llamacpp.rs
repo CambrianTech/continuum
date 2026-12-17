@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use llama::{FlashAttn, KvCacheType, LoraAdapter, Model, ModelParams};
+use llama::{FlashAttn, KvCacheType, Model, ModelParams};
 
 use super::persona_scheduler::{GenerationRequest, Prompt, Scheduler, TurnRequest, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
 use super::SamplingConfig;

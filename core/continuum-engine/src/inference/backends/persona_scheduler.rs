@@ -43,7 +43,7 @@ pub use crate::ai::RequestId;
 
 use std::sync::Arc;
 
-use llama::{KvCacheType, LoraAdapter, Model};
+use llama::{KvCacheType, Model};
 use uuid::Uuid;
 
 /// Token event streamed from the scheduler to the requester.
