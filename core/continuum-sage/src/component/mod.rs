@@ -44,7 +44,7 @@ pub use need::{need_key, Need, Urgency, NEED};
 pub use observe::{observe_node_part, Observe, Telemetry, OBSERVE, TELEMETRY};
 pub use owner::Owner;
 pub use profile::{node_profile, Profiler};
-pub use running::{Running, Teller};
+pub use running::{Running, Sayer, Teller};
 pub use slack::{Overrun, Slack};
 pub use source::Source;
 pub use state::{State, StateReader};

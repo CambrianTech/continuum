@@ -7,6 +7,9 @@ impl Driver<'_, '_> {
     pub(super) fn flush(&mut self) {
         self.emit.flush();
         self.record.flush();
+        if let Some(pager) = self.pager.as_mut() {
+            pager.flush();
+        }
     }
 
     /// Each outbox wakes on its own consumer's space. Both retain undelivered items

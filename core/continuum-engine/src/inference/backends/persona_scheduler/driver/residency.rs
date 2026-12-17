@@ -6,12 +6,13 @@ use std::sync::OnceLock;
 
 use continuum_flow::dataflow::OwnerId;
 use continuum_persona_llama::kv_pager::{KvAct, KvPager};
-use continuum_sage::component::{node, start, Running, Teller};
+use continuum_sage::component::{node, start, Running, Sayer, Teller};
 use continuum_sage::readiness::{Readiness, ReadinessIn};
 
 use super::*;
 
 type Part = Readiness<KvPager>;
+pub(super) type PagerSayer = Sayer<Part>;
 
 /// The node's KV pager, one for the process like the horizon it hears (residents.rs, `HorizonSayer`): an engine that
 /// serving recreates tells the same part, and minds of the engine before are let go as their blocks are freed.
@@ -33,16 +34,24 @@ fn pager(stages_on: &tokio::runtime::Handle) -> Option<&'static Teller<Part>> {
     .as_ref()
 }
 
+/// This engine's own sayer to the node's pager.
+pub(super) fn sayer(stages_on: &tokio::runtime::Handle) -> Option<PagerSayer> {
+    pager(stages_on).map(Teller::sayer)
+}
+
 impl Driver<'_, '_> {
-    /// Tell the KV pager a fact; it acts on its own worker.
-    pub(super) fn tell_pager(&self, act: KvAct) {
-        if let Some(pager) = pager(&self.stages_on) {
-            self.stages_on.block_on(pager.tell(ReadinessIn::Act(act)));
+    /// Say a fact to the KV pager and go on: the engine's thread never waits for its room (every mind's step waited
+    /// with it, 2026-12-17).
+    pub(super) fn tell_pager(&mut self, act: KvAct) {
+        let Some(pager) = self.pager.as_mut() else { return };
+        match act {
+            KvAct::Grew => pager.say_if_heard(ReadinessIn::Act(act)), // any fact still waiting reads the room again too
+            KvAct::Parked { .. } | KvAct::Bound(_) => pager.say(ReadinessIn::Act(act)),
         }
     }
 
     /// She parked: the pager holds her residency and the bytes her pages pin.
-    pub(super) fn parked_for_pager(&self, mind: &Mind) {
+    pub(super) fn parked_for_pager(&mut self, mind: &Mind) {
         let (residency, reached) = mind.parts().blocks.residency();
         self.tell_pager(KvAct::Parked { mind: mind.id(), residency, reached });
     }

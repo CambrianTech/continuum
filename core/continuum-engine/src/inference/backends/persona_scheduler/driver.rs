@@ -185,6 +185,8 @@ struct Driver<'c, 'm> {
     /// Where each GPU step's span and each finished turn's row go; measured and written off this
     /// thread.
     record: Outbox<record::Fact>,
+    /// What the KV pager is told: facts, said and never waited on. `None` when another writer holds its table.
+    pager: Option<residency::PagerSayer>,
     /// The probe-log write failures counted at the last settle: a stop reports those since.
     log_failures: continuum_base::probe_writes::Reading,
     /// Answers opened by this engine, numbering each.
@@ -400,6 +402,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         live_one_offs: HashSet::new(),
         emit: Outbox::new(emit),
         record: Outbox::new(record),
+        pager: residency::sayer(&stages_on),
         log_failures: continuum_base::probe_writes::Reading::now(),
         answers: 0,
         kept: in_work::kept::KeptShadows::at(store.dir(), &config.model),
