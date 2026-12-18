@@ -515,3 +515,8 @@ reads fewer bytes per step); and how alike two experts' outputs are on the same 
 stored copy plus a difference). Codex's first offline read (K3 trace, 8 decode cycles) had recency and prior-group
 overlap nearly tied, which is why the popular-set rule alone is not expected to be the whole gain. Validator: at
 equal memory, uniform precision against use-weighted precision, scored end to end on unseen work.
+What exists today (Codex, 07:13Z): the K3 fixture and the fork's lived-routing table carry ordered expert ids only
+(u64 tensor key + u32 expert id), no gate weights, output share or timing. Output contribution has to be recorded
+new: gate-weighted expert vector norms and each expert's projection on the summed output, keeping signed
+cancellation, with router probability kept as a separate number. Adoption is gated on unpinned end-to-end quality
+and on actual bytes, including the packing and the transition peak.
