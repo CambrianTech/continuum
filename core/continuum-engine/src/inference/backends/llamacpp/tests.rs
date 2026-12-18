@@ -125,8 +125,8 @@
         }
         let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
         let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
-        let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
-        state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
+        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
+        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
         let turn = |text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
             let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
@@ -218,8 +218,8 @@
             }
             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads");
             let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN);
-            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
-            state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
+            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+            started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
 
             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
@@ -336,8 +336,8 @@
             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads");
             let nonzero = |n| std::num::NonZeroU32::new(n).expect("test: nonzero");
             let allocation = GenerationAllocation::new(nonzero(backend.capabilities().n_ctx_train.min(4096)), std::num::NonZeroU32::MIN);
-            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
-            state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
+            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+            started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
@@ -532,8 +532,8 @@
             // BENCH_WINDOW: each mind's window (the model's full window is the live shape); else just what the turn needs
             let window = std::num::NonZeroU32::new(env("BENCH_WINDOW").unwrap_or(u32::try_from(depth + tokens + 512).expect("test: a window fits u32"))).expect("test: nonzero"); // unwrap_or: the bench's own default
             let allocation = GenerationAllocation::new(window, streams);
-            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
-            let settled = state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
+            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+            let settled = started.state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
             assert!(settled.ready().is_some(), "the engine did not start: {settled:?}");
             // each mind her own text, sharing no prefix with another, about `depth` tokens long
             let paragraph = "The mill stood by the river, and its wheel turned through every season of the year. ";

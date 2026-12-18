@@ -15,6 +15,7 @@ use continuum_persona_llama::{Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
 use llama::{ContextParams, FlashAttn, Model, Pos};
 use uuid::Uuid;
 
+use super::busy::{Busy, Doing};
 use super::geometry::StopsOnExit;
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::Measured;
@@ -287,6 +288,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
 pub(super) struct Start {
     pub(super) incarnation: Incarnation,
     pub(super) state: continuum_sage::component::State<EngineState>,
+    /// What this thread is doing, said at every change (busy.rs).
+    pub(super) busy: Busy,
     pub(super) requests: Receiver<Submission>,
     /// The queue, held weakly, that the residents' need registry wakes.
     pub(super) wake: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
@@ -299,7 +302,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut requests, wake, emit, record, stages_on } = start;
+    let Start { incarnation, state, mut busy, mut requests, wake, emit, record, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -438,10 +441,12 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // Learning between generations: with no turn, or when the lane owed the background class a step at its last
         // choice and no generation is running. A running generation is never stepped around.
         if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
+            busy.begin(Doing::Learning);
             driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
             continue;
         }
         if holding || turns.is_empty() {
+            busy.begin(Doing::Waiting);
             let parked_at = Instant::now();
             let emit_pending = driver.emit.waiting();
             let record_pending = driver.record.waiting();
@@ -474,22 +479,31 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
             match woke {
                 Some(Some(submission)) => {
+                    busy.begin(Doing::taking(&submission));
                     if let Some(stop) = driver.take(submission, &mut turns) {
                         driver.acknowledge(stop, &stages_on);
                     }
                 }
                 // Every handle dropped: every admitted turn ends and its caller is told.
-                Some(None) => return driver.close(&mut turns, &stages_on),
-                None => {} // the stages took what waited
+                Some(None) => {
+                    busy.begin(Doing::Stopping);
+                    return driver.close(&mut turns, &stages_on);
+                }
+                None => busy.begin(Doing::Admitting), // the stages took what waited: the wait has ended
             }
             continue;
         }
         while let Ok(submission) = requests.try_recv() {
+            busy.begin(Doing::taking(&submission));
             if let Some(stop) = driver.take(submission, &mut turns) {
                 driver.acknowledge(stop, &stages_on);
             }
         }
         let Some(index) = driver.pick(&turns) else { continue };
+        busy.begin(match turns[index].phase {
+            Phase::Decoding { .. } => Doing::Decode,
+            Phase::Prefilling { .. } | Phase::Waiting => Doing::Prefill,
+        });
         if driver.streams > 1 {
             // every bound mind mid-generation decodes in one step; a prefilling active mind's chunk leads it
             let outcomes = match turns[index].phase {
@@ -539,6 +553,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
                         refusal = %reason, "the device failed a batch compute: every turn ends and serving recreates the engine");
                     state.replace(EngineState::Faulted { incarnation, reason: reason.into() });
+                    busy.begin(Doing::Stopping);
                     driver.preserve_after_fault(&mut turns);
                     return driver.close(&mut turns, &stages_on);
                 }
@@ -562,6 +577,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     refusal = %refused, "the device failed a compute: every turn ends and serving recreates the engine");
                 state.replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
                 driver.end(turns.remove(index), Ending::Refused(refused));
+                busy.begin(Doing::Stopping);
                 driver.preserve_after_fault(&mut turns);
                 return driver.close(&mut turns, &stages_on);
             }

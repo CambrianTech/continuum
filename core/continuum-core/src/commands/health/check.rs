@@ -23,6 +23,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::inference::backends::persona_scheduler::{Doing, Work};
+use crate::inference::in_process_engine::node_engine;
 use crate::runtime::{ModuleReadiness, ModuleReadinessRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -56,13 +58,46 @@ pub struct HealthCheckReport {
     /// initialized, so this is where a degraded module (initialize past its deadline, its
     /// commands refused) is read.
     pub modules: Vec<ModuleReadinessRow>,
+    /// What the engine's one thread is doing. A device call that never returns leaves every other reading
+    /// healthy, so this is where a stuck engine is read. Absent while no engine serves.
+    #[ts(optional)]
+    pub engine: Option<EngineWorkRow>,
+}
+
+/// The engine thread's work now, against the longest it has taken over that kind of work.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/health/EngineWorkRow.ts"
+)]
+pub struct EngineWorkRow {
+    pub doing: Doing,
+    #[ts(type = "number")]
+    pub for_ms: u64,
+    /// Absent before any work finished to judge it by.
+    #[ts(optional, type = "number")]
+    pub longest_ms: Option<u64>,
+    /// It has run longer than any of its kind before it.
+    pub overrun: bool,
+}
+
+impl EngineWorkRow {
+    fn of(work: Work, now: Instant) -> Self {
+        Self {
+            doing: work.doing,
+            for_ms: now.saturating_duration_since(work.since).as_millis() as u64,
+            longest_ms: work.longest.map(|longest| longest.as_millis() as u64),
+            overrun: work.outlasted(now).is_some(),
+        }
+    }
 }
 
 crate::action_command! {
     /// Confirm the substrate is alive. Returns `healthy: true` along with how long
     /// the core has been up (seconds since boot), the build version, and each
     /// module's initialization state (initializing, ready, failed, or degraded with
-    /// its reason). A pure liveness probe — spends no compute and mutates nothing.
+    /// its reason), and what the engine is doing, for how long, and whether that has
+    /// outlasted all such work before it. A pure liveness probe — spends no compute and mutates nothing.
     pub struct HealthCheck {
         started_at: Instant,
         readiness: Arc<ModuleReadiness>,
@@ -78,6 +113,7 @@ crate::action_command! {
             uptime_seconds: this.started_at.elapsed().as_secs(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             modules: this.readiness.report(),
+            engine: node_engine().and_then(|engine| engine.work()).map(|work| EngineWorkRow::of(work, Instant::now())),
         })
     }
 }
@@ -93,6 +129,17 @@ mod tests {
     fn name_and_access_wired() {
         assert_eq!(HealthCheck::NAME, "health-check");
         assert!(matches!(HealthCheck::ACCESS, AccessLevel::AiSafe));
+    }
+
+    // what this catches (the M5, 2026-12-17): an engine stuck for hours beside a health that says nothing of it
+    #[test]
+    fn a_step_past_every_one_before_it_reads_as_an_overrun() {
+        let began = Instant::now();
+        let work = Work { doing: Doing::Prefill, since: began, longest: Some(std::time::Duration::from_secs(7)) };
+        let at = |secs| EngineWorkRow::of(work, began + std::time::Duration::from_secs(secs));
+        assert!(!at(6).overrun);
+        let stuck = serde_json::to_value(at(7_200)).expect("test: json");
+        assert_eq!(stuck, serde_json::json!({ "doing": "prefill", "for_ms": 7_200_000, "longest_ms": 7_000, "overrun": true }));
     }
 
     // what this catches: the migrated handler reports healthy + a non-decreasing

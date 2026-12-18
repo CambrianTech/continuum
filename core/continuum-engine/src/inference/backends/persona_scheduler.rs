@@ -31,6 +31,8 @@ pub use record::Progress;
 mod reuse;
 mod geometry;
 mod admission;
+mod busy;
+pub use busy::{Doing, Work, ENGINE_WORK};
 pub(crate) use admission::Capacity;
 mod transition;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
@@ -354,11 +356,21 @@ pub struct Suspended {
     pub retained: Vec<(Uuid, String)>,
 }
 
+/// A started engine as its holders read it, both readable while its thread is stuck.
+#[derive(Clone)]
+pub struct Started {
+    /// Its lifecycle: `Ready` holds the geometry its context measured.
+    pub state: continuum_sage::component::StateReader<EngineState>,
+    /// What its thread is doing now (busy.rs).
+    pub work: continuum_sage::component::StateReader<Work>,
+}
+
 /// Public handle. Cloneable; clones share the one driver thread and context.
 #[derive(Clone)]
 pub struct Scheduler {
     request_tx: tokio::sync::mpsc::UnboundedSender<Submission>,
     state: continuum_sage::component::StateReader<EngineState>,
+    work: continuum_sage::component::StateReader<Work>,
     snapshot: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
     progress: tokio::sync::watch::Receiver<Option<record::Progress>>,
 }
@@ -440,6 +452,11 @@ impl Scheduler {
             .map_err(SchedulerError::StateTaken)?;
         let state_tx = continuum_sage::component::State::of(source, EngineState::Starting(incarnation));
         let state = state_tx.reader();
+        let busy = busy::Busy::on(continuum_sage::component::node(), incarnation.key()).map_err(SchedulerError::StateTaken)?;
+        let work = busy.reader();
+        // its judge lives as long as the thread, a stuck one's included
+        let overrun = continuum_sage::component::start(busy::Overrun::of(&busy, incarnation.key()), continuum_sage::component::node(),
+            continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), incarnation.get());
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("persona-scheduler".to_string())
@@ -449,7 +466,8 @@ impl Scheduler {
                     Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
                     Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
                 }
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
+                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
+                drop(overrun);
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
                 let (emit, record) = runtime.block_on(driver::finish(emit_worker, record_worker));
@@ -460,7 +478,7 @@ impl Scheduler {
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
         *SUSPENDS.lock() = Some(request_tx.clone());
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
-        Ok(Self { request_tx, state, snapshot, progress })
+        Ok(Self { request_tx, state, work, snapshot, progress })
     }
 
     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job
@@ -485,8 +503,8 @@ impl Scheduler {
 
     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The
     /// one place serving reads the window, the batch and the KV layout from.
-    pub fn state(&self) -> continuum_sage::component::StateReader<EngineState> {
-        self.state.clone()
+    pub fn started(&self) -> Started {
+        Started { state: self.state.clone(), work: self.work.clone() }
     }
 
     /// Enqueue a turn. Refused once the driver thread has exited.

@@ -533,12 +533,12 @@ impl LlamaCppBackend {
         }
     }
 
-    /// Start the persona scheduler for `allocation` (idempotent) and return its lifecycle.
+    /// Start the persona scheduler for `allocation` (idempotent) and return its lifecycle and its work.
     pub fn start_scheduler(
         &self,
         allocation: GenerationAllocation,
-    ) -> Result<continuum_sage::component::StateReader<super::super::persona_scheduler::EngineState>, String> {
-        Ok(self.scheduler(allocation)?.state())
+    ) -> Result<super::super::persona_scheduler::Started, String> {
+        Ok(self.scheduler(allocation)?.started())
     }
 
     /// Prepare and enqueue on a blocking worker. The caller owns the returned event receiver.
