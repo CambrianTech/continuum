@@ -141,6 +141,8 @@ impl Driver<'_, '_> {
         if resident(&previous) || self.live_one_offs.contains(&previous.id()) {
             self.parked_for_pager(&previous);
             self.parked.insert(previous.id(), previous);
+        } else {
+            self.tell_pager(KvAct::Left(previous.id())); // a finished one-off: dropped here, bound no longer
         }
         Ok(())
     }

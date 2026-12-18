@@ -19,6 +19,32 @@ pub struct Held {
     pub routing_bytes: usize,
 }
 
+impl UnifiedTier<'_, '_> {
+    /// What binding her for a prompt of `rows` tokens will make resident on the device that is not now (the KV pager's
+    /// arrival, kv_pager/arrival.rs): her storage through the pages `rows` reach, less the pages she holds resident. A
+    /// mind restored from her file has reached nothing this start, so all of it is asked for; `None` prices a mind
+    /// with no blocks yet (her first bind). 0 where the device does not view her storage (its memory is the context's
+    /// own, already allocated).
+    pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> u64 {
+        let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
+        match blocks.filter(|blocks| blocks.native.residency().resident() == Some(true)) {
+            Some(resident) => reach.saturating_sub(resident.reached),
+            None => reach, // nothing of hers is resident
+        }
+    }
+}
+
+/// The bytes of a `window`-row storage of `storage` bytes that `rows` rows reach: whole pages where it is paged, and at
+/// least one (a bind wraps the page her first row lands in); all of it where it is wrapped whole.
+fn reach_bytes(storage: u64, window: u32, page_rows: Option<std::num::NonZeroU32>, rows: usize) -> u64 {
+    let Some(page) = page_rows else { return storage };
+    let (window, page) = (u64::from(window), u64::from(page.get()));
+    let pages = (rows as u64).div_ceil(page).max(1); // usize to u64: lossless
+    let reached = pages.saturating_mul(page).min(window);
+    // u128: storage x rows passes u64 at a 1,048,576-row window
+    (u128::from(storage) * u128::from(reached)).checked_div(u128::from(window)).and_then(|bytes| u64::try_from(bytes).ok()).unwrap_or(storage) // unwrap_or: a context with no rows reaches all it has
+}
+
 impl Blocks {
     /// Her moves on this tier, with their cost per direction.
     pub fn paging(&self) -> &continuum_blocks::Paging {
@@ -122,3 +148,22 @@ pub fn worth_a_row(took: std::time::Duration, copied_bytes: u64) -> bool {
 /// Ten times the pointer bind's measured median (98 us, 6,407 swaps on the M5, 2026-12-12): a bind slower than this
 /// paged her in or waited, the swaps the account's total hides (p90 72 ms, max 11.6 s, all zero-byte binds).
 const SLOWER_THAN_A_BIND: std::time::Duration = std::time::Duration::from_millis(1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches (the M5, 2026-12-18): a 23-token one-off priced at 23 rows (150 KB) when her bind wrapped a
+    // whole 65,536-row page, 1.678 GB of a 6.71 GB window; and a product past u64 at a 1,048,576-row window
+    #[test]
+    fn a_bind_is_priced_at_the_whole_pages_her_rows_reach() {
+        let page = std::num::NonZeroU32::new(65_536);
+        let storage = 6_712_000_000u64;
+        assert_eq!(reach_bytes(storage, 262_144, page, 23), storage / 4);
+        assert_eq!(reach_bytes(storage, 262_144, page, 0), storage / 4, "her first row will land in a page");
+        assert_eq!(reach_bytes(storage, 262_144, page, 65_537), storage / 2);
+        assert_eq!(reach_bytes(storage, 262_144, page, 900_000), storage, "never past her window");
+        assert_eq!(reach_bytes(storage, 262_144, None, 23), storage, "wrapped whole");
+        assert_eq!(reach_bytes(30_000_000_000, 1_048_576, page, 649_436), 30_000_000_000 / 16 * 10);
+    }
+}

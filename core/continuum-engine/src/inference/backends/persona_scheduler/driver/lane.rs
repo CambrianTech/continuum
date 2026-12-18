@@ -258,6 +258,12 @@ impl Driver<'_, '_> {
         let running = self.generating(turns);
         let learning_waiting = self.learning.waiting_jobs();
         let holding = self.engine.holding();
+        let (arrival, engine) = (&self.arrival, &self.engine);
+        // a turn whose mind waits for room is not offered until the room changes (driver/arrival.rs)
+        let waits_for_room = |turn: &Turn| {
+            let bound = engine.active() == Some(turn.id) || engine.beside().any(|bound| bound == turn.id);
+            !bound && !arrival.offered(turn.id)
+        };
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it
         lanes.core.batch_carries(self.batch);
@@ -266,6 +272,9 @@ impl Driver<'_, '_> {
         for (index, turn) in turns.iter().enumerate() {
             // her oldest turn only: an earlier turn of hers is the one offered
             if turns[..index].iter().any(|earlier| earlier.id == turn.id) {
+                continue;
+            }
+            if running != Some(index) && waits_for_room(turn) {
                 continue;
             }
             if running == Some(index) {

@@ -52,6 +52,9 @@ impl Driver<'_, '_> {
     /// terminal record (its turn row when answered, else `persona.engine.refused`), its one-off
     /// mind released, and its caller told.
     pub(super) fn end(&mut self, turn: Turn, ending: Ending) {
+        if !self.is_bound(turn.id) {
+            self.withdraw(turn.id); // her turn ended before her bind: nothing is held for her arrival
+        }
         crate::inference::llama_server::engine_ended(turn.req.request);
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {

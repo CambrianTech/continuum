@@ -43,10 +43,13 @@ impl Driver<'_, '_> {
     /// Say a fact to the KV pager and go on: the engine's thread never waits for its room (every mind's step waited
     /// with it, 2026-12-17).
     pub(super) fn tell_pager(&mut self, act: KvAct) {
+        if let KvAct::Bound(mind) = act {
+            self.arrived(mind);
+        }
         let Some(pager) = self.pager.as_mut() else { return };
         match act {
             KvAct::Grew => pager.say_if_heard(ReadinessIn::Act(act)), // any fact still waiting reads the room again too
-            KvAct::Parked { .. } | KvAct::Bound(_) => pager.say(ReadinessIn::Act(act)),
+            KvAct::Parked { .. } | KvAct::Bound(_) | KvAct::Coming { .. } | KvAct::Withdrawn { .. } | KvAct::Left(_) => pager.say(ReadinessIn::Act(act)),
         }
     }
 

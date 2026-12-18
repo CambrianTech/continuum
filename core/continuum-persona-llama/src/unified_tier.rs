@@ -192,6 +192,11 @@ pub struct UnifiedTier<'c, 'm> {
     /// the stream at it. Otherwise (a discrete GPU) her storage is her rows' home on the host and a move copies
     /// rows between it and the stream. Read once from the device (UNIFIED-PAGING.md, "One kind of block").
     views: bool,
+    /// The bytes one mind's whole window of K/V storage takes where the device views it, 0 where it does not: what
+    /// her bind is priced by (unified_tier/paging.rs, `arriving`). Read once from the context's layout.
+    storage: u64,
+    /// The rows of one page of her storage: her bind makes whole pages resident. `None`: wrapped whole.
+    page_rows: Option<std::num::NonZeroU32>,
     /// The one decode batch, sized to the engine's batch at construction and cleared each step.
     batch: Batch,
     /// The last step's rows in the engine's order (stream order), and the caller's token indices into them.
@@ -275,7 +280,9 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let stream_genes = vec![None; streams.len()];
         let stream_steps = vec![0; streams.len()];
         let views = PersonaBlocks::storage_viewable(ctx);
-        Self { ctx, streams, last_rebind: None, after_bind: None, in_flight: None, stream_genes, stream_steps, home, views, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
+        let storage = if views { PersonaBlocks::storage_bytes(ctx) as u64 } else { 0 }; // usize to u64: lossless
+        let page_rows = PersonaBlocks::page_rows(ctx);
+        Self { ctx, streams, last_rebind: None, after_bind: None, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).

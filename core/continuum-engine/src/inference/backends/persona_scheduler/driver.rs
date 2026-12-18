@@ -112,6 +112,7 @@ enum Tenure {
     OneOff,
 }
 
+mod arrival;
 mod ending;
 mod history;
 mod lane;
@@ -187,6 +188,8 @@ struct Driver<'c, 'm> {
     record: Outbox<record::Fact>,
     /// What the KV pager is told: facts, said and never waited on. `None` when another writer holds its table.
     pager: Option<residency::PagerSayer>,
+    /// The arrival said to the pager and how its turn waits for room (driver/arrival.rs).
+    arrival: arrival::Arrivals,
     /// The probe-log write failures counted at the last settle: a stop reports those since.
     log_failures: continuum_base::probe_writes::Reading,
     /// Answers opened by this engine, numbering each.
@@ -219,8 +222,6 @@ struct Driver<'c, 'm> {
     stopping: bool,
     /// Every resident hosted here, between her turns too (driver/residents.rs).
     hosted: residents::Hosted,
-    /// The runtime the stages and the KV pager run on (driver/residency.rs).
-    stages_on: tokio::runtime::Handle,
     /// The Core recovered from a failed step and no step has landed since (driver/recover.rs).
     recovering: bool,
 }
@@ -320,6 +321,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     tell(&req.turn.response_tx, TokenEvent::Error(why.clone()));
                 }
                 Submission::Learning(job) => job.refuse(&why),
+                Submission::RoomChanged => {} // no engine reads the room
                 Submission::NeedsChanged => {} // no engine to host them: the next incarnation registers and reads the latest
                 Submission::Suspend(reply) => {
                     report(reply, Suspended::default());
@@ -403,6 +405,13 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         emit: Outbox::new(emit),
         record: Outbox::new(record),
         pager: residency::sayer(&stages_on),
+        arrival: arrival::Arrivals::watching(
+            {
+                let wake = wake.clone();
+                Box::new(move || wake.upgrade().is_some_and(|requests| requests.send(Submission::RoomChanged).is_ok()))
+            },
+            &stages_on,
+        ),
         log_failures: continuum_base::probe_writes::Reading::now(),
         answers: 0,
         kept: in_work::kept::KeptShadows::at(store.dir(), &config.model),
@@ -424,7 +433,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             &lane,
         ),
         lane,
-        stages_on: stages_on.clone(),
         recovering: false,
     };
     driver.on_board.read(driver.engine.tier());
@@ -448,7 +456,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
             continue;
         }
-        if holding || turns.is_empty() {
+        if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
             busy.begin(Doing::Waiting);
             let parked_at = Instant::now();
             let emit_pending = driver.emit.waiting();
@@ -467,6 +475,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(Some(Submission::Suspend(_))) => "suspend",
                     Some(Some(Submission::Learning(_))) => "learning",
                     Some(Some(Submission::NeedsChanged)) => "needs",
+                    Some(Some(Submission::RoomChanged)) => "room",
                     Some(None) => "closed",
                     None => "stage_space",
                 };
@@ -502,7 +511,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 driver.acknowledge(stop, &stages_on);
             }
         }
-        let Some(index) = driver.pick(&turns) else { continue };
+        let Some(index) = driver.pick(&turns) else {
+            driver.arrival.asleep = driver.arrival.waits(); // only a turn waits, for room: the room's change wakes the queue
+            continue;
+        };
         busy.begin(match turns[index].phase {
             Phase::Decoding { .. } => Doing::Decode,
             Phase::Prefilling { .. } | Phase::Waiting => Doing::Prefill,
@@ -561,6 +573,17 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     return driver.close(&mut turns, &stages_on);
                 }
                 continue;
+            }
+        }
+        if driver.engine.active() != Some(turns[index].id) {
+            match driver.make_room(&turns[index], &turns) {
+                Ok(arrival::Admit::Go) => {}
+                Ok(arrival::Admit::Waits) => continue,
+                Err(refused) => {
+                    log.warn(&format!("turn refused: {refused}"));
+                    driver.end(turns.remove(index), Ending::Refused(refused));
+                    continue;
+                }
             }
         }
         let ending = match driver.step(&mut turns[index]) {

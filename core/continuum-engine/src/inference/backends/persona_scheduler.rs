@@ -320,6 +320,8 @@ pub(super) enum Submission {
     /// One coalesced wake from the node's resident-need registry: the intake drains what changed
     /// (`inference::resident_need`; driver/residents.rs).
     NeedsChanged,
+    /// The KV pager's room changed (driver/arrival.rs): a thread asleep because every turn waits for room looks again.
+    RoomChanged,
     Suspend(tokio::sync::oneshot::Sender<Suspended>),
     /// What the trainer told (IN-PROCESS-LEARNING.md, L2): worked between her turns.
     Learning(driver::LearningJob),

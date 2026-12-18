@@ -45,6 +45,7 @@ impl Driver<'_, '_> {
                 self.learning.queue(job);
                 None
             }
+            Submission::RoomChanged => None, // the next pick reads the room
             Submission::NeedsChanged => {
                 for (answer, need) in self.hosted.fold(Instant::now(), &self.lane) {
                     if let Some(turn) = turns.iter_mut().find(|turn| turn.answer == answer) {

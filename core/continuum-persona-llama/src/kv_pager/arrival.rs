@@ -35,6 +35,9 @@ pub struct Answer {
     /// When she is short: the bound minds to leave, latest-needed first. A hint: the driver leaves one only if she is
     /// still bound and idle when it reads this.
     pub leave: Vec<PersonaId>,
+    /// How many minds the pager had heard park or leave when it answered: every one is a new answer, so the driver
+    /// that made one leave always hears the room change, whether or not her bytes came back.
+    pub after: u64,
 }
 
 /// The pager's own state: its answer to the arrival it was last told of, none when nobody is coming.
@@ -45,14 +48,23 @@ pub struct KvRoom {
 
 /// The bytes an arrival is short of: everything resident regardless (`others`: weights, compute, the bound minds), the
 /// parked minds still resident, and her need, against the device's working set.
-pub(super) fn short_by(working_set: u64, others: u64, parked_resident: u64, need: u64) -> u64 {
-    others.saturating_add(parked_resident).saturating_add(need).saturating_sub(working_set)
+pub(super) struct Fit {
+    pub working_set: u64,
+    pub others: u64,
+    pub parked_resident: u64,
+    pub need: u64,
+}
+
+impl Fit {
+    pub(super) fn short(&self) -> u64 {
+        self.others.saturating_add(self.parked_resident).saturating_add(self.need).saturating_sub(self.working_set)
+    }
 }
 
 /// The bound minds that could leave for `coming`, latest-needed first: those off the horizon (nobody asked for them),
 /// then the horizon's from its end. Never her.
 pub(super) fn leave_order(bound: &HashSet<PersonaId>, by_need: &[PersonaId], coming: PersonaId) -> Vec<PersonaId> {
-    let mut off: Vec<PersonaId> = bound.iter().copied().filter(|mind| *mind != coming && !by_need.contains(mind)).collect();
+    let mut off: Vec<PersonaId> = bound.iter().copied().filter(|mind| *mind != coming && !by_need.contains(mind)).collect(); // cold: once per arrival that does not fit
     off.sort_by_key(|mind| mind.0); // a set's order is not one: the same room says the same hint
     off.extend(by_need.iter().rev().copied().filter(|mind| *mind != coming && bound.contains(mind)));
     off
@@ -71,9 +83,10 @@ mod tests {
     #[test]
     fn an_arrival_is_short_by_what_the_working_set_cannot_hold() {
         const GB: u64 = 1 << 30;
-        assert_eq!(short_by(55 * GB, 49 * GB, 0, 17 * GB), 11 * GB);
-        assert_eq!(short_by(55 * GB, 30 * GB, 8 * GB, 17 * GB), 0, "she fits beside the parked minds still resident");
-        assert_eq!(short_by(55 * GB, 30 * GB, 9 * GB, 17 * GB), GB, "a parked mind the host kept counts: only reclaimed bytes are room");
+        let short = |others, parked_resident| Fit { working_set: 55 * GB, others, parked_resident, need: 17 * GB }.short();
+        assert_eq!(short(49 * GB, 0), 11 * GB);
+        assert_eq!(short(30 * GB, 8 * GB), 0, "she fits beside the parked minds still resident");
+        assert_eq!(short(30 * GB, 9 * GB), GB, "a parked mind the host kept counts: only reclaimed bytes are room");
     }
 
     // what this catches: the soonest-needed bound mind asked to leave (her next turn rebinds her at once), the arriving
@@ -81,7 +94,7 @@ mod tests {
     #[test]
     fn the_latest_needed_bound_mind_leaves_first_and_never_the_one_coming() {
         let (soon, later, coming, stray) = (mind(), mind(), mind(), mind());
-        let bound: HashSet<PersonaId> = [soon, later, coming, stray].into_iter().collect();
+        let bound = HashSet::from([soon, later, coming, stray]);
         assert_eq!(leave_order(&bound, &[soon, coming, later], coming), vec![stray, later, soon]);
         let parked = mind(); // on the horizon, not bound: nothing of hers to unbind
         assert_eq!(leave_order(&bound, &[parked, soon], coming), {
@@ -97,7 +110,7 @@ mod tests {
     #[test]
     fn with_nobody_else_bound_nobody_is_asked_to_leave() {
         let coming = mind();
-        assert!(leave_order(&[coming].into_iter().collect(), &[coming], coming).is_empty());
+        assert!(leave_order(&HashSet::from([coming]), &[coming], coming).is_empty());
         assert!(leave_order(&HashSet::new(), &[], coming).is_empty());
     }
 }

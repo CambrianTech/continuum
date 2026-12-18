@@ -361,6 +361,13 @@ impl PersonaBlocks {
         unsafe { sys::llama_persona_storage_bytes(ctx.as_ptr()) }
     }
 
+    /// The rows of one page of a mind's storage on `ctx`, where the device wraps it a page at a time as her rows reach
+    /// each page (a bind makes whole pages resident); `None` where her storage is wrapped whole.
+    pub fn page_rows(ctx: &mut Context<'_>) -> Option<std::num::NonZeroU32> {
+        // SAFETY: `ctx` is a live context; the fork only reads its layout.
+        std::num::NonZeroU32::new(unsafe { sys::llama_persona_page_rows(ctx.as_ptr()) })
+    }
+
     /// Say the rows one mind's storage holds in a unified pool. A pool's stream is every mind's cells together,
     /// so its width is no mind's: the owner of the node's memory sets this from what each mind needs and sets it
     /// again when that changes. [`Self::storage_bytes`] and [`Self::attach_storage`] read it, and storage already
