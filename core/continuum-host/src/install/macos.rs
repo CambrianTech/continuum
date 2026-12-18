@@ -302,3 +302,22 @@ pub fn register_elevated_plan(_plan_path: &Path, _plan_sha: &str) -> Result<(), 
 pub async fn add_dir_to_user_path(_dir: &Path) -> Result<(), ArmError> {
     Err(ArmError::OtherPlatform { refusal: "the user PATH is a Windows environment concept" })
 }
+
+
+/// Engine drift is a Windows service fact; this platform has no such service and its answer is
+/// the empty string — base's posture for every OS that is not Windows (base answered it with a
+/// cfg branch at the call site; here the adapter states it by being the only one built).
+pub async fn check_engine_drift(
+    _repo: &Path,
+    _active_engine_dir: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
+) -> Result<String, super::InstallCheckError> {
+    Ok(String::new())
+}
+
+/// Browser release drift is the same Windows-service fact; same answer.
+pub async fn check_browser_drift(
+    _repo: &Path,
+    _check: bool,
+) -> Result<String, super::InstallCheckError> {
+    Ok(String::new())
+}

@@ -92,3 +92,22 @@ pub fn uninstall_macos_arm() -> Result<(), ArmError> {
         refusal: "continuum uninstall: the macOS arm is here; Windows unregisters through register-core-service.ps1 until its arm lands in this verb",
     })
 }
+
+
+/// Engine drift is a Windows service fact; this platform has no such service and its answer is
+/// the empty string — base's posture for every OS that is not Windows (base answered it with a
+/// cfg branch at the call site; here the adapter states it by being the only one built).
+pub async fn check_engine_drift(
+    _repo: &Path,
+    _active_engine_dir: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
+) -> Result<String, super::InstallCheckError> {
+    Ok(String::new())
+}
+
+/// Browser release drift is the same Windows-service fact; same answer.
+pub async fn check_browser_drift(
+    _repo: &Path,
+    _check: bool,
+) -> Result<String, super::InstallCheckError> {
+    Ok(String::new())
+}

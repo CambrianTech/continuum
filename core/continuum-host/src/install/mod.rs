@@ -54,59 +54,44 @@ pub mod registrar;
 pub use registrar::{RegistrarMode, RegistrarOutcome, run_registrar};
 
 // ---------------------------------------------------------------------------
-// The install's drift and prebuilt checks — under universal names, with the bin's own
-// implementation injected through them (card 77ec829d review, Fable): the host cannot
-// import core's types (that would be circular), so the logic stays in the bin and enters
-// here as a parameter — the judge_scheduled_tasks shape. An Err from any of these is a
-// read failure, never a measured drift: callers report none rather than failing the
-// install that exists to converge it.
-// ---------------------------------------------------------------------------
+// The install's drift checks — universal names with their real logic in this crate where
+// the capability exists (card 77ec829d review item 3, second round): measuring engine or
+// browser-release drift needs no type this crate cannot reach — a task's description is JSON
+// it can read and the scripts live in the repo — so the earlier "bin injects its
+// implementation" shape was one indirection too many. What only the bin knows (which engine
+// slot `current` names) enters as one synchronous fact, so no call site branches on an OS
+// and each adapter states this platform's own answer. A check that cannot run answers
+// [InstallCheckError]: its words are reported where they happen and the channel carries the
+// typed fact — never a bare String variant, never a silence read as "no drift".
 
-/// Engine drift, measured by the implementation the bin injects. Windows has an installed
-/// service whose engine can drift; where there is no such service the injected answer says so.
-pub async fn check_engine_drift<ENG, ENG_FUT>(
-    repo: &std::path::Path,
-    engine: ENG,
-) -> Result<String, String>
-where
-    // Owned arguments on purpose: an async fn that borrows its `&Path` cannot satisfy this
-    // higher-ranked bound (measured at ecee782d: "implementation of FnOnce is not general
-    // enough"). The seam takes the borrow and hands the impl an owned value.
-    ENG: FnOnce(std::path::PathBuf) -> ENG_FUT,
-    ENG_FUT: std::future::Future<Output = Result<String, String>>,
-{
-    engine(repo.to_path_buf()).await
+/// An install drift check could not run: which one is the typed fact; its own words were
+/// printed at the failing site, so nothing is dropped silently and no variant carries a
+/// bare String. Err here is a read failure — callers fail the install with it, base's posture.
+#[derive(Debug)]
+pub enum InstallCheckError {
+    /// The engine drift check could not run.
+    Engine,
+    /// The browser release check could not run.
+    Browser,
 }
 
-/// Browser release drift, the same injection shape.
-pub async fn check_browser_drift<BROW, BROW_FUT>(
-    repo: &std::path::Path,
-    check: bool,
-    browser: BROW,
-) -> Result<String, String>
-where
-    // Owned arguments on purpose — same higher-ranked-bound reason as check_engine_drift.
-    BROW: FnOnce(std::path::PathBuf, bool) -> BROW_FUT,
-    BROW_FUT: std::future::Future<Output = Result<String, String>>,
-{
-    browser(repo.to_path_buf(), check).await
+impl std::fmt::Display for InstallCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Engine => f.write_str("the engine drift check could not run; its words were reported where it failed"),
+            Self::Browser => f.write_str("the browser release check could not run; its words were reported where it failed"),
+        }
+    }
 }
 
-/// The prebuilt core pair the bin can stage instead of rebuilding one: Windows reuses a
-/// prepared build beside the slot's CLI when it matches HEAD; every other platform injects
-/// its own fact (none).
-pub async fn get_prebuilt_core<PAIR, PAIR_FUT>(
-    repo: &std::path::Path,
-    head: &str,
-    pair: PAIR,
-) -> Result<Option<std::path::PathBuf>, String>
-where
-    // Owned arguments on purpose — same higher-ranked-bound reason as check_engine_drift.
-    PAIR: FnOnce(std::path::PathBuf, String) -> PAIR_FUT,
-    PAIR_FUT: std::future::Future<Output = Result<Option<std::path::PathBuf>, String>>,
-{
-    pair(repo.to_path_buf(), head.to_string()).await
-}
+impl std::error::Error for InstallCheckError {}
+
+#[cfg(target_os = "macos")]
+pub use macos::{check_browser_drift, check_engine_drift};
+#[cfg(windows)]
+pub use windows::{check_browser_drift, check_engine_drift};
+#[cfg(not(any(target_os = "macos", windows)))]
+pub use unix_generic::{check_browser_drift, check_engine_drift};
 
 // ---------------------------------------------------------------------------
 // The platform facts the arms answer with, stated once per adapter.

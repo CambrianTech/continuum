@@ -154,52 +154,12 @@ pub(super) fn installed_cli_from_descriptor(description: &str) -> Result<String,
     Ok(d.cli)
 }
 
-/// The bin's engine-drift implementation behind the host seam: Windows measures drift against
-/// the installed service; every other platform has no such service, and its fact is empty.
-/// One cfg, stated once here — so no call site in install.rs branches on an OS.
-async fn engine_drift_for_install(repo: std::path::PathBuf) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        return PreparedCoreService::engine_drift(&repo).await;
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = repo;
-        Ok(String::new())
-    }
-}
-
-/// The bin's browser-release implementation behind the host seam, same shape.
-async fn browser_release_for_install(repo: std::path::PathBuf, check: bool) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        return PreparedCoreService::browser_release(&repo, check).await;
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (repo, check);
-        Ok(String::new())
-    }
-}
-
-/// The bin's prebuilt-pair implementation behind the host seam: Windows reuses a prepared build
-/// beside the slot's CLI when it matches HEAD; every other platform stages nothing.
-async fn prebuilt_pair_for_install(repo: std::path::PathBuf, head: String) -> Result<Option<PathBuf>, String> {
-    #[cfg(windows)]
-    {
-        return prepared_install_core(&repo, &head).await;
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (repo, head);
-        Ok(None)
-    }
-}
-
-/// The Windows prepared-build reuse restored behind the seam (card 77ec829d review): a clean
-/// checkout whose built CLI states HEAD stages that pair instead of rebuilding it. A missing or
-/// stale candidate falls back to the normal build; reboot revalidates whatever is selected.
-#[cfg(windows)]
+/// The prepared-build reuse, called directly (card 77ec829d review item 3): a clean checkout
+/// whose built CLI states HEAD stages that pair instead of rebuilding it. No platform branch —
+/// every piece answers its own fact: off Windows there is no target/release/continuum.exe to
+/// state a build, so the lookup ends None naturally, which is what base's cfg asserted and the
+/// stub only claimed. A missing or stale candidate falls back to the normal build; reboot
+/// revalidates whatever is selected.
 pub(super) async fn prepared_install_core(repo: &Path, head: &str) -> Result<Option<PathBuf>, String> {
     if !git_in(repo, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
         return Ok(None);
@@ -272,12 +232,12 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     std::env::set_current_dir(&repo).map_err(|e| format!("install: cannot enter {}: {e}", repo.display()))?;
     let running = running_build_sha().await;
     // Engine drift is Windows-only; macOS/Linux report empty.
-    let engine_drift = continuum_host::install::check_engine_drift(&repo, engine_drift_for_install).await?; // propagated as at base: an Err is a read failure that fails the install, never a drift reported as none (review item 2)
+    let engine_drift = continuum_host::install::check_engine_drift(&repo, || continuum_core::inference::engine_slots::active_engine_dir()).await.map_err(|e| e.to_string())?; // propagated as at base: an Err is a read failure that fails the install, never a drift reported as none (review item 2)
     if !engine_drift.is_empty() {
         println!("  engine: {engine_drift}");
     }
     // Browser drift is Windows-only.
-    let browser_drift = continuum_host::install::check_browser_drift(&repo, true, browser_release_for_install).await?; // propagated as at base (review item 2)
+    let browser_drift = continuum_host::install::check_browser_drift(&repo, true).await.map_err(|e| e.to_string())?; // propagated as at base (review item 2)
     if !browser_drift.is_empty() {
         println!("  browser release: {browser_drift}");
     }
@@ -300,7 +260,7 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     // Reuse beats rebuild, under one name on every platform: the host adapter's pair when it
     // matches HEAD, else the installed slot's own pair (the slot exists only on Windows; the
     // adapter answers None elsewhere).
-    let host_pair = continuum_host::install::get_prebuilt_core(&repo, &head, prebuilt_pair_for_install).await?; // propagated as at base: a failed reuse lookup fails the install rather than silently rebuilding (review item 2)
+    let host_pair = prepared_install_core(&repo, &head).await?; // the real reuse path, called directly — un-gated because every piece answers its own fact off Windows (review item 2)
     let stage_prebuilt = host_pair.is_some();
     let prebuilt = match host_pair {
         Some(p) => Some(p),
@@ -321,7 +281,7 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     reboot(options).await.map_err(|error| error.to_string())?;
     // Post-reboot engine drift check (Windows only).
     if is_windows {
-        let drift = continuum_host::install::check_engine_drift(&repo, engine_drift_for_install).await?; // same propagation as base (review item 2)
+        let drift = continuum_host::install::check_engine_drift(&repo, || continuum_core::inference::engine_slots::active_engine_dir()).await.map_err(|e| e.to_string())?; // same propagation as base (review item 2)
         if !drift.is_empty() {
             return Err(format!("install: engine handoff did not converge: {drift}"));
         }

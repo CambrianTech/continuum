@@ -31,11 +31,10 @@ pub fn is_elevated() -> bool {
 // (card 77ec829d) — pre-existing calls keep their words; what changed is the wait.
 // ---------------------------------------------------------------------------
 
-/// Run a script through Windows PowerShell 5.1 and answer with its stdout. The wait ends
-/// on the process's own exit, never on a timer: `kill_on_drop` bounds a dropped future, and
-/// a scheduler operation that hangs hangs visibly rather than failing at an invented deadline
-/// (Fable, review of #6381 — CLAUDE.md: no timers deciding flow; `run_installer_script` below
-/// is the same posture: the child must finish before its caller releases the install lease).
+/// Run a script through Windows PowerShell 5.1 and answer with its stdout. The caller states
+/// its own wall and the runner applies it once (card 77ec829d review item 4, Fable): a probe's
+/// thirty seconds and an install's ten minutes are different facts. `kill_on_drop` still bounds
+/// a dropped future; on expiry the child is killed and the wait ends with the timeout's word.
 pub async fn powershell(script: &str, limit: std::time::Duration) -> Result<String, String> {
     use base64::Engine;
     use std::os::windows::process::CommandExt;
@@ -263,4 +262,102 @@ pub fn uninstall_macos_arm() -> Result<(), ArmError> {
     Err(ArmError::OtherPlatform {
         refusal: "continuum uninstall: the macOS arm is here; Windows unregisters through register-core-service.ps1 until its arm lands in this verb",
     })
+}
+
+// ---------------------------------------------------------------------------
+// The install's drift checks (card 77ec829d review item 3, second round): the real Windows
+// measurement under the universal names mod.rs re-exports. Base semantics preserved exactly —
+// the slot `current` names when it holds a stamped engine, else the one the release registered;
+// the repo's own scripts do the measuring. A check that cannot run prints its words HERE, at
+// the failure, and answers InstallCheckError for the channel: no variant carries a bare String,
+// and nothing is silently "no drift".
+// ---------------------------------------------------------------------------
+
+/// Print an upstream failure where it happens and answer the typed fact for the channel.
+fn report_check_failure(op: &str, why: String) -> super::InstallCheckError {
+    eprintln!("install: {op} check could not run: {why}");
+    if op == "browser release" {
+        super::InstallCheckError::Browser
+    } else {
+        super::InstallCheckError::Engine
+    }
+}
+
+/// Engine drift against the installed service. `active_engine_dir` is the bin's one fact this
+/// crate cannot reach (the engine slot `current` names); everything else lives here, with base's
+/// own script and a probe's thirty-second wall.
+pub async fn check_engine_drift(
+    repo: &Path,
+    active_engine_dir: impl FnOnce() -> Result<Option<PathBuf>, String>,
+) -> Result<String, super::InstallCheckError> {
+    let current = active_engine_dir().map_err(|why| report_check_failure("engine drift", why))?;
+    let directory = match current {
+        Some(dir) => dir.to_string_lossy().replace('\'', "''"),
+        None => {
+            // The slot `current` names nothing: the engine the release registered — its
+            // description is JSON this crate reads. Base's fallback, in base's words.
+            let report = task_report(CORE_TASK)
+                .await
+                .map_err(|why| report_check_failure("engine drift", why))?;
+            if !report.present {
+                return Err(report_check_failure(
+                    "engine drift",
+                    "ContinuumCore is not registered".to_string(),
+                ));
+            }
+            let parsed: serde_json::Value = serde_json::from_str(&report.description)
+                .map_err(|e| report_check_failure("engine drift", e.to_string()))?;
+            let engine = match parsed.get("engine").and_then(serde_json::Value::as_str) {
+                Some(e) => e,
+                None => {
+                    return Err(report_check_failure(
+                        "engine drift",
+                        "the registered release names no engine".to_string(),
+                    ))
+                }
+            };
+            match Path::new(engine).parent() {
+                Some(p) => p.to_string_lossy().replace('\'', "''"),
+                None => {
+                    return Err(report_check_failure(
+                        "engine drift",
+                        "installed engine has no directory".to_string(),
+                    ))
+                }
+            }
+        }
+    };
+    let repo = repo.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; . '{repo}/tools/scripts/lib/windows-service.ps1'; . '{repo}/tools/scripts/lib/win-modules.ps1'; Get-CoreEngineDrift -Directory '{}' -Requirement (Get-CoreEngineRequirement -RepoRoot '{repo}')",
+        directory
+    );
+    powershell(&script, std::time::Duration::from_secs(30))
+        .await
+        .map_err(|why| report_check_failure("engine drift", why))
+}
+
+/// Browser release drift — base's own script; `check` chooses measuring from updating, and the
+/// update is the foreground install operation it always was (the child finishes before its
+/// caller releases the install lease).
+pub async fn check_browser_drift(
+    repo: &Path,
+    check: bool,
+) -> Result<String, super::InstallCheckError> {
+    let repo = repo.to_string_lossy().replace('\'', "''");
+    let action = if check { "Get-CoreBrowserReleaseDrift" } else { "Update-CoreBrowserRelease" };
+    let script = format!(
+        "$ErrorActionPreference='Stop'; . '{repo}/tools/scripts/lib/install-common.ps1'; . '{repo}/tools/scripts/lib/windows-service.ps1'; . '{repo}/tools/scripts/lib/win-modules.ps1'; {action} -RepoRoot '{repo}'"
+    );
+    if check {
+        powershell(&script, std::time::Duration::from_secs(30))
+            .await
+            .map_err(|why| report_check_failure("browser release", why))
+    } else {
+        let root = std::env::var_os("SystemRoot").ok_or_else(|| report_check_failure("browser release", "SystemRoot is unset".to_string()))?;
+        let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        run_installer_script(&shell, &script)
+            .map_err(|why| report_check_failure("browser release", why))
+            .map(|_| String::new())
+    }
 }
