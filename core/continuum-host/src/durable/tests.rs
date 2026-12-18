@@ -135,3 +135,19 @@ fn a_file_held_open_keeps_its_newest_bytes_beside_it_and_its_handle_still_writes
     assert_eq!(std::fs::read(dir.path().join("service.err.log.1")).unwrap(), vec![b'b'; 64], "the newest bytes are kept");
     keep_newest_beside(&dir.path().join("absent.log"), 64).unwrap();
 }
+
+// what this catches: the read copy dropping or repeating a piece (a source larger than one read and not a multiple
+// of it), or replacing a file already at the address. Why it reads at all cannot be shown without a GPU: an APFS
+// clone carried none of what Metal wrote through the block's mapping (the M5, 2026-12-18; the probe and its log are
+// the receipt in the PR), so the kept optimizer block must never go back to `std::fs::copy`.
+#[test]
+fn a_read_copy_is_every_byte_once_and_never_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("block.opt"), dir.path().join("kept.iwo"));
+    let len = 2 * COPY_PIECE + 4_097;
+    let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&from, &bytes).unwrap();
+    assert_eq!(copy_read_new(&from, &to).unwrap(), len as u64);
+    assert!(std::fs::read(&to).unwrap() == bytes, "the copy is the source, byte for byte");
+    assert_eq!(copy_read_new(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+}

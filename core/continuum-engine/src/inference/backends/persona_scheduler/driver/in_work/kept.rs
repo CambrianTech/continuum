@@ -95,8 +95,8 @@ impl KeptShadows {
             flush().map_err(Unkept::Flush)?;
             save(&weights).map_err(Unkept::Weights)?;
             continuum_host::durable::fence_path(&weights).map_err(Unkept::Durable)?;
-            std::fs::copy(block, &moments).map_err(Unkept::Durable)?;
-            continuum_host::durable::fence_path(&moments).map_err(Unkept::Durable)?;
+            // read, never cloned: Metal writes her moments through the block's mapping, and a clone carries none of them
+            continuum_host::durable::copy_read_new(block, &moments).map_err(Unkept::Durable)?;
             self.store.save(&key, &self.served, &Positional(pair.clone()))?; // cold: a durable commit of her learning, beside two fsyncs, never per step
             Ok(())
         })();
