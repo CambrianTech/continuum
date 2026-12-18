@@ -152,6 +152,20 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
+        // Every cooled rung comes back into memory once for her handover (card ef91d28c): the manifest borrows
+        // &PersonaCheckpoint. A parked mind's ladder is files by now — one read per rung at its stop, then the
+        // existing handover carries them as ever. A rung whose file cannot be read stays cold: it leaves with neither
+        // blocks nor a checkpoint (leaving_checkpoints skips what has no rows), probed never silent.
+        for (end, file, generation) in parts.tokens.cold_rung_files() {
+            match super::rung_cooling::warm(&mut parts.blocks, &file, generation, end) {
+                Ok(blocks) => {
+                    parts.tokens.materialize_rung(end, blocks);
+                }
+                Err(refused) => {
+                    continuum_base::probe!(class = "persona.engine.rung_warm_refused", persona = %id.0, expected_end = end as u64, error = ?refused, "a cooled rung could not be read back for her handover; it leaves with neither blocks nor a checkpoint");
+                }
+            }
+        }
         let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), answered: parts.tokens.mark() };
         Ok(store.hand_over(leaving, generation)?)
     }
