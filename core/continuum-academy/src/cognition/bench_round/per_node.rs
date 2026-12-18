@@ -75,7 +75,7 @@ pub fn format_verdict_line(
     resolved: bool,
     node: &NodeId,
 ) -> String {
-    let status = if resolved { "✅" } else { "��" };
+    let status = if resolved { "✅" } else { "❌" };
     format!(
         "[{status}] {instance} | node: {} | card: {}",
         node.name,

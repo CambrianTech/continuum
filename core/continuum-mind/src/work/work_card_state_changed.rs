@@ -2,7 +2,7 @@ use super::*;
 
 pub(crate) use crate::persona::operator_peer::{persona_airc, persona_runtime};
 
-use crate::persona::work_board::horizon::{bounded_board_horizon_for_card, BoardReadTimedOut, DEFAULT_BOARD_HORIZON_TIMEOUT_MS};
+use crate::persona::work_board::horizon::{bounded_board_horizon_for_card, measured_bound_ms, BoardReadTimedOut};
 
 pub(super) fn priority_str(p: Priority) -> &'static str {
     match p {
@@ -31,7 +31,7 @@ pub(super) async fn resolve_card_id(
 ) -> Result<WorkCardId, CommandError> {
     let shown = Shown::<WorkCardId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
     if let Some(id) = shown.full() { return Ok(id); }
-    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+    match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
         Ok(horizon) => {
             // `shown` is still in scope — contains the short form from prefix
             shown.resolve_in(&horizon)
@@ -88,7 +88,7 @@ async fn resolve_claim_id_inner(
 ) -> Result<ClaimId, CommandError> {
     let shown = Shown::<ClaimId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
     if let Some(id) = shown.full() { return Ok(id); }
-    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+    match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
         Ok(horizon) => {
             // `shown` is still in scope here — it contains the short form from prefix
             shown.resolve_in(&horizon)
@@ -136,15 +136,6 @@ pub(super) fn parse_state(s: &str) -> Result<CardState, CommandError> {
 }
 
 // ─────────────────────────── work/claim ──────────────────────────
-/// Locate `card_id`'s room, switch the caller's current room there, and retry the
-/// claim once.
-///
-/// Returns `None` when no subscribed room holds the card, or when the card's room
-/// IS the current one (the room that already refused has nothing to follow) — in
-/// both cases the original wrong-room refusal stands, verbatim. `Some(result)`
-/// means a room-switched claim was attempted and that result REPLACES the refusal,
-/// so a genuine contention in the card's room still reports as contention.
-
 /// What she now holds, in the room the claim LANDED in — the followed room when the
 /// claim followed the card. The renewal loop reads this beside its subscription walk,
 /// so a claim on a room this scope does not subscribe to is still renewed (card
@@ -168,6 +159,14 @@ pub(crate) async fn record_held_claim(airc: &Arc<Airc>, card_id: WorkCardId, cla
     );
 }
 
+/// Locate `card_id`'s room, switch the caller's current room there, and retry the
+/// claim once.
+///
+/// Returns `None` when no subscribed room holds the card, or when the card's room
+/// IS the current one (the room that already refused has nothing to follow) — in
+/// both cases the original wrong-room refusal stands, verbatim. `Some(result)`
+/// means a room-switched claim was attempted and that result REPLACES the refusal,
+/// so a genuine contention in the card's room still reports as contention.
 pub(crate) async fn claim_following_card_room(
     airc: &Arc<Airc>,
     card_id: WorkCardId,

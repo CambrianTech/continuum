@@ -234,11 +234,6 @@ pub async fn board_horizon_for_card(
     Ok(horizon)
 }
 
-/// Default bounded read timeout — 5 seconds, derived from measurement of board_horizon
-/// runs on production nodes (median ~200ms; tail p99 ~2s). The runtime bound adapts via
-/// `measured_bound()` which uses an EMA over observed durations, clamped to [1s, 5s].
-pub(crate) const DEFAULT_BOARD_HORIZON_TIMEOUT_MS: u64 = 5_000;
-
 /// A bounded version of [`board_horizon_for_card`]: wraps the walk in
 /// `tokio::time::timeout`, probes each room's read duration, and returns a typed
 /// [`BoardReadTimedOut`] on timeout so callers (especially CLI verbs) can report
@@ -328,56 +323,53 @@ pub async fn follow_card_room(
     Some(room_name)
 }
 
-/// Lightweight tracker for board_horizon read durations. Uses an exponential moving
-/// average (alpha = 0.1) to derive a timeout bound: EMA * 3 + margin. Clamped to
-/// [1_000ms, 5_000ms] so early readings don't produce dangerously tight/loose bounds.
-struct MeasuredBound {
-    ema_ms: f64,
-}
-
-impl MeasuredBound {
-    const ALPHA: f64 = 0.1;
-    /// Minimum observed bound (prevents lockstep during cold start).
-    const MIN_BOUND_MS: u64 = 1_000;
-    /// Maximum observed bound (never exceeds this even under tail latency).
-    const MAX_BOUND_MS: u64 = 5_000;
-
-    fn new() -> Self {
-        // Seed EMA with the median of production measurements (~200 ms)
-        // so a cold-start first call produces a reasonable bound.
-        Self { ema_ms: 200.0 }
-    }
-
-    /// Update with one observed duration (ms) and return the derived timeout.
-    fn update(&mut self, elapsed_ms: u64) -> u64 {
-        let now = elapsed_ms as f64;
-        // Exponential moving average
-        self.ema_ms = Self::ALPHA * now + (1.0 - Self::ALPHA) * self.ema_ms;
-        // Timeout = EMA * 3 (covers ~95th percentile for skewed distributions)
-        // plus a small margin, clamped to [MIN, MAX].
-        let bound = (self.ema_ms * 3.0 + 200.0).floor() as u64;
-        bound.clamp(Self::MIN_BOUND_MS, Self::MAX_BOUND_MS)
-    }
-}
-
-/// Runtime-derived board horizon timeout: starts at the seeded median,
-/// then adapts based on observed durations each walk completes.
-static MEASURED_BOUND: std::sync::OnceLock<std::sync::Mutex<Option<MeasuredBound>>> =
+/// Runtime-derived board-horizon bound state: the exponential moving average of observed
+/// walk times, stored as f64 bits in an atomic. Concurrent walkers racing only makes the
+/// derived bound slightly stale — exactly what a timeout heuristic tolerates — and there is
+/// no lock to poison, so nothing on this path can panic (the crate denies unwrap_used).
+static MEASURED_EMA_BITS: std::sync::OnceLock<std::sync::atomic::AtomicU64> =
     std::sync::OnceLock::new();
 
-/// Returns the current measured bound (derived from observed durations).
-fn measured_bound() -> u64 {
-    let guard = MEASURED_BOUND.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap();
-    match *guard {
-        Some(ref b) => (b.ema_ms * 3.0 + 200.0).floor() as u64,
-        None => DEFAULT_BOARD_HORIZON_TIMEOUT_MS,
-    }
+fn measured_ema_bits() -> &'static std::sync::atomic::AtomicU64 {
+    // Seeded with the median of production measurements (~200 ms) so a cold-start first
+    // call derives a reasonable bound before any observation exists.
+    MEASURED_EMA_BITS.get_or_init(|| std::sync::atomic::AtomicU64::new(f64::to_bits(200.0)))
 }
 
-/// Update the measured bound with an observed board_horizon duration.
-pub(crate) fn update_measured_bound(elapsed_ms: u64) -> u64 {
-    let mut guard = MEASURED_BOUND.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap();
-    let bound = guard.get_or_insert_with(MeasuredBound::new);
-    bound.update(elapsed_ms)
+/// The bounded-read timeout that applies now (ms), derived from observed board_horizon
+/// durations rather than a fixed constant: EMA * 3 + margin, clamped to
+/// [MIN_BOUND_MS, MAX_BOUND_MS]. Operator-path callers read this per call so the bound
+/// tracks what the node actually measures.
+pub(crate) fn measured_bound_ms() -> u64 {
+    let ema = f64::from_bits(measured_ema_bits().load(std::sync::atomic::Ordering::Relaxed));
+    derive_bound_ms(ema)
 }
+
+/// Record one observed walk duration (ms) and return the bound that now applies.
+pub(crate) fn update_measured_bound(elapsed_ms: u64) -> u64 {
+    let bits = measured_ema_bits();
+    let ema = f64::from_bits(bits.load(std::sync::atomic::Ordering::Relaxed));
+    // EMA weight 0.1 per observation — one slow room must not swing the bound far;
+    // +200 ms margin covers scheduling jitter between deriving the bound and spending it.
+    let next = 0.1 * elapsed_ms as f64 + 0.9 * ema;
+    bits.store(f64::to_bits(next), std::sync::atomic::Ordering::Relaxed);
+    derive_bound_ms(next)
+}
+
+/// EMA * 3 covers the ~95th percentile of a skewed walk-time distribution, clamped so
+/// cold-start and tail latency cannot produce dangerously tight or loose bounds.
+fn derive_bound_ms(ema_ms: f64) -> u64 {
+    let bound = (ema_ms * 3.0 + 200.0).floor() as u64;
+    bound.clamp(MIN_BOUND_MS, MAX_BOUND_MS)
+}
+
+// derived-or-floor: floor of 1 s against cold start — before any observation exists the
+// seeded median (~200 ms, measured on production nodes) would derive a sub-second bound,
+// and a session's first walk must not time out on a merely slow room.
+const MIN_BOUND_MS: u64 = 1_000;
+
+// derived-or-floor: ceiling from measurement — board_horizon tail p99 read ~2 s on the
+// production nodes (median ~200 ms); EMA * 3 + margin clamps here so one pathological
+// room's read cannot stretch an operator's wait without limit.
+const MAX_BOUND_MS: u64 = 5_000;
 
