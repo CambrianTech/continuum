@@ -35,7 +35,7 @@ impl GithubPrViewParams {
             Some(number) => return PrAddress { repo: self.repo.as_deref(), number }.gh_args(&["pr", "view"]),
             None => ["pr", "view"].map(str::to_string).to_vec(),
         };
-        for repo in &self.repo {
+        if let Some(repo) = &self.repo {
             args.extend(["--repo".to_string(), repo.clone()]);
         }
         args

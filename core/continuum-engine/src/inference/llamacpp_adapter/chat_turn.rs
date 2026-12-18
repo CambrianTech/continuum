@@ -51,13 +51,6 @@ impl View {
             Self::Rendered(text) => Some(text),
         }
     }
-
-    pub(super) fn chars(&self) -> usize {
-        match self {
-            Self::Held(bytes) => *bytes,
-            Self::Rendered(text) => text.len(),
-        }
-    }
 }
 
 /// The text of her prompt her next act will hold unchanged: her view's messages
