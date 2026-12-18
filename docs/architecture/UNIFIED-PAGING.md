@@ -337,6 +337,43 @@ above at its coarsest, on one link and a mind as the unit; each step below refin
 Learning rides the same law (fa998f73): its labelled rows and her optimizer moments are blocks with worth, scheduled
 by priority and traffic beside serving, never a seat that admission can refuse.
 
+**The Unified link's readiness is not yet true (measured, Fable 2026-12-14; proposed fix for review, Codex for every
+non-Metal adapter).** "Bringing a mind in is readiness ahead of her step, never a fault at it", and the `Unified`
+adapter's view is "always resident" ("Every memory, one contract" below). On the M5 it is not: 944
+`persona.engine.step_split` samples on 9e9255e9f5 put the first step after a bind at 65 ms on the device at 128k-400k
+tokens and 117-123 ms past 400k, against 25-30 ms for her next step, reused graph or not. Her pages were requested
+resident but held for no command buffer (a paged op reads them through its table, so none names them), and the device
+faulted them in on her first step.
+- *The fix is the Unified link's, not a new path.* The link's one native verb, `ggml_backend_buffer_set_resident`
+  (called by the pager through `llama_persona_set_resident`), means resident for execution: from `true` to `false`
+  every graph reads the buffer without a fault, so the readiness the link publishes is true. Metal's implementation is
+  its whole diff: the buffer's allocations join or leave one residency set the device's queue holds (a queue holds at
+  most 32 sets and the engine has one per page buffer; adding each aborted the M5 core on every boot, 2026-12-14).
+  Only a buffer a table reads by address is held (a paged K/V page or a gathered expert slot, marked where
+  `ggml_backend_page_offset` / `ggml_backend_moe_gather_entry` first address it); a command's named buffers already
+  are. The hold follows the owner's verb and nothing else (sage 021a0f884, replacing ceb7cb8c4's hook on Metal's set
+  collection, which held every buffer below the pager's decisions).
+- *Every other memory keeps its own link, unchanged in contract.* `Dedicated` (CUDA, the 5090 and Windows) is ready
+  when the staging ring's DMA has landed in her device view (the contract above); the verb is not its mechanism. A
+  CUDA node whose memory is unified (managed or integrated) implements the verb as prefetch-and-advise, Codex's adapter.
+  Metal on a discrete GPU (IntelMac) has no residency sets and stays the open question under "address space, committed
+  on touch". Each link returns the same readiness result, so the lane and the pager never branch.
+- *Gate:* `serving/replay` under the fleet lease on the M5 and the 5090: first step after a bind within the noise of her
+  next at every depth bucket, zero refused binds, turns and act time against the last healthy window.
+- *The verb has no latency bound, so it never runs on the lane (measured, the M5 2026-12-18, card 5f5cdd22).* On
+  88bfc7122b the scheduler thread called the verb at a bind (`persona_view` -> `ggml_metal_buffer_set_resident` ->
+  `-[IOGPUMetalResidencySet requestResidency]`) for a mind whose view the lane had quoted at 4,759,961,600 B, with host
+  swap at 17.3 of 18.4 GB, and the kernel call did not return: no step for an hour, a stop that could not complete,
+  and a process that could not exit until the OS restarted. Apple documents the request as best effort and deferred
+  under contention. So: the pager prices host memory and reclaims idle holds before it asks; the request is prepared
+  on the pager's worker ahead of her step, and the lane only reads the readiness it publishes; a view that cannot be
+  made resident is a typed outcome the lane acts on, never a wait inside it. Not yet built.
+- *A crash inside custody is the lifecycle's next slice, not a new mechanism.* The built custody (one whole-window KV
+  file per mind, adopted at start and renamed back at a clean stop) loses her rows to an abort between the two: the M5's
+  crash loop of 2026-12-14 left every active mind re-prefilling 176k-366k tokens though her recurrent snapshots
+  (`.ckp`) at those depths survived. "Her K/V blocks on the lifecycle" below already resumes at the latest verified
+  block and snapshot; that slice is what makes a crash cost a section, never her context.
+
 ## A mind's memory: the first consumer
 
 **Built: her storage is hers for life, and the Core's stream is a view of it.** Each mind's KV and recurrent state
