@@ -62,7 +62,10 @@ fn main() -> Result<(), String> {
         None => 2048,
     };
     let width = u32::try_from(ubatch).map_err(|e| e.to_string())?;
-    let params = || ContextParams { n_ctx: window * streams, n_batch: width, n_ubatch: width, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, type_k: kv, type_v: kv, ..ContextParams::default() };
+    // one step holds the leader's chunk and a token for each other mind: at least one token of chunk must fit
+    let lead_chunk = minds.checked_sub(1).and_then(|others| ubatch.checked_sub(others)).filter(|chunk| *chunk > 0).ok_or(format!("{minds} minds do not fit a step of {ubatch}"))?;
+    let n_ctx = window.checked_mul(streams).ok_or(format!("window {window} x streams {streams} is past u32"))?;
+    let params = || ContextParams { n_ctx, n_batch: width, n_ubatch: width, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, type_k: kv, type_v: kv, ..ContextParams::default() };
     let mut ctx = model.new_context(params())?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "step-memory").map_err(|e| e.to_string())?;
@@ -155,9 +158,9 @@ fn main() -> Result<(), String> {
         }
     }
     said(&tier, "every pair, each leading");
-    let chunk = vec![token; ubatch - minds];
+    let chunk = vec![token; lead_chunk];
     together(&mut tier, &mut held, &all, Some(&chunk))?;
-    said(&tier, "mind 0 prefills 2048 beside the others' tokens");
+    said(&tier, &format!("mind 0 prefills {lead_chunk} beside the others' tokens, {ubatch} in the step"));
     for _ in 0..steps {
         for i in 0..minds {
             one(&mut tier, &mut held, i)?;
