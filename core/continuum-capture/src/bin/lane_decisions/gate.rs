@@ -63,6 +63,32 @@ struct Tally {
     running_bounded: u64,
 }
 
+/// What the envelope costs on this machine as the ready set widens (`--gate` prints it last): each recorded situation
+/// timed once through the built envelope, grouped by how many minds were ready. The policy's choice among the
+/// admissible actions and the capture of the decision are not in it: this is the gate's own cost only.
+fn cost_by_width(windows: &[&Window]) {
+    let mut by: std::collections::BTreeMap<usize, Vec<u64>> = std::collections::BTreeMap::new();
+    let mut admissible = Vec::new();
+    for window in windows {
+        for (_, event) in &window.events {
+            let RecordedEvent::Issued(issue) = event else { continue };
+            admissible.clear();
+            let began = std::time::Instant::now();
+            let gate = Lane::<PersonaId>::envelope(&issue.situation, &mut admissible);
+            let nanos = began.elapsed().as_nanos() as u64; // u128 to u64: a gate call is far under 584 years
+            std::hint::black_box(gate);
+            let width = issue.situation.ready.len();
+            by.entry(width.next_power_of_two()).or_default().push(nanos);
+        }
+    }
+    println!("gate cost by ready width (upper bound of each range; one timed call per recorded situation, this machine):");
+    for (width, mut nanos) in by {
+        nanos.sort_unstable();
+        let at = |p: f64| nanos[((nanos.len() - 1) as f64 * p) as usize];
+        println!("    ready <= {width:>3}: {:>7} decisions, p50 {} ns, p90 {} ns, p99 {} ns", nanos.len(), at(0.5), at(0.9), at(0.99));
+    }
+}
+
 pub fn run(windows: &[&Window]) {
     let mut admissible = Vec::new();
     for window in windows {
@@ -97,4 +123,5 @@ pub fn run(windows: &[&Window]) {
             println!("    this gate: {what:?} ({}) {count}", if *prefilling { "oldest dream prefilling" } else { "oldest dream decoding" });
         }
     }
+    cost_by_width(windows);
 }
