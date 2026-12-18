@@ -89,20 +89,25 @@ impl DataState {
         Ok(result)
     }
 
+    /// Bytes of the JSON payload a command result carries — what in-flight accounting has to cover here (materialization + serialization). Non-Json cells never materialize result sets on these paths, so they count zero rather than guess.
+    fn json_payload_bytes(out: &CommandResult) -> u64 {
+        match out {
+            CommandResult::Json(payload) => InFlightBytes::value_bytes(payload),
+            _ => 0,
+        }
+    }
+
     pub(super) async fn handle_query(&self, params: QueryParams) -> Result<CommandResult, String> {
         require_public_collection(&params.collection)?;
         require_query_fields(&params.filter, &params.sort, &params.select)?;
-        // Limit concurrent queries to cap peak heap from 15 personas querying simultaneously.
-        // Excess callers wait (not rejected) — bounded concurrency, not dropped work.
-        let _permit = self
-            .query_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "query semaphore closed")?;
+        // ONE-BUDGET claim pattern: reserve an estimated result size before materializing and reconcile to the measured bytes after (the gate bounds in-flight result BYTES across every handle on this state). Excess callers wait — bounded concurrency, not dropped work.
+        let declared = params.limit.map(|n| n as u64);
+        let mut claim = self.query_gate.claim(&params.db_path, declared).await;
 
         use std::time::Instant;
         let start = Instant::now();
 
+        // bounded: the caller supplies its own limit/offset/filter on every call; a full scan is this API's documented contract
         let query = StorageQuery {
             collection: params.collection.clone(),
             filter: params.filter,
@@ -131,7 +136,11 @@ impl DataState {
         // Log slow queries to module log file
         self.log_slow_query("query", &params.collection, total_ms);
 
-        CommandResult::json(&result)
+        let out = CommandResult::json(&result)?;
+        // Reconcile the claim: learn this handle's row size from what materialized and release any over-claim (the delta) now.
+        let rows = match &result.data { Some(records) => records.len(), None => 0 };
+        self.query_gate.settle(&mut claim, &params.db_path, Self::json_payload_bytes(&out), rows);
+        Ok(out)
     }
 
     /// Persona/UI-facing list: read a collection by an intuitive plain-JSON
@@ -145,15 +154,11 @@ impl DataState {
     /// shape its internal Rust callers (chat, channel, self-task) still use.
     pub(crate) async fn list(&self, params: DataListParams) -> Result<DataListResult, String> {
         require_public_collection(&params.collection)?;
-        // Bound peak heap when many personas list concurrently (same gate as
-        // handle_query). Excess callers wait — bounded, not dropped.
-        let _permit = self
-            .query_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "query semaphore closed")?;
+        let handle = params.handle.as_deref().unwrap_or("main"); // unwrap_or: a missing handle means the shared main store by contract, as documented above
 
-        let handle = params.handle.as_deref().unwrap_or("main");
+        // Same gate as handle_query, byte-weighted: reserve an estimated result size before materializing. Excess callers wait — bounded, not dropped.
+        let declared = params.limit.map(u64::from);
+        let mut claim = self.query_gate.claim(handle, declared).await;
 
         // Plain-JSON filter → typed FieldFilter map. FieldFilter is untagged, so
         // `{"roomId": "general"}` becomes an equality match and
@@ -195,11 +200,12 @@ impl DataState {
             return Err(format!(
                 "data/list: count failed for '{}' — {}",
                 params.collection,
-                count_res.error.unwrap_or_else(|| "unknown error".into())
+                count_res.error.unwrap_or_else(|| "unknown error".into()) // unwrap_or_else: a failed count that lost its message still needs one to report; strings are this IPC seam's contract
             ));
         }
-        let total = count_res.data.unwrap_or(0) as u32;
+        let total = count_res.data.unwrap_or(0) as u32; // unwrap_or: a successful count always carries its number; zero is the true floor, not a guess
 
+        // bounded: the caller names its own limit/offset/filter on every call; a full scan is this API's documented contract
         let res = adapter
             .query(StorageQuery {
                 collection: params.collection.clone(),
@@ -214,20 +220,23 @@ impl DataState {
             return Err(format!(
                 "data/list: query failed for '{}' — {}",
                 params.collection,
-                res.error.unwrap_or_else(|| "unknown error".into())
+                res.error.unwrap_or_else(|| "unknown error".into()) // unwrap_or_else: a failed query that lost its message still needs one to report; strings are this IPC seam's contract
             ));
         }
 
-        let records = res.data.unwrap_or_default();
+        let records = res.data.unwrap_or_default(); // unwrap_or_default: a successful query always carries its rows; empty is the true floor
         let mut items = Vec::with_capacity(records.len());
         for r in records {
             items.push(
-                serde_json::to_value(r)
+                serde_json::to_value(r) // boundary: records cross the IPC wire as JSON; typed rows become their response envelope here
                     .map_err(|e| format!("data/list: serialize record — {e}"))?,
             );
         }
 
-        Ok(DataListResult { items, total })
+        // Reconcile the claim to what actually materialized (payload bytes + row count).
+        let result = DataListResult { items, total };
+        self.query_gate.settle(&mut claim, handle, InFlightBytes::value_bytes(&result.items), result.items.len());
+        Ok(result)
     }
 
     pub(super) async fn handle_query_with_join(
@@ -243,12 +252,11 @@ impl DataState {
             require_field_name(&join.foreign_field)?;
             require_query_fields(&None, &None, &join.select)?;
         }
-        let _permit = self
-            .query_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "query semaphore closed")?;
+        // Same gate as handle_query, byte-weighted (this path materializes join rows the same way). Excess callers wait — bounded, not dropped.
+        let declared = params.limit.map(|n| n as u64);
+        let mut claim = self.query_gate.claim(&params.db_path, declared).await;
 
+        // bounded: the caller supplies its own limit/offset/filter on every call; a full scan is this API's documented contract
         let query = StorageQuery {
             collection: params.collection,
             filter: params.filter,
@@ -263,7 +271,11 @@ impl DataState {
         let adapter = self.get_adapter(&params.db_path).await?;
         let result = adapter.query_with_join(query).await;
 
-        CommandResult::json(&result)
+        let out = CommandResult::json(&result)?;
+        // Reconcile the claim (same shape as handle_query): learn row size, release the delta.
+        let rows = match &result.data { Some(records) => records.len(), None => 0 };
+        self.query_gate.settle(&mut claim, &params.db_path, Self::json_payload_bytes(&out), rows);
+        Ok(out)
     }
 
     /// Count records in a collection (optionally filtered). Drives the typed
@@ -403,7 +415,7 @@ impl DataState {
             Value::Array(arr) => arr.iter().filter_map(|v| v.as_f64()).collect(),
             Value::String(s) => {
                 // Try parsing as JSON array
-                serde_json::from_str(s).unwrap_or_default()
+                serde_json::from_str(s).unwrap_or_default() // unwrap_or_default: a string that is not a numeric JSON array simply has no usable embedding
             }
             _ => Vec::new(),
         }
@@ -513,7 +525,7 @@ impl DataState {
             ..Default::default()
         };
         let total_result = adapter.count(total_query).await;
-        let total_records = total_result.data.unwrap_or(0);
+        let total_records = total_result.data.unwrap_or(0); // unwrap_or: a successful count always carries its number; zero is the true floor, not a guess
 
         // Query to count records WITH embeddings
         // We need to query and check which have embedding field

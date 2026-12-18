@@ -3,10 +3,12 @@
 //! return the observation text so the caller can fold it into the next perception.
 //! Extracted verbatim from `act_observe` (pure code-motion, #386 decomposition).
 
+use continuum_airc_protocol::LineKind;
 use continuum_base::time::EpochMs;
 use uuid::Uuid;
 
 use crate::ai::types::{ToolCall, ToolResult};
+use crate::cognition::extensions::RoomReceipt;
 use crate::cognition::workspace_cycle::WorkspaceCycle;
 
 use super::observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
@@ -515,7 +517,7 @@ pub async fn apply_act(
         // turn through working memory and the human through the act receipt above. A batch
         // she said nothing about leads with its acts.
         let said = body.working_memory.action_statement(room_id);
-        let lines = super::receipt_lines::receipt_lines(said.as_deref(), &acts);
+        let super::receipt_lines::BatchLines { said, acts: took } = super::receipt_lines::batch_lines(said.as_deref(), &acts);
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
@@ -527,25 +529,15 @@ pub async fn apply_act(
         let receipt_room = room_id;
         if private {
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
-        } else if !lines.is_empty() {
-            if let Some(published) =
-                crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, lines.join("\n")).await
-            {
-                match published {
-                    Ok(()) => continuum_base::probe!(
-                        class = "room.work_receipt.published",
-                        room = %receipt_room,
-                        actor = %body.persona_id,
-                        acts = lines.len() as u64,
-                        "act receipts radiated into the activity transcript — roommates see the work"
-                    ),
-                    Err(e) => continuum_base::probe!(
-                        class = "room.work_receipt.failed",
-                        room = %room_id,
-                        actor = %body.persona_id,
-                        error = %e,
-                        "act receipts did not reach the room transcript — console feed unaffected"
-                    ),
+        } else {
+            let receipts = took.len() as u64;
+            let trace = (!took.is_empty()).then(|| took.join("\n"));
+            // Her words are conversation; her acts are a trace, which wakes nobody (#6383).
+            for (line, text) in [(LineKind::Spoken, said), (LineKind::Receipt, trace)] {
+                let Some(text) = text else { continue };
+                let receipt = RoomReceipt { persona: body.persona_id, room: receipt_room, line, text };
+                if let Some(published) = crate::cognition::extensions::publish_in_room(receipt).await {
+                    receipt_probe(ReceiptProbe { persona_id: body.persona_id, room: receipt_room, line, acts: receipts, published: &published });
                 }
             }
         }
@@ -789,6 +781,40 @@ mod tests {
             !is_long_running("cargo/test"),
             "the wrong short name must NOT match"
         );
+    }
+}
+
+/// One probe per published line; `line` says what it was published as, and `acts` counts the batch's act
+/// lines on both planes (a said-only receipt still reports the batch it rode). Fable's #6383 review:
+/// the two match blocks differed only by line and acts — one site now says it once. The five values
+/// travel together, so they travel together in a struct — the very rule this helper was added under.
+struct ReceiptProbe<'a> {
+    persona_id: Uuid,
+    room: Uuid,
+    line: LineKind,
+    acts: u64,
+    published: &'a Result<(), crate::cognition::extensions::InRoomError>,
+}
+
+fn receipt_probe(p: ReceiptProbe<'_>) {
+    match p.published {
+        Ok(()) => continuum_base::probe!(
+            class = "room.work_receipt.published",
+            room = %p.room,
+            actor = %p.persona_id,
+            acts = p.acts,
+            line = ?p.line,
+            "act receipt radiated on its plane — words as conversation, acts as a trace no agent is woken by"
+        ),
+        Err(e) => continuum_base::probe!(
+            class = "room.work_receipt.failed",
+            room = %p.room,
+            actor = %p.persona_id,
+            error = %e,
+            acts = p.acts,
+            line = ?p.line,
+            "act receipt did not reach the room transcript"
+        ),
     }
 }
 
