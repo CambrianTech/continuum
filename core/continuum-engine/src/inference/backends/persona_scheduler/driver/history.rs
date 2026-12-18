@@ -444,7 +444,7 @@ impl History {
         basis: &Basis,
     ) {
         *self.slot(kind) = Some(KeptCheckpoint {
-            blocks,
+            body: CheckpointBody::Warm(blocks),
             end,
             basis: basis.clone(),
         });
@@ -726,7 +726,7 @@ mod tests {
         let listed = history.cold_rung_files();
         assert_eq!(listed.len(), 1, "one file named for its end and generation");
         assert_eq!(listed[0].0, 40);
-        assert!(history.rungs.ends()[0].held() == Held::NOTHING, "a cooled rung counts nothing she holds in memory");
+        assert!(history.rungs.iter().next().expect("the cooled rung is on her ladder").held() == Held::NOTHING, "a cooled rung counts nothing she holds in memory");
 
         history.cut(30);
         assert_eq!(history.rungs.ends().len(), 0, "a cut below its end leaves the ladder");
