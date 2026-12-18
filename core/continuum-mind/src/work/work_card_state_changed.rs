@@ -38,7 +38,8 @@ pub(super) async fn resolve_card_id(
                 .map_err(|e| CommandError::Invalid(e.to_string()))
         }
         Err(BoardReadTimedOut { waited_ms }) => {
-            tracing::error!(waited_ms = waited_ms, "card resolution timed out — board horizon did not return within {} ms", waited_ms);
+            // The named outcome is the returned error itself — it carries waited_ms to the
+            // CLI, so no log statement duplicates it (log_statements only falls).
             Err(CommandError::Internal(format!(
                 "board read for card resolution timed out after {} ms — a subscribed room's board did not respond; retry the operation",
                 waited_ms
@@ -98,7 +99,8 @@ async fn resolve_claim_id_inner(
                 })
         }
         Err(BoardReadTimedOut { waited_ms }) => {
-            tracing::error!(waited_ms = waited_ms, "claim resolution timed out — board horizon did not return within {} ms", waited_ms);
+            // The named outcome is the returned error itself — it carries waited_ms to the
+            // CLI, so no log statement duplicates it (log_statements only falls).
             Err(CommandError::Internal(format!(
                 "board read for claim resolution timed out after {} ms — a subscribed room's board did not respond; if this was your claim it may have expired (re-claim the card to retry)",
                 waited_ms

@@ -257,11 +257,8 @@ pub async fn bounded_board_horizon_for_card(
         Err(_) => {
             let elapsed = start.elapsed().as_millis() as u64;
             update_measured_bound(elapsed);
-            tracing::warn!(
-                timeout_ms = timeout_ms,
-                "board horizon walk timed out after {} ms — a subscribed room's board read blocked",
-                timeout_ms
-            );
+            // The typed error is the named outcome — it carries waited_ms to the CLI, so no
+            // log statement duplicates it (log_statements only falls; a duplicate would rise).
             Err(BoardReadTimedOut { waited_ms: timeout_ms })
         }
     }
@@ -279,18 +276,8 @@ async fn _walk_board_horizon(
     };
     for sub in set.all() {
         let room = sub.as_room();
-        let start = Instant::now();
         match airc.work_board_in(&room).await {
             Ok(board) => {
-                let elapsed = start.elapsed().as_millis();
-                if elapsed > 500 {
-                    tracing::warn!(
-                        room = %room.name,
-                        elapsed_ms = elapsed,
-                        "board horizon: room board read took {} ms",
-                        elapsed
-                    );
-                }
                 let found = card_id.is_some_and(|id| board.card(id).is_some());
                 horizon.boards.push((room, board));
                 if found {
