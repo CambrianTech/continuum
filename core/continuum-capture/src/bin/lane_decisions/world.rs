@@ -331,22 +331,28 @@ fn record(windows: &[&Window]) -> Recorded {
     // it. A step past OUTSIDE times her own median is that, not decode (the M5: 91 steps over 5 s, 4,563 s, against
     // a 35 ms median and a 182 ms p99.9): her step is priced at her median, the rest is a gap at its recorded time.
     let mut gaps: Vec<(Duration, Duration)> = Vec::new();
+    // Reuse each mind's unrounded median for pricing and gap detection. Sorting her
+    // full history again at every recorded token makes long replays quadratic.
+    let medians: HashMap<PersonaId, f64> = decode
+        .iter()
+        .filter_map(|(mind, values)| median(values).map(|value| (*mind, value)))
+        .collect();
     let decode_steps: HashMap<PersonaId, Vec<Duration>> = decode
         .iter()
         .filter_map(|(mind, v)| {
-            let her = median(v)?; // a mind with no recorded step has no median to price against
+            let &her = medians.get(mind)?; // a mind with no recorded step has no median to price against
             Some((*mind, v.iter().map(|&s| seconds(if s > her * OUTSIDE { her } else { s })).collect()))
         })
         .collect();
     for (at, mind, s) in &decode_at {
-        let Some(her) = decode.get(mind).and_then(|v| median(v)) else { continue }; // every decode step was recorded with its mind: a mind with none has no gap
+        let Some(&her) = medians.get(mind) else { continue }; // every decode step was recorded with its mind: a mind with none has no gap
         if *s > her * OUTSIDE {
             gaps.push((*at, seconds(s - her)));
         }
     }
     gaps.sort();
     println!("  gaps carried by decode steps (over {OUTSIDE}x her median): {}, {:.0} s", gaps.len(), gaps.iter().map(|(_, g)| g.as_secs_f64()).sum::<f64>());
-    let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(&v).map(|m| (mind, seconds(m)))).collect();
+    let decode: HashMap<PersonaId, Duration> = medians.into_iter().map(|(mind, value)| (mind, seconds(value))).collect();
     let drift = drift(windows, &chunk, &decode);
     Recorded {
         turns,
