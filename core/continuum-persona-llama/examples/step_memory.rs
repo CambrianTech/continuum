@@ -24,14 +24,31 @@ fn said(tier: &UnifiedTier<'_, '_>, at: &str) {
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    let model_path = args.get(1).ok_or("usage: step_memory <model.gguf> <minds> <depth_tokens> <steps>")?;
+    let model_path = args.get(1).ok_or("usage: step_memory <model.gguf> <minds> <depth_tokens> <steps> [window_tokens] [streams] [f16|q8_0|q4_0]")?;
     let (minds, depth, steps) = (arg(&args, 2, "minds")?, arg(&args, 3, "depth_tokens")?, arg(&args, 4, "steps")?);
     llama::backend_init();
     let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
-    let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
-    let window = u32::try_from(depth + 8 * steps + 8192).map_err(|e| e.to_string())?;
-    let params = ContextParams { n_ctx: window * streams, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
-    let mut ctx = model.new_context(params)?;
+    // the context's streams: the live core holds more than it binds (4 on the M5), and the worst-case graph is reserved
+    // for every one of them at the deepest mind's rows
+    let streams = match args.get(6) {
+        Some(streams) => streams.parse::<u32>().map_err(|e| format!("streams: {e}"))?,
+        None => u32::try_from(minds).map_err(|e| e.to_string())?,
+    };
+    // the window each stream holds: the live core's is the model's whole window, and a page is cut from it
+    let window = match args.get(5) {
+        Some(window) => window.parse::<u32>().map_err(|e| format!("window: {e}"))?,
+        None => u32::try_from(depth + 8 * steps + 8192).map_err(|e| e.to_string())?,
+    };
+    // the type her rows are stored in: the M5 serves Q4_0 by its operator's plan, and a graph that reads quantized rows
+    // is not the graph that reads f16 ones
+    let kv = match args.get(7).map(String::as_str) {
+        None | Some("f16") => llama::KvCacheType::F16,
+        Some("q8_0") => llama::KvCacheType::Q8_0,
+        Some("q4_0") => llama::KvCacheType::Q4_0,
+        Some(other) => return Err(format!("kv type: {other} (f16, q8_0 or q4_0)")),
+    };
+    let params = || ContextParams { n_ctx: window * streams, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, type_k: kv, type_v: kv, ..ContextParams::default() };
+    let mut ctx = model.new_context(params())?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "step-memory").map_err(|e| e.to_string())?;
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home).map_err(|e| e.to_string())?));
@@ -121,7 +138,7 @@ fn main() -> Result<(), String> {
         }
     }
     said(&tier, "every pair, each leading");
-    let chunk = vec![token; 2048];
+    let chunk = vec![token; 2048 - minds];
     together(&mut tier, &mut held, &all, Some(&chunk))?;
     said(&tier, "mind 0 prefills 2048 beside the others' tokens");
     for _ in 0..steps {
@@ -130,6 +147,31 @@ fn main() -> Result<(), String> {
         }
     }
     said(&tier, "alternating again");
+    // What the live core does at every start and no step above does: her blocks handed over to her files, the context
+    // ended, and she restored from them into a new one, then a prefill chunk and a token at her depth.
+    let Some((id, mut blocks, pos)) = held.pop() else { return Ok(()) };
+    tier.begin(id, &mut blocks, Direction::Out).map_err(|e| e.to_string())?;
+    let (record, kv, generation) = (kv_dir.path().join("her.cpb"), kv_dir.path().join("her.kv"), 7_u64);
+    let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?;
     drop(held);
+    drop(tier);
+    drop(ctx);
+    let mut ctx = model.new_context(params())?;
+    let (home, _) = continuum_blocks::Instance::join(kv_dir.path(), "step-memory-restored").map_err(|e| e.to_string())?;
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+    said(&tier, "a new context");
+    let mut blocks = tier.restore(id, &record, in_kv.then_some(kv.as_path()), generation).map_err(|e| e.to_string())?;
+    said(&tier, "she is restored from her files");
+    tier.begin(id, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
+    said(&tier, "she is bound");
+    let chunk = vec![token; 1694];
+    tier.submit(id, Step { tokens: Tokens::copied(&chunk), from: pos, logits_at_end: true, genes: Arc::clone(&base_genes()), learns: None }).map_err(|e| e.to_string())?;
+    tier.settle().map_err(|e| e.to_string())?;
+    said(&tier, "her first chunk after the restore");
+    let pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
+    tier.submit(id, Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&base_genes()), learns: None }).map_err(|e| e.to_string())?;
+    tier.settle().map_err(|e| e.to_string())?;
+    said(&tier, "her first token after the restore");
+    drop(blocks);
     Ok(())
 }
