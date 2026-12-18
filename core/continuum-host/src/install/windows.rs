@@ -157,14 +157,14 @@ pub async fn install_supervisor_arm(
 ) -> Result<ArmReport, ArmError> {
     let core = task_report(CORE_TASK).await.map_err(ArmError::upstream)?;
     if !core.present {
-        return Err(ArmError::Failed {
-            kind: ArmFailureKind::Refused,
-            detail: format!(
+        return Err(ArmError::reported(
+            ArmFailureKind::Refused,
+            format!(
                 "continuum install --supervisor: no installed release on this machine (the {CORE_TASK} task is absent). \
                  Run the installer once — `powershell -ExecutionPolicy Bypass -File .\\install.ps1` from the checkout — \
                  which stages the release and registers it; `continuum install` converges an installed machine."
             ),
-        });
+        ));
     }
     let sid = caller_sid().await.map_err(ArmError::upstream)?;
     // Both tasks are read before the verdict now (the seam takes both reports): on a machine
@@ -188,19 +188,19 @@ pub async fn install_supervisor_arm(
         );
         return Ok(ArmReport::read_only(before.len()));
     }
-    Err(ArmError::Failed {
-        kind: ArmFailureKind::Refused,
-        detail: "Supervisor provisioning drift requires the shared Windows installer; no task was re-registered and the active release was preserved".into(),
-    })
+    Err(ArmError::reported(
+        ArmFailureKind::Refused,
+        "Supervisor provisioning drift requires the shared Windows installer; no task was re-registered and the active release was preserved".into(),
+    ))
 }
 
 /// The elevated child registration on Windows. The per-release Rust registrar is retired:
 /// this answers with that fact rather than registering anything.
 pub fn register_elevated_plan(_plan_path: &Path, _plan_sha: &str) -> Result<(), ArmError> {
-    Err(ArmError::Failed {
-        kind: ArmFailureKind::Refused,
-        detail: "The per-release Rust registrar is retired; use the shared Windows installer to provision the protected supervisor once".into(),
-    })
+    Err(ArmError::reported(
+        ArmFailureKind::Refused,
+        "The per-release Rust registrar is retired; use the shared Windows installer to provision the protected supervisor once".into(),
+    ))
 }
 
 /// The installed ContinuumCore task's description under one name on every platform.

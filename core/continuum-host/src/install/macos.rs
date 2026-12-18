@@ -68,10 +68,8 @@ where
         let plist = match &job {
             Some(j) => {
                 let path = j.domain.plist_path(std::path::Path::new(&home));
-                let text = std::fs::read_to_string(&path).map_err(|e| ArmError::Failed {
-                    kind: ArmFailureKind::UpstreamCall,
-                    detail: format!("cannot read {}: {e}", path.display()),
-                })?;
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| ArmError::reported(ArmFailureKind::UpstreamCall, format!("cannot read {}: {e}", path.display())))?;
                 Some(text)
             }
             None => None,
@@ -153,15 +151,17 @@ where
         Ok(pid) => println!("✓ {} owns the core (pid {pid}); `continuum supervisor-status --crash-test` proves the heal", job.domain.target()),
         Err(why) => {
             let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(3 * 60));
-            let detail = format!(
-                "registered but NOT supervised: {why}{}",
-                if on_demand {
-                    " — launchd: \"pending spawn, domain in on-demand-only mode\": the user agent cannot run on this Mac; run `continuum install` (system, sudo once)"
-                } else {
-                    ""
-                }
-            );
-            return Err(ArmError::Failed { kind: ArmFailureKind::NotSupervised, detail });
+            return Err(ArmError::reported(
+                ArmFailureKind::NotSupervised,
+                format!(
+                    "registered but NOT supervised: {why}{}",
+                    if on_demand {
+                        " — launchd: \"pending spawn, domain in on-demand-only mode\": the user agent cannot run on this Mac; run `continuum install` (system, sudo once)"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
         }
     }
     let after = read()?;
@@ -205,34 +205,38 @@ where
         return if verdict.is_healthy() {
             Ok(())
         } else {
-            Err(ArmError::Failed { kind: ArmFailureKind::UnsupervisedVerdict, detail: verdict.line() })
+            Err(ArmError::reported(ArmFailureKind::UnsupervisedVerdict, verdict.line()))
         };
     }
     let Some(job) = job else {
-        return Err(ArmError::Failed {
-            kind: ArmFailureKind::CrashTestRefused,
-            detail: "--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string(),
-        });
+        return Err(ArmError::reported(
+            ArmFailureKind::CrashTestRefused,
+            "--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string(),
+        ));
     };
     let Some(victim) = core_pid() else {
-        return Err(ArmError::Failed {
-            kind: ArmFailureKind::CrashTestRefused,
-            detail: "--crash-test refused: no core is answering to crash".to_string(),
-        });
+        return Err(ArmError::reported(
+            ArmFailureKind::CrashTestRefused,
+            "--crash-test refused: no core is answering to crash".to_string(),
+        ));
     };
     if job_pid != Some(victim) {
-        let detail = format!(
-            "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
-        );
-        return Err(ArmError::Failed { kind: ArmFailureKind::CrashTestRefused, detail });
+        return Err(ArmError::reported(
+            ArmFailureKind::CrashTestRefused,
+            format!(
+                "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
+            ),
+        ));
     }
     eprintln!("▶ crash test: kill -9 {victim}; waiting for {} to relaunch it", job.domain.target());
     let runs_before = live::spawn_runs(&job.domain);
     // SAFETY: a plain signal to a pid this process just read as the supervised core.
     let rc = unsafe { libc::kill(victim as i32, libc::SIGKILL) };
     if rc != 0 {
-        let detail = format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error());
-        return Err(ArmError::Failed { kind: ArmFailureKind::KillFailed, detail });
+        return Err(ArmError::reported(
+            ArmFailureKind::KillFailed,
+            format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()),
+        ));
     }
     let t0 = std::time::Instant::now();
     let fresh = move || core_pid().filter(|p| *p != victim);
@@ -242,19 +246,23 @@ where
             eprintln!("✅ healed: {} relaunched the core (pid {pid}) in {secs}s", job.domain.target());
             println!("{}", serde_json::json!({ "crash_test": "healed", "seconds": secs, "pid": pid }));
             if secs > 60 {
-                let detail = format!("healed, but in {secs}s — the receipt is 60 s");
-                return Err(ArmError::Failed { kind: ArmFailureKind::HealedTooSlow, detail });
+                return Err(ArmError::reported(
+                    ArmFailureKind::HealedTooSlow,
+                    format!("healed, but in {secs}s — the receipt is 60 s"),
+                ));
             }
             Ok(())
         }
         Err(why) => {
             let again = live::domain_on_demand_only_recently(Duration::from_secs(5 * 60));
-            let detail = format!(
-                "NOT HEALED after {}s: {why}{}",
-                t0.elapsed().as_secs(),
-                if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
-            );
-            Err(ArmError::Failed { kind: ArmFailureKind::WaitOwned, detail })
+            Err(ArmError::reported(
+                ArmFailureKind::WaitOwned,
+                format!(
+                    "NOT HEALED after {}s: {why}{}",
+                    t0.elapsed().as_secs(),
+                    if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
+                ),
+            ))
         }
     }
 }

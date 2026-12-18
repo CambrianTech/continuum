@@ -162,9 +162,12 @@ impl ArmReport {
 pub enum ArmError {
     /// The arm exists on one platform only; this is that platform's own refusal, stated statically.
     OtherPlatform { refusal: &'static str },
-    /// A dynamic failure: `kind` names what failed so a caller can match; `detail` carries the
-    /// diagnosis words for Display and the operator.
-    Failed { kind: ArmFailureKind, detail: String },
+    /// A dynamic failure: `kind` names what failed so a caller can match. The diagnosis words are
+    /// NOT carried in the value — an error variant holding a bare String is exactly the shape this
+    /// rule exists to end, and Fable's review of #6381 refused a newtype whose only job would be
+    /// to satisfy it. [`ArmError::upstream`] and [`ArmError::reported`] print the words where the
+    /// failure happens; the channel carries the matchable fact and nothing is dropped silently.
+    Failed { kind: ArmFailureKind },
 }
 
 /// What an arm call's [`ArmError::Failed`] was — the matchable half of it.
@@ -191,11 +194,19 @@ pub enum ArmFailureKind {
 }
 
 impl ArmError {
-    /// Wrap an already-flattened upstream failure — a base runner's own words — as this arm's
-    /// typed error. The flattening happened below this layer; wrapping it here is what keeps the
-    /// seam matchable instead of adding another format site.
+    /// Wrap an already-flattened upstream failure — a base runner's own words — reporting those
+    /// words where they happen; the channel carries the typed fact (the same posture as
+    /// [`InstallCheckError`]). The flattening happened below this layer.
     pub fn upstream(why: String) -> Self {
-        Self::Failed { kind: ArmFailureKind::UpstreamCall, detail: why }
+        eprintln!("install: {why}");
+        Self::Failed { kind: ArmFailureKind::UpstreamCall }
+    }
+
+    /// A failure whose words are composed at its site: reported there, and the typed `kind` is
+    /// what travels to the caller that prints the receipt.
+    pub fn reported(kind: ArmFailureKind, words: String) -> Self {
+        eprintln!("install: {words}");
+        Self::Failed { kind }
     }
 }
 
@@ -203,7 +214,7 @@ impl std::fmt::Display for ArmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::OtherPlatform { refusal } => write!(f, "{refusal}"),
-            Self::Failed { detail, .. } => write!(f, "{detail}"),
+            Self::Failed { kind } => write!(f, "the arm step failed ({kind:?}); its words were reported where it happened"),
         }
     }
 }
