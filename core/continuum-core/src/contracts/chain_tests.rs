@@ -62,8 +62,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.proposer,
         T0,
-        "peer-a".into(),
-        envelope::hex_encode(&peers.proposer.verifying_key().to_bytes()),
     )
     .unwrap();
     proposed.verify().expect("proposed must verify");
@@ -80,8 +78,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.executor,
         T0 + 100,
-        "peer-b".into(),
-        envelope::hex_encode(&peers.executor.verifying_key().to_bytes()),
     )
     .unwrap();
     bid.verify().expect("bid must verify");
@@ -98,8 +94,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.proposer,
         T0 + 200,
-        "peer-a".into(),
-        envelope::hex_encode(&peers.proposer.verifying_key().to_bytes()),
     )
     .unwrap();
     accepted.verify().expect("accepted must verify");
@@ -114,8 +108,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.executor,
         T0 + 300,
-        "peer-b".into(),
-        envelope::hex_encode(&peers.executor.verifying_key().to_bytes()),
     )
     .unwrap();
     executing.verify().expect("executing must verify");
@@ -131,8 +123,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.executor,
         T0 + 400,
-        "peer-b".into(),
-        envelope::hex_encode(&peers.executor.verifying_key().to_bytes()),
     )
     .unwrap();
     delivered.verify().expect("delivered must verify");
@@ -148,8 +138,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.proposer,
         T0 + 500,
-        "peer-a".into(),
-        envelope::hex_encode(&peers.proposer.verifying_key().to_bytes()),
     )
     .unwrap();
     verified.verify().expect("verified must verify");
@@ -167,8 +155,6 @@ fn full_chain_proposed_to_paid_verifies_end_to_end() {
         },
         &peers.proposer,
         T0 + 600,
-        "peer-a".into(),
-        envelope::hex_encode(&peers.proposer.verifying_key().to_bytes()),
     )
     .unwrap();
     paid.verify().expect("paid must verify");
@@ -188,8 +174,6 @@ fn disputed_event_signs_and_verifies() {
         },
         &peers.executor,
         T0 + 700,
-        "peer-b".into(),
-        envelope::hex_encode(&peers.executor.verifying_key().to_bytes()),
     )
     .unwrap();
 
@@ -216,8 +200,6 @@ fn full_chain_round_trips_through_json_bit_exact() {
         },
         &peers.proposer,
         T0,
-        "peer-a".into(),
-        envelope::hex_encode(&peers.proposer.verifying_key().to_bytes()),
     )
     .unwrap();
 

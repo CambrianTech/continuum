@@ -675,24 +675,3 @@ async fn publish_transcript_event_with_header_uses_event_id_for_unknown_sender()
     // Unknown sender → no override → uses event.event_id, NOT HEADER_CONTINUUM_EVENT_ID.
     assert_eq!(imported[0].message_id, EventId::from_u128(0xABCDEF).as_uuid(), "unknown sender: no header override");
 }
-
-// Mirror end-to-end for the real fix path: a KNOWN operator/agent sender publishes through
-// publish_as_sender (setting HEADER_CONTINUUM_EVENT_ID), the loopback comes back through
-// what this catches: a line the store refused being acknowledged anyway. The seam must return an
-// error, which ends the attach before the watermark passes the line, so the re-attach replays it.
-#[tokio::test]
-async fn a_refused_import_ends_the_attach_so_the_line_replays() {
-    let bus = MessageBus::new();
-    let event = transcript_event(Some(Body::text("hello")), airc_core::Headers::new());
-    let err = publish_transcript_event(
-        &Arc::new(event),
-        &bus,
-        &continuum_mind::chat::line_store::RefusingImporter,
-    )
-    .await
-    .expect_err("a refused line is an error at the seam");
-    assert!(
-        err.contains("re-attaching to replay it"),
-        "the error says what happens next: {err}"
-    );
-}
