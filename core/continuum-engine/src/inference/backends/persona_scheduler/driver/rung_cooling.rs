@@ -8,7 +8,8 @@
 
 use super::history::ColdRung;
 
-/// Why a rung's bytes could not be written to her file: the rung stays warm exactly as before (reported at the seam).
+/// Why a rung's bytes could not be written to her file: the rung stays warm exactly as before — her bytes in no
+/// file until a later keep succeeds.
 #[derive(Debug)]
 pub(super) enum CoolRefused {
     /// The tracked persona-blocks dir is not registered on this node: nowhere for them to lie.

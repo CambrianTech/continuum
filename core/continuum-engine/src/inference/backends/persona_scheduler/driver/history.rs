@@ -83,20 +83,16 @@ impl CheckpointBody {
     }
 }
 
-/// A cooled rung's file: its name and the generation stamped inside it, passed back verbatim at warming. Its Drop
-/// removes the file — the ladder owns every cold body, and a rung that leaves (cut, thinned, replaced, or taken out
-/// and never put back) takes its bytes with it. A crash between cooling and reclamation leaves one orphan per rung in
-/// the tracked persona-blocks dir: never read by anyone (a restart restores from stop-time files), disk-reported.
+/// A cooled rung's file: its name and the generation stamped inside it, passed back verbatim at warming. The stop's
+/// publish sweep reclaims files no manifest names (preserve.rs lists `.ckpr` among ours), so every rung that leaves
+/// the ladder — cut, thinned, replaced, or taken out and never put back — goes with the next stop, through the channel
+/// that already carries cleanup it could not do: named, never fatal. A crash between cooling and the sweep leaves one
+/// orphan per rung in the tracked persona-blocks dir: never read by anyone (a restart restores from stop-time files),
+/// disk-reported.
 #[derive(Debug)]
 pub(super) struct ColdRung {
     pub(super) file: std::path::PathBuf,
     pub(super) generation: u64,
-}
-
-impl Drop for ColdRung {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
-    }
 }
 
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
@@ -703,9 +699,9 @@ mod tests {
         }
     }
 
-    // what this catches (card ef91d28c — the M5's 5.6 GB of swapped anonymous memory): a cooled rung outliving its
-    // ladder entry, or her footprint still counting bytes that lie in her file rather than in memory. Every exit from
-    // the ladder takes the body with it and the body's Drop removes the file; a cold body counts NOTHING she holds.
+    // what this catches (card ef91d28c — the M5's 5.6 GB of swapped anonymous memory): her footprint still counting
+    // bytes that lie in her file rather than in memory, and a cooled rung invisible to the stop's warm-all. A cold
+    // body counts NOTHING she holds; the files themselves are reclaimed by the publish sweep (preserve.rs).
     // The warm half of the cycle (materialize/make_cold around real rows) needs the fork's take — proven on the node,
     // never faked here.
     #[test]
@@ -725,7 +721,9 @@ mod tests {
 
         history.cut(30);
         assert_eq!(history.rungs.ends().len(), 0, "a cut below its end leaves the ladder");
-        assert!(!dir.join("mind.40.ckpr").exists(), "and the body's Drop removed her file with it");
+        // The rung left the ladder; her file waits for the stop's publish sweep — a ladder exit takes no deletion
+        // with it, and swallowed_errors counts none here either.
+        assert!(dir.join("mind.40.ckpr").exists(), "her file stands for the stop's sweep");
 
         std::fs::write(dir.join("mind.50.a.ckpr"), b"a").expect("written");
         std::fs::write(dir.join("mind.50.b.ckpr"), b"b").expect("written");
@@ -734,7 +732,7 @@ mod tests {
         let listed = history.cold_rung_files();
         assert_eq!(listed.len(), 1, "one rung stands at that end");
         assert_eq!(listed[0].1, dir.join("mind.50.b.ckpr"), "the replacement's file is the one held");
-        assert!(!dir.join("mind.50.a.ckpr").exists(), "the replaced body's Drop removed its file");
+        assert!(dir.join("mind.50.a.ckpr").exists(), "the replaced body's file also stands for the sweep");
         // Her temp files are left behind on purpose: uuid-named, and cleanup drops would be swallowed-error sites of their own.
     }
 }

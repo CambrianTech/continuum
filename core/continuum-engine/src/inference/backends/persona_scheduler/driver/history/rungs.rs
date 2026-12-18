@@ -9,8 +9,8 @@
 //! her end re-prefills at most about `2d` (plus one rung's spacing near the end), and a context of `n` tokens keeps
 //! about `log2(n / spacing)` rungs: ~8 at 154k, each ~63 MiB on the M5's Qwen3.6-35B-A3B (30 recurrent layers of a
 //! 32x128x128 f32 state and a 3x8192 conv row, its GGUF header). A cooled rung (card ef91d28c) counts as nothing she
-//! holds in memory: its bytes lie in her file under the tracked persona-blocks dir, and its own Drop removes them
-//! when the entry leaves the ladder — every drop path here reclaims it.
+//! holds in memory: its bytes lie in her file under the tracked persona-blocks dir, and the stop's publish sweep
+//! reclaims files no manifest names (.ckpr is one of ours) — a rung that leaves the ladder goes with the next stop.
 
 use std::time::Duration;
 
