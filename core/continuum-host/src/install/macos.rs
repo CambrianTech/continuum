@@ -298,7 +298,7 @@ pub async fn user_path() -> Result<Option<String>, ArmError> {
 
 pub async fn install_supervisor_arm(
     _check_only: bool,
-    _judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, String>,
+    _judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, ArmError>,
 ) -> Result<ArmReport, ArmError> {
     Err(ArmError::OtherPlatform { refusal: "install --supervisor: the S4U task registration is the Windows arm" })
 }
@@ -344,14 +344,14 @@ pub const CLI_ARM_PRESENT: bool = false;
 
 /// This platform has its arms in the binary (the upfront refusal belongs to platforms that do
 /// not — unix_generic states its own).
-pub fn install_guard() -> Result<(), String> { Ok(()) }
+pub fn install_guard() -> Result<(), ArmError> { Ok(()) }
 
 /// --user selects the launchd domain on this OS (agent vs system): always accepted here.
-pub fn user_choice_ok(_user: bool) -> Result<(), String> { Ok(()) }
+pub fn user_choice_ok(_user: bool) -> Result<(), ArmError> { Ok(()) }
 
 /// The elevated child on macOS: prints the registration's lines and returns — base's flow,
 /// under one name.
-pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), String> {
+pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), ArmError> {
     for line in register_elevated_lines(plan, sha256)? {
         println!("{line}");
     }

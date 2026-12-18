@@ -25,7 +25,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
 
     if options.elevated {
         if let (Some(plan), Some(sha)) = (options.plan.as_deref(), options.plan_sha.as_deref()) {
-            return continuum_host::install::run_elevated_child(plan, sha);
+            return continuum_host::install::run_elevated_child(plan, sha).map_err(Into::into);
         }
     }
     continuum_host::install::user_choice_ok(options.user)?;

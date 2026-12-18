@@ -45,7 +45,7 @@ pub async fn user_path() -> Result<Option<String>, ArmError> {
 
 pub async fn install_supervisor_arm(
     _check_only: bool,
-    _judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, String>,
+    _judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, ArmError>,
 ) -> Result<ArmReport, ArmError> {
     Err(ArmError::OtherPlatform { refusal: "install --supervisor: the S4U task registration is the Windows arm" })
 }
@@ -125,18 +125,16 @@ pub const CLI_ARM_PRESENT: bool = false;
 
 /// The upfront refusal, stated by the platform that owes it (base's words, minus the runtime
 /// OS interpolation this file replaces with its own knowledge).
-pub fn install_guard() -> Result<(), String> {
-    Err("continuum install: this platform's arms are not in the binary yet — \
-the Linux arm (`systemd --user` + linger) is owed; Windows and macOS are here. \
-Until it lands: tools/scripts/install-service.sh".to_string())
+pub fn install_guard() -> Result<(), ArmError> {
+    Err(ArmError::OtherPlatform { refusal: "continuum install: this platform's arms are not in the binary yet — the Linux arm (`systemd --user` + linger) is owed; Windows and macOS are here. Until it lands: tools/scripts/install-service.sh" })
 }
 
 /// Unreachable behind the guard, but stated rather than missing.
-pub fn user_choice_ok(_user: bool) -> Result<(), String> { Ok(()) }
+pub fn user_choice_ok(_user: bool) -> Result<(), ArmError> { Ok(()) }
 
 /// Unreachable behind the guard; this platform's own refusal would answer if it ever ran.
-pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), String> {
-    Ok(register_elevated_plan(plan, sha256)?)
+pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), ArmError> {
+    register_elevated_plan(plan, sha256)
 }
 
 /// The supervisor arm under one name on every platform: this OS owns no supervision yet —

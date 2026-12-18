@@ -372,7 +372,7 @@ pub struct MacosSupervisorArm {
 pub struct SupervisorInjections {
     /// The Windows task registration's judgment half — cli-lifecycle owns the installed-release
     /// record it reads; a fn pointer because every caller passes the same pure judge.
-    pub judge: fn(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, String>,
+    pub judge: fn(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, ArmError>,
     /// The macOS launchd registration's pieces (mode/domain already reflect check and --user);
     /// ignored where launchd does not own supervision.
     pub macos: MacosSupervisorArm,

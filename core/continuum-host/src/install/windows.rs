@@ -153,7 +153,7 @@ pub async fn caller_sid() -> Result<String, String> {
 /// and reports; convergence itself belongs to the shared installer now.
 pub async fn install_supervisor_arm(
     check_only: bool,
-    judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, String>,
+    judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, ArmError>,
 ) -> Result<ArmReport, ArmError> {
     let core = task_report(CORE_TASK).await.map_err(|why| ArmError::upstream(&why))?;
     if !core.present {
@@ -170,7 +170,7 @@ pub async fn install_supervisor_arm(
     // Both tasks are read before the verdict now (the seam takes both reports): on a machine
     // with no installed release this is one extra scheduler query and the same answer.
     let deploy = task_report(DEPLOY_TASK).await.map_err(|why| ArmError::upstream(&why))?;
-    let before = judge(&core, &deploy, &sid).map_err(|why| ArmError::upstream(&why))?;
+    let before = judge(&core, &deploy, &sid)?;
     if before.is_empty() {
         println!(
             "✓ supervisor: converged — {CORE_TASK} S4U at boot (state {}), {DEPLOY_TASK} S4U every {DEPLOY_EVERY_MIN} min (state {})",
@@ -371,12 +371,12 @@ pub const CLI_ARM_PRESENT: bool = true;
 
 /// This platform has its arms in the binary (the upfront refusal belongs to platforms that do
 /// not — unix_generic states its own).
-pub fn install_guard() -> Result<(), String> { Ok(()) }
+pub fn install_guard() -> Result<(), ArmError> { Ok(()) }
 
 /// --user is the macOS agent choice; Windows registers the S4U task — base's own words.
-pub fn user_choice_ok(user: bool) -> Result<(), String> {
+pub fn user_choice_ok(user: bool) -> Result<(), ArmError> {
     if user {
-        Err("--user is the macOS agent choice; Windows registers the S4U task".to_string())
+        Err(ArmError::OtherPlatform { refusal: "--user is the macOS agent choice; Windows registers the S4U task" })
     } else {
         Ok(())
     }
@@ -384,8 +384,8 @@ pub fn user_choice_ok(user: bool) -> Result<(), String> {
 
 /// The elevated child on Windows: the per-release Rust registrar is retired — base's fact,
 /// stated by this adapter (the shared installer provisions the protected supervisor once).
-pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), String> {
-    Ok(register_elevated_plan(plan, sha256)?)
+pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), ArmError> {
+    register_elevated_plan(plan, sha256)
 }
 
 /// The supervisor arm under one name on every platform: this OS's S4U task registration over

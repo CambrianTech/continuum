@@ -43,7 +43,7 @@ pub mod maintenance;
 // tree, tests, bin plumbing) keeps one spelling; the arms themselves are called from
 // continuum_host::install directly, with no cfg at the call site.
 pub use continuum_host::install::{
-    ArmMode, ArmReport, CORE_TASK, DEPLOY_EVERY_MIN, DEPLOY_TASK, Drift, MacosSupervisorArm,
+    ArmError, ArmFailureKind, ArmMode, ArmReport, CORE_TASK, DEPLOY_EVERY_MIN, DEPLOY_TASK, Drift, MacosSupervisorArm,
     SupervisorDomain, TaskReport, plain_stderr,
 };
 #[cfg(windows)]
@@ -473,16 +473,16 @@ pub fn judge_scheduled_tasks(
     core: &TaskReport,
     deploy: &TaskReport,
     sid: &str,
-) -> Result<Vec<(&'static str, Drift)>, String> {
-    let cli = match crate::installed_release::envelope(&core.description)? {
+) -> Result<Vec<(&'static str, Drift)>, ArmError> {
+    let cli = match crate::installed_release::envelope(&core.description).map_err(|why| ArmError::upstream(&why))? {
         Some(envelope) => {
-            let home = PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE is unset")?).join(".continuum");
-            let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
-            envelope.validate(&home, &program_files, sid)?;
+            let home = PathBuf::from(std::env::var_os("USERPROFILE").ok_or_else(|| ArmError::reported(ArmFailureKind::Refused, "USERPROFILE is unset"))?).join(".continuum");
+            let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or_else(|| ArmError::reported(ArmFailureKind::Refused, "ProgramFiles is unset"))?);
+            envelope.validate(&home, &program_files, sid).map_err(|why| ArmError::upstream(&why))?;
             envelope.bootstrap
         }
         None => {
-            return Err("Legacy supervisor needs one-time protected bootstrap provisioning through the shared installer; no task was changed".into())
+            return Err(ArmError::reported(ArmFailureKind::Refused, "Legacy supervisor needs one-time protected bootstrap provisioning through the shared installer; no task was changed"))
         }
     };
     let plan = SupervisorPlan {
