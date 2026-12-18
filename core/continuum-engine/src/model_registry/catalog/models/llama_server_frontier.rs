@@ -101,6 +101,15 @@ pub(super) fn llama_server_frontier() -> Vec<Model> {
             chat_template: None,
             multi_party_strategy: MultiPartyChatStrategy::ProperChatMlSingleParty,
             stop_sequences: &["<|im_end|>"],
+            // Its indexer scores every row a mind has reached for every token of a step (10 attention layers:
+            // `indexer_score` f32 and `indexer_sel` f16, each [rows, step tokens]), so the worst-case graph is
+            // 6 bytes x step tokens x reached rows. MEASURED on the M5 Pro (2026-12-18 ~03:00Z, fork cd4a597c94,
+            // Q4_0 KV, 4 streams of 1,048,576, one mind prefilled to 227,133 tokens, `step_memory`):
+            //   step of 2,048: compute 2.403 GB at launch, 5.133 GB at her depth, prefill 536 tok/s
+            //   step of   512: compute 0.605 GB at launch, 1.433 GB at her depth, prefill 525 tok/s
+            // A ceiling until the indexer emits its top-k indices (SPEED-BRAINSTORM, 2026-12-18) and the step's
+            // width follows her depth under admission; then this row loses it.
+            serving: ModelServingPrefs { max_ubatch: Some(512), ..ModelServingPrefs::default() },
             ..ModelSpec::default()
         }),
         // QWEN3.6-35B-A3B — the MoE successor to Qwen3.5-35B-A3B with native image and video

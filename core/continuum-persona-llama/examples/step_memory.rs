@@ -33,7 +33,7 @@ fn heard(tier: &UnifiedTier<'_, '_>, at: &str, row: usize) {
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    let model_path = args.get(1).ok_or("usage: step_memory <model.gguf> <minds> <depth_tokens> <steps> [window_tokens] [streams] [f16|q8_0|q4_0]")?;
+    let model_path = args.get(1).ok_or("usage: step_memory <model.gguf> <minds> <depth_tokens> <steps> [window_tokens] [streams] [f16|q8_0|q4_0] [ubatch]")?;
     let (minds, depth, steps) = (arg(&args, 2, "minds")?, arg(&args, 3, "depth_tokens")?, arg(&args, 4, "steps")?);
     llama::backend_init();
     let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
@@ -56,7 +56,13 @@ fn main() -> Result<(), String> {
         Some("q4_0") => llama::KvCacheType::Q4_0,
         Some(other) => return Err(format!("kv type: {other} (f16, q8_0 or q4_0)")),
     };
-    let params = || ContextParams { n_ctx: window * streams, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, type_k: kv, type_v: kv, ..ContextParams::default() };
+    // the tokens one step carries: the worst-case graph is reserved at this width times the rows a mind has reached
+    let ubatch = match args.get(8) {
+        Some(ubatch) => ubatch.parse::<usize>().map_err(|e| format!("ubatch: {e}"))?,
+        None => 2048,
+    };
+    let width = u32::try_from(ubatch).map_err(|e| e.to_string())?;
+    let params = || ContextParams { n_ctx: window * streams, n_batch: width, n_ubatch: width, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, type_k: kv, type_v: kv, ..ContextParams::default() };
     let mut ctx = model.new_context(params())?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "step-memory").map_err(|e| e.to_string())?;
@@ -72,8 +78,9 @@ fn main() -> Result<(), String> {
         tier.begin(id, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
         said(&tier, &format!("mind {i} bound"));
         let mut pos = Pos::ZERO;
-        let chunks = prompt.chunks(2048).count();
-        for (at, chunk) in prompt.chunks(2048).enumerate() {
+        let chunks = prompt.chunks(ubatch).count();
+        let prefill = std::time::Instant::now();
+        for (at, chunk) in prompt.chunks(ubatch).enumerate() {
             tier.submit(id, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: at + 1 == chunks, genes: Arc::clone(&base_genes()), learns: None }).map_err(|e| e.to_string())?;
             pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
             if at == 0 {
@@ -83,6 +90,7 @@ fn main() -> Result<(), String> {
         }
         tier.settle().map_err(|e| e.to_string())?;
         said(&tier, &format!("mind {i} prefilled {depth}"));
+        println!("step_memory: mind {i} prefill {:.0} tok/s at {ubatch} a step", depth as f64 / prefill.elapsed().as_secs_f64());
         held.push((id, blocks, pos));
     }
     let one = |tier: &mut UnifiedTier<'_, '_>, held: &mut Vec<(MindId, Blocks, Pos)>, i: usize| -> Result<(), String> {
@@ -147,7 +155,7 @@ fn main() -> Result<(), String> {
         }
     }
     said(&tier, "every pair, each leading");
-    let chunk = vec![token; 2048 - minds];
+    let chunk = vec![token; ubatch - minds];
     together(&mut tier, &mut held, &all, Some(&chunk))?;
     said(&tier, "mind 0 prefills 2048 beside the others' tokens");
     for _ in 0..steps {
@@ -173,7 +181,7 @@ fn main() -> Result<(), String> {
     said(&tier, "she is restored from her files");
     tier.begin(id, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
     said(&tier, "she is bound");
-    let chunk = vec![token; 1694];
+    let chunk = vec![token; 1694.min(ubatch)];
     tier.submit(id, Step { tokens: Tokens::copied(&chunk), from: pos, logits_at_end: true, genes: Arc::clone(&base_genes()), learns: None }).map_err(|e| e.to_string())?;
     tier.settle().map_err(|e| e.to_string())?;
     said(&tier, "her first chunk after the restore");
