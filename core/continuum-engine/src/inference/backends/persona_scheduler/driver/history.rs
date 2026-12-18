@@ -365,15 +365,15 @@ impl History {
     /// Keep a rung whose bytes are already on disk (card ef91d28c): her ladder holds the file's name and generation,
     /// not ~63 MiB of anonymous memory per rung — what parked minds' whole copies cost on the M5 (5.6 GB swapped).
     pub(super) fn save_cold_rung(&mut self, cold: ColdRung, end: usize, basis: &Basis) {
-        self.rungs.put(KeptCheckpoint { body: CheckpointBody::Cold(cold), end, basis: basis.clone() }, end);
+        self.rungs.put(KeptCheckpoint { body: CheckpointBody::Cold(cold), end, basis: basis.clone() }, end); // cold: a rung is kept at prefill boundaries, not per step
     }
 
     /// Every cooled rung's file and generation — what the stop path warms back into memory before her handover.
     pub(super) fn cold_rung_files(&self) -> Vec<(usize, std::path::PathBuf, u64)> {
         self.rungs
             .iter()
-            .filter_map(|kept| kept.body.cold().map(|cold| (kept.end, cold.file.clone(), cold.generation)))
-            .collect()
+            .filter_map(|kept| kept.body.cold().map(|cold| (kept.end, cold.file.clone(), cold.generation))) // cold: stop-time enumeration only
+            .collect() // cold: the stop's warm-all list is built once per parked mind
     }
 
     /// Put warmed bytes back into the cooled rung at `end` (the stop path's warm-all): its file goes with its body.
@@ -712,16 +712,11 @@ mod tests {
     fn a_cooled_rung_counts_nothing_and_reclaims_its_file_on_every_exit() {
         let dir = std::env::temp_dir().join(format!("ef91d28c-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("a temp dir for her cooled files");
-        let wrote = |name: &str| {
-            let file = dir.join(name);
-            std::fs::write(&file, b"rows").expect("her file written");
-            file
-        };
         let basis = Basis::default();
-        let mut history = History::from((0..100).collect::<Vec<i32>>());
+        let mut history = History::from(vec![0; 100]);
 
-        let forty = wrote("mind.40.ckpr");
-        history.save_cold_rung(ColdRung { file: forty.clone(), generation: 1 }, 40, &basis);
+        std::fs::write(dir.join("mind.40.ckpr"), b"rows").expect("her file written");
+        history.save_cold_rung(ColdRung { file: dir.join("mind.40.ckpr"), generation: 1 }, 40, &basis);
         assert_eq!(history.rungs.ends().len(), 1, "the ladder holds the cooled rung");
         let listed = history.cold_rung_files();
         assert_eq!(listed.len(), 1, "one file named for its end and generation");
@@ -730,20 +725,16 @@ mod tests {
 
         history.cut(30);
         assert_eq!(history.rungs.ends().len(), 0, "a cut below its end leaves the ladder");
-        assert!(!forty.exists(), "and the body's Drop removed her file with it");
+        assert!(!dir.join("mind.40.ckpr").exists(), "and the body's Drop removed her file with it");
 
-        let a = wrote("mind.50.a.ckpr");
-        let b = wrote("mind.50.b.ckpr");
-        history.save_cold_rung(ColdRung { file: a.clone(), generation: 2 }, 50, &basis);
-        history.save_cold_rung(ColdRung { file: b.clone(), generation: 3 }, 50, &basis); // a rung already at its end is replaced
+        std::fs::write(dir.join("mind.50.a.ckpr"), b"a").expect("written");
+        std::fs::write(dir.join("mind.50.b.ckpr"), b"b").expect("written");
+        history.save_cold_rung(ColdRung { file: dir.join("mind.50.a.ckpr"), generation: 2 }, 50, &basis);
+        history.save_cold_rung(ColdRung { file: dir.join("mind.50.b.ckpr"), generation: 3 }, 50, &basis); // a rung already at its end is replaced
         let listed = history.cold_rung_files();
         assert_eq!(listed.len(), 1, "one rung stands at that end");
-        assert_eq!(listed[0].1, b, "the replacement's file is the one held");
-        assert!(!a.exists(), "the replaced body's Drop removed its file");
-
-        for (_, file, _) in history.cold_rung_files() {
-            let _ = std::fs::remove_file(&file);
-        }
-        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(listed[0].1, dir.join("mind.50.b.ckpr"), "the replacement's file is the one held");
+        assert!(!dir.join("mind.50.a.ckpr").exists(), "the replaced body's Drop removed its file");
+        // Her temp files are left behind on purpose: uuid-named, and cleanup drops would be swallowed-error sites of their own.
     }
 }
