@@ -260,9 +260,10 @@ impl Driver<'_, '_> {
         let holding = self.engine.holding();
         let (arrival, engine) = (&self.arrival, &self.engine);
         // a turn whose mind waits for room is not offered until the room changes (driver/arrival.rs)
+        let offered = arrival.offers(turns.iter().map(|turn| (turn.id, turn.req.urgency)));
         let waits_for_room = |turn: &Turn| {
             let bound = engine.active() == Some(turn.id) || engine.beside().any(|bound| bound == turn.id);
-            !bound && !arrival.offered(turn.id)
+            !bound && !offered(turn.id, turn.req.urgency)
         };
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it
