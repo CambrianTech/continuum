@@ -124,6 +124,57 @@ parent.
 
 **Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never in the way. This is why a part is cheap to add and why a slow one (a recall, an embed, a dream) cannot stall the Core.
 
+## 4a. What a part holds: declared once, kept by the parent (Joel, 2026-12-18)
+
+"The reason stop is any different from pause means a lack of reuse of lifecycle or just having it built into parent
+objects." "You just make each base object provide the lifecycle code and make the saver universal and easy to use. You
+don't make every consumer use of state random, disorganized and a pain."
+
+**The defect this closes.** On 2026-12-18 four residents reported the same loss in their own words: a core stop ended a
+turn after its tool calls had landed and before anything of them was durable, so the resumed turn repeated them (Aris:
+six calls, twice; Benchy: three times); background commands died with the process; board claims lapsed while dark.
+Her engine unit survives a stop because it is suspended like a swap. Everything a part held in its own fields did not,
+because `MindPart` had no way to say what it holds. The one part that saved (`call_history.rs`) wrote its own store, its
+own `restore`, its own `keep` and its own result enum.
+
+**The contract.** A part that keeps something of her names it; the parent does the rest.
+
+- `type Holds`: the slice of her this part keeps across a rest, a swap and a restart. A part that keeps nothing says so
+  in the type (`Nothing`), so "holds no state" is a declaration the compiler reads, never an omission.
+- The held value is a `SavedState` kind (SAVED-STATE.md): its name, format, key (her id), contract and encoding are the
+  part's whole declaration. Placement, the envelope, the typed load verdict and its probe stay the store's.
+- The part reaches its value only through the parent's holder (`Held<Self::Holds>`): read by reference, changed through
+  one `change` call that records that it changed. A part never loads, saves, flushes or names a path.
+
+**What the parent does, once for every part.**
+
+- **Start is resume.** `Mind::start` loads the part's held value for her and hands the part its holder, with the load
+  verdict typed (`Loaded`: matched, absent, older, diverged, corrupt). A part declares what each verdict means for it by
+  matching, never by a default.
+- **Rest, swap and stop are one suspend.** The owner's fold over her parts saves every changed holder; a stop is a
+  suspend of every mind and reports each part's `Preservation`. No part has a stop path.
+- **A change that must outlive a crash is kept when it is made.** A kind declares its durability: `AtRest` (kept at
+  the next suspend; lost only by a crash) or `AtChange` (kept before the change is visible to any other part). A landed
+  call is `AtChange`: it is the fact a resumed turn must not repeat.
+- **Footprint, probe and round trip come with it.** Each holder's bytes fold into her `Footprint`; one probe class per
+  verdict; the store's generic `round_trip::every_outcome` is every kind's save/load/corrupt test.
+
+**The two outliers that prove it** (CLAUDE.md, outlier validation), before any third consumer:
+
+- **A, the turn's landed calls** (small, hot, changes per tool result, `AtChange`): a keeper that hears her hands'
+  `CallEvent::Landed` and holds each result against its act until her turn settles it. Fixture: stop between a landed
+  call and the turn's end; the resumed turn sees the result and makes zero repeated calls.
+- **B, her hands' running calls** (a child process that outlives the core): the holder keeps each running call's
+  handle and where its output lands; resume re-attaches to a process still running or reports its end, and a process
+  that died with nothing kept is a typed loss she is told about.
+- Then `call_history.rs` moves onto the holder and its hand-written store, `restore`, `keep` and `Restored` are deleted.
+
+**Open, to settle with the owners before code.** Whether a held value lives in the saved-state store or as a block
+(§4, "A part's state is blocks"): small typed values fit the store; anything paged or priced belongs to the block
+layer, and the holder is the one seam that hides which. Whether `continuum-sage` may depend on `continuum-saved-state`
+or the holder takes the store through a trait declared here (`layer_discipline`). Board claims are held by airc, not by
+a part: a claim that survives a dark window is airc's lease rule (card 3ca856a9), not this contract.
+
 ## 5. Her state has one owner
 
 `PersonaUnit` owns her execution state: KV blocks, token history and its checkpoints, genome basis, learning pass, decode tenure. Today three other places keep their own copy of part of it:
