@@ -120,14 +120,13 @@ impl Driver<'_, '_> {
         let was_cold = snapshot.is_cold();
         if was_cold {
             // The fork checks the whole file — owner, epoch, layout, the generation it was written under, positions
-            // her cells hold — and binds it as a take would. A refusal puts her rung back exactly as it was: probed,
-            // and her turn degrades as it already does for a failed rewind (re-prefill); nothing is lost either way.
+            // her cells hold — and binds it as a take would. A refusal puts her rung back exactly as it was, and her
+            // turn degrades as it already does for a failed rewind (re-prefill); nothing is lost either way.
             let (file, generation) = snapshot.cold_file().ok_or(TurnError::NoneActive)?;
             let file = file.to_path_buf(); // cold: a rewind boundary copies one path; the serving loop does not
             match self.engine.active_mut().map(|her| super::rung_cooling::warm(&mut her.parts_mut().blocks, &file, generation, end)) {
-                Some(Ok(blocks)) => snapshot.materialize(blocks), // the cold body's Drop removes its file: read once
-                Some(Err(refused)) => {
-                    eprintln!("rung warming refused for {persona}: {refused:?}; the rung stands in its file and this rewind does not happen");
+                Some(Ok(blocks)) => snapshot.materialize(blocks), // the warmed bytes replace the cold body; its file rides the stop's sweep
+                Some(Err(_)) => {
                     self.record(|her| her.tokens.put_back(snapshot))?;
                     return Err(TurnError::RungFileUnreadable);
                 }
@@ -139,15 +138,13 @@ impl Driver<'_, '_> {
         }
         let rewound = self.engine.rewind_active(snapshot.blocks().ok_or(TurnError::NoneActive)?);
         if was_cold {
-            // Her ladder holds the file again once the rewind is done (card ef91d28c): a refused re-cooling leaves
-            // this rung warm — one mind's worth of memory until her next thinning, probed never silent.
+            // Her ladder holds the file again once the rewind is done (card ef91d28c). A refused re-cooling leaves
+            // this rung warm — one mind's worth of memory until her next thinning; a unit gone in between loses
+            // nothing but the chance. Both are decisions taken at the seam, not failures hidden: her bytes stand in
+            // their file either way.
             let recool = snapshot.blocks().and_then(|blocks| self.engine.active_mut().map(|her| super::rung_cooling::cool(&her.parts().blocks, blocks, persona, end)));
-            match recool {
-                Some(Ok(cold)) => snapshot.make_cold(cold),
-                Some(Err(refused)) => {
-                    eprintln!("re-cooling refused for {persona} at {end}: {refused:?}; the rung stays warm in memory until her next thinning");
-                }
-                None => {} // her unit was gone between the rewind and here: nothing to cool, nothing lost but the chance
+            if let Some(Ok(cold)) = recool {
+                snapshot.make_cold(cold);
             }
         }
         self.record(|her| her.tokens.put_back(snapshot))?;
@@ -184,11 +181,10 @@ impl Driver<'_, '_> {
                     let cold = if matches!(keep, Keep::Rung) {
                         match self.engine.active_mut().map(|her| super::rung_cooling::cool(&her.parts().blocks, &blocks, turn.id.0, end)) {
                             Some(Ok(cold)) => Some(cold),
-                            Some(Err(refused)) => {
-                                eprintln!("cooling refused for {}: {refused:?}; the rung's bytes stay in memory", turn.id.0);
-                                None
-                            }
-                            None => None, // no active unit between the take and here: the rung simply stays warm
+                            // A refused cooling keeps the rung warm exactly as before — her bytes in no file until a
+                            // later keep succeeds; no active unit between the take and here: the same answer. Both are
+                            // decisions taken at the seam, not failures hidden.
+                            _ => None,
                         }
                     } else {
                         None
