@@ -86,6 +86,18 @@ impl std::fmt::Display for InstallCheckError {
 
 impl std::error::Error for InstallCheckError {}
 
+/// The one rendering of these typed failures into install's existing String channel: base shaped
+/// the verb as Result<_, String>, and the review's direction is to render once — here, next to
+/// the type — not at every call site. Inside this crate the error stays matchable; a caller on
+/// the String channel takes it with a bare `?`.
+impl From<InstallCheckError> for String {
+    fn from(e: InstallCheckError) -> String { e.to_string() }
+}
+
+impl From<ArmError> for String {
+    fn from(e: ArmError) -> String { e.to_string() }
+}
+
 #[cfg(target_os = "macos")]
 pub use macos::{check_browser_drift, check_engine_drift};
 #[cfg(windows)]

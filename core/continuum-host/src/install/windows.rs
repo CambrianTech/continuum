@@ -288,9 +288,10 @@ fn report_check_failure(op: &str, why: String) -> super::InstallCheckError {
 /// own script and a probe's thirty-second wall.
 pub async fn check_engine_drift(
     repo: &Path,
-    active_engine_dir: impl FnOnce() -> Result<Option<PathBuf>, String>,
+    active_engine_dir: impl FnOnce() -> Result<Option<PathBuf>, super::InstallCheckError>,
 ) -> Result<String, super::InstallCheckError> {
-    let current = active_engine_dir().map_err(|why| report_check_failure("engine drift", why))?;
+    // The bin's fact already carries its typed error — its words were printed where the read failed.
+    let current = active_engine_dir()?;
     let directory = match current {
         Some(dir) => dir.to_string_lossy().replace('\'', "''"),
         None => {
@@ -305,18 +306,13 @@ pub async fn check_engine_drift(
                     "ContinuumCore is not registered".to_string(),
                 ));
             }
-            let parsed: serde_json::Value = serde_json::from_str(&report.description)
+            /// The one field of an installed release's description this crate reads, decoded once
+            /// at the seam (string_identities' advice): never a field read by name from a Value.
+            #[derive(serde::Deserialize)]
+            struct ReleaseEngine { engine: String }
+            let paths: ReleaseEngine = serde_json::from_str(&report.description)
                 .map_err(|e| report_check_failure("engine drift", e.to_string()))?;
-            let engine = match parsed.get("engine").and_then(serde_json::Value::as_str) {
-                Some(e) => e,
-                None => {
-                    return Err(report_check_failure(
-                        "engine drift",
-                        "the registered release names no engine".to_string(),
-                    ))
-                }
-            };
-            match Path::new(engine).parent() {
+            match Path::new(&paths.engine).parent() {
                 Some(p) => p.to_string_lossy().replace('\'', "''"),
                 None => {
                     return Err(report_check_failure(

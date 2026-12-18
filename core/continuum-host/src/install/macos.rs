@@ -309,7 +309,7 @@ pub async fn add_dir_to_user_path(_dir: &Path) -> Result<(), ArmError> {
 /// cfg branch at the call site; here the adapter states it by being the only one built).
 pub async fn check_engine_drift(
     _repo: &Path,
-    _active_engine_dir: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
+    _active_engine_dir: impl FnOnce() -> Result<Option<std::path::PathBuf>, super::InstallCheckError>,
 ) -> Result<String, super::InstallCheckError> {
     Ok(String::new())
 }

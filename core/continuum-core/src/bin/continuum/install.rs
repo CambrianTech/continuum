@@ -27,12 +27,12 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     // --elevated child is exempt by construction — it IS the one privileged step, relaunched
     // with admin rights; refusing there would refuse the install's own registration.
     if !options.elevated {
-        continuum_host::installing_account::refuse_superuser().map_err(|why| why.to_string())?;
+        continuum_host::installing_account::refuse_superuser()?;
     }
 
     if CURRENT_OS == "macos" {
         if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
-            for line in continuum_host::install::register_elevated_lines(plan, sha).map_err(|e| e.to_string())? {
+            for line in continuum_host::install::register_elevated_lines(plan, sha)? {
                 println!("{line}");
             }
             return Ok(());
@@ -71,7 +71,8 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     // OS difference lives in the adapter's answer, never in a branch here.
     if options.elevated {
         if let (Some(plan), Some(sha)) = (options.plan.as_deref(), options.plan_sha.as_deref()) {
-            return continuum_host::install::register_elevated_plan(plan, sha).map_err(|e| e.to_string());
+            continuum_host::install::register_elevated_plan(plan, sha)?;
+            return Ok(());
         }
     }
     if options.user {
@@ -94,7 +95,7 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     };
     // 1. The supervisor: a core can only be handed to a prepared one.
     if options.runs(supervisor_install::Arm::Supervisor) {
-        take(supervisor_install::Arm::Supervisor, continuum_host::install::install_supervisor_arm(check, continuum_cli_lifecycle::supervisor_install::judge_scheduled_tasks).await.map_err(|e| e.to_string()));
+        take(supervisor_install::Arm::Supervisor, supervisor_arm_result(check).await);
     }
     //    staged into the slot and handed to the supervisor — `reboot --service`, the
     //    same path the unattended consumer takes. Hand-run, the tip is what you have.
@@ -110,6 +111,26 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
         take(supervisor_install::Arm::Airc, install_airc(check).await);
     }
     finish_install(check, &reports, &failed)
+}
+
+/// The Windows supervisor arm's result on the walk's channel: the typed error crosses the host
+/// boundary whole and is rendered once at this seam between arm and walk — never flattened at
+/// the call site (review of #6381, item 1).
+async fn supervisor_arm_result(check: bool) -> Result<supervisor_install::ArmReport, String> {
+    Ok(continuum_host::install::install_supervisor_arm(check, continuum_cli_lifecycle::supervisor_install::judge_scheduled_tasks).await?)
+}
+
+/// The bin's engine-slot fact behind the host seam: base propagated its words into the install
+/// channel; here they are printed where the read fails and the typed fact crosses instead, so no
+/// String error is flattened at a call site (review of #6381, item 1).
+fn active_engine_slot() -> Result<Option<std::path::PathBuf>, continuum_host::install::InstallCheckError> {
+    match continuum_core::inference::engine_slots::active_engine_dir() {
+        Ok(dir) => Ok(dir),
+        Err(why) => {
+            eprintln!("install: engine drift check could not read the active slot: {why}");
+            Err(continuum_host::install::InstallCheckError::Engine)
+        }
+    }
 }
 
 /// The orchestrator's verdict, one for every platform: drift summed across the arms
@@ -232,12 +253,12 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     std::env::set_current_dir(&repo).map_err(|e| format!("install: cannot enter {}: {e}", repo.display()))?;
     let running = running_build_sha().await;
     // Engine drift is Windows-only; macOS/Linux report empty.
-    let engine_drift = continuum_host::install::check_engine_drift(&repo, || continuum_core::inference::engine_slots::active_engine_dir()).await.map_err(|e| e.to_string())?; // propagated as at base: an Err is a read failure that fails the install, never a drift reported as none (review item 2)
+    let engine_drift = continuum_host::install::check_engine_drift(&repo, active_engine_slot).await?; // typed fact to the channel; its words were printed where the read failed — an Err still fails the install, never a drift reported as none (review item 2)
     if !engine_drift.is_empty() {
         println!("  engine: {engine_drift}");
     }
     // Browser drift is Windows-only.
-    let browser_drift = continuum_host::install::check_browser_drift(&repo, true).await.map_err(|e| e.to_string())?; // propagated as at base (review item 2)
+    let browser_drift = continuum_host::install::check_browser_drift(&repo, true).await?; // propagated as at base (review item 2)
     if !browser_drift.is_empty() {
         println!("  browser release: {browser_drift}");
     }
@@ -281,7 +302,7 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     reboot(options).await.map_err(|error| error.to_string())?;
     // Post-reboot engine drift check (Windows only).
     if is_windows {
-        let drift = continuum_host::install::check_engine_drift(&repo, || continuum_core::inference::engine_slots::active_engine_dir()).await.map_err(|e| e.to_string())?; // same propagation as base (review item 2)
+        let drift = continuum_host::install::check_engine_drift(&repo, active_engine_slot).await?; // same propagation as base (review item 2)
         if !drift.is_empty() {
             return Err(format!("install: engine handoff did not converge: {drift}"));
         }
@@ -304,13 +325,13 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
 pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use install_cli::CliDrift;
     use supervisor_install::ArmReport;
-    let Some(description) = continuum_host::install::core_task_description().await.map_err(|e| e.to_string())? else {
+    let Some(description) = continuum_host::install::core_task_description().await? else {
         println!("  cli: no installed release (no ContinuumCore task) — nothing to follow yet");
         return Ok(ArmReport::read_only(1));
     };
     let slot_cli = PathBuf::from(installed_cli_from_descriptor(&description)?);
     let dir = install_cli::cli_dir(Path::new(&home_dir()?));
-    let Some(user_path) = continuum_host::install::user_path().await.map_err(|e| e.to_string())? else {
+    let Some(user_path) = continuum_host::install::user_path().await? else {
         println!("  cli: the PATH copy follows the slot only where a user environment exists — owed here");
         return Ok(ArmReport::read_only(1));
     };
@@ -344,7 +365,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
                 println!("  cli: linked {} to continuum.exe", to.display());
             }
             CliDrift::NotOnPath(dir) => {
-                continuum_host::install::add_dir_to_user_path(dir).await.map_err(|e| e.to_string())?;
+                continuum_host::install::add_dir_to_user_path(dir).await?;
                 println!("  cli: added {} to the user PATH (new terminals see it)", dir.display());
             }
         }
@@ -352,7 +373,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
     let after = install_cli::cli_drift(
         &slot_cli,
         &dir,
-        &continuum_host::install::user_path().await.map_err(|e| e.to_string())?.unwrap_or_default(), // user_path answered Some above; the default is unreachable on a platform that has one
+        &continuum_host::install::user_path().await?.unwrap_or_default(), // user_path answered Some above; the default is unreachable on a platform that has one
     )?;
     if !after.is_empty() {
         return Err(format!("install: the CLI still drifts after the refresh: {after:?}"));
@@ -371,7 +392,7 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
 /// outage).
 pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
     let socket = socket_path();
-    continuum_host::install::supervisor_status_arm(crash_test, &socket, core_is_up).await.map_err(|e| e.to_string())
+    Ok(continuum_host::install::supervisor_status_arm(crash_test, &socket, core_is_up).await?)
 }
 /// The airc arm: continuum makes sure the mesh it talks through is installed and comes
 /// back after a reboot. airc stays its own product: installed by its own installer,
@@ -460,7 +481,7 @@ pub(super) async fn install_supervisor_agent(check: bool, user: bool) -> Result<
     let slot = continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?
         .join("bin")
         .join("continuum-core-server");
-    continuum_host::install::install_supervisor_macos_arm(
+    Ok(continuum_host::install::install_supervisor_macos_arm(
         MacosSupervisorArm {
             mode: if check { ArmMode::CheckOnly } else { ArmMode::Converge },
             domain: if user { SupervisorDomain::UserAgent } else { SupervisorDomain::System },
@@ -474,8 +495,7 @@ pub(super) async fn install_supervisor_agent(check: bool, user: bool) -> Result<
         || stop_core_for_arm(),
         core_is_up,
     )
-    .await
-    .map_err(|e| e.to_string())
+    .await?)
 }
 
 /// The bin's artifact resolver behind the arm's typed error (the adapter answers ArmError).
@@ -499,5 +519,5 @@ async fn stop_core_for_arm() -> Result<(), continuum_host::install::ArmError> {
 /// and `~/.continuum` stay; a running core is stopped by the bootout. The arm lives in the
 /// adapter under one name on every platform.
 pub(super) async fn uninstall() -> Result<(), String> {
-    continuum_host::install::uninstall_macos_arm().map_err(|e| e.to_string())
+    Ok(continuum_host::install::uninstall_macos_arm()?)
 }
