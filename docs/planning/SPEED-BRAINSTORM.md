@@ -620,6 +620,13 @@ elsewhere and no learner is built. If 3 closes most of the gap, it ships as the
 incumbent and a learner is only a challenger. `replay` hands a policy outcomes only for actions that were taken,
 so the hindsight and predicted arms need the room simulated (`slice/sim.rs`), not record replay alone.
 
+**Checked before building (same day): the three arms would not differ on either node today.** In `slice/sim` the
+`Unified` device's copy is zero (`frame/device.rs:61`), and live on the M5 a residency miss costs one step at 93 ms
+against 33; the 5090 has no alternative victim. Who leaves matters on a Dedicated device with more than one bound
+stream, and the validator above waits for one. The M5's cost today is re-prefill, which is the context's own
+decision (`cases::start`, live on this class in `continuum-context/src/view/cache.rs`), so that is traced first:
+what changed in a view to rewrite 125k tokens mid-session.
+
 **Limits.** The reward is the system's cost, never a score on a mind. A switch on unified memory moves no bytes,
 so on the M5 the same decision is priced in host memory held and re-prefill, not copies. Whether the lane's
 horizon is long enough to predict a return after a multi-minute tool call is not known; the trace answers it.
