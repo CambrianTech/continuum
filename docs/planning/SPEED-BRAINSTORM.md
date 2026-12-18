@@ -525,3 +525,17 @@ each): a co-firing ("paired") rule held 3,353 of 6,864 against plain frequency's
 +5, +4, -4, +2. A tie: frequency stays the baseline and no speed is claimed. The new trace keeps the raw numbers,
 never only a normalized share: dot(weighted expert, sum), the squared norm of each and of the sum, and a flag for a
 near-zero sum, because large opposing terms otherwise vanish or give unstable shares.
+
+**The same rule for RAG, KV and adapters** (Joel, 2026-12-18: "and rag budgeting"; 12-13: each mind optimizes her
+own RAG, and RAG is a budget consumer). Fidelity following use is one rule with four consumers, never four
+mechanisms: an expert's stored precision, a K/V block's precision, a LoRA pair's packing, and how much of her window
+a retrieved item gets. For RAG the levels already exist (the codec's levels of detail per item, ONE-BUDGET's priced
+allocation): an item she keeps using is shown whole, one she has not touched falls to its summary and a handle,
+and it moves back up the moment she reaches for it. The floor is her measured need, never what was sent; the value
+comes from her own use; a cluttered window costs her quality as well as tokens. What is new here is only the
+shared signal: one per-mind record of use (touched, reused, contributed to the answer) that the expert placer, the
+K/V pager and her context budget all read, so a mind deep in one activity gets precision in her experts, her K/V
+and her retrieved context for that activity at once, and gives it back when she leaves. Not designed: read
+ONE-BUDGET.md and `allocation/priced.rs` first; the owner of RAG pricing stays where it is. Validator, offline on
+recorded sessions: at an equal token budget, uniform item detail against use-weighted detail, scored by answer
+quality on unseen work and by how often she re-reads something that was collapsed (a re-read is the miss).
