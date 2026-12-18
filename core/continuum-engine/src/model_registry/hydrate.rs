@@ -183,13 +183,7 @@ fn read_projector_encoders(path: &Path) -> Result<ProjectorEncoders, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("open projector: {e}"))?;
     let content =
         gguf_file::Content::read(&mut file).map_err(|e| format!("read projector: {e}"))?;
-    let flag = |key: &str| {
-        content
-            .metadata
-            .get(key)
-            .and_then(|v| v.to_bool().ok())
-            .unwrap_or(false)
-    };
+    let flag = |key: &str| content.metadata.get(key).and_then(|v| v.to_bool().ok()) == Some(true);
     Ok(ProjectorEncoders {
         has_vision: flag("clip.has_vision_encoder"),
         has_audio: flag("clip.has_audio_encoder"),
@@ -206,6 +200,7 @@ pub fn arch_from_gguf_string(arch: &str) -> Arch {
         "qwen2" => Arch::Qwen2,
         "qwen3" | "qwen3moe" => Arch::Qwen3,
         "qwen35" | "qwen3.5" => Arch::Qwen35,
+        "qwen4exp" | "qwen4" => Arch::Qwen4,
         "llama" => Arch::Llama,
         "deepseek" | "deepseek2" => Arch::Deepseek,
         "mistral" | "mixtral" => Arch::Mistral,

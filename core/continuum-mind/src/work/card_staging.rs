@@ -148,9 +148,7 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
             // A held linked worktree replaced by a card clone (airc #1582): said once, with
             // where the old tree went, so a resident's moved checkout is never a mystery.
             match &outcome {
-                airc_lib::work_worktree::WorktreeOutcome::Migrated { path, retired } => {
-                    continuum_base::probe!(class = "card.checkout.migrated", card = %spec_card, path = %path.display(), retired = %retired.display(), "linked card worktree replaced by a card clone; old tree kept aside");
-                }
+                airc_lib::work_worktree::WorktreeOutcome::Migrated { .. } => {}
                 airc_lib::work_worktree::WorktreeOutcome::Reallocated { path, retired } => {
                     continuum_base::probe!(class = "card.checkout.reallocated", card = %spec_card, path = %path.display(), retired = %retired.display(), "a card clone with no allocation evidence held nothing unpublished; re-allocated, old tree kept aside");
                 }
@@ -176,15 +174,6 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
         }
         Err(error) => Staging::Failed { stage: "worktree", error },
     };
-    continuum_base::probe!(
-        class = "work.claim.staged",
-        claimer = %claimer,
-        bench = "repo",
-        task = %repo,
-        outcome = ?staged,
-        ms = started.elapsed().as_millis() as u64,
-        "on-claim staging — a repo card gets airc's per-card worktree"
-    );
     staged
 }
 
@@ -261,6 +250,8 @@ impl CloneError {
             // an output held past the bound is a process gh started still running: maybe `git`
             CloneError::Gh(GhRunError::TimedOut { .. } | GhRunError::Incomplete { .. }) => true,
             CloneError::Gh(GhRunError::Spawn(_) | GhRunError::Failed { .. }) => false,
+            // refused by the GitHub budget before `gh` ran: nothing was written
+            CloneError::Gh(GhRunError::Throttled { .. } | GhRunError::Budget { .. }) => false,
             CloneError::NotOwnerSlashName { .. } | CloneError::Io { .. } => false,
         }
     }
@@ -324,7 +315,6 @@ pub async fn stage_for_claimer(home: &Path, claimer: Uuid, title: &str) -> Stagi
         Ok(step) => step,
         Err(error) => return failed(claimer, title, "resolve", error),
     };
-    let started = std::time::Instant::now();
     let outcome = match step {
         Step::Nothing => match std::fs::create_dir_all(&workspace) {
             Ok(()) => Staging::Ready { path: workspace, arrival: None },
@@ -333,15 +323,6 @@ pub async fn stage_for_claimer(home: &Path, claimer: Uuid, title: &str) -> Stagi
         Step::Shell(shell) => stage_shell(&workspace, &shell).await,
         Step::Swe(instance) => stage_swe(&workspace, &instance).await,
     };
-    continuum_base::probe!(
-        class = "work.claim.staged",
-        claimer = %claimer,
-        bench = %bench,
-        task = %task,
-        outcome = ?outcome,
-        ms = started.elapsed().as_millis() as u64,
-        "on-claim staging — the claimer's workspace prepared per the card's recipe"
-    );
     outcome
 }
 
@@ -429,14 +410,6 @@ async fn stage_swe(workspace: &Path, instance: &crate::cognition::swe_bench::Swe
         let resolved = swe_bench::read_verdict(&instance.instance_id).map(|v| v.resolved);
         let verdict = verdict_ms.zip(resolved);
         if restages_pristine(verdict, work_ms) {
-            continuum_base::probe!(
-                class = "benchmark.staging.reset_after_verdict",
-                instance = %instance.instance_id,
-                verdict_ms = verdict_ms.unwrap_or(0),
-                work_ms = work_ms.unwrap_or(0),
-                "the checkout carried work older than the instance's RESOLVED verdict — settled \
-                 work from a finished round; restaging pristine for this claim"
-            );
             if let Err(error) = swe_bench::clone_at(instance, &dir).await {
                 return Staging::Failed { stage: "checkout", error };
             }

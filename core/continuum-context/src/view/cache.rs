@@ -1,0 +1,196 @@
+//! Her view as a cache (CONTINUUM-ENGINE section 6, "Her working memory is a cache"; Joel, 2026-12-13: "Every
+//! personas mind must optimize its own rag or it's going to fall apart"). Two halves of one decision:
+//!
+//! - [`View::cached`] prices every block her view holds for `continuum_sage::decide::cases::start`, which decides
+//!   whether her view keeps appending, collapses what she stopped using from one cut, or fits.
+//! - [`View::relay`] carries a decision out, and measures the prefix a start keeps (a relay lowering nothing, on a copy): a start that keeps every item at the level her view holds it, lowers
+//!   exactly the items the decision chose, and leads with what the engine holds, so everything before the first
+//!   lowered item is reused byte for byte. No grant re-decides any other item.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use continuum_sage::decide::cases::start::{Action, Guard, Held, Situation, Slot, Standing};
+
+use super::{key, GrantMismatch, Level, SourceId, Start, View};
+use crate::cost::Estimate;
+use crate::epoch::Block;
+use crate::ladder::rung;
+use crate::source::{Item, Source};
+
+/// What her view may hold this act and what holding costs her: the measures a cache decision prices with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pricing {
+    /// What her grants and the room no claim took give her view, in the caller's cost.
+    pub allowed: usize,
+    /// Prefill tokens one held token costs her an act; `None` unpriced.
+    pub hold: Option<f64>,
+    /// Her measured epoch life in acts; `None` before one was measured.
+    pub life: Option<f64>,
+}
+
+/// Her view priced for the cache decision, and the item behind each slot.
+#[derive(Debug)]
+pub struct Cached {
+    pub situation: Situation,
+    /// Per slot, the item a collapse lowers and the level it was priced at; `None` for a block nothing lowers.
+    slots: Vec<Option<(SourceId, Level)>>,
+}
+
+impl Cached {
+    /// The items `action` lowers, each to the level it was priced at. `Fit` lowers every one, her newest and her work in
+    /// hand included (goal 7's one exception: at its summary with a handle she can expand).
+    pub fn lowered(&self, action: Action) -> HashMap<SourceId, Level> {
+        let slot = |slot: Slot| self.slots.get(slot as usize).and_then(Option::as_ref).map(|(id, level)| (id.clone(), *level));
+        match action {
+            Action::Keep => HashMap::new(),
+            Action::Collapse { from } => self.situation.collapses(from).into_iter().filter_map(slot).collect(),
+            Action::Fit => self.slots.iter().flatten().map(|(id, level)| (id.clone(), *level)).collect(),
+        }
+    }
+}
+
+/// What a re-lay did: the start, and how many of the epoch's blocks it laid down again byte for byte (the engine
+/// reuses them), against how many the decision predicted.
+#[derive(Debug)]
+pub struct Relaid {
+    pub start: Start,
+    pub kept_blocks: usize,
+}
+
+fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl<T: Block> View<T> {
+    /// Her view priced for the cache decision, every block in `cost`: what it holds, what a collapse leaves of it, her
+    /// measured chance of asking for it again at its age, whether it is her newest or her work in hand (never
+    /// collapsed but by `Fit`), and whether the engine holds it, against `pricing`.
+    pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Result<Cached, GrantMismatch> {
+        let Pricing { allowed, hold, life } = pricing;
+        let owned: Vec<(&str, Vec<Item<T>>)> = sources.iter().map(|source| (source.name(), source.items())).collect();
+        let by_id: HashMap<SourceId, (&dyn Source<T>, &Item<T>, bool)> = sources
+            .iter()
+            .zip(&owned)
+            .flat_map(|(source, (name, items))| {
+                let newest = items.len().checked_sub(1);
+                items.iter().enumerate().map(move |(index, item)| (key(name, &item.key), (*source, item, item.in_hand || Some(index) == newest)))
+            })
+            .collect();
+        let offered: std::collections::HashSet<crate::cause::ElementId> = by_id.values().map(|(_, item, _)| item.id()).collect();
+        let events = self.epoch.events();
+        let mut occurrences: HashMap<&SourceId, usize> = HashMap::new();
+        for event in events {
+            *occurrences.entry(&event.source).or_insert(0) += 1;
+        }
+        let rereads = self.motion.rereads();
+        let relaid_from = self.relaid_from(cost, sources)?;
+        let mut items = Vec::with_capacity(events.len());
+        let mut slots = Vec::with_capacity(events.len());
+        for (at, event) in events.iter().enumerate() {
+            let tokens = cost.block(&event.text);
+            let standing = if at < self.sent_events { Standing::Sent } else { Standing::Arriving };
+            let item = event.element.and_then(|_| by_id.get(&event.source));
+            // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
+            let again = occurrences.get(&event.source).is_some_and(|count: &usize| *count > 1);
+            // The next level down is the item's provider's to say (`Source::ladder`).
+            let priced = item
+                .filter(|_| !event.retired && !again)
+                .and_then(|(source, item, protected)| source.ladder(item, cost).below(event.level).map(|lowered| (*item, *protected, lowered)));
+            // An occurrence no source offers (it ended, or its source was shed) is gone at any re-lay: it frees its
+            // whole and is never asked for again here. One a source offers under another key (her served tail, shown
+            // again by her actions) only moves: no saving.
+            if event.element.is_some_and(|element| !offered.contains(&element)) {
+                items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), guard: Guard::Open, standing });
+                slots.push(None);
+                continue;
+            }
+            match priced {
+                Some((item, protected, (level, collapsed))) => {
+                    items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), guard: if protected { Guard::Protected } else { Guard::Open }, standing });
+                    slots.push(Some((event.source.clone(), level)));
+                }
+                None => {
+                    items.push(Held { tokens: rung(tokens), collapsed: rung(tokens), hazard: None, guard: Guard::Protected, standing });
+                    slots.push(None);
+                }
+            }
+        }
+        let relaid_from = Slot::try_from(relaid_from).unwrap_or(Slot::MAX); // unwrap_or: past u32 blocks, every cut is before it
+        Ok(Cached { situation: Situation { items, hold, life, allowed: rung(allowed), relaid_from }, slots })
+    }
+
+    /// How many of her blocks a start lowering nothing lays down again byte for byte: measured by the relay itself on a
+    /// copy, never predicted from the kinds of block a start re-renders (the prediction said block 8 where the relay kept
+    /// 78 to 90; Aiko, the M5, 2026-12-13 17:2xZ, so every collapse was priced as re-prefilling 70 blocks it did not).
+    fn relaid_from(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Result<usize, GrantMismatch> {
+        Ok(self.clone().relay(cost, sources, &HashMap::new())?.kept_blocks)
+    }
+
+    /// Carry out a cache decision: a start that keeps every item of `sources` at the level her view holds it, each item
+    /// in `lowered` at the level given, led by what the engine holds (`lead_with_what_held`).
+    pub fn relay(&mut self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], lowered: &HashMap<SourceId, Level>) -> Result<Relaid, GrantMismatch> {
+        // Every level that is not whole, lowest precedence first: an item named nowhere is held whole (`held_level`).
+        let mut levels: HashMap<SourceId, Level> = HashMap::new();
+        levels.extend(self.withheld.iter().map(|id| (id.clone(), Level::Pointer)));
+        levels.extend(self.summarized.iter().map(|id| (id.clone(), Level::Summary)));
+        levels.extend(self.collapsed.iter().map(|id| (id.clone(), Level::Pointer)));
+        levels.extend(self.folded.iter().map(|id| (id.clone(), Level::Folded)));
+        levels.extend(self.log.iter().map(|entry| (entry.id.clone(), entry.level)));
+        levels.extend(lowered.iter().map(|(id, level)| (id.clone(), *level)));
+        let before: Vec<u64> = self.epoch.events().iter().map(|event| fingerprint(&event.source, &event.text)).collect();
+        let level_of = |id: &SourceId| levels.get(id).map_or(Level::Full, |level| *level); // map_or: an item held at no lower level is held whole
+        // Every source is granted its whole: the pinned levels decide, and the log never refolds.
+        let start = self.start_over(cost, Vec::new(), sources, |claims| vec![usize::MAX; claims.len()], Some(&level_of))?;
+        let kept_blocks = before.iter().zip(self.epoch.events()).take_while(|(held, event)| **held == fingerprint(&event.source, &event.text)).count();
+        Ok(Relaid { start, kept_blocks })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::Fake;
+
+    fn decide(situation: &Situation) -> Action {
+        continuum_sage::decide::cases::start::Start::priced(situation)
+    }
+
+    // what this catches: a view over what she may hold re-rendered from grants, so items before the one that had to go
+    // changed level and the engine re-prefilled everything after the first (Aiko, the M5, 2026-12-13: 458k collapsed to
+    // 74,792 tokens, the prefix kept only to message 44). The cut collapses from the big result on; the block before it
+    // is laid down again byte for byte, her newest stays whole, and nothing is refused.
+    #[test]
+    fn a_relay_keeps_every_block_before_its_cut() -> Result<(), GrantMismatch> {
+        // `a` is the newest of its own source: protected, so the oldest-first cut starts at `b`.
+        let mut intro = Fake::new("intro", 0);
+        intro.push("a", &"a".repeat(1_000));
+        let mut results = Fake::new("results", 0);
+        for (key, size) in [("b", 50_000), ("c", 1_000), ("d", 1_000)] {
+            results.push(key, &key.repeat(size));
+        }
+        let all = |claims: &[super::super::Claim]| claims.iter().map(|claim| claim.full).collect();
+        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
+        view.sent();
+        let unpriced = |allowed| Pricing { allowed, hold: None, life: None };
+        let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000))?;
+        let action = decide(&cached.situation);
+        assert_eq!(action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
+        let relaid = view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowered(action))?;
+        assert_eq!(relaid.kept_blocks, 1, "the block before the cut is reused");
+        let texts: Vec<&String> = view.render().collect();
+        assert_eq!(texts[0], &"a".repeat(1_000));
+        assert!(texts[1].starts_with("[b:"), "the cut is at its pointer: {:?}", texts[1]);
+        assert_eq!(texts[2], &"c".repeat(1_000), "only until she fits: what follows stays whole");
+        assert_eq!(texts[3], &"d".repeat(1_000), "her newest stays whole");
+        // Nothing fits whole: every item collapses, her newest too, and it is still sent.
+        let fit = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10))?;
+        assert_eq!(decide(&fit.situation), Action::Fit);
+        assert!(fit.lowered(Action::Fit).len() >= 2);
+        Ok(())
+    }
+}

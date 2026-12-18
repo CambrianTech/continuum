@@ -32,19 +32,17 @@ pub const FEATURES: usize = 14;
 pub const TARGETS: usize = 2;
 
 /// Her remaining phase finished per second by this step, as her history predicts it: the chunk this
-/// step would move (`lane::step_tokens`, a decode step one token) as a share of what she has left,
-/// over its time (her fixed part a step, when measured, plus the chunk at her time a token). Without the
+/// step would move (the Core's batch or what she has left, a decode step one token) as a share of what she has left,
+/// over its time (`Mind::next_step`). Without the
 /// fixed part and the chunk the prediction was a per-token rate that a chunk's fixed cost made wrong
 /// (relative error 1.6 to 2.1 in the simulation once a chunk paid 12 ms). 0 when unpredicted.
 fn finishing<K: Copy + PartialEq>(situation: &Situation<K>, mind: &Mind<K>) -> f64 {
     // nothing left, or nothing measured, finishes nothing
-    let (Some(left), Some(per_token)) = (mind.remaining.value().and_then(std::num::NonZeroU64::new), mind.step.value()) else { return 0.0 };
+    let (Some(left), Some(time)) = (mind.remaining.measured().and_then(std::num::NonZeroU64::new), mind.next_step(situation.batch_tokens)) else { return 0.0 };
     let chunk = match mind.phase {
-        Phase::Prefill { .. } => super::lane::step_tokens(situation, mind, left),
+        Phase::Prefill { .. } => u64::from(situation.batch_tokens).clamp(1, left.get()),
         Phase::Decode => 1,
     };
-    let fixed = mind.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
-    let time = fixed + per_token.mul_f64(chunk as f64);
     if time.is_zero() { 0.0 } else { (chunk as f64 / left.get() as f64) / time.as_secs_f64() }
 }
 
@@ -52,9 +50,6 @@ fn against(time: Duration, bound: Duration) -> f64 {
     time.as_secs_f64() / bound.as_secs_f64()
 }
 
-fn measured(time: crate::decide::Measured<Duration>) -> Duration {
-    time.value().unwrap_or(Duration::ZERO) // unwrap_or: an unmeasured cost is one not yet seen
-}
 
 fn pressure<K>(mind: &Mind<K>) -> f64 {
     against(mind.waited, mind.scale())
@@ -74,7 +69,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
             Action::Continue => {
                 x[1] = 1.0;
                 if let (Some(running), Some(waiter)) = (&situation.running, pressed) {
-                    x[2] = against(measured(running.step), waiter.scale());
+                    x[2] = against(running.step.value(), waiter.scale());
                     x[3] = pressure(waiter);
                     x[4] = prefilling(running);
                     x[12] = finishing(situation, running);
@@ -83,9 +78,9 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
             Action::Switch(slot) => {
                 if let Some(target) = ready.get(usize::from(slot)) {
                     x[5] = 1.0;
-                    x[6] = against(measured(target.switch_in), target.scale());
+                    x[6] = against(target.switch_in.value(), target.scale());
                     x[7] = pressure(target);
-                    x[8] = against(measured(target.step), target.scale());
+                    x[8] = against(target.step.value(), target.scale());
                     x[9] = prefilling(target);
                     x[13] = finishing(situation, target);
                     x[10] = ready.iter().enumerate().filter(|(other, _)| *other != usize::from(slot)).map(|(_, mind)| pressure(mind)).fold(0.0, f64::max);
@@ -100,6 +95,6 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
     fn measured(outcome: &Outcome) -> Option<[f64; TARGETS]> {
         let engine = outcome.engine.as_secs_f64();
         let served = outcome.served.value()?;
-        (engine > 0.0).then(|| [served / engine, against(outcome.worst_wait, outcome.worst_deadline)])
+        (engine > 0.0).then(|| [served / engine, outcome.waited.share()])
     }
 }

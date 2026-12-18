@@ -74,7 +74,8 @@ impl RemoteInferenceRequest {
     /// The `ai/generate` params this request crosses the wire as: the request itself, and its
     /// think budget beside it (`GenerateParams::think`).
     pub fn wire_params(&self) -> Result<serde_json::Value, serde_json::Error> {
-        let mut params = serde_json::to_value(&self.text_request)?; // BOUNDARY: wire, the airc `ai/generate` params
+        // the request under its own key, the think beside it
+        let mut params = serde_json::json!({ "request": serde_json::to_value(&self.text_request)? }); // BOUNDARY: wire, the airc `ai/generate` params
         if let (Some(think), Some(object)) = (self.think, params.as_object_mut()) {
             object.insert("think".to_string(), serde_json::json!(think.0));
         }
@@ -193,6 +194,7 @@ mod tests {
                 role: "user".to_string(),
                 content: MessageContent::Text("hello".to_string()),
                 name: None,
+                generated: None,
             }],
             system_prompt: None,
             model: None,
@@ -208,15 +210,16 @@ mod tests {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: None,
             user_id: None,
             room_id: None,
             purpose: None,
             persona_id: None,
             turn_bound: None,
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 

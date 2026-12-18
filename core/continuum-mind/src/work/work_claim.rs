@@ -117,7 +117,7 @@ impl ActionCommand for WorkClaim {
         }
         let claim_id = match claim_attempt {
             Ok(id) => {
-                crate::persona::work_board::board_index::wrote_card(&airc, card_id);
+                crate::persona::work_board::her_boards::wrote_card(&airc, card_id).await;
                 id
             }
             Err(e) => {
@@ -182,7 +182,7 @@ impl ActionCommand for WorkClaim {
                         airc.select_work_claim(card_id, claim_id)
                             .await
                             .map_err(|e| CommandError::Denied(e.to_string()))?;
-                        crate::persona::work_board::board_index::wrote_card(&airc, card_id);
+                        crate::persona::work_board::her_boards::wrote_card(&airc, card_id).await;
                     }
                     continuum_base::probe!(
                         class = "work.claim",

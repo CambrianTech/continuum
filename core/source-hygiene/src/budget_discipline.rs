@@ -28,7 +28,7 @@ mod tests;
 
 pub use probes::PrivateProbes;
 pub use self_sized::SelfSized;
-pub use writes::WritesOutsideAClass;
+pub use writes::{LogStatements, UncappedAppends, WritesOutsideAClass};
 
 use crate::SourceFile;
 

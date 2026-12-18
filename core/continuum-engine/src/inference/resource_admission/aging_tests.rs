@@ -20,30 +20,30 @@ async fn ambient_ages_under_continuous_work_without_taking_the_directed_reserve(
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(2);
     let first = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
-    let (_, second) = gate.serving_lane_request(None, LanePriority::Work, None);
-    let (_, third) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let second = gate.serving_lane_request(None, LanePriority::Work, None);
+    let third = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(second, third);
     pending(second.as_mut()).await;
     pending(third.as_mut()).await;
-    let (_, ambient) = gate.serving_lane_request(Some(uuid::Uuid::new_v4()), LanePriority::Ambient, None);
+    let ambient = gate.serving_lane_request(Some(uuid::Uuid::new_v4()), LanePriority::Ambient, None);
     tokio::pin!(ambient);
     pending(ambient.as_mut()).await; // cohort = two waiters + one budget holder
     drop(first);
     let second = granted(second.as_mut()).await;
     pending(ambient.as_mut()).await;
-    let (_, fourth) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let fourth = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(fourth);
     pending(fourth.as_mut()).await;
     drop(second);
     let third = granted(third.as_mut()).await;
     pending(ambient.as_mut()).await;
-    let (_, fifth) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let fifth = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(fifth);
     pending(fifth.as_mut()).await;
     drop(third);
     let fourth = granted(fourth.as_mut()).await;
     pending(ambient.as_mut()).await; // three grants: joins FIFO behind fifth
-    let (_, sixth) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let sixth = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(sixth);
     pending(sixth.as_mut()).await;
     drop(fourth);
@@ -65,17 +65,17 @@ async fn cancelled_ambient_retry_keeps_age_and_enters_fifo() {
     let persona = uuid::Uuid::new_v4();
     gate.resident_seated(persona);
     let first = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
-    let (_, attempt) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
+    let attempt = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     let mut attempt = Box::pin(attempt);
     pending(attempt.as_mut()).await; // cohort of one
     drop(attempt);
     drop(first);
     let second = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
-    let (_, retry) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
+    let retry = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     tokio::pin!(retry);
     pending(retry.as_mut()).await;
     assert_eq!(gate.work_waiting(), 1, "aged retry joins FIFO immediately");
-    let (_, later) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let later = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(later);
     pending(later.as_mut()).await;
     drop(second);
@@ -117,28 +117,28 @@ async fn cancelled_aged_retry_keeps_rank_without_hoarding_a_permit() {
     let persona = uuid::Uuid::new_v4();
     gate.resident_seated(persona);
     let first = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
-    let (_, attempt) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
+    let attempt = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     let mut attempt = Box::pin(attempt);
     pending(attempt.as_mut()).await;
     drop(first);
     let second = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
     pending(attempt.as_mut()).await; // aged and ticketed
-    let (_, later) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let later = gate.serving_lane_request(None, LanePriority::Work, None);
     let mut later = Box::pin(later);
     pending(later.as_mut()).await;
     drop(attempt);
     drop(second);
     let later = granted(later.as_mut()).await; // absent resident cannot hoard capacity
-    let (_, newest) = gate.serving_lane_request(None, LanePriority::Work, None);
+    let newest = gate.serving_lane_request(None, LanePriority::Work, None);
     let mut newest = Box::pin(newest);
     pending(newest.as_mut()).await;
     for _ in 0..3 {
-        let (_, retry) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
+        let retry = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
         let mut retry = Box::pin(retry);
         pending(retry.as_mut()).await;
         drop(retry);
     }
-    let (_, retry) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
+    let retry = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     let mut retry = Box::pin(retry);
     pending(retry.as_mut()).await;
     drop(later);
@@ -272,7 +272,7 @@ mod replay {
                     t.waiting_since = Some((Instant::now(), t.work_seen()));
                 }
                 loop {
-                    let (_, request) = gate.serving_lane_request(Some(aris), LanePriority::Ambient, None);
+                    let request = gate.serving_lane_request(Some(aris), LanePriority::Ambient, None);
                     let deadline = match ambient {
                         Ambient::CancelEvery(every) => every,
                         Ambient::SlowCancel => ARIS_BOUND,

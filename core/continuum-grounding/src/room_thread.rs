@@ -22,6 +22,8 @@ use uuid::Uuid;
 pub struct Item {
     /// The airc event it is: the one record, shared.
     pub record: Arc<TranscriptEvent>,
+    /// What the line is, as its publisher declared it: read by every consumer, never its text.
+    pub kind: continuum_airc_protocol::LineKind,
     pub sender: Uuid,
     pub text: String,
     /// The revision of the thread that applied it.
@@ -105,6 +107,7 @@ pub struct RoomThread {
 #[derive(Debug, Clone)]
 pub struct Line {
     pub record: Arc<TranscriptEvent>,
+    pub kind: continuum_airc_protocol::LineKind,
     pub sender: Uuid,
     pub text: String,
 }
@@ -147,7 +150,7 @@ impl RoomThread {
             if items.iter().any(|item| item.event() == line.event()) {
                 continue;
             }
-            items.push(Item { record: line.record, sender: line.sender, text: line.text, applied });
+            items.push(Item { record: line.record, kind: line.kind, sender: line.sender, text: line.text, applied });
         }
         if items.len() == before {
             return None;
@@ -194,7 +197,16 @@ pub fn said(room: Uuid, n: u128, lamport: u64, sender: Uuid, text: &str) -> Line
         receipt: None,
         metadata: serde_json::Value::Null,
     };
-    Line { record: Arc::new(record), sender, text: text.to_string() }
+    Line { record: Arc::new(record), kind: continuum_airc_protocol::LineKind::Spoken, sender, text: text.to_string() }
+}
+
+/// A test line declared a receipt, the way its publisher declares one on the wire.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn as_receipt(spoken: Line) -> Line {
+    let kind = continuum_airc_protocol::LineKind::Receipt;
+    let mut record = Arc::unwrap_or_clone(spoken.record);
+    kind.declare(&mut record);
+    Line { record: Arc::new(record), kind, sender: spoken.sender, text: spoken.text }
 }
 
 #[cfg(test)]

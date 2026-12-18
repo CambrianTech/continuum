@@ -41,6 +41,9 @@ pub(super) struct Logged<T> {
     /// A fold block's items: they never arrive on their own while the block stands.
     #[serde(default)]
     pub covers: Vec<SourceId>,
+    /// Who may read it: a fold block is private when any item it covers is.
+    #[serde(default)]
+    pub visibility: crate::perceived::Visibility,
 }
 
 /// Every item her log already renders (its own entries and what its fold blocks cover).
@@ -110,7 +113,7 @@ pub(super) fn arrange<'a, T: Block>(cost: &dyn Estimate<T>, motion: &Motion, sou
         .zip(&fixed)
         .map(|((source, items), &(_, logged_chars))| Unit {
             name: source.name(),
-            chars: items.iter().map(|item| crate::cost::whole(item, &crate::cost::Chars)).sum(),
+            chars: items.iter().map(|item| item.whole_cost(&crate::cost::Chars)).sum(),
             log: false,
             after_log: logged_chars > 0,
         })

@@ -30,32 +30,36 @@
 
 use candle_core::quantized::gguf_file::{Content, Value};
 
-/// Split metadata is typed by the pinned engine: u16 count/index, i32 tensor
-/// total. Absence of count means an ordinary single-file GGUF.
-pub fn split_count(ct: &Content) -> Result<u16, String> {
-    ct.metadata
-        .get("split.count")
-        .map(|v| v.to_u16().map_err(|e| e.to_string()))
-        .transpose()
-        .map(|n| n.unwrap_or(0))
+/// A split GGUF's own description of where this file sits: the shard count, this file's index and
+/// the tensor total across shards, typed as the pinned engine writes them (u16, u16, i32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Split {
+    pub count: u16,
+    pub index: u16,
+    pub tensors: u64,
 }
 
-pub fn split_index(ct: &Content) -> Result<u16, String> {
-    ct.metadata
-        .get("split.no")
-        .ok_or("missing split.no")?
-        .to_u16()
-        .map_err(|e| e.to_string())
+/// Why a split GGUF's description does not read: a file that says it is split names all three keys.
+#[derive(Debug, thiserror::Error)]
+pub enum SplitRefused {
+    #[error("a split GGUF without `{0}`")]
+    Absent(&'static str),
+    #[error("`{key}` is not the engine's type: {cause}")]
+    Type { key: &'static str, cause: candle_core::Error },
+    #[error("`split.tensors.count` is negative ({0})")]
+    Negative(i32),
 }
 
-pub fn split_tensor_count(ct: &Content) -> Result<u64, String> {
-    let count = ct
-        .metadata
-        .get("split.tensors.count")
-        .ok_or("missing split.tensors.count")?
-        .to_i32()
-        .map_err(|e| e.to_string())?;
-    u64::try_from(count).map_err(|_| "negative split.tensors.count".into())
+/// The file's split description: `None` for an ordinary single-file GGUF (no `split.count`).
+pub fn split(ct: &Content) -> Result<Option<Split>, SplitRefused> {
+    let read = |key: &'static str| ct.metadata.get(key).ok_or(SplitRefused::Absent(key));
+    let typed = |key: &'static str| move |cause| SplitRefused::Type { key, cause };
+    let Some(count) = ct.metadata.get("split.count") else { return Ok(None) };
+    let count = count.to_u16().map_err(typed("split.count"))?;
+    let index = read("split.no")?.to_u16().map_err(typed("split.no"))?;
+    let tensors = read("split.tensors.count")?.to_i32().map_err(typed("split.tensors.count"))?;
+    let tensors = u64::try_from(tensors).map_err(|_| SplitRefused::Negative(tensors))?;
+    Ok(Some(Split { count, index, tensors }))
 }
 
 /// Cold launch verification uses Candle's canonical decoder only after a bounded
@@ -102,11 +106,11 @@ pub(crate) fn read_bounded_header(
             Ok(&self.bytes[start..end])
         }
         fn u32(&mut self) -> Result<u32, String> {
-            let b = self.take(4)?;
+            let b = self.take(size_of::<u32>())?;
             Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         }
         fn u64(&mut self) -> Result<u64, String> {
-            let b = self.take(8)?;
+            let b = self.take(size_of::<u64>())?;
             Ok(u64::from_le_bytes([
                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
             ]))
@@ -125,16 +129,16 @@ pub(crate) fn read_bounded_header(
             }
             match kind {
                 0 | 1 | 7 => {
-                    self.take(1)?;
+                    self.take(size_of::<u8>())?;
                 }
                 2 | 3 => {
-                    self.take(2)?;
+                    self.take(size_of::<u16>())?;
                 }
                 4..=6 => {
-                    self.take(4)?;
+                    self.take(size_of::<u32>())?;
                 }
                 10..=12 => {
-                    self.take(8)?;
+                    self.take(size_of::<u64>())?;
                 }
                 8 => {
                     self.string()?;
@@ -196,8 +200,8 @@ pub(crate) fn read_bounded_header(
         if dimensions > 4 {
             return Err("GGUF tensor dimensions exceed engine contract".into());
         }
-        header.take(dimensions as usize * 8)?;
-        header.take(12)?; // dtype and weight offset; no tensor data is loaded.
+        header.take(dimensions as usize * size_of::<u64>())?;
+        header.take(size_of::<u32>() + size_of::<u64>())?; // dtype and weight offset; no tensor data is loaded.
     }
     if cancelled() {
         return Err("GGUF header verification cancelled".into());

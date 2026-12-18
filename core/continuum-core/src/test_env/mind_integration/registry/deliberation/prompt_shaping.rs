@@ -149,7 +149,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     assert!(seen.capacity_error.is_none());
     assert_ne!(seen.input_identity, view.input_identity);
     assert!(seen.messages.iter().any(|m| matches!(&m.content, MessageContent::Parts(parts) if parts.iter().any(|p| matches!(p, ContentPart::Image { .. })))));
-    assert!(seen.protocol_error.is_none());
     // Follow the same message through request construction AND the
     // final provider serializer. A Parts value alone is not wire proof.
     let request = faculty.build_request_within(
@@ -199,7 +198,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let legacy_faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::new(HeuristicInferenceAdapter::new()))
         .with_context_window(8192).with_working_memory(legacy_memory);
     let legacy_view = legacy_faculty.prompt_view_with_visual_feedback(&ws, 8192, PromptCalibration::default(), Some(&visual));
-    assert!(legacy_view.protocol_error.is_none());
     let legacy_wire = crate::inference::request_body::wire_messages(&legacy_view.messages, None, true, false, "llama-server");
     assert!(legacy_wire.iter().all(|m| m.get("tool_calls").is_none()));
     assert_eq!(legacy_wire.iter().filter_map(|m| m["content"].as_array()).flatten().filter(|p| p.get("image_url").is_some()).count(), 2);
@@ -239,7 +237,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     wm.record_native_action_statement("", ws.activity_room_id, &native_calls);
     wm.record_receipt_typed(&batch, "batch receipt", Some(ws.activity_room_id), crate::ai::types::ResultCustody::Unsaved);
     let batch_prompt = faculty.messages_unfitted(&ws, None);
-    assert!(batch_prompt.active_protocol_error().is_none());
     let required = batch_prompt.required_tokens();
     let fitted = faculty.fit_messages(batch_prompt, required).unwrap();
     let wire_batch = crate::inference::request_body::wire_messages(&fitted.messages, None, true, false, "llama-server");
@@ -252,13 +249,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         assert_eq!(wire_batch[at + 1 + i]["tool_call_id"], observation.call.id);
         assert_eq!(wire_batch[at + 1 + i]["content"], observation.output.result.content);
     }
-    let mut invalid = faculty.messages_unfitted(&ws, None);
-    if let MessageContent::Parts(parts) = &mut invalid.latest_result[1].content {
-        if let ContentPart::ToolResult { tool_use_id, .. } = &mut parts[0] {
-            *tool_use_id = "unmatched".into();
-        }
-    }
-    assert!(invalid.active_protocol_error().is_some());
     // Reproduce the mid-concern inventory loss: the result still has live
     // custody, but its body no longer fits beside the next native batch.
     let inventory = format!("inventory-13010\n{}", "source/location.rs:42 matched reference\n".repeat(400));
@@ -283,9 +273,9 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     // entire required native batch, without re-reading working memory.
     let estimate = PromptCalibration::default().estimate_all(&roomy.messages);
     let snapshot = DeliberationPromptView {
-        refit: roomy.refit, system: String::new(), input_identity: [0; 32],
+        pending_tools: None, refit: roomy.refit, activity: continuum_persona_engine::protocol::ActivityId(Uuid::from_u128(1)), system: String::new(), input_identity: [0; 32],
         estimated_prompt_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
-        capacity_error: None, budget_fault: None, protocol_error: None, segments: Vec::new(),
+        capacity_error: None, budget_fault: None, segments: Vec::new(),
         newest_result_reduced: false, newest_result_tokens: 0, allocation: None,
         messages: roomy.messages, tools: crate::cognition::tool_surface::SelectedSurface::none(), tools_grant: 0,
         act_room: crate::cognition::working_set::ActRoom::Unmeasured, output_shortfall: None, judged_tail: Vec::new(),
@@ -447,7 +437,7 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // only since the 2026-07-10 prompt diet; args live in commands/help + the
     // #1916 inline error-manual, never an 8k menu wall.
     let expanded = BTreeSet::from(["cat".to_string()]);
-    let framing = faculty.compose_system(&expanded, false, false, None);
+    let framing = faculty.compose_system(&expanded, None);
     assert!(
         framing.contains("[Your tools]") && framing.contains("cat: command_0"),
         "an expanded category must name each verb under its header: {framing}"
@@ -458,7 +448,7 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
 );
     // Collapsed (nothing expanded) the same category renders as a one-line
     // bookmark — the spine still NAMES it, so she can open it on demand.
-    let collapsed = faculty.compose_system(&BTreeSet::new(), false, false, None);
+    let collapsed = faculty.compose_system(&BTreeSet::new(), None);
     assert!(
     collapsed.contains("cat (60 — commands/list --filter cat)"),
     "a collapsed category is a one-line bookmark naming it + its verb count: {collapsed}"
@@ -796,9 +786,14 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // card's ledger, over and over): work/note's `known` is required with at least one fact (minItems 1).
     // +7 measured alone in CI at bd44951a6 (job 133883093369), stacked on #6101's +86; then +5 for each fact's
     // minLength 1 (the model is told a fact cannot be empty). 18881 measured in CI at 354709612 (job 133901816976).
-    const AGENTIC_SURFACE_CEILING: u32 = 18881;
-    let surface = faculty.describe_tool_tokens() as u32 + faculty.framing_floor_tokens();
-    println!("agentic surface: {surface} guard tokens; ceiling {AGENTIC_SURFACE_CEILING}");
+    // 18881 -> 18886 (#6441, 2026-12-18): the stack adds `vitals/window`, `vitals/compare` and `serving/replay` to
+    // her command index (a mind can read the node's window account herself) and cuts the yield verb's
+    // description to its mechanism; net +5, measured on the M5 at 4372c2e575 (tools 17662, framing 1224).
+    const AGENTIC_SURFACE_CEILING: u32 = 18886;
+    let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
+    let surface = tools + framing;
+    // its two parts apart, so a growth names whether her tools or her framing grew
+        println!("agentic surface: {surface} guard tokens (tools {tools}, framing {framing}); ceiling {AGENTIC_SURFACE_CEILING}");
     assert!(
         surface <= AGENTIC_SURFACE_CEILING,
         "the agentic surface is now {surface} tokens (ceiling \

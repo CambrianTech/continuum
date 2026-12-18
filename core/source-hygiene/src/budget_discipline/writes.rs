@@ -39,3 +39,61 @@ impl SourceRule for WritesOutsideAClass {
         sites(file, self.name(), |code| WRITES.iter().find(|w| code.contains(**w)).map(|w| format!("writes with `{w}`")))
     }
 }
+
+/// `uncapped_appends`: a file opened to append outside the writers that bound one. A log nobody bounded is never
+/// missed until the disk is full: 8 GB of module logs and a 1.9 GB stderr file on the M5 (2026-12-17). Append through
+/// `continuum_kernel::routing::capped_appender::CappedAppender`.
+pub struct UncappedAppends;
+
+const APPENDERS: &[&str] = &[
+    "core/continuum-kernel/src/routing/capped_appender.rs",
+    "core/continuum-kernel/src/system_resources/disk_reporters",
+    "core/continuum-host/src/",
+];
+
+impl SourceRule for UncappedAppends {
+    fn name(&self) -> &'static str {
+        "uncapped_appends"
+    }
+
+    fn check(&self, file: &SourceFile) -> Vec<Violation> {
+        if is_vendored(file) || owned_by(file, APPENDERS) {
+            return Vec::new();
+        }
+        sites(file, self.name(), |code| code.contains(".append(true)").then(|| "appends with no bound".to_owned()))
+    }
+}
+
+/// `log_statements`: every statement that writes a log line. On 2026-12-17 production code held 1,437 probe classes and
+/// no code or script read 1,376 of them; nobody ever took one out. A new one is paid for by deleting an old one.
+pub struct LogStatements;
+
+const LOGS: &[&str] = &["probe!(", "trace!(", "debug!(", "info!(", "warn!(", "error!(", "println!(", "_debug!(", "_info!(", "_warn!(", "_error!("];
+
+/// The replay tools that run beside no core: what one prints to its terminal is the result it was run for.
+const OFFLINE_TOOLS: &[&str] = &["core/continuum-capture/src/bin/lane_decisions/", "core/continuum-serving/src/bin/window_replay/"];
+
+/// Whether `file` is run by hand for the table it prints: a cargo example, or one of [`OFFLINE_TOOLS`]. A binary the
+/// node runs (the CLI, the core, a supervisor) is not: its `println!` is a line in somebody's log.
+fn prints_its_result(file: &SourceFile) -> bool {
+    let mut parts = file.repo.split('/');
+    // a crate's own `examples/` directory only: a library module named `examples` is still library code
+    (parts.next() == Some("core") && parts.nth(1) == Some("examples")) || owned_by(file, OFFLINE_TOOLS)
+}
+
+impl SourceRule for LogStatements {
+    fn name(&self) -> &'static str {
+        "log_statements"
+    }
+
+    fn check(&self, file: &SourceFile) -> Vec<Violation> {
+        if is_vendored(file) {
+            return Vec::new();
+        }
+        // a result table is not a log line; a probe or a diagnostic in the same tool still is (Codex, 2026-12-18)
+        let result = prints_its_result(file);
+        // `eprintln!(` contains `println!(`: what such a tool writes to stderr is a diagnostic, and counts
+        let printed_result = |code: &str| result && !code.contains("eprintln!(");
+        sites(file, self.name(), |code| LOGS.iter().any(|log| code.contains(log) && !(*log == "println!(" && printed_result(code))).then(|| "writes a log line".to_owned()))
+    }
+}

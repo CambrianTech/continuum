@@ -13,7 +13,6 @@ use crate::persona::PersonaAircRuntimeRegistry;
 /// Install every slot.
 pub fn install() {
     ext::install_room_voice(room_voice);
-    ext::install_room_event(room_event);
     ext::install_card_carry(crate::persona::card_carry::request);
     ext::install_credit_sink(Arc::new(TrainingCredit));
     ext::install_cognition_pulse(crate::persona::cognition_pulse::touch);
@@ -39,25 +38,12 @@ fn room_voice(receipt: ext::RoomReceipt) -> SlotFuture<Option<Result<(), ext::In
     Box::pin(async move {
         let runtime = PersonaAircRuntimeRegistry::try_global()?.get(receipt.persona)?;
         Some(
-            crate::persona::airc_citizen::publish_text_in_room(runtime.airc(), receipt.room, &receipt.text)
+            crate::persona::airc_citizen::publish_line_in_room(runtime.airc(), receipt.room, receipt.line, &receipt.text)
                 .await
                 .map(|_| ())
-                // The airc failure is typed and carried: the said-line probe fires with its cause.
+                // The airc failure is typed and carried: the receipt probe fires with its cause.
                 .map_err(ext::InRoomError::Publish),
         )
-    })
-}
-
-/// Her room event: the telemetry / receipt plane — ONE Event frame carrying the node's telemetry
-/// hint (publish_telemetry_in_room owns it), so act receipts never ride the conversational plane.
-pub fn room_event(receipt: ext::RoomReceipt) -> SlotFuture<Option<Result<(), ext::InRoomError>>> {
-    Box::pin(async move {
-        let runtime = PersonaAircRuntimeRegistry::try_global()?.get(receipt.persona)?;
-        match crate::persona::airc_citizen::publish_telemetry_in_room(runtime.airc(), receipt.room, &receipt.text).await {
-            Ok(_) => Some(Ok(())),
-            // The failure is the receipt's: typed and carried, so apply.rs's failed probe fires.
-            Err(e) => Some(Err(ext::InRoomError::Publish(e))),
-        }
     })
 }
 

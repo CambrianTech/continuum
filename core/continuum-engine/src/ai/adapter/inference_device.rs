@@ -181,9 +181,28 @@ pub struct AdapterCapabilities {
     /// Structured-output protocol the adapter NATIVELY speaks. Independent of
     /// tool calling. Default means schema validation + retry happen in cognition.
     pub structured_output_protocol: StructuredOutputProtocol,
+    /// It holds each mind's stream and appends an act after a generation of hers it holds
+    /// (`DispatchTerms::after`): only its tail is sent. An adapter without it refuses such an act, so a mind
+    /// follows her own turn only through one that holds her stream (the in-process engine).
+    pub following: Following,
+}
+
+/// Whether an adapter holds each mind's stream, so an act may follow a generation of hers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Following {
+    /// It does not: an act that follows a generation is refused.
+    #[default]
+    Refused,
+    /// It does: only the act's tail is sent.
+    Held,
 }
 
 impl AdapterCapabilities {
+    /// Whether an act may follow a generation of hers ([`Following::Held`]).
+    pub fn follows_generation(&self) -> bool {
+        self.following == Following::Held
+    }
+
     /// Does the adapter's model declare this capability? The one accessor —
     /// modality routing, tool gating, embedding/image-gen all resolve here.
     pub fn has(&self, cap: Capability) -> bool {
@@ -281,6 +300,12 @@ impl AdapterCapabilitiesBuilder {
     pub fn protocols(mut self, protocols: NativeProtocols) -> Self {
         self.inner.tool_call_protocol = protocols.tool_call();
         self.inner.structured_output_protocol = protocols.structured_output();
+        self
+    }
+
+    /// It holds each mind's stream: an act may follow a generation of hers ([`AdapterCapabilities::follows_generation`]).
+    pub fn follows_generation(mut self) -> Self {
+        self.inner.following = Following::Held;
         self
     }
 

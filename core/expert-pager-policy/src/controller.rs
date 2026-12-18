@@ -99,7 +99,7 @@ impl BanditPlanController {
         &self,
         path: &Path,
         budget_bytes: u64,
-        window_k: u32,
+        window_k: Option<u32>,
         top_n: usize,
     ) -> std::io::Result<()> {
         let doc = PlanFileDocument::new(budget_bytes, window_k, self.pin_list(top_n));
@@ -116,7 +116,7 @@ impl BanditPlanController {
         &self,
         path: &Path,
         budget_bytes: u64,
-        window_k: u32,
+        window_k: Option<u32>,
         top_n: usize,
         pin_tier: Option<u32>,
         default_tier: Option<u32>,
@@ -204,13 +204,13 @@ mod tests {
         for _ in 0..6 {
             ctl.observe_token(&[e(1, 10), e(1, 11), e(2, 20)]);
         }
-        ctl.write_plan(&path, 40 * 1024 * 1024 * 1024, 24, 3)
+        ctl.write_plan(&path, 40 * 1024 * 1024 * 1024, Some(24), 3)
             .expect("plan write");
         let doc: PlanFileDocument =
             serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
         assert_eq!(doc.version, crate::plan_file::PLAN_FILE_VERSION);
         assert_eq!(doc.budget_bytes, 40 * 1024 * 1024 * 1024);
-        assert_eq!(doc.window_k, 24);
+        assert_eq!(doc.window_k, Some(24));
         assert_eq!(doc.pin_list.len(), 3);
         for pin in [
             PlanPin::residency(1, 10),
@@ -235,7 +235,7 @@ mod tests {
             ctl.observe_token(&[e(1, 10), e(2, 20)]);
         }
 
-        ctl.write_tiered_plan(&path, 1_000, 8, 2, Some(0), Some(2))
+        ctl.write_tiered_plan(&path, 1_000, Some(8), 2, Some(0), Some(2))
             .expect("tiered write");
         let doc: PlanFileDocument =
             serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
@@ -248,9 +248,9 @@ mod tests {
         // Degenerate (None, None) == plain write_plan, byte for byte.
         let tiered_off = dir.path().join("off.json");
         let plain = dir.path().join("plain.json");
-        ctl.write_tiered_plan(&tiered_off, 1_000, 8, 2, None, None)
+        ctl.write_tiered_plan(&tiered_off, 1_000, Some(8), 2, None, None)
             .expect("write");
-        ctl.write_plan(&plain, 1_000, 8, 2).expect("write");
+        ctl.write_plan(&plain, 1_000, Some(8), 2).expect("write");
         assert_eq!(
             std::fs::read(&tiered_off).expect("read"),
             std::fs::read(&plain).expect("read"),

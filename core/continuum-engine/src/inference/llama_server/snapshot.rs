@@ -86,9 +86,8 @@ pub struct ServingSnapshot {
     /// the engine's own argv (`--cache-ram N`). `0` = unknown (no spawn fact, no flag
     /// on the line, an older snapshot): the footprint measurement is WITHHELD and the
     /// board credits nothing. Two zeros, not one: a literal `--cache-ram 0` launch (no
-    /// host cache — a value) also lands here as unknown and stays unmeasured; harmless
-    /// while our launches floor the grant at `CACHE_RAM_HARD_FLOOR_MIB`, named so the
-    /// two are never mistaken for each other. `serde(default)` keeps older persisted
+    /// host cache — a value) also lands here as unknown and stays unmeasured, which credits
+    /// the same zero bytes a disabled cache holds. `serde(default)` keeps older persisted
     /// snapshots readable.
     #[serde(default)]
     pub host_prompt_cache_mib: u32,
@@ -129,6 +128,11 @@ pub struct ServingSnapshot {
     #[serde(default)]
     #[ts(optional)]
     pub vision_model: Option<String>,
+    /// The window a verified describe SIDECAR serves at, so the footprint ledger charges what was
+    /// spawned. `None` when there is no sight or the main lane's own model sees.
+    #[serde(default)]
+    #[ts(optional)]
+    pub vision_sidecar_window: Option<u32>,
     /// THE MODEL THIS NODE IS BRINGING UP RIGHT NOW, if a lane is loading.
     ///
     /// Before this field the snapshot was BINARY — ready with a model, or not-ready with
@@ -196,6 +200,7 @@ impl ServingSnapshot {
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
             loading_model: None,
             held_for: None,
         }

@@ -21,11 +21,12 @@ impl ResourceLeaseLedger {
     }
 
     fn tell_place(&mut self) {
-        for kind in ResourceKind::ALL {
+        let kinds = self.kinds();
+        for &kind in &kinds {
             let pool = self.backing.get(&kind).copied();
             self.core.back(Back { place: kind, pool });
         }
-        for kind in ResourceKind::ALL {
+        for kind in kinds {
             let capacity = self.capacity(kind);
             let budget = capacity.saturating_sub(self.external(kind));
             self.core.apply(&Act::Room { place: kind, capacity: Bytes(capacity), budget: Bytes(budget) });

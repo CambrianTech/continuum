@@ -159,7 +159,12 @@ impl ArgumentsRefusal {
     pub fn retries(&self) -> bool {
         !matches!(
             self,
-            ArgumentsRefusal::Unparsed(UnparsedArguments::Cut { .. } | UnparsedArguments::Errored { .. } | UnparsedArguments::Unexplained { .. })
+            ArgumentsRefusal::Unparsed(
+                UnparsedArguments::Cut { .. }
+                    | UnparsedArguments::Repeated { .. }
+                    | UnparsedArguments::Errored { .. }
+                    | UnparsedArguments::Unexplained { .. }
+            )
         )
     }
 }
@@ -198,6 +203,13 @@ impl std::fmt::Display for ArgumentsRefusal {
                 "the output limit cut this call while its arguments were being written ({} bytes), \
                  so nothing ran. Sending the same call again cuts at the same place: commit a \
                  smaller call (only the change, never the whole file), or split it.",
+                raw.len()
+            ),
+            ArgumentsRefusal::Unparsed(UnparsedArguments::Repeated { raw }) => write!(
+                f,
+                "while you were writing this call ({} bytes), your text became one passage repeating \
+                 itself, so the engine halted it and nothing ran. No limit cut it: written the same \
+                 way it loops the same way. Say each thing once, and send a shorter call.",
                 raw.len()
             ),
             ArgumentsRefusal::Unparsed(UnparsedArguments::Malformed { parse_error, raw }) => write!(

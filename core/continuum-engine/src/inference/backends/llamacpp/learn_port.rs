@@ -14,12 +14,7 @@ impl LlamaCppBackend {
         // The templates load once, at her first turn; a node that learns before it served uses the
         // model's own template, never a guessed one.
         let render = self.render_chat_turn(&request.to_string(), || None, llama::ReasoningFormat::Auto).map_err(LessonRefusal::Chat)?;
-        let described = render.describe().map_err(LessonRefusal::Chat)?;
-        let described: serde_json::Value = serde_json::from_str(&described).map_err(LessonRefusal::Described)?;
-        match described["prompt"].as_str() {
-            Some(prompt) => Ok(prompt.to_owned()),
-            None => Err(LessonRefusal::NoPrompt),
-        }
+        Ok(render.prompt().to_owned())
     }
 }
 
@@ -32,9 +27,9 @@ impl LearnPort for LlamaCppBackend {
             Learning::Learn(learn) => {
                 let rendered = lesson::render_within(&learn.lesson, learn.within, |request| self.rendered_prompt(request), |text| self.model.tokenize(text, true, true).map_err(LessonRefusal::Template));
                 match rendered {
-                    Ok(rendered) => LearningJob::Learn(LearningLesson { seat: learn.seat, step: learn.step, rendered, admission: learn.admission }),
+                    Ok(rendered) => LearningJob::Learn(LearningLesson { seat: learn.seat, step: learn.step, rendered, tile: learn.tile, admission: learn.admission }),
                     Err(refused) => {
-                        say(Said::Step { seat: learn.seat, step: learn.step, outcome: StepOutcome::Refused { why: refused.to_string().into() } });
+                        say(Said::Step { seat: learn.seat, step: learn.step, outcome: StepOutcome::Refused { why: refused.to_string().into() } }); // cold: a refused learning step
                         return Ok(());
                     }
                 }
@@ -50,7 +45,7 @@ impl LearnPort for LlamaCppBackend {
                 match rows {
                     Ok(Some(rows)) => LearningJob::Measure(LearningMeasuring { seat: measure.seat, mind: measure.mind, shadow: measure.shadow, optimizer: measure.optimizer, rows }),
                     Ok(None) => LearningJob::Unmeasured { seat: measure.seat, why: "the lesson it is sized for renders to no rows a seat can hold".into() },
-                    Err(refused) => LearningJob::Unmeasured { seat: measure.seat, why: refused.to_string().into() },
+                    Err(refused) => LearningJob::Unmeasured { seat: measure.seat, why: refused.to_string().into() }, // cold: a refused measure
                 }
             }
             told => LearningJob::Told(told),

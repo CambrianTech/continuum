@@ -255,10 +255,10 @@ fn render_param_hint(schema: &ToolInputSchema) -> String {
 ///
 /// [`tool_relevance`]: crate::cognition::tool_relevance
 pub fn render_tool_menu(
-    tools: &[NativeToolSpec],
+    listed: &[String],
     expanded: &std::collections::BTreeSet<String>,
 ) -> String {
-    if tools.is_empty() {
+    if listed.is_empty() {
         return String::new();
     }
     // Same grouping as render_tool_catalog — stable (BTreeMap) order so the spine is
@@ -283,7 +283,7 @@ pub fn render_tool_menu(
         out,
         "call form: code/read({{\"file_path\":\"src/main.rs\"}}) — exact args for any tool: commands/help(name)"
     );
-    for line in menu_lines(tools) {
+    for line in menu_lines(listed) {
         out.push_str(if expanded.contains(&line.category) { &line.expanded } else { &line.collapsed });
     }
     out
@@ -322,17 +322,17 @@ impl MenuLine {
     }
 }
 
-/// The menu's categories in its spine order (stable, a byte-stable prefix), each at both levels.
-pub fn menu_lines(tools: &[NativeToolSpec]) -> Vec<MenuLine> {
+/// The menu's categories in its spine order (stable, a byte-stable prefix), each at both levels, from the verbs it
+/// lists (canonical names).
+pub fn menu_lines(listed: &[String]) -> Vec<MenuLine> {
     let mut by_cat: BTreeMap<&str, Vec<(String, &str)>> = BTreeMap::new();
-    for t in tools {
-        let cat = extract_category(&t.name);
-        let verb = t
-            .name
+    for name in listed {
+        let cat = extract_category(name);
+        let verb = name
             .strip_prefix(cat)
             .and_then(|r| r.strip_prefix('/'))
-            .unwrap_or(&t.name); // unwrap_or: an uncategorised name renders whole
-        by_cat.entry(cat).or_default().push((verb.to_string(), t.name.as_str()));
+            .unwrap_or(name); // unwrap_or: an uncategorised name renders whole
+        by_cat.entry(cat).or_default().push((verb.to_string(), name.as_str()));
     }
     by_cat
         .into_iter()
@@ -452,11 +452,12 @@ pub const VERDICT_YIELD_ALIASES: &[&str] = &["pass_turn", "pass", "stay_silent",
 pub fn verdict_tool_specs() -> Vec<NativeToolSpec> {
     vec![NativeToolSpec {
         name: VERDICT_YIELD_TURN.to_string(),
-        description: "Yield this turn and say nothing. Use this when you have nothing to add \
-                      — silence is a real, first-class choice and costs the room nothing. \
-                      Prefer it over posting a message that announces you have nothing to \
-                      say: that announcement IS noise, and it wakes every peer into posting \
-                      their own. Calling this ends your turn silently."
+        // Mechanism only, never a verdict on silence: the old text ("silence is a real, first-class
+        // choice... that announcement IS noise") argued her toward yielding every turn (Aiko on the
+        // M5, 2026-12-01: 16 turns, every one a yield). Joel: silent only when she chooses to sleep
+        // for perception.
+        description: "Sleep until something new reaches you: this turn ends and nothing is sent. \
+                      The next thing that reaches you, in any of your activities, wakes you."
             .to_string(),
         input_schema: ToolInputSchema {
             schema_type: "object".to_string(),

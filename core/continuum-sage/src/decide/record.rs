@@ -28,9 +28,9 @@ pub enum Decided<A> {
     Full { open: DecisionId },
 }
 
-/// What was decided, from what, by which policy, and what followed. It names the owner-published
-/// revisions the decision read and keeps the compact situation the policy saw (the use case's
-/// features), never the owners' payloads (KV, histories, files).
+/// What was decided, by which policy, and what followed. It names the owner-published revisions the decision read;
+/// the situation is borrowed from its owner at issue and never copied here (a policy or a sink that needs part of it
+/// takes that part at `issued`).
 #[derive(Debug)]
 pub struct Record<U: UseCase> {
     pub id: DecisionId,
@@ -38,7 +38,6 @@ pub struct Record<U: UseCase> {
     pub issued: u64,
     pub closed: Option<u64>,
     pub read: Vec<InputRevision>,
-    pub situation: U::Situation,
     pub policy: PolicyId,
     pub verdict: Verdict<U::Action>,
     pub outcome: Option<U::Outcome>,
@@ -46,7 +45,7 @@ pub struct Record<U: UseCase> {
 }
 
 /// What a decision came to: exactly the states that exist.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub enum Verdict<A> {
     /// A ring slot no decision has used yet.
     Vacant,
@@ -72,12 +71,32 @@ impl<A: Copy> Verdict<A> {
 
 impl<U: UseCase> Record<U> {
     fn vacant() -> Self {
-        Self { id: DecisionId(0), issued: 0, closed: None, read: Vec::new(), situation: U::empty(), policy: PolicyId { name: "", parameters: 0 }, verdict: Verdict::Vacant, outcome: None, violation: None } // cold: a ring slot is built once, at the decider's construction
+        Self { id: DecisionId(0), issued: 0, closed: None, read: Vec::new(), policy: PolicyId { name: "", parameters: 0 }, verdict: Verdict::Vacant, outcome: None, violation: None } // cold: a ring slot is built once, at the decider's construction
     }
 
     /// The action taken, when one was.
     pub fn action(&self) -> Option<U::Action> {
         self.verdict.action()
+    }
+}
+
+/// One constraint's broken outcomes so far: how many, and the one furthest past its limit.
+#[derive(Clone, Copy)]
+struct Broken {
+    times: u64,
+    worst: Violation,
+}
+
+impl Broken {
+    /// `so_far` with one more; another constraint starts its own count.
+    fn with(so_far: Option<Self>, violation: Violation) -> Self {
+        let past = |v: &Violation| (v.measured - v.limit).abs();
+        match so_far {
+            Some(Self { times, worst }) if worst.constraint == violation.constraint => {
+                Self { times: times + 1, worst: if past(&violation) > past(&worst) { violation } else { worst } }
+            }
+            Some(_) | None => Self { times: 1, worst: violation },
+        }
     }
 }
 
@@ -89,12 +108,24 @@ pub struct Decider<U: UseCase> {
     ring: Vec<Record<U>>,
     next: u64,
     clock: u64,
+    /// The constraint being broken, not yet said in full.
+    broken: Option<Broken>,
+    /// Where its decisions are captured, issue and outcome each at its boundary, and its run there; `None`: nothing is done.
+    capture: Option<(super::capture::Sink<U>, super::capture::Run)>,
 }
 
 impl<U: UseCase> Decider<U> {
     /// `capacity`: how many records it keeps, declared (a view's window, charged like any memory).
     pub fn new(policy: Box<dyn Policy<U>>, capacity: NonZeroUsize) -> Self {
-        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0 } // cold: the decider is built once; its buffers are reused at every decision
+        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0, broken: None, capture: None } // cold: the decider is built once; its buffers are reused at every decision
+    }
+
+    /// Capture every decision from now on: its issue when it is written, its outcome when it arrives.
+    pub fn capturing(mut self, sink: &super::capture::Sink<U>) -> Self {
+        let run = sink.begin();
+        let sink = std::sync::Arc::clone(sink);
+        self.capture = Some((sink, run));
+        self
     }
 
     pub fn policy(&self) -> PolicyId {
@@ -104,6 +135,11 @@ impl<U: UseCase> Decider<U> {
     /// One of the policy's parameters by name, as it stands now.
     pub fn param(&self, name: &str) -> Option<super::Param> {
         self.policy.param(name)
+    }
+
+    /// How many verdicts its policy has reached on what serves ([`super::Policy::verdicts`]).
+    pub fn verdicts(&self) -> u64 {
+        self.policy.verdicts()
     }
 
     /// The policy's learned state, appended to `into`, for its owner's saved state.
@@ -118,6 +154,12 @@ impl<U: UseCase> Decider<U> {
 
     fn slot(&self, id: DecisionId) -> usize {
         (id.0 % self.ring.len() as u64) as usize
+    }
+
+    /// The actions the last decision's envelope offered, as it wrote them (a forced gate may write none): what a
+    /// caller reads to tell an action never offered from one offered and not chosen.
+    pub fn admissible(&self) -> &[U::Action] {
+        &self.admissible
     }
 
     /// Decide in `situation`, which was built from the revisions in `read`.
@@ -158,11 +200,14 @@ impl<U: UseCase> Decider<U> {
         slot.closed = None;
         slot.read.clear();
         slot.read.extend_from_slice(read);
-        U::retain(&mut slot.situation, situation);
         slot.policy = policy;
         slot.verdict = verdict;
         slot.outcome = None;
         slot.violation = None;
+        self.policy.issued(slot, situation);
+        if let Some((sink, run)) = &self.capture {
+            sink.issued(*run, slot, situation);
+        }
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),
             Verdict::Forced(action) | Verdict::Chosen { action, .. } | Verdict::Refused { action, .. } => Decided::Act(id, action),
@@ -181,11 +226,20 @@ impl<U: UseCase> Decider<U> {
         self.clock += 1;
         slot.closed = Some(self.clock);
         slot.violation = U::constraint(&outcome);
-        if let Some(violation) = &slot.violation {
-            continuum_base::probe!(class = "sage.decide.violated", use_case = U::NAME, constraint = violation.constraint, measured = violation.measured, limit = violation.limit, "an outcome broke its use case's constraint");
+        if let Some(violation) = slot.violation {
+            let broken = Broken::with(self.broken.take(), violation);
+            // Said at its 1st, 2nd, 4th, 8th... outcome with its count and its worst: every decision is already in the
+            // capture, and one record each was 5,678 of one ledger's 52,101 (the M5, 2026-12-17).
+            if broken.times.is_power_of_two() {
+                continuum_base::probe!(class = "sage.decide.violated", use_case = U::NAME, constraint = violation.constraint, measured = violation.measured, worst = broken.worst.measured, limit = broken.worst.limit, times = broken.times, decided = id.0 + 1, "outcomes broke their use case's constraint");
+            }
+            self.broken = Some(broken);
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);
+        if let Some((sink, run)) = &self.capture {
+            sink.terminal(*run, id, &outcome);
+        }
         Some(slot)
     }
 

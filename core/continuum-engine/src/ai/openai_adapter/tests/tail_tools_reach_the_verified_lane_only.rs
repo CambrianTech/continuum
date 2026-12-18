@@ -80,7 +80,7 @@ fn a_route_that_moves_between_selection_and_send_refuses_the_tail_never_drops_it
     let request = TextGenerationRequest {
         tools: Some(vec![spec("commands_help")].into()),
         tail_tools: Some(vec![spec("code_git_apply")]),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let mut body = serde_json::json!({ "model": "eyes" });
     let sent = crate::inference::request_body::finish_body(&adapter.config, &request, "eyes", at_send.tail_tools, crate::ai::types::Think::ModelDefault, &mut body);

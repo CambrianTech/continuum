@@ -5,13 +5,18 @@ edition = "2021"
 description = "A mind's model view as an epoch materialization: a stable head, then keyed items that only append; collapse happens once, at an epoch start, by the caller's one allocator (docs/architecture/CONTINUUM-ENGINE.md)."
 
 [dependencies]
+arc-swap = { workspace = true }
 continuum-base = { workspace = true }
+continuum-blocks = { workspace = true } # a block's forms live in its parent's region on a tier, moved with the subtree (UNIFIED-PAGING)
+bytemuck = { workspace = true } # a form's items (token ids, an embedding) are written and read as their own bytes
 continuum-sage = { workspace = true } # the one flexbox (place::Flexbox): a prompt shares tokens with it as memory shares bytes
 serde = { workspace = true }
 sha2 = { workspace = true }
+parking_lot = { workspace = true } # a block's form slots: no poisoning to recover from
 
 [dev-dependencies]
 serde_json = { workspace = true }
+tempfile = { workspace = true } # a subtree's mapped region paged to flash and back
 # The replay validator fingerprints captured calls through the one canonical encoding the core
 # uses (`ToolCall::canonical_input`), so offline and live repeat identity cannot drift.
 continuum-tool-protocol = { workspace = true }

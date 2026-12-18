@@ -41,6 +41,25 @@ pub(super) fn exclude(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn remove_attribute(path: &std::ffi::CStr, (name, _): (&str, &[u8])) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: both strings are NUL-terminated and live across the call.
+    let removed = unsafe { libc::removexattr(path.as_ptr(), name.as_ptr(), 0) };
+    if removed == 0 {
+        return Ok(());
+    }
+    let failed = std::io::Error::last_os_error();
+    if failed.raw_os_error() == Some(libc::ENOATTR) { Ok(()) } else { Err(failed) } // never set: nothing to remove
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn include(dir: &Path) -> std::io::Result<()> {
+    let path = c_path(dir)?;
+    remove_attribute(&path, TIME_MACHINE_EXCLUSION)?;
+    remove_attribute(&path, CLOUD_SYNC_EXCLUSION)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn is_excluded(dir: &Path) -> bool {
     let (name, _) = TIME_MACHINE_EXCLUSION;
     let (Ok(path), Ok(name)) = (c_path(dir), std::ffi::CString::new(name)) else { return false };
@@ -51,6 +70,11 @@ pub(super) fn is_excluded(dir: &Path) -> bool {
 /// Linux has no system indexer or system backup; the tag is the whole exclusion.
 #[cfg(not(target_os = "macos"))]
 pub(super) fn exclude(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn include(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 

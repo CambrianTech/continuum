@@ -263,7 +263,7 @@ mod tests {
                 _ => raw.push(line.to_owned()),
             }
         }
-        let group = |label: &'static str| Group { label, expand: Expand::verb("work/list"), fold: Fold::Recent };
+        let group = |label: &'static str| Group { label, expand: Expand::verb("work/list"), fold: Fold::Recent, cursor: None };
         let (mut entries, mut hers): (Vec<Entry<bool>>, Vec<Entry<bool>>) = Default::default();
         for (at, unit) in raw.into_iter().enumerate() {
             let first = unit.lines().next().unwrap_or_default().to_owned(); // unwrap_or_default: a unit has at least its own line

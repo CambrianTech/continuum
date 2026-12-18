@@ -1,5 +1,4 @@
 use super::*;
-use crate::level::Level;
 
 /// An item whole, at a summary, at its pointer.
 fn three(full: u32, summary: u32, pointer: u32) -> Rungs {
@@ -22,8 +21,7 @@ fn reduce_collapses_the_least_important_first_and_never_an_older_item_above_a_ne
         let choice = leveled.reduce(target);
         assert!(choice.cost <= target.max(leveled.hard_limit()), "target {target}: {choice:?}");
         let classes: Vec<_> = choice.rungs.iter().zip(leveled.items()).map(|(&rung, item)| item.class(rung)).collect();
-        let rank = |l: &Level| match l { Level::Full => 2, Level::Summary => 1, _ => 0 };
-        assert!(classes.windows(2).all(|w| rank(&w[0]) <= rank(&w[1])), "target {target}: an older item above a newer: {classes:?}");
+        assert!(classes.windows(2).all(|w| w[0].detail() <= w[1].detail()), "target {target}: an older item above a newer: {classes:?}");
     }
     assert_eq!(leveled.reduce(0), leveled.at_limit(), "below the hard limit it answers the hard limit");
 }
@@ -45,11 +43,11 @@ fn options_run_from_whole_to_the_hard_limit_strictly_decreasing() {
 // costs what the level above it does), or an empty item becoming a consumer with a phantom floor.
 #[test]
 fn a_level_no_smaller_than_the_one_above_is_not_a_rung() {
-    assert_eq!(Rungs::new([300, 300, 120, 200, 40]).map(|r| r.costs().to_vec()), Some(vec![300, 120, 40]));
+    assert_eq!(Rungs::new([300, 300, 120, 200, 40]).as_ref().map(Rungs::costs), Some(&[300, 120, 40][..]));
     assert_eq!(Rungs::new(Vec::new()), None);
     assert_eq!(Leveled::default().options(), vec![Choice::default()], "nothing to show is one option of nothing");
     let (rungs, tags) = Rungs::kept(300, "whole", [(300, "same"), (120, "summary"), (200, "bigger"), (40, "pointer")]);
-    assert_eq!((rungs.costs().to_vec(), tags), (vec![300, 120, 40], vec!["whole", "summary", "pointer"]), "one tag per rung, aligned");
+    assert_eq!((rungs.costs(), tags), (&[300, 120, 40][..], vec!["whole", "summary", "pointer"]), "one tag per rung, aligned");
 }
 
 // what this catches (Cormac on #5426, the view's rule): an item with no level between its whole and

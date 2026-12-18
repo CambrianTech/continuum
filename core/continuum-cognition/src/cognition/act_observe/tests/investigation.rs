@@ -410,7 +410,7 @@ async fn a_near_identical_copy_of_a_peers_line_is_a_pass_not_a_post() {
     .with_acting(body_with_wm(exec.clone(), admission(), Arc::clone(&wm)));
     let (step, _, _) = settle_step(&cycle, burst(), true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
     match step {
-        SettleStep::Passed { reason: Some(r) } => assert!(r.contains("peer_echo:near_identical"), "{r}"),
+        SettleStep::Passed { reason: Some(r), .. } => assert!(r.contains("peer_echo:near_identical"), "{r}"),
         other => panic!("a verbatim copy of a peer's line must not post: {other:?}"),
     }
     assert!(wm.recent().iter().any(|l| l.contains("[echo]")), "{:?}", wm.recent());

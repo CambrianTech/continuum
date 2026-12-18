@@ -88,6 +88,27 @@ impl Faculty for AlwaysAct {
     }
 }
 
+/// Reads the same file every act: a batch that cannot change state, so the same result twice is
+/// a fixed point.
+struct AlwaysRead;
+#[async_trait]
+impl Faculty for AlwaysRead {
+    fn id(&self) -> FacultyId {
+        FacultyId::Deliberation
+    }
+    fn reacts_to_broadcast(&self) -> bool {
+        true
+    }
+    async fn contribute(&self, _ws: &Workspace) -> Option<Contribution> {
+        let read = crate::ai::types::ToolCall { id: "read-1".into(), name: "code/read".into(), input: serde_json::json!({ "path": "src/lib.rs" }) };
+        Some(Contribution::verdict(
+            Decision::Act { calls: vec![read], intent: "read it again".into(), origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished) },
+            0.9,
+            "reads forever",
+        ))
+    }
+}
+
 /// Only ever speaks, and COUNTS how many generations it was asked for — the
 /// instrument for "did the drive hand her another tick, or settle on the first
 /// Speak?".

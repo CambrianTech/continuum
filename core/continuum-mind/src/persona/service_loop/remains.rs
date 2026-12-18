@@ -31,13 +31,7 @@ pub(crate) async fn publish_own_speech(
 /// thread state through.
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
-    /// How many transcript events to consult when computing the
-    /// pre-attach high-water mark. Matches the demo binary's
-    /// `PAGE_RECENT_LIMIT` (currently 50).
-    pub page_recent_limit: usize,
-    /// RAG fetch limit threaded into the inspection request. Today
-    /// matches `page_recent_limit`; future slices may tune
-    /// independently as the RAG layer grows multiple sources.
+    /// RAG fetch limit threaded into the inspection request.
     pub rag_fetch_limit: usize,
     /// "Now" supplied as a function so the loop stays pure-of-clock
     /// for testability — same as `inspect_persona_rag` already does.
@@ -59,7 +53,6 @@ pub struct ServeOptions {
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
-            page_recent_limit: 50,
             rag_fetch_limit: 50,
             now_ms: || {
                 EpochMs::now().millis()

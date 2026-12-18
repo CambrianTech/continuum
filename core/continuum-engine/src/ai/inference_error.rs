@@ -54,6 +54,10 @@ pub(crate) fn transport_diagnostic(error: &reqwest::Error) -> String {
     )
 }
 
+/// The memory tier a [`InferenceError::NoPlace`] found no room on: part of the error's type, so its readers need no
+/// dependency of their own.
+pub use continuum_blocks::TierKind;
+
 /// A generation failure, classified at the adapter seam.
 ///
 /// `Display` deliberately reproduces the operator-facing prose the untyped
@@ -117,9 +121,44 @@ pub enum InferenceError {
     /// unconstrained for a parser that expects the shape. PERMANENT for this adapter.
     FormatUnenforceable { model: String },
 
+    /// The request followed a generation of hers (`after_generation`) her stream no longer ends with: a restart, a
+    /// fold or another act moved it. Nothing was prefilled. PERMANENT for the unchanged request: the caller sends
+    /// her whole prompt once.
+    ContinuationLost(crate::inference::backends::persona_scheduler::ContinuationLost),
+
     /// Her turn's sampler refused: the render's grammar or thinking tags could not become a sampler,
     /// or a step its grammar could not accept. PERMANENT for the same render: resending meets it again.
     Sampler(llama::ChatRefusal),
+
+    /// The node's board had no room for her prompt's forms (`bytes` on `tier`) when her turn was held as blocks:
+    /// nothing was sent. The unchanged request succeeds once the board has room, so the caller parks on the
+    /// board's next release, never resends into the same refusal (the 5090, 2026-12-14: 1,238 refusals read
+    /// as deliberation faults while the drive was full).
+    /// `consumer` is the board consumer that was refused, so the wait reads room where the refusal was.
+    NoPlace { bytes: usize, tier: TierKind, consumer: &'static str },
+
+    /// A gene the request wears would not load against the served model (its file is missing, or was made
+    /// for another base): permanent for the unchanged request, so it is refused, never resent (the M5,
+    /// 2026-12-16: qwen35moe genes asked of a Qwen4 engine).
+    GeneUnloadable(GeneRefusal),
+}
+
+/// Why a gene a request wears cannot be loaded as asked: permanent until the request names another file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GeneRefusal {
+    /// The served model's loader refused the file.
+    Load(llama::LoraLoadRefused),
+    /// Its file could not be read.
+    Unread { path: String, kind: std::io::ErrorKind },
+}
+
+impl std::fmt::Display for GeneRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Load(refused) => write!(f, "{refused}"),
+            Self::Unread { path, kind } => write!(f, "the gene file {path} could not be read: {kind}"),
+        }
+    }
 }
 
 impl InferenceError {
@@ -138,6 +177,9 @@ impl InferenceError {
             Self::ThinkUnenforceable { .. } => false,
             Self::FormatUnenforceable { .. } => false,
             Self::Sampler(_) => false,
+            Self::ContinuationLost(_) => false,
+            Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
+            Self::GeneUnloadable(_) => false,
             Self::Unavailable(_) | Self::Transient(_) | Self::StreamCut { .. } => true,
         }
     }
@@ -236,6 +278,9 @@ impl fmt::Display for InferenceError {
                 "the adapter serving {model} cannot enforce this request's JSON schema: refused rather than answered unconstrained"
             ),
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
+            Self::GeneUnloadable(refused) => write!(f, "a gene she wears would not load: {refused}"),
+            Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
+            Self::NoPlace { bytes, tier, consumer } => write!(f, "the board has no room for {bytes} bytes of {consumer} on {tier:?}"),
         }
     }
 }

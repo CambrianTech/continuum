@@ -25,6 +25,16 @@ pub(super) struct Infeasible {
     pub capacity: usize,
 }
 
+/// A mind alone on the device whose bind still does not fit after every other mind left it and every parked mind's
+/// pages that could go have gone, with the numbers: her caller refits, or she is placed on a larger Core. Binding her
+/// would repeat the failure this refuses (the M5, 2026-12-18 00:01Z: 58.19 GB against a 55.66 GB working set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("her bind makes {need} bytes resident and the device is {short} bytes short with nobody else bound: refit, or a larger Core")]
+pub(super) struct NoRoom {
+    pub need: u64,
+    pub short: u64,
+}
+
 impl Capacity {
     pub(crate) const fn new(tokens: usize) -> Self {
         Self(tokens)
