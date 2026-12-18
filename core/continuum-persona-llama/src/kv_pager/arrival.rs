@@ -1,0 +1,103 @@
+//! An arrival: a mind about to be bound, priced before her bind (UNIFIED-PAGING.md, "The pager"). A bind makes her
+//! pages resident whatever the pager decides, so the room is made before it: the driver says who is coming and what
+//! her bind will make resident that is not now; the pager lets parked minds go for her in the horizon's order, and
+//! says in its own state whether she fits and, when she does not, which bound minds should leave, latest-needed
+//! first. The pager chooses, the driver carries it out; neither waits for the other.
+//!
+//! The M5, 2026-12-18 00:01Z (e2f65df937): three minds of 224k, 649k and 96k tokens were bound beside one another with
+//! no such question asked, 58.19 GB against a 55.66 GB working set, and the device failed the step.
+
+use std::collections::HashSet;
+
+use continuum_flow::dataflow::TopicName;
+use continuum_persona_engine::persona::PersonaId;
+
+/// Where the KV pager says its room, state keyed `Key::ONE`.
+pub const KV_ROOM: TopicName = TopicName("persona/kv-room");
+
+/// A mind about to be bound. `attempt` names this arrival: the same mind coming again is a new one, and an answer is
+/// read only by the arrival it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coming {
+    pub mind: PersonaId,
+    pub attempt: u64,
+    /// The bytes her bind will make resident that are not now: her pages not backed, what her prompt appends, and
+    /// the step's next chunk.
+    pub need: u64,
+}
+
+/// The pager's answer to an arrival, as of the device's own account when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub coming: Coming,
+    /// The bytes she is short of after every parked mind the pager could let go has gone; zero when she fits.
+    pub short: u64,
+    /// When she is short: the bound minds to leave, latest-needed first. A hint: the driver leaves one only if she is
+    /// still bound and idle when it reads this.
+    pub leave: Vec<PersonaId>,
+}
+
+/// The pager's own state: its answer to the arrival it was last told of, none when nobody is coming.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KvRoom {
+    pub answer: Option<Answer>,
+}
+
+/// The bytes an arrival is short of: everything resident regardless (`others`: weights, compute, the bound minds), the
+/// parked minds still resident, and her need, against the device's working set.
+pub(super) fn short_by(working_set: u64, others: u64, parked_resident: u64, need: u64) -> u64 {
+    others.saturating_add(parked_resident).saturating_add(need).saturating_sub(working_set)
+}
+
+/// The bound minds that could leave for `coming`, latest-needed first: those off the horizon (nobody asked for them),
+/// then the horizon's from its end. Never her.
+pub(super) fn leave_order(bound: &HashSet<PersonaId>, by_need: &[PersonaId], coming: PersonaId) -> Vec<PersonaId> {
+    let mut off: Vec<PersonaId> = bound.iter().copied().filter(|mind| *mind != coming && !by_need.contains(mind)).collect();
+    off.sort_by_key(|mind| mind.0); // a set's order is not one: the same room says the same hint
+    off.extend(by_need.iter().rev().copied().filter(|mind| *mind != coming && bound.contains(mind)));
+    off
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mind() -> PersonaId {
+        PersonaId(uuid::Uuid::now_v7())
+    }
+
+    // what this catches (the M5, 2026-12-18 00:01Z): a bind priced at nothing. 23.7 GB of weights and compute and
+    // 26 GB of bound minds left 5.9 GB; a 17 GB mind bound into it and the device failed the step
+    #[test]
+    fn an_arrival_is_short_by_what_the_working_set_cannot_hold() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(short_by(55 * GB, 49 * GB, 0, 17 * GB), 11 * GB);
+        assert_eq!(short_by(55 * GB, 30 * GB, 8 * GB, 17 * GB), 0, "she fits beside the parked minds still resident");
+        assert_eq!(short_by(55 * GB, 30 * GB, 9 * GB, 17 * GB), GB, "a parked mind the host kept counts: only reclaimed bytes are room");
+    }
+
+    // what this catches: the soonest-needed bound mind asked to leave (her next turn rebinds her at once), the arriving
+    // mind named as her own victim, or a bound mind nobody asked for kept while a needed one leaves
+    #[test]
+    fn the_latest_needed_bound_mind_leaves_first_and_never_the_one_coming() {
+        let (soon, later, coming, stray) = (mind(), mind(), mind(), mind());
+        let bound: HashSet<PersonaId> = [soon, later, coming, stray].into_iter().collect();
+        assert_eq!(leave_order(&bound, &[soon, coming, later], coming), vec![stray, later, soon]);
+        let parked = mind(); // on the horizon, not bound: nothing of hers to unbind
+        assert_eq!(leave_order(&bound, &[parked, soon], coming), {
+            let mut off = vec![later, stray];
+            off.sort_by_key(|mind| mind.0);
+            off.push(soon);
+            off
+        });
+    }
+
+    // what this catches: nobody bound but her (one stream, or the first bind after a start): the hint must be empty so
+    // the driver binds her rather than waiting for a victim that does not exist
+    #[test]
+    fn with_nobody_else_bound_nobody_is_asked_to_leave() {
+        let coming = mind();
+        assert!(leave_order(&[coming].into_iter().collect(), &[coming], coming).is_empty());
+        assert!(leave_order(&HashSet::new(), &[], coming).is_empty());
+    }
+}

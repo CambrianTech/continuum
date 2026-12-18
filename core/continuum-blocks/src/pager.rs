@@ -202,6 +202,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
     type Work = Move;
     type Refusal = PageRefusal;
     type Act = PagerAct<K>;
+    type Says = std::convert::Infallible;
 
     /// Her regions not where her consumer uses them: their bytes are the move.
     fn needs(&mut self, mind: K) -> Needs<Move> {

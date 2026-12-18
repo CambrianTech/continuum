@@ -33,6 +33,7 @@ impl Readies for Stager {
     type Work = u64;
     type Refusal = &'static str;
     type Act = ();
+    type Says = std::convert::Infallible;
 
     fn needs(&mut self, mind: u8) -> Needs<u64> {
         let owed = self.owed.lock()[mind as usize]; // the guard drops here, before the match

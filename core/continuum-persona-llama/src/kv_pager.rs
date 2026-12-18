@@ -16,7 +16,11 @@
 //! chapter's next steps (a page's own worth, shared pages held once, the next activity's subtree) refine the unit, and
 //! a discrete device's leaf moves the same decisions by DMA.
 
+mod arrival;
+pub use arrival::{Answer, Coming, KvRoom, KV_ROOM};
+
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use continuum_flow::dataflow::TopicName;
 use continuum_flow::Qos;
@@ -37,6 +41,13 @@ pub enum KvAct {
     Bound(PersonaId),
     /// The bound minds' pages grew (a prefill landed): the room is read again.
     Grew,
+    /// She is about to be bound (kv_pager/arrival.rs): her residency says which device, and the room is made for her
+    /// need before her bind. The newest arrival is the one answered; the same arrival said again changes nothing.
+    Coming { coming: Coming, residency: ResidencyHandle },
+    /// That arrival is not coming after all (her turn ended, or another mind took the step): nothing is held for it.
+    Withdrawn { mind: PersonaId, attempt: u64 },
+    /// She left the engine with nothing parked (a one-off dropped): she is bound no longer.
+    Left(PersonaId),
 }
 
 /// The KV pager never refuses a mind: one it cannot bring back now waits for room, and her bind brings her back.
@@ -59,6 +70,12 @@ pub struct KvPager {
     keep: HashSet<PersonaId>,
     /// What the OS has displaced and relief has not yet answered.
     displaced: Displaced,
+    /// Every mind bound now, parked before or not: who could leave for an arrival.
+    bound: HashSet<PersonaId>,
+    /// The arrival being answered, and her residency (the device she is coming to).
+    coming: Option<(Coming, ResidencyHandle)>,
+    /// Its own state as last decided: the answer to that arrival.
+    room: Arc<KvRoom>,
 }
 
 impl KvPager {
@@ -73,24 +90,36 @@ impl KvPager {
     /// Relief: keep the soonest-needed parked minds within room, let the rest go.
     fn relieve(&mut self) {
         self.held.retain(|_, held| held.residency.resident().is_some()); // her blocks were freed: nothing of hers is held
-        let Some(device) = self.held.values().find_map(|held| held.residency.device_memory()) else {
+        if self.coming.as_ref().is_some_and(|(_, residency)| residency.resident().is_none()) {
+            self.coming = None; // her blocks were freed before her bind: nobody is coming
+        }
+        let coming = self.coming.as_ref().map(|(coming, _)| *coming);
+        let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|(_, residency)| residency.device_memory()));
+        let Some(device) = device else {
             self.keep = self.held.keys().copied().collect(); // no device here holds pages resident by a view
+            self.answer(coming.map(|coming| Answer { coming, short: 0, leave: Vec::new() })); // nor bounds a bind
             return;
         };
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
+        // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
+        let hers = coming.and_then(|coming| self.held.get(&coming.mind).filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached));
+        let taken = coming.map_or(0, |coming| coming.need).saturating_add(hers.unwrap_or(0)); // map_or, unwrap_or: nobody coming takes nothing
         let host = continuum_host::host_memory::read();
         // the resident keep their places before any comes back: minds take the Core in turn, so trading a resident
         // mind for a sooner-needed one misses at every bind (the M5, 2026-12-12 21:50Z: 77 let go and 77 missed a
         // minute at a steady room, each miss's step 93 ms against 33)
         let order: Vec<(PersonaId, u64, bool)> = self.by_need().into_iter()
+            .filter(|mind| coming.is_none_or(|coming| coming.mind != *mind))
             .filter_map(|mind| self.held.get(&mind).filter(|held| !held.bound).map(|held| (mind, held.reached, held.residency.resident() == Some(true))))
             .collect();
         let room = match host.and_then(|reading| host_room(reading, self.displaced.unanswered(reading), resident, &order)) {
             Some(host) => room(device, parked).min(host),
             None => room(device, parked),
         };
-        let (keep, kept) = keep_within(&order, room);
+        let room = room.saturating_sub(taken);
+        let (mut keep, kept) = keep_within(&order, room);
+        keep.extend(coming.map(|coming| coming.mind));
         self.keep = keep;
         let (mut ended, mut away, mut given) = (0u32, 0u64, 0u64);
         for (mind, reached, _) in order {
@@ -122,6 +151,27 @@ impl KvPager {
                 "the KV pager let the latest-needed parked minds' pages go, keeping the soonest within the working set"
             );
         }
+        // her answer credits only what was given back: the device's account and each parked mind's residency, read now
+        let answer = coming.map(|coming| {
+            let device = self.coming.as_ref().and_then(|(_, residency)| residency.device_memory()).unwrap_or(device); // unwrap_or: her blocks freed since, the reading above stands
+            let others = (device.allocated as u64).saturating_sub(parked);
+            let still: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
+            let short = arrival::short_by(device.working_set as u64, others, still, coming.need);
+            let leave = if short > 0 { arrival::leave_order(&self.bound, &self.by_need(), coming.mind) } else { Vec::new() };
+            Answer { coming, short, leave }
+        });
+        self.answer(answer);
+    }
+
+    /// Its state says `answer`; a new value only when it differs, so an unchanged room wakes nobody.
+    fn answer(&mut self, answer: Option<Answer>) {
+        if self.room.answer != answer {
+            if let Some(Answer { coming, short, leave }) = answer.as_ref().filter(|answer| answer.short > 0) {
+                continuum_base::probe!(class = "persona.kv_pager.short", key = ?coming.mind, need = coming.need, short = *short, leave = leave.len() as u64,
+                    "a mind about to be bound does not fit after every parked mind that could go has gone");
+            }
+            self.room = Arc::new(KvRoom { answer });
+        }
     }
 }
 
@@ -133,6 +183,12 @@ impl Readies for KvPager {
     type Work = u64;
     type Refusal = KvRefusal;
     type Act = KvAct;
+    type Says = KvRoom;
+    const SAYS: Option<TopicName> = Some(KV_ROOM);
+
+    fn says(&self) -> Option<Arc<KvRoom>> {
+        Some(Arc::clone(&self.room))
+    }
 
     fn heard(&mut self, horizon: &Horizon<PersonaId>) {
         // least slack first; among equal slack the most recently served, whose next turn is the nearest
@@ -169,13 +225,33 @@ impl Readies for KvPager {
         match act {
             KvAct::Parked { mind, residency, reached } => {
                 self.held.insert(mind, Held { residency, reached, bound: false });
+                self.bound.remove(&mind);
             }
             KvAct::Bound(mind) => {
                 if let Some(held) = self.held.get_mut(&mind) {
                     held.bound = true;
                 }
+                self.bound.insert(mind);
+                if self.coming.as_ref().is_some_and(|(coming, _)| coming.mind == mind) {
+                    self.coming = None; // she arrived
+                }
             }
             KvAct::Grew => {}
+            KvAct::Coming { coming, residency } => {
+                if self.coming.as_ref().is_some_and(|(held, _)| *held == coming) {
+                    return None; // the same arrival said again: its answer stands
+                }
+                self.coming = Some((coming, residency));
+            }
+            KvAct::Withdrawn { mind, attempt } => {
+                if !self.coming.as_ref().is_some_and(|(coming, _)| coming.mind == mind && coming.attempt == attempt) {
+                    return None; // an arrival already superseded or bound
+                }
+                self.coming = None;
+            }
+            KvAct::Left(mind) => {
+                self.bound.remove(&mind);
+            }
         }
         self.relieve();
         None // nothing of its is ever in flight: a residency change returns when it is done

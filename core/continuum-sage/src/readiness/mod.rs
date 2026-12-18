@@ -17,6 +17,7 @@ pub use part::{Readiness, ReadinessIn};
 mod tests;
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use continuum_flow::dataflow::TopicName;
@@ -117,6 +118,16 @@ pub trait Readies: Send + 'static {
     type Refusal: Clone + std::fmt::Debug + PartialEq + Send + Sync + 'static;
     /// What only this leaf is handed (a block to hold, a fence that fired), routed to [`Readies::act`].
     type Act: Send + 'static;
+    /// What it says of itself beside its table (the pager's room): a state the parent publishes on [`Self::SAYS`]
+    /// whenever it changed. A leaf with nothing of its own to say names `Infallible` and leaves the rest.
+    type Says: PartialEq + Send + Sync + 'static;
+    /// Where [`Self::Says`] is published, state keyed `Key::ONE`; `None` when the leaf says nothing of its own.
+    const SAYS: Option<TopicName> = None;
+
+    /// Its own state now, asked after every input; said only when it differs from what was last said.
+    fn says(&self) -> Option<Arc<Self::Says>> {
+        None
+    }
 
     /// The horizon the parent now follows, before it asks any mind what she needs: a leaf that makes room (the pager's
     /// relief) lets go of what the latest-needed minds hold first. Most leaves only prepare, and hear nothing here.

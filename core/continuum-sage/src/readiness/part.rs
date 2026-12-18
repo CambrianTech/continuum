@@ -49,6 +49,8 @@ struct Entry<R: Readies> {
 pub struct Readiness<R: Readies> {
     leaf: R,
     says: Publisher<Table<R::Mind, R::Refusal>>,
+    /// The leaf's own state and what was last said of it, where it says one (`Readies::SAYS`).
+    own: Option<(Publisher<R::Says>, Option<Arc<R::Says>>)>,
     /// The horizon's minds this part tracks, in the horizon's order.
     minds: Vec<Entry<R>>,
     /// Seconds a unit of its work takes (its own unit: bytes, tokens, nodes), over every unit it advanced.
@@ -60,7 +62,11 @@ pub struct Readiness<R: Readies> {
 impl<R: Readies> Readiness<R> {
     /// The part for `leaf`, its table claimed on `bus` (one writer to a topic).
     pub fn new(leaf: R, bus: &Bus) -> Result<Self, Taken> {
-        Ok(Self { leaf, says: bus.publisher(R::TOPIC, Key::ONE)?, minds: Vec::new(), per_unit: Ewma::new(Fraction::QUARTER), last: None })
+        let own = match R::SAYS {
+            Some(topic) => Some((bus.publisher(topic, Key::ONE)?, None)),
+            None => None,
+        };
+        Ok(Self { leaf, says: bus.publisher(R::TOPIC, Key::ONE)?, own, minds: Vec::new(), per_unit: Ewma::new(Fraction::QUARTER), last: None })
     }
 
     fn asked(&mut self, mind: R::Mind) -> State<R> {
@@ -185,6 +191,12 @@ impl<R: Readies> Readiness<R> {
     fn publish_and_go_on(&mut self, ctx: &mut Ctx<Self>) {
         let table = self.table();
         ctx.publish(&mut self.says, table);
+        if let (Some((says, said)), Some(now)) = (self.own.as_mut(), self.leaf.says()) {
+            if said.as_deref() != Some(&*now) {
+                says.publish_shared(Arc::clone(&now), ctx.provenance());
+                *said = Some(now);
+            }
+        }
         self.last = Some(ctx.provenance());
         let idle = !self.minds.iter().any(|entry| matches!(entry.state, State::InFlight { .. }));
         if idle && self.minds.iter().any(|entry| matches!(entry.state, State::Preparing(_))) {
