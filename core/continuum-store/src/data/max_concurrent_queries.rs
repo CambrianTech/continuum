@@ -416,8 +416,16 @@ impl DataState {
     /// `$HOME` remains the explicit home override; otherwise the native home
     /// directory is used (including Windows launches without a shell's HOME).
     pub(super) fn resolve_handle(&self, handle: &str) -> Result<String, String> {
-        Self::resolve_node_or_backend(handle, crate::paths::continuum_home, ||
-            Self::resolve_handle_with(handle, |key| std::env::var(key).ok(), dirs::home_dir))
+        // An opened store keeps its file (cards e29b2b80/b52c14ed/20b8245a): the first successful resolution is pinned to this state, and every later call — adapter pool, vector corpus, cache invalidation — reuses that binding. `resolve_handle` reads process env (`HOME` for `"main"`), and tests pin those vars mid-run (HomeGuard) — re-reading per call would land the ensure on one database and the next batch on an empty other ("no such table: chat_arrivals"). A FAILED resolution is not pinned: it retries next time. The pin lives in the resolver itself so no site can bypass it (card 20b8245a).
+        if let Some(pinned) = self.handle_bindings.get(handle) {
+            return Ok(pinned.value().clone());
+        }
+        let resolved = Self::resolve_node_or_backend(handle, crate::paths::continuum_home, ||
+            Self::resolve_handle_with(handle, |key| std::env::var(key).ok(), dirs::home_dir))?;
+        // Stored copy: insert takes ownership and this call returns `resolved`.
+        let binding = resolved.clone();
+        self.handle_bindings.insert(handle.to_string(), binding);
+        Ok(resolved)
     }
 
     pub(super) fn resolve_node_or_backend(
