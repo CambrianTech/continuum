@@ -4,14 +4,15 @@
 //! a turn whose mind has no room yet is not offered to the lane until the room's state changes, and the thread
 //! sleeps on its queue when every turn is such a one, woken by that change.
 //!
-//! One arrival at a time: the pager answers the newest, so a second unbound mind waits for the first to be bound or
-//! withdrawn. The M5, 2026-12-18 00:01Z (e2f65df937): with no such question, minds of 224k, 649k and 96k tokens were
+//! One arrival at a time: the pager answers the newest, so only a bounded turn may supersede a
+//! background arrival. Other peers wait for the first to be bound or withdrawn.
+//! The M5, 2026-12-18 00:01Z (e2f65df937): with no such question, minds of 224k, 649k and 96k tokens were
 //! bound beside one another, 58.19 GB against a 55.66 GB working set, and the device failed the step.
 
 use continuum_flow::dataflow::{OwnerId, Reader, Snapshot};
 use continuum_flow::Qos;
 use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, KV_ROOM};
-use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Wiring};
+use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Urgency, Wiring};
 
 use super::*;
 
@@ -106,10 +107,16 @@ impl Arrivals {
         self.room.latest().map(|snapshot| snapshot.revision.through)
     }
 
-    /// Whether the turn of `mind`, who is not bound, is offered to the lane now.
-    pub(super) fn offered(&self, mind: PersonaId) -> bool {
-        match self.said {
-            Some((coming, _)) if coming.mind != mind => false, // one arrival at a time
+    /// Read the pending mind's oldest turn once per pick. Its need can change
+    /// while the pager answers. A background arrival must never hide a bounded
+    /// mind from SAGE. Only the selected turn sends a replacement Coming, and
+    /// make_room still requires the matching attempt before binding.
+    pub(super) fn offers(&self, mut queue: impl Iterator<Item = (PersonaId, Urgency)>) -> impl Fn(PersonaId, Urgency) -> bool + '_ {
+        let background = self.said.is_some_and(|(coming, _)| {
+            queue.find(|(id, _)| *id == coming.mind).is_some_and(|(_, need)| need.wait_bound().is_none())
+        });
+        move |mind, need| match self.said {
+            Some((coming, _)) if coming.mind != mind => background && need.wait_bound().is_some(),
             Some((_, Held::Room(seen))) => self.revision() != seen,
             Some((_, Held::Not)) | None => true,
         }
@@ -240,7 +247,7 @@ mod tests {
     }
 
     // what this catches: a stale room read as an answer (her turn offered at every pick while nothing changed: the
-    // engine thread spins and the lane's steps go to a turn that cannot move), a second arrival offered while the
+    // engine thread spins and the lane's steps go to a turn that cannot move), a peer of equal need offered while the
     // first is unanswered (the pager answers one), or the thread asleep on a room that already changed
     #[tokio::test]
     async fn a_turn_waiting_for_room_is_offered_again_only_when_the_room_changes() {
@@ -248,16 +255,23 @@ mod tests {
         let mut says = continuum_sage::component::Source::<KvRoom>::on(&bus, KV_ROOM, Key::ONE, "test-room").expect("test: the first claim");
         let (coming, other) = (mind(), mind());
         let arriving = Coming { mind: coming, attempt: 1, need: 4 };
+        let queue = || [(coming, Urgency::Content)].into_iter();
         let waits = arrivals(&bus, Some((arriving, Held::Room(None))));
-        assert!(!waits.offered(coming) && waits.waits(), "nothing said yet: her turn is held and the thread may sleep");
-        assert!(!waits.offered(other), "one arrival at a time");
+        assert!(!waits.offers(queue())(coming, Urgency::Content) && waits.waits(), "nothing said yet: her turn is held and the thread may sleep");
+        assert!(!waits.offers(queue())(other, Urgency::Content), "one arrival at a time");
+        // M5: a pending background bind hid Aris for 1,868 seconds.
+        let offer = waits.offers([(coming, Urgency::Content), (coming, Urgency::Want)].into_iter());
+        assert!(offer(other, Urgency::Want) && offer(other, Urgency::Urgent));
+        assert!(!offer(coming, Urgency::Want), "her own unanswered request still waits");
+        assert!(!waits.offers([(coming, Urgency::Want)].into_iter())(other, Urgency::Want));
         says.say(KvRoom::default());
-        assert!(waits.offered(coming) && !waits.waits(), "the room said something: she looks again");
+        assert!(offer(other, Urgency::Want), "a ready background answer cannot hide a bounded waiter either");
+        assert!(waits.offers(queue())(coming, Urgency::Content) && !waits.waits(), "the room said something: she looks again");
         let seen = arrivals(&bus, Some((arriving, Held::Room(waits.revision()))));
-        assert!(!seen.offered(coming) && seen.waits(), "the same room she already read");
+        assert!(!seen.offers(queue())(coming, Urgency::Content) && seen.waits(), "the same room she already read");
         let said = arrivals(&bus, Some((arriving, Held::Not)));
-        assert!(said.offered(coming) && !said.waits(), "just said: she asks the room");
+        assert!(said.offers(queue())(coming, Urgency::Content) && !said.waits(), "just said: she asks the room");
         let nobody = arrivals(&bus, None);
-        assert!(nobody.offered(other) && !nobody.waits(), "nobody coming: every turn is offered and nothing sleeps on the room");
+        assert!(nobody.offers(std::iter::empty())(other, Urgency::Content) && !nobody.waits(), "nobody coming: every turn is offered and nothing sleeps on the room");
     }
 }
