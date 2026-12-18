@@ -29,7 +29,7 @@ fn main() -> Result<(), String> {
     llama::backend_init();
     let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
-    let window = u32::try_from(depth + 2 * steps + 4096).map_err(|e| e.to_string())?;
+    let window = u32::try_from(depth + 8 * steps + 8192).map_err(|e| e.to_string())?;
     let params = ContextParams { n_ctx: window * streams, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -80,6 +80,56 @@ fn main() -> Result<(), String> {
         }
     }
     said(&tier, "alternating");
+    // several minds in one step, as the Core batches them: every set and every leader is a graph of its own
+    let together = |tier: &mut UnifiedTier<'_, '_>, held: &mut Vec<(MindId, Blocks, Pos)>, who: &[usize], chunk: Option<&[i32]>| -> Result<(), String> {
+        let steps: Vec<(MindId, Step)> = who
+            .iter()
+            .enumerate()
+            .map(|(at, &i)| {
+                let tokens = match chunk.filter(|_| at == 0) {
+                    Some(chunk) => Tokens::copied(chunk),
+                    None => Tokens::One(token),
+                };
+                (held[i].0, Step { tokens, from: held[i].2, logits_at_end: true, genes: Arc::clone(&base_genes()), learns: None })
+            })
+            .collect();
+        let refs: Vec<(MindId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();
+        tier.submit_batch(&refs).map_err(|e| e.to_string())?;
+        tier.settle().map_err(|e| e.to_string())?;
+        for (at, &i) in who.iter().enumerate() {
+            let moved = chunk.filter(|_| at == 0).map_or(1, <[i32]>::len);
+            held[i].2 = held[i].2.advanced(moved).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    };
+    let all: Vec<usize> = (0..minds).collect();
+    for _ in 0..steps {
+        together(&mut tier, &mut held, &all, None)?;
+    }
+    said(&tier, "all minds in one step");
+    for lead in 1..minds {
+        let mut order = all.clone();
+        order.rotate_left(lead);
+        together(&mut tier, &mut held, &order, None)?;
+        said(&tier, &format!("mind {lead} leads the step"));
+    }
+    for a in 0..minds {
+        for b in 0..minds {
+            if a != b {
+                together(&mut tier, &mut held, &[a, b], None)?;
+            }
+        }
+    }
+    said(&tier, "every pair, each leading");
+    let chunk = vec![token; 2048];
+    together(&mut tier, &mut held, &all, Some(&chunk))?;
+    said(&tier, "mind 0 prefills 2048 beside the others' tokens");
+    for _ in 0..steps {
+        for i in 0..minds {
+            one(&mut tier, &mut held, i)?;
+        }
+    }
+    said(&tier, "alternating again");
     drop(held);
     Ok(())
 }

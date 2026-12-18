@@ -85,6 +85,7 @@ impl Driver<'_, '_> {
         };
         self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
         self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched });
+        self.watch_compute(&super::compute_watch::Landed { mind: turn.id, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, at: at as u64, switched });
         if let Ok(Advanced::Done { tokens_generated, .. }) = advanced {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
             if let Some(account) = self.engine.tier().device_account() {

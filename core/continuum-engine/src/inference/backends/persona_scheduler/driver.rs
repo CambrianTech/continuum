@@ -44,6 +44,8 @@ pub(super) enum TurnError {
     Retire(#[from] RetireError),
     #[error(transparent)]
     Batch(#[from] BatchError),
+    #[error(transparent)]
+    NoRoom(#[from] admission::NoRoom),
     #[error("no mind is active after the switch")]
     NoneActive,
     #[error(transparent)]
@@ -113,6 +115,7 @@ enum Tenure {
 }
 
 mod arrival;
+mod compute_watch;
 mod ending;
 mod history;
 mod lane;
@@ -188,6 +191,8 @@ struct Driver<'c, 'm> {
     record: Outbox<record::Fact>,
     /// What the KV pager is told: facts, said and never waited on. `None` when another writer holds its table.
     pager: Option<residency::PagerSayer>,
+    /// The most compute said, so the step that grows it is named (driver/compute_watch.rs).
+    compute: compute_watch::ComputeWatch,
     /// The arrival said to the pager and how its turn waits for room (driver/arrival.rs).
     arrival: arrival::Arrivals,
     /// The probe-log write failures counted at the last settle: a stop reports those since.
@@ -405,6 +410,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         emit: Outbox::new(emit),
         record: Outbox::new(record),
         pager: residency::sayer(&stages_on),
+        compute: compute_watch::ComputeWatch::default(),
         arrival: arrival::Arrivals::watching(
             {
                 let wake = wake.clone();
@@ -575,18 +581,13 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
         }
-        if driver.engine.active() != Some(turns[index].id) {
-            match driver.make_room(&turns[index], &turns) {
-                Ok(arrival::Admit::Go) => {}
-                Ok(arrival::Admit::Waits) => continue,
-                Err(refused) => {
-                    log.warn(&format!("turn refused: {refused}"));
-                    driver.end(turns.remove(index), Ending::Refused(refused));
-                    continue;
-                }
-            }
-        }
-        let ending = match driver.step(&mut turns[index]) {
+        // making room is part of her step: what it refuses, a failed device included, is answered where a step's is
+        let advanced = match driver.make_room(&turns[index], &turns) {
+            Ok(arrival::Admit::Go) => driver.step(&mut turns[index]),
+            Ok(arrival::Admit::Waits) => continue,
+            Err(refused) => Err(refused),
+        };
+        let ending = match advanced {
             Ok(Advanced::Continues) => {
                 driver.stepped_since_recovery();
                 crate::inference::llama_server::engine_step(turns[index].req.request); // completed progress the act deadline reads
