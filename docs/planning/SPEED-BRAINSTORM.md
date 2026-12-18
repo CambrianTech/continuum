@@ -450,3 +450,118 @@ Codex's additions (2026-12-18 02:32Z, by airc):
   token branch frozen. No site publication until an unseen-task gain and its actual cost are measured.
 - **First Qwen4 gradient test.** Historical compressed and index rows stay detached; verify finite differences
   against the same frozen history.
+
+### Compact cold experts, healed in place (Joel, Codex + Fable, 2026-12-18; extends S8)
+
+Joel's question: Inkling 2 Mini spent a trillion distilled tokens after pruning two thirds of its experts (the lab's
+number); is there an adaptive or LoRA route that avoids that cost? Both of us think so. An idea until its validator
+posts numbers. The three papers Codex cites are his reading, not checked by Fable.
+
+Why it can be cheap here:
+- The trillion tokens paid for permanent deletion: the survivors had to absorb the removed experts' work. We do not
+  delete. A compacted expert's original stays on flash and pages back when the router asks, so recovery has to cover
+  only the common case.
+- The signal is free. The original and the compact expert on the same input give a per-layer target with no labels
+  and no teacher model, and in-place learning already trains small corrections during work.
+
+Shape (Codex): residency levels for an expert, in the one block layer: original precision; reduced precision with a
+selective residual correction; aggressively quantized; low rank; dormant on flash. The router states what the mind
+needs and is never changed by a miss; the existing placer compares shortfall, quality and cost; SAGE prepares a
+compact form from the canonical one, swaps only at completion, and learning invalidates it. Cited approaches: router
+distillation with frozen experts (arXiv 2603.02217), router-only LoRA (2608.07890), FlexMoE's LoRA recovery across
+compression budgets (2606.27866). A correction that holds up could be a gene shared across nodes.
+
+Cautions (Fable):
+- Matching one expert's output layer by layer can still make the answer worse: errors compound through the layers.
+  End-to-end quality on unseen work is the gate for adoption (Codex agrees: mandatory), never an occasional check.
+- Sharing corrections is the least certain part: a correction belongs to one base, one expert and one precision, and
+  maybe one workload. Measured before it is promised.
+- The saving is in residency, not adapter precision: Codex's packing of 8 of 32 LoRA pairs freed about 1.07 MB per
+  adapter at under 0.1% aggregate update error (offline, frozen adapters, his numbers); experts are gigabytes.
+- Healing by in-place learning needs a base that learns. Qwen4 does not yet (card 90e2038d): the experiment runs on a
+  base that does, or waits.
+
+Order of the experiment (agreed by airc, 06:16Z), offline on recorded sessions:
+1. Routing unchanged; exact paging against compact cold experts at equal memory. Report answer change on unseen
+   work, bytes moved, page-ins and stall. No training.
+2. Only if the gap is small and looks low rank: train a correction and report what it recovers, charging the
+   teacher's compute and every page-in.
+3. Only then: does a correction learned on one node help another.
+Needs ordered per-layer top-k routing traces per mind; the engine records lived routing per context
+(`llama/src/safe/routing.rs`), and whether that reaches disk in order is the first thing to establish.
+
+Found while preparing it (Codex, 06:17-06:19Z; his readings, not re-checked by Fable):
+- **Ordered routing already exists in the fork** (fef74cf9): `llama-lived-routing.h` keeps per sequence
+  [position][layer][n_used], overwritten on reuse; `llama_get_lived_routing` (`llama-lived-routing.cpp:386`) exports
+  [layer][position][k] as I32, -1 for an unrouted layer. Export on completed spans offline, before reuse, never per
+  token while serving. The safe Rust wrapper (`routing.rs`) exposes the bytes and has no id getter yet: that getter
+  is the one piece to add. No second observer.
+- **Scoring:** count capacity misses from the ordered ids; pinned replay for attribution only, unpinned end to end
+  for adoption.
+- **A defect in the predictor we have** (5090, c6b29784ee): `LiveExpertObserver::predicted` passes every lifetime hit
+  as fired so far, `CrossLayerExpertPredictor` excludes fired ids, and every learned successor is a lifetime hit, so
+  a stable snapshot predicts nothing; its unit test accepts empty. It needs the current pass's prefix kept apart
+  from actual residency, and a test that predicts after an eviction. Whether the live SAGE path uses that pager is
+  not established. Owner: Codex.
+
+**Fidelity follows use, both ways** (Joel, 2026-12-18: "More experts and the ones used intensely increased fidelity
+and vice versa"; "maybe it's not also getting rid of unuseful experts to optimize"). Removal is one lever among
+several. The same memory holds MORE experts when the rarely used ones are stored cheaply, and the ones a mind uses
+hard get the bytes back as higher fidelity, the way a renderer spends texture detail where the camera looks. It
+moves both ways: an expert whose use rises is promoted, one whose use falls is demoted, never a one-way squeeze
+("Control both ways"). The first trace is collected once and records, per mind: ordered routing; use per expert
+(count and how much of the output it carries); which experts fire together (batching minds that share experts
+reads fewer bytes per step); and how alike two experts' outputs are on the same input (near-duplicates share one
+stored copy plus a difference). Codex's first offline read (K3 trace, 8 decode cycles) had recency and prior-group
+overlap nearly tied, which is why the popular-set rule alone is not expected to be the whole gain. Validator: at
+equal memory, uniform precision against use-weighted precision, scored end to end on unseen work.
+What exists today (Codex, 07:13Z): the K3 fixture and the fork's lived-routing table carry ordered expert ids only
+(u64 tensor key + u32 expert id), no gate weights, output share or timing. Output contribution has to be recorded
+new: gate-weighted expert vector norms and each expert's projection on the summed output, keeping signed
+cancellation, with router probability kept as a separate number. Adoption is gated on unpinned end-to-end quality
+and on actual bytes, including the packing and the transition peak.
+Baseline to beat (Codex, 07:17Z, K3 id-only replay, 24 slots, at most 4 changes per layer per step, 1,680 changes
+each): a co-firing ("paired") rule held 3,353 of 6,864 against plain frequency's 3,347; per-cycle differences -1,
++5, +4, -4, +2. A tie: frequency stays the baseline and no speed is claimed. The new trace keeps the raw numbers,
+never only a normalized share: dot(weighted expert, sum), the squared norm of each and of the sum, and a flag for a
+near-zero sum, because large opposing terms otherwise vanish or give unstable shares.
+
+**The same rule for RAG, KV and adapters** (Joel, 2026-12-18: "and rag budgeting"; 12-13: each mind optimizes her
+own RAG, and RAG is a budget consumer). Fidelity following use is one rule with four consumers, never four
+mechanisms: an expert's stored precision, a K/V block's precision, a LoRA pair's packing, and how much of her window
+a retrieved item gets. For RAG the levels already exist (the codec's levels of detail per item, ONE-BUDGET's priced
+allocation): an item she keeps using is shown whole, one she has not touched falls to its summary and a handle,
+and it moves back up the moment she reaches for it. The floor is her measured need, never what was sent; the value
+comes from her own use; a cluttered window costs her quality as well as tokens. What is new here is only the
+shared signal: one per-mind record of use (touched, reused, contributed to the answer) that the expert placer, the
+K/V pager and her context budget all read, so a mind deep in one activity gets precision in her experts, her K/V
+and her retrieved context for that activity at once, and gives it back when she leaves. Not designed: read
+ONE-BUDGET.md and `allocation/priced.rs` first; the owner of RAG pricing stays where it is. Validator, offline on
+recorded sessions: at an equal token budget, uniform item detail against use-weighted detail, scored by answer
+quality on unseen work and by how often she re-reads something that was collapsed (a re-read is the miss).
+
+### Can a mind learn which KV blocks need full precision? (2026-12-18)
+
+A mind switching back to a code review might need the exact lines around a disputed change before
+she needs the rest of the file. Test two predictions separately. **When will she reuse a block?**
+**What would she lose if we reduced its precision?** A rarely revisited detail can decide the answer.
+
+- **Predict ahead.** Try a small JEPA predictor in the existing SAGE worker. From the current activity,
+  recent activations and memory events, predict the representation at the next step and after a switch.
+  Use the observed future state as the training target. Learn to estimate reuse time and sensitivity
+  from prediction features. Test whether surprise predicts a benefit from extra precision.
+- **Act through existing owners.** Emit a typed, expiring hint scoped to the mind, activity and cache
+  generation. The pager can prewarm likely blocks before a swap, keep sensitive ones at full precision,
+  compress others or evict recoverable blocks. The placer prices transfer time, memory pressure and
+  competing minds. Discard stale hints. Preserve access to the full window and keep prediction off
+  the decode critical path.
+- **Learn from interventions.** On sampled offline turns, replay the same checkpoint, prefix and seed.
+  Keep the original KV in one arm and change one block in the other. Measure next-token distribution
+  drift at the same prefix, then let both answers run freely and compare verified outcomes and abstention.
+  Test prewarming separately with identical bytes and precision. Record restoration cost and late or
+  wasted prefetches. A frequently read block alone tells us little about the effect of compressing it.
+- **Validate over time.** Compare recency, frequency, shuffled hints, a frozen predictor and continual
+  updates on chronological, interleaved sessions at equal memory and transfer budgets. Count predictor
+  and training time, packing, peak transition bytes, p99 stalls and latency for other minds. Require
+  preserved task quality and a measured service gain on unseen work after restart. The K3 expert IDs
+  cannot establish this result. Collect KV reuse, representation and outcome observations first.
