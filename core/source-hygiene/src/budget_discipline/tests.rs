@@ -113,6 +113,13 @@ fn uncapped_appends_fall_and_touched_files_have_none() {
 #[test]
 fn log_statements_only_fall() {
     assert_eq!(found(&LogStatements, CONSUMER, "continuum_base::probe!(class = \"a.b\", \"said\");"), 1);
+    // a result an offline tool prints is its product; a diagnostic there, and anything a binary the node runs prints, count
+    let (example, replay, cli) = ("core/continuum-persona-llama/examples/step_memory.rs", "core/continuum-capture/src/bin/lane_decisions/main.rs", "core/continuum-core/src/bin/continuum/install.rs");
+    assert_eq!(found(&LogStatements, example, "println!(\"compute {gb}\");"), 0);
+    assert_eq!(found(&LogStatements, replay, "println!(\"{row}\");"), 0);
+    assert_eq!(found(&LogStatements, example, "tracing::warn!(\"no device\");"), 1);
+    assert_eq!(found(&LogStatements, replay, "continuum_base::probe!(class = \"a.b\", \"said\");"), 1);
+    assert_eq!(found(&LogStatements, cli, "println!(\"installed\");"), 1);
     let sites = scan(&[&LogStatements]);
     crate::ratchet::hold_sites("log_statements", &sites, crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::SweptByCrate), || {
         "log statements rose. Delete one nothing reads for each you add.".to_owned()
