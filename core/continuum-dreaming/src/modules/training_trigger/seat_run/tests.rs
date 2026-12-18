@@ -367,3 +367,24 @@ fn a_lesson_too_long_commits_what_was_learned_before_the_seat_is_measured_again(
     assert!(resized.progress().is_empty(), "the new seat starts cold, with B (position 1) still pending");
     assert_ne!(resized.seat, id);
 }
+
+// Quarantine reached the trainer before the step refusal on the 5090.
+#[test]
+fn quarantine_then_step_refusal_requests_release_once_and_keeps_guards() {
+    let port = Port::default();
+    let mut run = seated(&port);
+    let seat = run.seat;
+    let step = run.learn(&port, Position { submission: Uuid::new_v4(), learned: 0 }, lesson(), 0, guard().0).expect("seated");
+    let held = run.held();
+    let quarantine = Said::Seat { seat, state: SeatState::Quarantined { why: Arc::from("optimizer workspace allocation was refused") } };
+    let refusal = Said::Step { seat, step, outcome: StepOutcome::Refused { why: Arc::from("her restoration was not confirmed: the seat is quarantined") } };
+    run.hear(&port, &quarantine);
+    run.hear(&port, &refusal);
+    run.hear(&port, &quarantine);
+    assert!(!run.ready());
+    assert_eq!(run.held(), held);
+    assert!(run.progress().is_empty());
+    assert_eq!(port.told.lock().iter().filter(|t| **t == Told::Release(seat)).count(), 1);
+    run.hear(&port, &Said::Seat { seat, state: SeatState::Released });
+    assert_eq!(run.held(), 0);
+}
