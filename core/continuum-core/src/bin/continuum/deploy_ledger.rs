@@ -174,6 +174,31 @@ pub(super) enum LedgerRead {
     DroppedRetiredDirtyRefusal { request: String, build: String, reason: String },
 }
 
+/// The one part of an old receipt this migration needs to see, decoded by field name into a typed
+/// shape at the seam — never read out of JSON as a spelling. `kind` decides whether the recorded
+/// refusal is the retired one; request/build/reason are the facts its drop note names. Every field
+/// defaults so a hand-edited receipt that omits some still migrates: the note then says what it has.
+#[derive(serde::Deserialize)]
+struct RetiredRefusalProbe {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    request: String,
+    #[serde(default)]
+    build: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// The ledger's outer shape as far as the probe is concerned. Serde ignores unknown fields; a
+/// receipt whose `refusal` cannot be typed parses as None — migrating nothing, and letting the
+/// strict decode judge it exactly as before.
+#[derive(serde::Deserialize)]
+struct ReceiptProbe {
+    #[serde(default)]
+    refusal: Option<RetiredRefusalProbe>,
+}
+
 impl ConsumeLedger {
     /// Only observed adoption resolves an incident. It never changes the newer
     /// request's selected build or forgives failures belonging to another build.
@@ -251,19 +276,18 @@ impl ConsumeLedger {
             }
             return Err(invalid("unrecognized receipt shape".into()));
         }
-        // Migration point: the kind is checked on the raw JSON, before a strict decode that no
-        // longer knows the variant. The receipt is owned first so the removal can take &mut value.
-        let refusal = value.get("refusal").cloned();
-        let retired = refusal.as_ref().and_then(|r| r.get("kind")).and_then(Value::as_str).map(str::to_string);
-        let dropped_facts = if retired.as_deref() == Some("checkout_dirty") {
-            let fact = |name: &str| match refusal.as_ref().and_then(|r| r.get(name)).and_then(Value::as_str) {
-                Some(text) => text.to_string(),
-                None => String::new(), // A hand-edited receipt may omit a field; the note still names what it has.
-            };
-            let dropped = (fact("request"), fact("build"), fact("reason"));
-            if let Some(receipt) = value.as_object_mut() { receipt.remove("refusal"); } // always Some: get matched to reach here
-            Some(dropped)
-        } else { None };
+        // Migration point: the kind is checked on a typed probe of the raw JSON — decoded by field
+        // name at the seam, never read out as a spelling (string-identities) — before a strict
+        // decode that no longer knows the variant. The receipt stays owned by `value` so the
+        // removal can take &mut value.
+        let retired_refusal: Option<RetiredRefusalProbe> =
+            serde_json::from_str::<ReceiptProbe>(&text).ok().and_then(|probe| probe.refusal);
+        let dropped_facts = retired_refusal
+            .filter(|r| r.kind == "checkout_dirty")
+            .map(|r| (r.request, r.build, r.reason));
+        if dropped_facts.is_some() {
+            if let Some(receipt) = value.as_object_mut() { receipt.remove("refusal"); } // present: the probe typed it to reach here
+        }
         let ledger: Self = serde_json::from_value(value).map_err(|error| invalid(format!("{error}")))?; // boundary: validated lifecycle receipt
         match dropped_facts {
             None => Ok((ledger, LedgerRead::Clean)),
