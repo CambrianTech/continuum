@@ -120,6 +120,11 @@ fn log_statements_only_fall() {
     assert_eq!(found(&LogStatements, example, "tracing::warn!(\"no device\");"), 1);
     assert_eq!(found(&LogStatements, replay, "continuum_base::probe!(class = \"a.b\", \"said\");"), 1);
     assert_eq!(found(&LogStatements, cli, "println!(\"installed\");"), 1);
+    // stderr is a diagnostic in either tool (Codex: `eprintln!(` matched only as a substring of `println!(`)
+    assert_eq!(found(&LogStatements, example, "eprintln!(\"no device\");"), 1);
+    assert_eq!(found(&LogStatements, replay, "eprintln!(\"unreadable frame\");"), 1);
+    // a library module that happens to be named `examples` does not opt out
+    assert_eq!(found(&LogStatements, "core/continuum-academy/src/examples/lesson.rs", "println!(\"row\");"), 1);
     let sites = scan(&[&LogStatements]);
     crate::ratchet::hold_sites("log_statements", &sites, crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::SweptByCrate), || {
         "log statements rose. Delete one nothing reads for each you add.".to_owned()

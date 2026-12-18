@@ -429,18 +429,8 @@ impl CargoTargetPool {
                 tier = %self.tier,
                 reason = ?reason,
                 repeats = repeats,
+                why = %reason.why(),
                 "a cargo pool declined to evict"
-            );
-            crate::clog_warn!(
-                "💾 {} eviction DECLINED ({:?}{}): {}",
-                self.tier,
-                reason,
-                if repeats > 0 {
-                    format!(", unchanged for {repeats} attempts")
-                } else {
-                    String::new()
-                },
-                reason.why()
             );
         }
         0

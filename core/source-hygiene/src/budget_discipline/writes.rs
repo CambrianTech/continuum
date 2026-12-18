@@ -76,7 +76,9 @@ const OFFLINE_TOOLS: &[&str] = &["core/continuum-capture/src/bin/lane_decisions/
 /// Whether `file` is run by hand for the table it prints: a cargo example, or one of [`OFFLINE_TOOLS`]. A binary the
 /// node runs (the CLI, the core, a supervisor) is not: its `println!` is a line in somebody's log.
 fn prints_its_result(file: &SourceFile) -> bool {
-    file.repo.split('/').any(|part| part == "examples") || owned_by(file, OFFLINE_TOOLS)
+    let mut parts = file.repo.split('/');
+    // a crate's own `examples/` directory only: a library module named `examples` is still library code
+    (parts.next() == Some("core") && parts.nth(1) == Some("examples")) || owned_by(file, OFFLINE_TOOLS)
 }
 
 impl SourceRule for LogStatements {
@@ -90,6 +92,8 @@ impl SourceRule for LogStatements {
         }
         // a result table is not a log line; a probe or a diagnostic in the same tool still is (Codex, 2026-12-18)
         let result = prints_its_result(file);
-        sites(file, self.name(), |code| LOGS.iter().any(|log| code.contains(log) && !(result && *log == "println!(")).then(|| "writes a log line".to_owned()))
+        // `eprintln!(` contains `println!(`: what such a tool writes to stderr is a diagnostic, and counts
+        let printed_result = |code: &str| result && !code.contains("eprintln!(");
+        sites(file, self.name(), |code| LOGS.iter().any(|log| code.contains(log) && !(*log == "println!(" && printed_result(code))).then(|| "writes a log line".to_owned()))
     }
 }

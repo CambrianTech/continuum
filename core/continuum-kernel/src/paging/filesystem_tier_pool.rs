@@ -184,16 +184,7 @@ impl ResourcePool for FilesystemTierPool {
                     );
                 }
                 Removal::Failed(e) => {
-                    // Don't bail — operator may have locked a file; try
-                    // the next-oldest. Logging the failure keeps the
-                    // evidence trail per
-                    // `[[every-error-is-an-opportunity-to-battle-harden]]`.
-                    tracing::warn!(
-                        tier = %self.tier_name,
-                        path = %path.display(),
-                        error = %e,
-                        "FilesystemTierPool: eviction skip"
-                    );
+                    // Don't bail: an operator may have locked a file; try the next-oldest. The probe is the evidence.
                     continuum_base::probe!(
                         class = "pool.evict_failed",
                         tier = %self.tier_name,
