@@ -605,8 +605,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             if active == Some(*mind) {
                 served += took; // her step's time; the bind before it is not her service
             }
-            let took = took + transfer;
-            took_total = took_total.max(took);
+            // SwitchedIn already taught the lane the bind. As in Driver::account, Stepped clocks only
+            // the work after binding, including any rebuild. Wall time still includes both.
+            took_total = took_total.max(took + transfer);
             core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
             if prompt_left == 0 && decode_left == 0 {
                 core.observe(Observation::TurnEnded { mind: *mind, decoded: turn.decode });
