@@ -141,10 +141,10 @@ pub(super) async fn build_dark(mut cmd: std::process::Command) -> Result<Prebuil
     // consumer's log, or a failing build leaves no reason anywhere (2026-09-19, the
     // 5090's first unattended deploy: 30 minutes of rustc, then nothing to read). A log
     // named and not openable is a refused build, never a build into the terminal.
-    let outputs = match DEPLOY_LOG.get() {
-        Some(path) => {
-            let stdout = open_log_for_child(path).map_err(|e| format!("the build could not open its log {}: {e}", path.display()))?;
-            let stderr = stdout.try_clone().map_err(|e| format!("the build could not share its log {}: {e}", path.display()))?;
+    let outputs = match consumer_log_writer() {
+        Some(writer) => {
+            let stdout = open_log_for_child(&writer).map_err(|e| format!("the build could not open its log {CONSUMER_LOG}: {e}"))?;
+            let stderr = stdout.try_clone().map_err(|e| format!("the build could not share its log {CONSUMER_LOG}: {e}"))?;
             continuum_host::owned_launch::Outputs::Files { stdout, stderr }
         }
         None => continuum_host::owned_launch::Outputs::Inherited,

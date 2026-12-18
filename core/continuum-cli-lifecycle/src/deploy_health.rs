@@ -197,6 +197,9 @@ pub enum RefusalKind {
     /// A particular published candidate has not passed source authorization yet.
     SourceAuthorization,
     ResourceAdmission,
+    /// No longer emitted: the consumer builds from its own worktree, so a dirty MAIN tree
+    /// refuses nothing (review of #6365). Kept only so receipts older consumers wrote
+    /// still deserialize.
     CheckoutDirty,
     AttemptsExhausted,
     HandoffFailed,

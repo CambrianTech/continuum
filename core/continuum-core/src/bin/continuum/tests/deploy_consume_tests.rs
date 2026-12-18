@@ -79,36 +79,35 @@ fn consumer_save_preserves_selection_and_refusal_for_health() -> Result<(), Box<
     Ok(())
 }
 
-// what this catches (card 82af11f5, 2026-09-19): the Windows deploy consumer's
-// verdict vocabulary — no request = nothing owed; the tip already running (short
-// sha as a prefix, git's 7-char floor) = the tracker retires it, never a reboot;
-// a dirty checkout is REFUSED (a consumer never stashes an operator's tree); only
-// a clean checkout with a different tip deploys. And the option parse: --install
-// and --uninstall are exclusive, nothing else is accepted.
+// what this catches (card 82af11f5, 2026-09-19; updated for review of #6365): the deploy
+// consumer's verdict vocabulary — no request = nothing owed; the tip already running (short
+// sha as a prefix, git's 7-char floor) = the tracker retires it, never a reboot; any request
+// toward a different tip deploys — the main tree's dirt is nobody's verdict anymore, because
+// the consumer builds from its own worktree and never touches an operator's checkout. And
+// the option parse: --install and --uninstall are exclusive, nothing else is accepted.
 #[test]
-fn the_deploy_consumer_deploys_only_a_clean_checkout_toward_a_tip_not_running() {
+fn the_deploy_consumer_deploys_toward_a_tip_not_running() {
     use super::{consume_verdict, ConsumeVerdict, DeployConsumeOptions};
-    let v = |tip: Option<&str>, running: Option<&str>, dirty: bool| consume_verdict(tip, None, running, dirty, false, 0);
-    assert_eq!(v(None, Some("6d8fc04de"), false), ConsumeVerdict::NothingOwed);
-    assert_eq!(v(Some("6d8fc04de"), Some("6d8fc04de1234567"), false), ConsumeVerdict::AlreadyRunning);
-    assert_eq!(v(Some("6d8fc04de1234567"), Some("6d8fc04de"), false), ConsumeVerdict::AlreadyRunning, "either spelling as the prefix");
+    let v = |tip: Option<&str>, running: Option<&str>| consume_verdict(tip, None, running, false, 0);
+    assert_eq!(v(None, Some("6d8fc04de")), ConsumeVerdict::NothingOwed);
+    assert_eq!(v(Some("6d8fc04de"), Some("6d8fc04de1234567")), ConsumeVerdict::AlreadyRunning);
+    assert_eq!(v(Some("6d8fc04de1234567"), Some("6d8fc04de")), ConsumeVerdict::AlreadyRunning, "either spelling as the prefix");
     assert_eq!(
-        v(Some("6d8fc0"), Some("6d8fc04de"), false),
+        v(Some("6d8fc0"), Some("6d8fc04de")),
         ConsumeVerdict::Deploy,
         "under git's 7-char floor a prefix is a coincidence, not a match"
     );
-    assert_eq!(v(Some("abc1234"), Some("6d8fc04de"), true), ConsumeVerdict::RefuseDirty);
-    assert_eq!(v(Some("abc1234"), Some("6d8fc04de"), false), ConsumeVerdict::Deploy);
-    assert_eq!(v(Some("abc1234"), None, false), ConsumeVerdict::Deploy, "no core answering = deploy, the request stands");
+    assert_eq!(v(Some("abc1234"), Some("6d8fc04de")), ConsumeVerdict::Deploy);
+    assert_eq!(v(Some("abc1234"), None), ConsumeVerdict::Deploy, "no core answering = deploy, the request stands");
     // A live deploy claim = a build in flight from an earlier tick: NEVER a second
-    // reboot into it (the 10-min task vs a 50-min build). It outranks dirty and the
-    // ledger because nothing about this tick should act at all.
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, true, 0), ConsumeVerdict::BuildInFlight);
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, true, true, 9), ConsumeVerdict::BuildInFlight);
+    // reboot into it (the 10-min task vs a 50-min build). It outranks the ledger
+    // because nothing about this tick should act at all.
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, true, 0), ConsumeVerdict::BuildInFlight);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, true, 9), ConsumeVerdict::BuildInFlight);
     // A tip that would not land here is tried CONSUME_MAX_ATTEMPTS times, then left to
     // deploy.stranded — never a rebuild loop every tick until the claim ages out.
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, false, 2), ConsumeVerdict::Deploy);
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, false, 3), ConsumeVerdict::GaveUp);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, 2), ConsumeVerdict::Deploy);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, 3), ConsumeVerdict::GaveUp);
     // The ledger is per BUILD tried (card f7826d97, the 5090 on 2026-10-13): an older
     // published core that failed here three times is skipped while the tip's is
     // awaited, and is never charged to the tip; the tip's own build still gives up
@@ -229,12 +228,12 @@ fn the_deploy_consumer_deploys_only_a_clean_checkout_toward_a_tip_not_running() 
     {
         let envelope = continuum_cli_lifecycle::installed_release::Envelope { schema: 2, active_release: "receipt".into(), bootstrap: "bootstrap.exe".into() };
         let mut report = super::supervisor_install::TaskReport { present: true, enabled: true, actions: 1, command: envelope.bootstrap.clone(), arguments: envelope.arguments("deploy"), user_sid: "S-1-5-21".into(), ..Default::default() };
-        assert!(super::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"));
+        assert!(super::supervisor_install::consumer_rollout::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"));
         report.arguments = "deploy-consume".into();
-        assert!(!super::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "legacy direct task cannot satisfy the receipt guard");
+        assert!(!super::supervisor_install::consumer_rollout::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "legacy direct task cannot satisfy the receipt guard");
         report.arguments = envelope.arguments("deploy");
         report.command = "other.exe".into();
-        assert!(!super::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "changed registration refuses");
+        assert!(!super::supervisor_install::consumer_rollout::retry_task_matches(&report, &envelope, "deploy", "S-1-5-21"), "changed registration refuses");
     }
 
 

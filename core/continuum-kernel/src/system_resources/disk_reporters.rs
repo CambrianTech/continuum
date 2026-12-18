@@ -238,6 +238,23 @@ pub fn tracked_dir(name: &str) -> Option<Arc<TrackedDir>> {
     registry::writer_registry().ok()?.snapshot().into_iter().find(|d| d.name == name)
 }
 
+/// Resolve a standard class's writer in a process where boot has NOT installed the measurement
+/// registry — a CLI tool or scheduled consumer. The row is [`standard_tracked_dirs`]' own, so the
+/// root is exactly what boot resolves for the same class; this instance is write-only and never a
+/// second registry or scanner ("tools without the running substrate do not create a second
+/// registry", [`register_cargo_target`]) — the running core's own instance keeps measuring the
+/// class. Refused when no native home anchors the resolution: a class root is never guessed.
+pub fn tool_writer(class: &str) -> std::io::Result<ClassWriter> {
+    let continuum = crate::paths::continuum_home().map_err(std::io::Error::other)?;
+    let native = dirs::home_dir()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no native home to resolve the standard disk classes"))?;
+    standard_tracked_dirs(&native, &continuum)
+        .into_iter()
+        .find(|dir| dir.name == class)
+        .map(|dir| dir.writer())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("disk class {class} has no row in the standard layout")))
+}
+
 impl DiskReporter for TrackedDir {
     fn name(&self) -> &'static str {
         self.name
@@ -350,10 +367,10 @@ fn walk_citizen_tree(root: &std::path::Path) -> (TreeWalk, Vec<CitizenTargetObse
         for entry in entries.flatten() {
             measured.entries = measured.entries.saturating_add(1);
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
-            #[cfg(windows)]
-            { use std::os::windows::fs::MetadataExt;
-              if metadata.file_attributes() & 0x400 != 0 { continue; } }
-            if metadata.file_type().is_symlink() { continue; }
+            // Bytes are weighed only for what is this tree's own: an entry that names another
+            // place — a symlink anywhere, a junction or mount point on Windows — is skipped.
+            // The per-OS diff lives in continuum-host's file_links adapter (os_branches rule).
+            if continuum_host::file_links::names_another_place(&metadata) { continue; }
             if metadata.is_dir() {
                 let child = entry.path();
                 let name = entry.file_name();
@@ -465,7 +482,7 @@ impl Daemon for DiskUsageScanner {
             }
         }
         let dirs = TRACKED_DIRS.get().map(|registry| registry.snapshot())
-            .unwrap_or_else(|| self.dirs.clone());
+            .unwrap_or_else(|| self.dirs.clone()); // JUSTIFIED: with no registry installed (a tool process, or boot before install) the scanner's own dirs are the same list it was built from — not a guess
         for dir in &dirs {
             // A tree whose last walk was expensive is not due yet: its own cost set
             // the wait ([`next_scan_delay`]). The cached size stands meanwhile.

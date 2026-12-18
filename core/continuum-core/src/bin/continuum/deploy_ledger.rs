@@ -14,9 +14,9 @@ use super::*;
 // that mattered (2026-09-18: five hand deploys in a day, Fable's count).
 //
 // This verb IS that consumer, in Rust, on EVERY platform: read the request → nothing
-// owed if the running build already is the tip → refuse a dirty checkout (the same law
-// the tracker's RefuseDirty applies; a consumer that stashes an operator's work is a
-// consumer that loses it) → check the tip out detached → `reboot` (`--service` on
+// owed if the running build already is the tip → build from the substrate's own deploy
+// worktree, never the main checkout (an operator's edits there block no deploy and are
+// never stashed — review of #6365) → `reboot` (`--service` on
 // Windows, where the handoff goes to the ContinuumCore supervisor, never a child of
 // this process; on macOS a bare reboot hands the launch to a registered launchd job on
 // its own; Linux has no service arm yet), which stops serving, builds dark and puts the
@@ -72,8 +72,6 @@ pub(super) enum ConsumeVerdict {
     NothingOwed,
     /// The running build already is the requested tip: the tracker retires it.
     AlreadyRunning,
-    /// The checkout has uncommitted work: never stash an operator's tree.
-    RefuseDirty,
     /// Check the tip out and hand it to `reboot --service`.
     Deploy,
     /// A deploy claim is live (its owner alive, under the ceiling): a build is in
@@ -113,7 +111,6 @@ pub(super) fn consume_verdict(
     request_tip: Option<&str>,
     tip_build_key: Option<&str>,
     running_sha: Option<&str>,
-    checkout_dirty: bool,
     build_in_flight: bool,
     prior_failures_for_tip: u32,
 ) -> ConsumeVerdict {
@@ -129,9 +126,6 @@ pub(super) fn consume_verdict(
     }
     if build_in_flight {
         return ConsumeVerdict::BuildInFlight;
-    }
-    if checkout_dirty {
-        return ConsumeVerdict::RefuseDirty;
     }
     if prior_failures_for_tip >= CONSUME_MAX_ATTEMPTS {
         return ConsumeVerdict::GaveUp;
@@ -331,22 +325,41 @@ pub(super) fn build_key_in(repo: &Path, tip: &str) -> Option<String> {
 }
 
 /// Git in the deploy tree, never recursing into a submodule by itself
-/// ([`continuum_git::submodules::NO_RECURSION`]: `align` alone moves them).
+/// ([`continuum_git::submodules::NO_RECURSION`]: `align` alone moves them). The step ends when its
+/// process exits — no guessed timer (review of #6365: a 30 s cap answered "timed out" on `git fetch`
+/// over a slow link and failed every deploy) — and a failure carries git's own words ([`capture_failure`]),
+/// never a bare "unstartable or error" that drops the cause.
 pub(super) fn git_in(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git")
-        .current_dir(repo)
-        .args(continuum_git::submodules::NO_RECURSION)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let repo_str = repo.to_string_lossy();
+    // NO_RECURSION must come AFTER -C <repo> but BEFORE the subcommand.
+    // `git fetch --quiet origin -c submodule.recurse=false` fails (unknown switch 'c').
+    let mut all: Vec<&str> = vec!["-C", repo_str.as_ref()];
+    all.extend_from_slice(&continuum_git::submodules::NO_RECURSION);
+    all.extend_from_slice(args);
+    git_outcome(&continuum_core::system_resources::bounded_command::run_to_exit("git", &all))
+        .map_err(|why| format!("git {} — {why}", args.join(" ")))
+}
+
+/// A git step's outcome as its owner reads it: the trimmed stdout on a clean exit, and for every
+/// other outcome the facts composed HERE — an exit code with git's own stderr (a signal named as
+/// such), a timeout, an unstartable child with its error. Never a bare word that loses the cause
+/// (Codex review of #6365, item 3). The match is exhaustive on purpose (Fable review): there is no
+/// fallback arm answering for a case that cannot happen — [`capture_failure`] is DERIVED from this
+/// function, and an answer to an impossible case becomes a silent lie the day the facts move.
+pub(super) fn git_outcome(
+    outcome: &continuum_core::system_resources::bounded_command::Captured,
+) -> Result<String, String> {
+    use continuum_core::system_resources::bounded_command::Captured;
+    match outcome {
+        Captured::Exited { code: Some(0), stdout, .. } => Ok(stdout.trim().to_string()),
+        Captured::Exited { code, stderr, .. } => Err(format!(
+            "git exited {}: {}",
+            code.map_or_else(|| "by signal".to_string(), |c| c.to_string()),
+            String::from_utf8_lossy(stderr.as_bytes()).trim()
+        )),
+        Captured::TimedOut => Err("git timed out".to_string()),
+        Captured::Unstartable { error } => Err(format!("git could not run: {error}")),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The deploy tree's `index.lock`, judged and (when stale) removed. `Ok(true)` = the tree
@@ -389,4 +402,287 @@ pub(super) async fn running_build_sha() -> Option<String> {
     .ok()?
     .ok()?;
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
+}
+
+/// The failure a best-effort capture reported, as words for the consumer log — `None` when it exited
+/// clean. A step that only decides what comes next (`worktree remove`, `submodule sync`) does not
+/// propagate; but a dropped failure is reported where its owner reads (swallowed_errors), so the
+/// reason lands in the deploy note and any refusal that follows arrives with a cause attached.
+/// DERIVED from [`git_outcome`] — the one exhaustive match owns every fact, so this cannot drift
+/// into answering for a case that already has an arm there (Fable review of #6365).
+pub(super) fn capture_failure(outcome: &continuum_core::system_resources::bounded_command::Captured) -> Option<String> {
+    git_outcome(outcome).err()
+}
+
+/// Ensure a detached worktree exists at [continuum_core::runtime::tracked_checkout::deploy_worktree_path] for the given `tip`.
+/// Creates it via `git worktree add --detach` from `repo`, or refreshes an existing one
+/// if the tip changed. Returns the worktree path (which is always [continuum_core::runtime::tracked_checkout::deploy_worktree_path]).
+pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, String> {
+    let worktree = continuum_core::runtime::tracked_checkout::deploy_worktree_path()
+        .ok_or_else(|| "deploy-consume: no continuum home to create the deploy worktree".to_string())?;
+    ensure_deploy_worktree_at(repo, tip, &worktree)
+}
+
+/// The steps themselves, with the destination injected so a test can run them on a fixture tree
+/// instead of this machine's real `<home>/cache/deploy-checkout` (Codex review of #6365, item 8).
+/// Every git step here ends when its process exits — no guessed timer decides what "slow" means
+/// (items 2 and 5) — every outcome is judged, clean exit only passes (item 1), and every failure
+/// carries the path and git's own words (item 3).
+pub(super) fn ensure_deploy_worktree_at(repo: &Path, tip: &str, worktree: &Path) -> Result<PathBuf, String> {
+    let repo_str = repo.to_string_lossy();
+    let worktree_str = worktree.to_string_lossy();
+
+    // Check if a valid worktree already exists for this tip. A probe that cannot answer (nothing
+    // there, not a repo) falls through to the remove-and-recreate below.
+    if worktree.is_dir() {
+        let head = continuum_core::system_resources::bounded_command::run_to_exit(
+            "git",
+            &["-C", worktree_str.as_ref(), "-c", "submodule.recurse=false", "rev-parse", "--short", "HEAD"],
+        );
+        // `tip.starts_with(short_head)` decides it alone. The old second half compared
+        // `&tip[..current_head.len()]`, which panicked whenever the short HEAD was longer than the
+        // tip (review of #6365, item 4); a full tip always starts with its own worktree's short
+        // HEAD, and anything else is stale and gets recreated.
+        if let continuum_core::system_resources::bounded_command::Captured::Exited { code: Some(0), stdout, .. } = &head {
+            if tip.starts_with(stdout.trim()) {
+                return Ok(worktree.to_path_buf());
+            }
+        }
+        // Existing worktree points at a different commit — remove it to recreate. The removal is
+        // best-effort by design: when the directory cannot be cleared, `worktree add` below refuses
+        // with its own error — but the reason goes into the consumer's log now, so that refusal
+        // arrives with a cause attached instead of bare.
+        let removed = continuum_core::system_resources::bounded_command::run_to_exit(
+            "git",
+            &["-C", repo_str.as_ref(), "worktree", "remove", "--force", worktree_str.as_ref()],
+        );
+        if let Some(reason) = capture_failure(&removed) {
+            deploy_note(&format!(
+                "deploy-consume: could not clear the stale worktree at {} — {reason}; the recreate below decides whether that stops this deploy",
+                worktree.display()
+            ));
+        }
+    }
+
+    // A worktree whose DIRECTORY was deleted from under its registration (eviction, an
+    // operator's `rm -rf`) cannot simply be re-added: git answers "missing but already
+    // registered" with exit 128, and then no later pass could ever recreate it either. Prune
+    // clears registrations whose directory is gone — Fable ran exactly this sequence on a
+    // scratch repo to prove both the failure and the fix (review of #6365). Unconditional: on
+    // the healthy path it removes nothing and costs one clean exit.
+    let pruned = continuum_core::system_resources::bounded_command::run_to_exit(
+        "git",
+        &["-C", repo_str.as_ref(), "worktree", "prune"],
+    );
+    if let Some(reason) = capture_failure(&pruned) {
+        return Err(format!(
+            "deploy-consume: cannot prune the stale worktree registrations of {}: {reason}",
+            repo.display()
+        ));
+    }
+
+    // Create the detached worktree. The refusal carries the path AND git's own words (item 3): the
+    // old `"...at {}; check git logs".to_string()` never formatted and lost both.
+    let created = continuum_core::system_resources::bounded_command::run_to_exit(
+        "git",
+        &["-C", repo_str.as_ref(), "worktree", "add", "--detach", "-q", worktree_str.as_ref(), tip],
+    );
+    if let Some(reason) = capture_failure(&created) {
+        return Err(format!(
+            "deploy-consume: cannot create the deploy worktree at {}: {reason}",
+            worktree.display()
+        ));
+    }
+
+    // Freshly created detached worktrees have empty submodule directories (no .git files).
+    // `submodule update --init` alone only initializes already-registered submodules whose
+    // .git file exists; it does not clone. We need sync to register all URLs from .gitmodules
+    // into .git/config, then init+update to clone every submodule (including ones that were
+    // present but never registered — the enrico case documented in card a1e1af51).
+    let synced = continuum_core::system_resources::bounded_command::run_to_exit(
+        "git",
+        &["-C", worktree_str.as_ref(), "submodule", "sync"],
+    );
+    if let Some(reason) = capture_failure(&synced) {
+        deploy_note(&format!(
+            "deploy-consume: submodule sync in the new worktree failed ({reason}) — the update below decides whether that stops this deploy"
+        ));
+    }
+
+    // Clone + checkout every registered submodule, ONE invocation per submodule with `--reference`
+    // at the main checkout's copy of THAT submodule (CLAUDE.md's worktree rule): the clone reads
+    // objects from local disk instead of over the network — 3.6 s on the M5 where a network clone
+    // took minutes, and no guessed timer decides when slow becomes failed (items 1-2: every outcome
+    // is judged here, clean exit only passes; `TimedOut`/`Unstartable` used to fall through to
+    // success and build the worktree with empty engines). A submodule the main tree lacks checked
+    // out gets a plain update. No `.gitmodules` in this tip's tree: nothing to enumerate, nothing
+    // to do (the bulk no-op it replaces exited 0 the same way).
+    if worktree.join(".gitmodules").exists() {
+        let listed = continuum_core::system_resources::bounded_command::run_to_exit(
+            "git",
+            &["-C", worktree_str.as_ref(), "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
+        );
+        let listing = git_outcome(&listed)
+            .map_err(|why| format!("deploy-consume: cannot enumerate the submodules of {}: {why}", worktree.display()))?;
+        for line in listing.lines() {
+            // `git config --get-regexp` prints "<key> <value>" per submodule; the value is the path.
+            let Some((_, raw)) = line.split_once(char::is_whitespace) else { continue };
+            let path = raw.trim();
+            if path.is_empty() {
+                continue;
+            }
+            let reference = repo.join(path);
+            let reference_str = reference.to_string_lossy();
+            let mut args: Vec<&str> = vec!["-C", worktree_str.as_ref(), "submodule", "update", "--init", "--quiet", "--recursive"];
+            if reference.join(".git").exists() {
+                args.extend_from_slice(&["--reference", reference_str.as_ref()]);
+            }
+            args.push("--");
+            args.push(path);
+            let updated = continuum_core::system_resources::bounded_command::run_to_exit("git", &args);
+            if let Some(reason) = capture_failure(&updated) {
+                return Err(format!(
+                    "deploy-consume: cannot init submodule {path} in the new worktree at {}: {reason}",
+                    worktree.display()
+                ));
+            }
+        }
+    }
+
+    // Align submodules in the new worktree (they share `.git/modules` with the main repo,
+    // but the working trees need to be initialized). A failure carries git's own words, not a bare
+    // "no output" (item 3).
+    continuum_git::submodules::align(worktree, &|args: &[&str]| {
+        let mut all: Vec<&str> = vec!["-C", worktree_str.as_ref(), "-c", "submodule.recurse=false"];
+        all.extend_from_slice(args);
+        git_outcome(&continuum_core::system_resources::bounded_command::run_to_exit("git", &all))
+    })?;
+
+    Ok(worktree.to_path_buf())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::process::Command;
+
+    fn run_git(cwd: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new("git").current_dir(cwd).args(args).output().expect("git runs");
+        assert!(out.status.success(), "git {args:?} in {} failed: {}", cwd.display(), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A one-commit fixture repo; returns its full HEAD sha. Every test gets this test's OWN tempdir —
+    /// the fixed `temp_dir()/deploy_ledger_git_in_test` path collided between parallel runs (review of
+    /// #6365, item 8).
+    fn fixture_repo(dir: &std::path::Path) -> String {
+        fs::create_dir_all(dir).expect("fixture repo dir");
+        run_git(dir, &["init", "-q"]);
+        run_git(dir, &["config", "user.email", "test@test.com"]);
+        run_git(dir, &["config", "user.name", "Test User"]);
+        let mut f = fs::File::create(dir.join("README.md")).expect("create fixture file");
+        writeln!(f, "# fixture repo").expect("write fixture file");
+        drop(f);
+        run_git(dir, &["add", "README.md"]);
+        run_git(dir, &["commit", "-qm", "initial commit"]);
+        run_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    // what this catches (Codex review of #6365): git_in's own contract — a clean run returns the
+    // command's stdout, and a failing one returns an error carrying GIT'S WORDS. The old `_ =>` arm
+    // answered a bare "unstartable or error" that dropped the cause (item 3), and the guessed 30 s cap
+    // is gone with run_to_exit (items 2/5).
+    #[test]
+    fn git_in_returns_stdout_and_a_failing_step_keeps_its_words() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo_sha = fixture_repo(dir.path());
+        let sha = git_in(dir.path(), &["log", "-1", "--format=%H"]).expect("git log succeeds");
+        assert_eq!(sha, repo_sha, "the fixture's one commit is what git reports");
+        match git_in(dir.path(), &["log", "no-such-ref-6365"]) {
+            Err(why) => assert!(why.contains("fatal"), "the error carries git's own words: {why}"),
+            Ok(out) => panic!("a failing git step must not read as success: {out:?}"),
+        }
+    }
+
+    // what this catches (Codex review of #6365, items 1 and 4): ensure_deploy_worktree's phases on a
+    // fixture tree — fresh creates at the tip; an unchanged tip REUSES the worktree in place (the
+    // planted marker survives); a new tip REMOVES and recreates it (marker gone, HEAD at the new
+    // tip). The old tip check sliced `&tip[..current_head.len()]` and panicked on a short tip; the
+    // last phase pins that this now refuses cleanly with git's words instead. A timed-out or
+    // unstartable submodule step can no longer fall through to success: every outcome is judged, and
+    // these phases run the whole path (sync → per-submodule update → align) on a real tree, and
+    // a worktree DIRECTORY deleted from under its registration is pruned and recreated (#6365).
+    #[test]
+    fn ensure_deploy_worktree_is_fresh_reused_and_refreshed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo_dir = dir.path().join("repo");
+        fixture_repo(&repo_dir);
+        let tip1 = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+        let worktree = dir.path().join("checkout");
+
+        // Fresh: nothing there yet — created at the tip.
+        assert_eq!(ensure_deploy_worktree_at(&repo_dir, &tip1, &worktree).expect("fresh worktree"), worktree);
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip1, "the worktree stands at the requested tip");
+
+        // Same tip: reused in place — an untracked marker surviving proves no remove/recreate ran.
+        fs::write(worktree.join("marker"), "planted").expect("plant marker");
+        ensure_deploy_worktree_at(&repo_dir, &tip1, &worktree).expect("same tip");
+        assert!(worktree.join("marker").exists(), "an unchanged tip must reuse the worktree in place");
+
+        // New tip: the stale tree is removed and recreated at it.
+        let mut f = fs::File::create(repo_dir.join("second.txt")).expect("create second file");
+        writeln!(f, "a second commit").expect("write");
+        drop(f);
+        run_git(&repo_dir, &["add", "second.txt"]);
+        run_git(&repo_dir, &["commit", "-qm", "second commit"]);
+        let tip2 = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+        ensure_deploy_worktree_at(&repo_dir, &tip2, &worktree).expect("new tip");
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip2, "the worktree moved to the new tip");
+        assert!(!worktree.join("marker").exists(), "a new tip must clear the stale tree, marker and all");
+
+        // The directory deleted from under a registered worktree (eviction, an operator's rm): git
+        // still holds the registration, so `worktree add` alone refuses with "missing but already
+        // registered" — the prune before the add clears it and the recreate succeeds (review of
+        // #6365: Fable ran exactly this sequence to prove both halves).
+        fs::remove_dir_all(&worktree).expect("delete the worktree directory");
+        ensure_deploy_worktree_at(&repo_dir, &tip2, &worktree).expect("a deleted worktree directory must be recreated");
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip2, "the recreated worktree stands at the tip");
+
+        // A tip shorter than the worktree's HEAD used to panic in the comparison; it now refuses with
+        // git's own words (item 4: no slice — `starts_with` alone decides).
+        match ensure_deploy_worktree_at(&repo_dir, "", &worktree) {
+            Err(why) => assert!(
+                why.contains("invalid reference") || why.contains(worktree.display().to_string().as_str()),
+                "the refusal names git's words or the path: {why}"
+            ),
+            Ok(path) => panic!("an empty tip must not read as a worktree, got {}", path.display()),
+        }
+    }
+
+    // what this catches (Fable review of #6365): an operator's tracked edit in the MAIN tree
+    // blocks no deploy and survives one — the consumer builds from its own worktree, so there
+    // is nothing to protect that tree FROM a deploy. The old RefuseDirty verdict returned before
+    // any of this ran, and the request then stood forever behind edits (the card's own receipt:
+    // the main tree sat dirty since 2026-10-25).
+    #[test]
+    fn an_edit_in_the_main_tree_blocks_nothing_and_survives() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo_dir = dir.path().join("repo");
+        fixture_repo(&repo_dir);
+        let tip = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+        // A tracked edit, uncommitted: the operator's work in progress.
+        fs::write(repo_dir.join("README.md"), "# fixture repo\nedited, not committed").expect("edit main tree");
+        let worktree = dir.path().join("checkout");
+
+        ensure_deploy_worktree_at(&repo_dir, &tip, &worktree).expect("a dirty main tree must not block the deploy worktree");
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("README.md")).expect("read the edited file"),
+            "# fixture repo\nedited, not committed",
+            "the deploy leaves the operator's edit exactly as it found it"
+        );
+    }
 }
