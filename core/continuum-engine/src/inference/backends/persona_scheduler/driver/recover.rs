@@ -69,8 +69,39 @@ impl Driver<'_, '_> {
         };
         let to = match history.deepest_at_or_below(held) {
             Some(end) => {
-                let snapshot = history.take_at(end).ok_or(TurnError::NoneActive)?;
-                let rewound = self.engine.rewind_bound(turn.id, snapshot.blocks());
+                let mut snapshot = history.take_at(end).ok_or(TurnError::NoneActive)?;
+                // A cooled rung's bytes come back before the engine reads them (card ef91d28c); a refusal puts her
+                // rung back exactly as it was and fails this recovery as a failed rewind already does — probed.
+                let was_cold = snapshot.is_cold();
+                if was_cold {
+                    let (file, generation) = snapshot.cold_file().ok_or(TurnError::NoneActive)?;
+                    let file = file.to_path_buf();
+                    match self.engine.bound_mut(turn.id).map(|her| super::rung_cooling::warm(&mut her.parts_mut().blocks, &file, generation, end)) {
+                        Some(Ok(blocks)) => snapshot.materialize(blocks), // its file goes with the body: read once
+                        Some(Err(refused)) => {
+                            continuum_base::probe!(class = "persona.engine.rung_warm_refused", persona = %turn.id.0, expected_end = end as u64, error = ?refused, "a cooled rung could not be read back for her recovery; it stands in its file");
+                            self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
+                            return Err(TurnError::RungFileUnreadable);
+                        }
+                        None => {
+                            self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
+                            return Err(TurnError::NoneActive);
+                        }
+                    }
+                }
+                let rewound = self.engine.rewind_bound(turn.id, snapshot.blocks().ok_or(TurnError::NoneActive)?);
+                if was_cold {
+                    // Her ladder holds the file again once the rewind is done (card ef91d28c): a refused re-cooling
+                    // leaves this rung warm — one mind's worth of memory until her next thinning, probed never silent.
+                    let recool = snapshot.blocks().and_then(|blocks| self.engine.bound_mut(turn.id).map(|her| super::rung_cooling::cool(&her.parts().blocks, blocks, turn.id.0, end)));
+                    match recool {
+                        Some(Ok(cold)) => snapshot.make_cold(cold),
+                        Some(Err(refused)) => {
+                            continuum_base::probe!(class = "persona.engine.rung_cooling_refused", persona = %turn.id.0, expected_end = end as u64, error = ?refused, "a rewound rung could not be cooled again; it stays warm in memory until her next thinning");
+                        }
+                        None => {}
+                    }
+                }
                 self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
                 rewound?;
                 end
