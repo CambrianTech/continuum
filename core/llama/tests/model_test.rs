@@ -27,7 +27,7 @@ fn test_model() -> Option<PathBuf> {
 
 #[test]
 fn load_fails_loudly_on_missing_file() {
-    let result = Model::load("/nonexistent/model.gguf", ModelParams::default());
+    let result = Model::load("/nonexistent/model.gguf", ModelParams::all_layers(llama::Purpose::Serves));
     assert!(result.is_err(), "must fail on missing file");
 }
 
@@ -37,7 +37,7 @@ fn load_succeeds_on_real_gguf() {
         Some(p) => p,
         None => { eprintln!("no test model — skipping"); return; }
     };
-    let model = Model::load(&path, ModelParams::default())
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves))
         .expect("load should succeed on real GGUF");
     assert!(model.n_vocab() > 0, "vocab should be non-empty");
     eprintln!("loaded {} with vocab size {}", path.display(), model.n_vocab());
@@ -49,7 +49,7 @@ fn tokenize_returns_tokens() {
         Some(p) => p,
         None => { eprintln!("no test model — skipping"); return; }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let tokens = model.tokenize("Hello, world!", true, false).expect("tokenize");
     assert!(!tokens.is_empty(), "should tokenize non-empty text");
     eprintln!("'Hello, world!' -> {} tokens: {:?}", tokens.len(), tokens);
@@ -61,7 +61,7 @@ fn token_to_piece_roundtrips_simple_text() {
         Some(p) => p,
         None => { eprintln!("no test model — skipping"); return; }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let tokens = model.tokenize("hello", false, false).expect("tokenize");
     let mut reconstructed = String::new();
     for t in tokens {
@@ -77,7 +77,7 @@ fn eog_token_detection() {
         Some(p) => p,
         None => { eprintln!("no test model — skipping"); return; }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     // Token 0 is usually not EOG, but we verify the function is callable
     let _ = model.is_eog_token(0);
     // Some very high token should not crash
@@ -90,7 +90,7 @@ fn context_creation_succeeds() {
         Some(p) => p,
         None => { eprintln!("no test model — skipping"); return; }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let ctx = model.new_context(llama::ContextParams::default());
     assert!(ctx.is_ok(), "context creation should succeed");
 }

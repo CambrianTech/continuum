@@ -239,13 +239,14 @@ fn user_msg(text: &str) -> ChatMessage {
         role: "user".to_string(),
         content: MessageContent::Text(text.to_string()),
         name: None,
+        generated: None,
     }
 }
 
 fn request(prompt: &str) -> TextGenerationRequest {
     TextGenerationRequest {
         messages: vec![user_msg(prompt)],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     }
 }
 

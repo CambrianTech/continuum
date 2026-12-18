@@ -424,6 +424,9 @@
             2,
             "warmup() must be called once per successfully-materialized adapter"
         );
+        // what this catches: a warmup served as a dream, so a resident waits to be hosted until every other mind
+        // rests (the M5, 2026-12-17 15:04Z: two residents, over 18 minutes)
+        assert_eq!(*counts.warmups.lock(), [continuum_sage::component::Urgency::Want; 2], "each states that a resident waits on it");
     }
 
     // 6d17695c: a real SQLite initialization failure must not host a blank

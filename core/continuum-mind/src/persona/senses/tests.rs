@@ -91,12 +91,15 @@ struct Kimi {
 impl Kimi {
     fn start(me: Uuid) -> Self {
         let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
-        let (mut region, _strip) = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000, 0);
+        let mut region = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000);
         let home = dir.path().to_path_buf();
         std::mem::forget(dir);
-        region.set_identity_facts(vec![HUMAN], vec![CARD]);
+        region.note_human(HUMAN);
+        region.seed_her_cards(vec![CARD]);
         region.join(ROOM_A, "career-wrangler");
-        region.set_dial(AttentionDial::default(), 0);
+        region.set_dial(AttentionDial::default());
+        // She has had her first turn: these tests read what calls her past her own time.
+        region.turned();
         let resident = super::start(me, "Kimi", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here, so nothing has claimed it
         let calling = resident.handle().calling();
         Self { resident, calling, home }
@@ -159,6 +162,7 @@ async fn her_senses_take_only_her_rooms_and_typed_verdicts_call_her() {
     kimi.settled().await;
     assert_eq!(kimi.unread(ROOM_A), Some(2), "her own review echo is not news");
 
+    kimi.tell(Sensed::Turned).await; // the turn that perceives it began first, as in her loop
     kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
     kimi.settled().await;
     assert_eq!(kimi.calling_now(), None, "perceived: the room stops calling");
@@ -220,4 +224,53 @@ async fn her_thread_holds_a_line_before_it_calls_her() {
     let thread = kimi.resident.handle().thread(room).expect("she joined the room, so she threads it"); // JUSTIFIED: Joined reached her thread before her senses
     assert!(thread.holds(event), "the revision she pins holds the line that called her");
     assert!(matches!(thread.seed, continuum_grounding::room_thread::Seed::Unread(_) | continuum_grounding::room_thread::Seed::Pending), "no runtime: the room's history is not claimed read");
+}
+
+// what this catches (THE-WHOLE-MIND law 10, Joel 2026-12-01: "we don't give seizures"): a live
+// room's flood turned into a wake per event, a queue she must drain, or unbounded memory. Five
+// thousand lines while she is mid-turn (nothing perceived) leave ONE pending call for that room,
+// at the level its loudest line earned, every line counted as unread, and one perceive of the
+// room clears it all.
+#[tokio::test]
+async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
+    let kimi = Kimi::start(Uuid::from_u128(0x7f));
+    let lines = 5_120u64;
+    for i in 0..lines {
+        let from = if i == lines / 2 { HUMAN } else { Uuid::from_u128(0x1000 + (i % 40) as u128) };
+        kimi.tell(heard(speech(ROOM_A, from, "the room keeps talking"), i + 1)).await;
+    }
+    kimi.settled().await;
+    match kimi.calling_now() {
+        Some(Wake::Perceive { activity, salience }) => {
+            assert_eq!(activity, ROOM_A, "one call, for the one room");
+            assert_eq!(salience.level, SalienceLevel::Addressed, "the human among them sets the level");
+        }
+        other => panic!("a flood is one pending call: {other:?}"),
+    }
+    assert_eq!(kimi.unread(ROOM_A), Some(lines as u32), "every line counted, none dropped");
+    kimi.tell(Sensed::Turned).await; // the turn that perceives it began first, as in her loop
+    kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
+    kimi.settled().await;
+    assert_eq!(kimi.calling_now(), None, "one perceive takes the whole delta");
+    assert_eq!(kimi.unread(ROOM_A), Some(0));
+}
+
+// what this catches: a mind whose first call is her own time never woken (the M5, 2026-12-01: Aiko and
+// Benchy, no saved continuation, seated and never took a turn on 18a9f0b9d0..278695d757; no wake ever said
+// why="own"). Her loop takes its reader of what calls her lazily, after her senses already published; that
+// reader must still see the call standing, the way her loop reads it (`changed`).
+#[tokio::test]
+async fn a_reader_taken_after_her_own_time_was_published_still_sees_it() {
+    let me = Uuid::from_u128(0x0e);
+    let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
+    let mut region = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000);
+    region.join(ROOM_A, "career-wrangler");
+    let resident = super::start(me, "Fresh", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here
+    let (saved, answer) = oneshot::channel();
+    assert!(resident.handle().tell(Sensed::Continuation { continuation: None, dir: dir.path().to_path_buf(), saved }).await);
+    assert!(answer.await.is_ok(), "her senses handled what came before");
+    let mut late = resident.handle().calling();
+    let snapshot = late.changed().await.expect("test: her senses publish what calls her"); // expect: the test's own precondition
+    let wake = snapshot.value.wake.clone();
+    assert_eq!(wake, Some(Wake::Own), "a reader taken late sees her own time standing");
 }

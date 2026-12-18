@@ -16,3 +16,8 @@ pub(super) fn name_of(pid: u32) -> Option<String> {
     unsafe { CloseHandle(handle) };
     (ok != 0).then(|| String::from_utf16_lossy(&path[..len as usize]))
 }
+
+/// No argv reader here yet (a remote PEB read): unknown, never an empty argv.
+pub(super) fn args_of(_pid: u32) -> Option<Vec<String>> {
+    None
+}

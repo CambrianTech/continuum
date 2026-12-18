@@ -44,42 +44,52 @@ pub struct AnthropicAdapter {
     health_check_model: String,
 }
 
-impl AnthropicAdapter {
-    pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .expect("Failed to create HTTP client");
+/// Why the adapter cannot be built: each is a fact the node must fix before Anthropic serves anything.
+#[derive(Debug, thiserror::Error)]
+pub enum AnthropicSetupError {
+    #[error("the HTTP client did not build: {0}")]
+    Client(#[from] reqwest::Error),
+    #[error("the catalog names no default model for anthropic")]
+    NoDefaultModel,
+    #[error("the catalog registers no anthropic model")]
+    NoModels,
+}
 
-        // Both model ids come from the registry. Panics (loudly) if the
-        // registry wasn't initialized before adapter construction —
-        // that's a boot-order bug, not a runtime failure mode.
+/// A message the Messages API cannot carry as given.
+#[derive(Debug, thiserror::Error)]
+pub enum AnthropicFormatError {
+    #[error("an inline image names no media type, and the Messages API requires one")]
+    ImageWithoutMediaType,
+    #[error("an image carries neither its bytes nor a url")]
+    ImageWithoutSource,
+}
+
+impl AnthropicAdapter {
+    /// Both model ids come from the registry, read once here.
+    pub fn new() -> Result<Self, AnthropicSetupError> {
+        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build()?;
         let reg = crate::model_registry::global();
         let default_model = reg
             .provider("anthropic")
             .and_then(|p| p.default_model.clone())
-            .expect("anthropic provider has no default_model in the Rust catalog (catalog.rs)");
+            .ok_or(AnthropicSetupError::NoDefaultModel)?;
         let health_check_model = reg
             .models_for_provider("anthropic")
-            .min_by(|a, b| {
-                a.cost_input_per_1k
-                    .partial_cmp(&b.cost_input_per_1k)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .min_by(|a, b| a.cost_input_per_1k.total_cmp(&b.cost_input_per_1k))
             .map(|m| m.id.clone())
-            .expect("anthropic has no models registered");
+            .ok_or(AnthropicSetupError::NoModels)?;
 
-        Self {
+        Ok(Self {
             api_key: None,
             client,
             initialized: false,
             default_model,
             health_check_model,
-        }
+        })
     }
 
     /// Convert ChatMessage to Anthropic format
-    fn format_messages(&self, messages: &[ChatMessage]) -> (Vec<Value>, Option<String>) {
+    fn format_messages(&self, messages: &[ChatMessage]) -> Result<(Vec<Value>, Option<String>), AnthropicFormatError> {
         let mut result = Vec::new();
         let mut system_prompt = None;
 
@@ -137,7 +147,7 @@ impl AnthropicAdapter {
                                         "tool_use_id": tool_use_id,
                                         "content": content
                                     });
-                                    if is_error.unwrap_or(false) {
+                                    if *is_error == Some(true) {
                                         obj["is_error"] = json!(true);
                                     }
                                     Some(obj)
@@ -152,36 +162,27 @@ impl AnthropicAdapter {
                         }));
                     } else {
                         // Standard multimodal content
-                        let content: Vec<Value> = parts
-                            .iter()
-                            .filter_map(|p| match p {
-                                ContentPart::Text { text } => Some(json!({
+                        let mut content: Vec<Value> = Vec::with_capacity(parts.len());
+                        for part in parts {
+                            match part {
+                                ContentPart::Text { text } => content.push(json!({
                                     "type": "text",
                                     "text": text
                                 })),
                                 ContentPart::Image { image } => {
-                                    if let Some(b64) = &image.base64 {
-                                        Some(json!({
-                                            "type": "image",
-                                            "source": {
-                                                "type": "base64",
-                                                "media_type": image.mime_type.as_deref().unwrap_or("image/png"),
-                                                "data": b64
-                                            }
-                                        }))
+                                    let source = if let Some(b64) = &image.base64 {
+                                        let media = image.mime_type.as_deref().ok_or(AnthropicFormatError::ImageWithoutMediaType)?;
+                                        json!({"type": "base64", "media_type": media, "data": b64})
+                                    } else if let Some(url) = &image.url {
+                                        json!({"type": "url", "url": url})
                                     } else {
-                                        image.url.as_ref().map(|url| json!({
-                                            "type": "image",
-                                            "source": {
-                                                "type": "url",
-                                                "url": url
-                                            }
-                                        }))
-                                    }
+                                        return Err(AnthropicFormatError::ImageWithoutSource);
+                                    };
+                                    content.push(json!({"type": "image", "source": source}));
                                 }
-                                _ => None,
-                            })
-                            .collect();
+                                _ => {}
+                            }
+                        }
 
                         result.push(json!({
                             "role": role,
@@ -192,7 +193,7 @@ impl AnthropicAdapter {
             }
         }
 
-        (result, system_prompt)
+        Ok((result, system_prompt))
     }
 
     /// Map Anthropic stop reason to our enum
@@ -206,12 +207,6 @@ impl AnthropicAdapter {
     }
 }
 
-impl Default for AnthropicAdapter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct AnthropicResponse {
@@ -219,7 +214,7 @@ struct AnthropicResponse {
     content: Vec<AnthropicContentBlock>,
     model: String,
     stop_reason: Option<String>,
-    usage: Option<AnthropicUsage>,
+    usage: AnthropicUsage,
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,14 +307,15 @@ impl AIProviderAdapter for AnthropicAdapter {
             .ok_or_else(|| "Anthropic not initialized".to_string())?;
 
         let start = Instant::now();
-        let request_id = request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("req-{}", continuum_base::time::EpochMs::now().millis()));
-        let model = request.model.as_deref().unwrap_or(&self.default_model);
+        let request_id = request.request_id;
+        // a request that names no model is served by the provider's own, as the catalog resolved it
+        let model = match request.model.as_deref() {
+            Some(named) => named,
+            None => self.default_model.as_str(),
+        };
 
         // Build messages and extract system prompt
-        let (messages, msg_system) = self.format_messages(&request.messages);
+        let (messages, msg_system) = self.format_messages(&request.messages).map_err(|e| e.to_string())?;
         let system_prompt = request.system_prompt.as_deref().or(msg_system.as_deref());
 
         // Anthropic's Messages API REQUIRES max_tokens — it cannot be omitted. When
@@ -346,9 +342,12 @@ impl AIProviderAdapter for AnthropicAdapter {
         let mut body = json!({
             "model": model,
             "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": request.temperature.unwrap_or(0.7)
+            "max_tokens": max_tokens
         });
+        // her temperature when she states one; otherwise the provider's own, never one invented here
+        if let Some(temperature) = request.temperature {
+            body["temperature"] = json!(temperature);
+        }
 
         // Add system prompt if present
         if let Some(sys) = system_prompt {
@@ -412,8 +411,10 @@ impl AIProviderAdapter for AnthropicAdapter {
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("Anthropic returned {}: {}", status, body));
+            return Err(match response.text().await {
+                Ok(body) => format!("Anthropic returned {status}: {body}"),
+                Err(error) => format!("Anthropic returned {status}, and its body did not read: {error}"),
+            });
         }
 
         let response_json: AnthropicResponse = response
@@ -455,15 +456,12 @@ impl AIProviderAdapter for AnthropicAdapter {
             .map(|r| self.map_finish_reason(r))
             .unwrap_or(FinishReason::Unreported); // no stop_reason arrived: say so, never claim a stop
 
-        let usage = response_json
-            .usage
-            .map(|u| UsageMetrics {
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                total_tokens: u.input_tokens + u.output_tokens,
-                estimated_cost: Some(self.calculate_cost(u.input_tokens, u.output_tokens, model)),
-            })
-            .unwrap_or_default();
+        let usage = UsageMetrics {
+            input_tokens: response_json.usage.input_tokens,
+            output_tokens: response_json.usage.output_tokens,
+            total_tokens: response_json.usage.input_tokens + response_json.usage.output_tokens,
+            estimated_cost: Some(self.calculate_cost(response_json.usage.input_tokens, response_json.usage.output_tokens, model)),
+        };
 
         Ok(TextGenerationResponse {
             text,
@@ -490,11 +488,12 @@ impl AIProviderAdapter for AnthropicAdapter {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         })
     }
 
     async fn health_check(&self) -> HealthStatus {
-        if self.api_key.is_none() {
+        let Some(api_key) = self.api_key.as_deref() else {
             return HealthStatus {
                 status: HealthState::Unhealthy,
                 api_available: false,
@@ -503,7 +502,7 @@ impl AIProviderAdapter for AnthropicAdapter {
                 last_checked: continuum_base::time::EpochMs::now().millis(),
                 message: Some("Anthropic API key not configured".to_string()),
             };
-        }
+        };
 
         let start = Instant::now();
 
@@ -511,7 +510,7 @@ impl AIProviderAdapter for AnthropicAdapter {
         let result = self
             .client
             .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", self.api_key.as_deref().unwrap_or_default())
+            .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")
             .json(&json!({

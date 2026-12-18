@@ -35,7 +35,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         };
         let output_window = match self.generation {
             GenerationSupport::EmbeddingOnly => 0,
-            GenerationSupport::Enabled { context } => context,
+            GenerationSupport::Enabled { context, .. } => context,
         };
         AdapterCapabilities::builder()
             .capabilities(capabilities)
@@ -43,6 +43,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .context_window(max_ctx)
             .max_output_tokens(output_window)
             .protocols(crate::ai::adapter::NativeProtocols::ModelTemplate)
+            .follows_generation()
             .build()
     }
 
@@ -107,10 +108,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: Some("warmup".to_string()),
+            request_id: crate::ai::RequestId::mint(),
             user_id: None,
             room_id: None,
             purpose: Some("warmup".to_string()),
@@ -147,7 +149,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string())
+        self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string()) // cold: refusal path
     }
 
     /// One turn on the in-process engine, its failure typed at this seam: a turn the Core cannot
@@ -161,8 +163,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, InferenceError> {
-        // The monotonic origin of every later transition's `since_enter` (`inference.generate.enter`).
-        let entered = Instant::now();
         let allocation = self.allocation()?;
         // Her think term: a stated zero budget renders no thinking; any other budget is bounded by
         // the template's own thinking tags below; none stated is the model's default.
@@ -265,7 +265,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 class = "inference.generate.enter",
                 model = request.model.as_deref().unwrap_or("?"), // unwrap_or: the probe names an unnamed model "?"
                 persona_id = request.persona_id.as_deref().unwrap_or(""), // unwrap_or: a request for no persona probes an empty id
-                request = ?request.request_id.as_deref(),
+                request = %request.request_id,
                 msg_count = request.messages.len(),
                 max_tokens = ?request.max_tokens,
                 has_system_prompt = request.system_prompt.is_some(),
@@ -281,18 +281,36 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let render_body = |body: &serde_json::Value| -> Result<llama::ChatRender, super::chat_turn::ChatTurnError> {
             Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto)?)
         };
-        let render_started = Instant::now();
-        let (prompt, collected_media, chat_render) = if !super::chat_turn::carries_media(&request) {
+        // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
+        // template refuses is said, and her turn renders whole from text.
+        let spliced = match dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
+            true => match backend.vocabulary().map_err(|refused| refused.to_string()).and_then(|vocabulary| { // cold: the refusal's text, only when a render refuses
+                continuum_base::time_sync!("inference.render_spliced", super::spliced::spliced(&request, thinking, vocabulary, &render_body)).map_err(|refused| refused.to_string()) // cold: the refusal's text, only when a render refuses
+            }) {
+                Ok(spliced) => spliced,
+                Err(refused) => {
+                    continuum_base::probe!(class = "inference.splice.refused", request = %request.request_id, refused = %refused, "her turns could not be spliced as her ids: her prompt renders whole");
+                    None
+                }
+            },
+            false => None,
+        };
+        let (spliced_parts, spliced_render) = match spliced {
+            Some(spliced) => (Some(spliced.parts), Some(spliced.render)),
+            None => (None, None),
+        };
+        let (prompt, collected_media, chat_render) = if let Some(render) = spliced_render {
+            (String::new(), Vec::new(), Some(render))
+        } else if !super::chat_turn::carries_media(&request) {
             let rendered = continuum_base::time_sync!("inference.render_chat", {
-                super::chat_turn::thinking_request(&request, thinking).and_then(|body| render_body(&body))
+                match dispatched.terms().after {
+                    Some(_) => super::chat_turn::continuation_request(&request, &request.messages, thinking),
+                    None => super::chat_turn::thinking_request(&request, thinking),
+                }
+                .and_then(|body| render_body(&body))
             });
-            let turn = rendered.and_then(|render| {
-                let described = super::chat_turn::described(&render)?;
-                let prompt = super::chat_turn::prompt_of(&described)?;
-                Ok((prompt, render, described))
-            });
-            let (prompt, render, described) = turn.map_err(|refused| refused.to_string())?; // a render refusal is Transient, as it was
-            (prompt, Vec::new(), Some((render, described)))
+            let render = rendered.map_err(|refused| refused.to_string())?; // cold: a render refusal is Transient, as it was
+            (render.prompt().to_owned(), Vec::new(), Some(render))
         } else {
             let mut collected_media: Vec<(llama::MediaKind, Vec<u8>)> = Vec::new();
             let mut messages: Vec<llama::ChatMsg> = Vec::new();
@@ -373,16 +391,15 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let sampling = sampling_config_from_request(&request);
         // Where her next act stops matching this prompt (her view, CONTINUUM-ENGINE 4.15): the engine
         // checkpoints her there and her next act prefills only what follows.
-        let rendered_at = Instant::now();
-        let stable_prefix = match &chat_render {
-            Some((_, described)) => super::chat_turn::view_text(&request, described, thinking, &render_body).map_err(|refused| refused.to_string())?,
-            None => None,
+        // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
+        // a spliced prompt is checkpointed at the seam after her last span (`HeldViews::spliced`), never rendered again
+        let (stable_prefix, settled_prefix) = match (&chat_render, dispatched.terms().after, &spliced_parts) {
+            (Some(render), None, None) => (
+                super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?, // cold: the refusal's text, only when a render refuses
+                super::chat_turn::settled_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?, // cold: the refusal's text, only when a render refuses
+            ),
+            _ => (None, None),
         };
-        // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
-        // queue 0.6 to 9.5 s at 70k to 226k tokens): her prompt's render, and her view's second render.
-        continuum_base::probe!(class = "inference.submit.render", request = ?request.request_id, prompt_chars = prompt.len() as u64,
-            view_chars = ?stable_prefix.as_ref().map(super::chat_turn::View::chars), render_ms = render_started.elapsed().saturating_sub(rendered_at.elapsed()).as_millis() as u64,
-            view_render_ms = rendered_at.elapsed().as_millis() as u64, "an act's prompt rendered, and her view rendered again");
         // Stop sequences = caller-supplied + model's registry-declared
         // text-form stops. Some GGUFs (the forged qwen3.5 included) carry
         // the wrong tokenizer.ggml.eos_token_id, so is_eog_token never
@@ -401,15 +418,17 @@ impl AIProviderAdapter for LlamaCppAdapter {
             }
         }
         // The template's own extra stops (a tool-call format that ends a turn on a marker).
-        let template_stops: Vec<String> = chat_render.iter().flat_map(|(_, described)| described.additional_stops.iter()).filter(|stop| !stop_owned.contains(stop)).cloned().collect();
+        let template_stops: Vec<String> = chat_render.iter().flat_map(llama::ChatRender::stops).filter(|stop| !stop_owned.iter().any(|owned| owned == stop)).map(str::to_owned).collect();
         stop_owned.extend(template_stops);
 
         let gen_start = Instant::now();
         let backend_for_blocking = backend.clone();
-        let prompt_for_blocking = prompt.clone();
-        let stable_for_blocking = stable_prefix;
+        let prompt_for_blocking = prompt;
+        let (stable_for_blocking, settled_for_blocking) = (stable_prefix, settled_prefix);
+        let after_for_blocking = dispatched.terms().after;
+        let spliced_for_blocking = spliced_parts;
         let stop_for_closure = stop_owned.clone();
-        let request_for_blocking = request.request_id.clone();
+        let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
         // Parse the wire-format persona_id (Option<String> on the public
@@ -422,6 +441,13 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .persona_id
             .as_deref()
             .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        // The stream this turn continues: her mind room's for a turn there (her private thinking,
+        // PRIVACY-OF-THOUGHT §4-5), else her own. Each is kept whole and switched by pointer, so moving
+        // between thinking privately and acting in a room never prefills either again (the M5,
+        // 2026-12-01: her two views on one stream rewrote ~130k tokens from her shared prefix at each
+        // move). Decided here for every turn, whoever sent it; learning stays with her own stream.
+        let room: Option<uuid::Uuid> = request.room_id.as_deref().and_then(|s| uuid::Uuid::parse_str(s).ok());
+        let stream: Option<uuid::Uuid> = persona_id.map(|persona| continuum_base::mind_room::stream_of(persona, room));
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the
@@ -443,7 +469,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         if chat_render.is_none() {
             crate::ai::adapter::refuse_schema(&request)?;
         }
-        let sampler = backend.turn_sampler(chat_render.as_ref().map(|(render, _)| render), &sampling, think_budget.map(|budget| budget.0))?;
+        let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0))?;
         let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {
             // Pure-text path: scheduler-managed continuous batching.
             // RTOS timing probe: this is the actual LLM forward pass —
@@ -455,36 +481,28 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 "inference.forward.text",
                 async move {
                     let answer = tokio::task::spawn_blocking(move || {
-                    // Brackets for the wait between entry and the engine's admission: a full
-                    // blocking pool delays this line, a gene load delays the next.
-                    continuum_base::probe!(
-                        class = "inference.generate.worker_started",
-                        request = ?request_for_blocking,
-                        since_enter = ?entered.elapsed(),
-                        "the blocking worker began this generation"
-                    );
                     let stop_refs: Vec<&str> =
                         stop_for_closure.iter().map(|s| s.as_str()).collect();
                     // Page in each requested gene (idempotent) before generation.
                     // A missing/unreadable adapter file is a hard error — never
                     // silently run the base model in its place (Rule 2).
-                    for gene in &genes_for_closure {
-                        backend_for_blocking.ensure_adapter(&gene.id, &gene.path)?;
-                    }
-                    continuum_base::probe!(
-                        class = "inference.generate.genes_ready",
-                        request = ?request_for_blocking,
-                        genes = genes_for_closure.len(),
-                        since_enter = ?entered.elapsed(),
-                        "her genes are loaded for this generation"
-                    );
+                    let worn = genes_for_closure
+                        .iter()
+                        .map(|gene| backend_for_blocking.wear_gene(gene))
+                        .collect::<Result<Vec<_>, _>>()?;
                     backend_for_blocking.submit_for_persona(
-                        allocation, persona_id,
-                        crate::inference::backends::llamacpp::TurnPrompt { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), urgency, request: request_for_blocking.as_deref() },
+                        allocation, persona_id, stream,
+                        crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
+                            Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? }, // cold: the refusal's text, only when a render refuses
+                            None => match spliced_for_blocking.as_deref() {
+                                Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
+                                None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), settled_prefix: settled_for_blocking.as_ref().and_then(|front| front.of(&prompt_for_blocking)) },
+                            },
+                        }, urgency, request: request_for_blocking },
                         max_tokens,
                         sampler,
                         &stop_refs,
-                        &genes_for_closure,
+                        worn,
                     )
                     }).await.map_err(|e| format!("generate task panicked: {e}"))??;
                     answer.collect().await
@@ -558,23 +576,24 @@ impl AIProviderAdapter for LlamaCppAdapter {
             )
             .map_err(|e| format!("generate_with_media task panicked: {e}"))?
         };
-        let crate::inference::backends::llamacpp::Answer { text: written, facts } = result?;
+        let crate::inference::backends::llamacpp::Answer { text: written, ids, facts, generated } = result?;
         let tokens = facts.generated;
         // What she wrote, read by the render that produced her prompt: content, reasoning and her
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
         // is its text.
         let end = facts.end.generation_end();
-        let (text, reasoning, tool_calls) = match &chat_render {
-            Some((render, _)) => match super::chat_turn::parse_turn(render, &written, end) {
+        let (text, reasoning, tool_calls) = match chat_render {
+            Some(render) => match super::chat_turn::parse_turn(render, llama::Said::new(&written, &ids), end) {
                 Ok(turn) => {
                     let output = super::chat_turn::GeneratedTurn { written: &written, tokens, end, stops: &stop_owned };
                     turn.probe_if_empty(output, &request);
                     (turn.text, turn.reasoning, turn.tool_calls)
                 }
-                Err(refused) => return Err(refused.to_string().into()),
+                Err(refused) => return Err(refused.to_string().into()), // cold: refusal path
             },
             None => (written, None, None),
         };
+        let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());
 
@@ -624,7 +643,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
             // her held state covered, and the time each phase took.
             usage: facts.usage(),
             response_time_ms: elapsed.as_millis() as u64,
-            request_id: format!("llamacpp-{}", continuum_base::time::EpochMs::now().millis()),
+            // the request it answers: the engine kept her stream under it, and her next act follows it by it
+            request_id: request.request_id,
             content,
             tool_calls,
             // Split by the model's own reasoning format (the render's parser), never a tag regex.
@@ -632,6 +652,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             routing: None,
             error: None,
             timing: Some(facts.timing()),
+            generated,
         };
         crate::ai::stream_sinks::deliver_whole(&sink, &response).await;
         Ok(response)
@@ -685,7 +706,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let lease = residency
             .lease(backend.pooled_bytes(batch.width())?, texts.len())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?; // cold: refusal path
         let embeddings = embedding.run(batch, lease).await?;
         Ok(EmbeddingResponse {
             embeddings,
@@ -758,6 +779,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
             )),
             _ => Some(info),
         }
+    }
+
+    /// The Core's window, from the engine's own geometry: what `mind_window` answers for every mind served here.
+    fn live_served_window(&self) -> Option<u32> {
+        self.core_window()
     }
 
     fn device_type(&self) -> InferenceDevice {

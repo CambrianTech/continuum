@@ -23,9 +23,8 @@ use std::sync::Arc;
 use airc_core::PeerId;
 use airc_lib::{Airc, AircError, CardState, CreateWorkCard, Room, WorkCard, WorkCardId};
 use airc_work::{BoardSnapshot, SubmissionId};
-use continuum_base::time::EpochMs;
 
-use super::board_index;
+use super::her_boards;
 
 /// The card a create asks for, typed by what makes it unique.
 pub enum NewCard {
@@ -64,8 +63,8 @@ pub struct Created {
 
 /// Create `new` on `room`'s board unless the card it repeats already stands there.
 pub async fn create_once(airc: &Airc, room: &Room, new: NewCard) -> Result<Created, AircError> {
-    let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: leases read as not yet crossed
-    let board = board_index::for_peer(airc.peer_id()).board(airc, room, now_ms).await?;
+    // Decided against the log itself, not the shared board: a create must see every card already filed.
+    let board = her_boards::board_in(airc, room).await?;
     let made = match new {
         NewCard::Review { parent, submission: Some(submission), card } => {
             let id = airc_work::submission_review_card_id(parent, submission);
@@ -85,7 +84,7 @@ pub async fn create_once(airc: &Airc, room: &Room, new: NewCard) -> Result<Creat
         },
     };
     match made {
-        CardCreation::Created(_) => board_index::wrote(airc, room),
+        CardCreation::Created(_) => her_boards::wrote(room).await,
         CardCreation::Exists(id) => continuum_base::probe!(
             class = "work.create.exists",
             room = %room.channel,
@@ -138,7 +137,7 @@ mod tests {
     }
 
     async fn cards_titled(airc: &Airc, room: &Room, title: &str) -> usize {
-        board_index::BoardFetch::fetch(airc, room)
+        her_boards::board_in(airc, room)
             .await
             .expect("the board reads")
             .cards

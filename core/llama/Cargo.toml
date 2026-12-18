@@ -12,6 +12,7 @@ path = "src/bin/bench.rs"
 
 [dependencies]
 thiserror.workspace = true
+parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")
 # Nothing yet — FFI + safe wrapper is self-contained
 
 [build-dependencies]
@@ -33,3 +34,6 @@ vulkan = []
 # Apple Silicon production builds should NEVER enable this; they
 # should use `metal` for the 5-10x throughput.
 mac-cpu-only = []
+
+[dev-dependencies]
+sha2 = { workspace = true } # examples/held_out.rs names the base it scored by content

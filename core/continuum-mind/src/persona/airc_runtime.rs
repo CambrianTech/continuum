@@ -59,14 +59,14 @@ use airc_lib::{Airc, AircError, DEFAULT_HEARTBEAT_INTERVAL};
 
 use tokio::task::JoinHandle;
 
-use tracing::{info, warn};
+use tracing::warn;
 
 use uuid::Uuid;
 
 use crate::cognition::card_holder::settled_card;
 
-mod citizen_commons_room;
-pub use citizen_commons_room::*;
+mod home_room;
+pub use home_room::*;
 mod lapse_evidence;
 mod lapse_scan;
 mod persona_airc_runtime;

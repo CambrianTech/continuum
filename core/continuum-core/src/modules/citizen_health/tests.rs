@@ -189,31 +189,13 @@
         // ledger as a cut, and the stops reset with the rest of the window.
         assert!(closed.stops.cut_think >= 1, "a cut think is on the hour's ledger");
         assert_eq!(hour(Read::Close).acts, 0);
-        // The prompt-cache totals are a window too (card c119ace7), and an unmeasured
-        // generation (no timings: 0/0) leaves them untouched; a lane-starved wait is one too.
-        note_generation(0, 0);
-        note_generation(22_800, 9_300);
+        // A lane-starved wait is on the hour's ledger, and a close resets it. (The hour's prefix reuse is the run's
+        // account over the window, tested there: continuum-vitals account.)
         note_lane_starved();
         let window = hour(Read::Close);
         assert!(window.lane_starved >= 1, "a lane-starved wait is on the hour's ledger");
-        assert!(
-            window.prompt_cached >= 22_800 && window.prompt_prefilled >= 9_300,
-            "cached {} prefilled {}",
-            window.prompt_cached,
-            window.prompt_prefilled
-        );
-        // A window, not a lifetime: the close reset it. (`<`, not `== 0`: the ledger is a
-        // process global and a parallel test may fold a generation between the two reads.)
         let next = hour(Read::Close);
         assert_eq!(next.lane_starved, 0, "the tick reset its window");
-        assert!(
-            next.prompt_cached + next.prompt_prefilled < window.prompt_cached + window.prompt_prefilled,
-            "the tick must reset the window: {}/{} after {}/{}",
-            next.prompt_cached,
-            next.prompt_prefilled,
-            window.prompt_cached,
-            window.prompt_prefilled
-        );
     }
 
     // what this catches: a dormant mind that never gets a turn while every seat is taken

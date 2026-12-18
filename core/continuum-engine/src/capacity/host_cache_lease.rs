@@ -115,20 +115,18 @@ pub fn retention_tokens_x100(lease_bytes: u64, per_token_ws_bytes: u64) -> u64 {
 ///   hysteresis band (comfort: reclaiming cache costs evictions, so a
 ///   transient dip's recovery must not oscillate the pool). This is the
 ///   #214 grow-back lesson: recompute UP as well as down, but sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The band is the CONSUMER's quantum, given per observation: a change
+/// smaller than one unit the consumer holds (one token's expert working
+/// set for the host cache, one expert record for a device slot) moves
+/// nothing it can act on, so it is not material. Never a ratio of the
+/// published value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StickyLease {
     published_bytes: u64,
-    /// Band as 1/N of the published value (N=8 → move on >12.5% change).
-    band_divisor: u64,
 }
 
 impl StickyLease {
-    pub fn new(band_divisor: u64) -> Self {
-        Self {
-            published_bytes: 0,
-            band_divisor: band_divisor.max(1),
-        }
-    }
 
     pub fn published_bytes(&self) -> u64 {
         self.published_bytes
@@ -137,8 +135,9 @@ impl StickyLease {
     /// Fold one derived lease in; returns `Some(new_published)` when the
     /// published value changed (the caller writes the plan file), `None`
     /// when it held (no write, no mtime churn on her per-token poll).
-    pub fn observe(&mut self, derived_bytes: u64) -> Option<u64> {
-        let band = self.published_bytes / self.band_divisor;
+    /// `quantum_bytes` is the smallest change the consumer can act on.
+    pub fn observe(&mut self, derived_bytes: u64, quantum_bytes: u64) -> Option<u64> {
+        let band = quantum_bytes;
         let changed = if derived_bytes < self.published_bytes {
             // Material shrink → act now. Sub-band jitter holds.
             self.published_bytes.saturating_sub(derived_bytes) > band
@@ -241,29 +240,30 @@ mod tests {
         assert_eq!(retention_tokens_x100(16 * GB, 0), 0);
     }
 
-    /// what this catches (never-thrash + #214 grow-back): sub-band
-    /// jitter never republishes (no plan-file mtime churn on her
-    /// per-token poll); a material shrink publishes immediately; growth
-    /// DOES come back (not frozen at the floor) once past the band.
+    /// what this catches (never-thrash + #214 grow-back): a change under
+    /// the consumer's quantum never republishes (no plan-file mtime churn
+    /// on her per-token poll); a material shrink publishes immediately;
+    /// growth DOES come back (not frozen at the floor) once past it.
     #[test]
     fn sticky_lease_holds_jitter_moves_on_material_change() {
-        let mut s = StickyLease::new(8);
+        let quantum = GB;
+        let mut s = StickyLease::default();
         assert_eq!(
-            s.observe(8 * GB),
+            s.observe(8 * GB, quantum),
             Some(8 * GB),
             "first observation publishes"
         );
-        assert_eq!(s.observe(8 * GB + GB / 2), None, "sub-band growth holds");
-        assert_eq!(s.observe(8 * GB - GB / 2), None, "sub-band shrink holds");
+        assert_eq!(s.observe(8 * GB + GB / 2, quantum), None, "sub-quantum growth holds");
+        assert_eq!(s.observe(8 * GB - GB / 2, quantum), None, "sub-quantum shrink holds");
         assert_eq!(
-            s.observe(5 * GB),
+            s.observe(5 * GB, quantum),
             Some(5 * GB),
             "material shrink publishes now"
         );
         assert_eq!(
-            s.observe(9 * GB),
+            s.observe(9 * GB, quantum),
             Some(9 * GB),
-            "grow-back publishes past the band"
+            "grow-back publishes past the quantum"
         );
         assert_eq!(s.published_bytes(), 9 * GB);
     }

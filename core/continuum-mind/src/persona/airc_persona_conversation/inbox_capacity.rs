@@ -104,7 +104,7 @@ impl AircPersonaConversation {
                     _ = std::future::ready(()), if !wait => return Ok(None),
                 }
             };
-            let reason: &'static str = match polled {
+            match polled {
                 Polled::Event(ev) => {
                     match ev {
                         None => {
@@ -132,28 +132,13 @@ impl AircPersonaConversation {
                 }
                 Polled::Membership => {
                     self.refresh_pending = true;
-                    "room membership changed at runtime — refreshing the subscription snapshot"
                 }
-            };
+            }
             {
                 if !self.refresh_membership().await? {
                     self.refresh_pending = false;
                     continue;
                 }
-                // The attach set itself: which channels this persona's live stream now
-                // carries. Without it, "she never hears another peer in her project room"
-                // (Kimi, 2026-10-04: a durable chat in 700663d5 reached the core's chat
-                // projector live and never her raw_event) could not be split into "not in
-                // her set" vs "in her set, not delivered".
-                let attached = self.rooms.as_deref().unwrap_or_default(); // unwrap_or_default: refresh_membership just set it; none = an empty set, reported as 0
-                continuum_base::probe!(
-                    class = "persona.inbound.resubscribed",
-                    persona = %self.own_peer_id,
-                    reason = reason,
-                    attached_rooms = attached.len() as u64,
-                    attached = %attached.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(","),
-                    "re-opening the subscribe stream"
-                );
                 // REPLAY THE GAP (2026-08-21, the FOURTH deaf-kickoff variant). The
                 // reopened stream is live-tail: anything published between the
                 // membership change and this reopen was delivered to nobody — and
@@ -166,8 +151,6 @@ impl AircPersonaConversation {
                 // id; reviewed credit retains its durable destination identity.
                 match self.page_subscribed_rooms(32).await {
                     Ok(events) => {
-                        let scanned = events.len();
-                        let mut replayed = 0usize;
                         let mut events = events;
                         events.sort_by_key(|e| e.lamport);
                         for event in &events {
@@ -183,7 +166,6 @@ impl AircPersonaConversation {
                             .await;
                             if let Ok(message) = perceptual_from_event(event) {
                                 if message.peer_id != self.own_peer_id {
-                                    replayed += 1;
                                     self.rejoin_backlog.push_back(message);
                                 }
                             }
@@ -191,15 +173,6 @@ impl AircPersonaConversation {
                             // cancellation must not skip an unqueued receipt.
                             self.last_lamport = event.lamport;
                         }
-                        continuum_base::probe!(
-                            class = "persona.inbound.rejoin_replayed",
-                            persona = %self.own_peer_id,
-                            scanned,
-                            replayed,
-                            watermark = self.last_lamport,
-                            "membership refresh paged subscribed rooms and queued turns \
-                             admitted by the existing replay watermark"
-                        );
                     }
                     Err(e) => continuum_base::probe!(
                     class = "persona.inbound.rejoin_page_failed",
@@ -236,12 +209,12 @@ impl PersonaConversation for AircPersonaConversation {
         let active = self.refresh_membership().await?;
         // Resolve readiness once, before the host reports an attached mind.
         // Never replace an unreadable cutoff with zero or leave a pump behind.
-        let cutoff = match self.high_water_mark(64).await {
+        let cutoff = match self.high_water_mark().await {
             Ok(cutoff) => cutoff,
             Err(error) => {
                 self.stop_stream();
                 self.rooms = None;
-                return Err(format!("initial conversation watermark failed: {error}"));
+                return Err(error);
             }
         };
         self.last_lamport = cutoff;
@@ -256,31 +229,30 @@ impl PersonaConversation for AircPersonaConversation {
         Ok(())
     }
 
-    async fn initial_water_mark(&self, _limit: usize) -> Result<u64, String> {
+    async fn initial_water_mark(&self) -> Result<u64, String> {
         self.initial_watermark.ok_or_else(||
             "conversation initial watermark requested before successful prime()".to_string())
     }
 
-    async fn high_water_mark(&self, limit: usize) -> Result<u64, String> {
-        let events = self.page_subscribed_rooms(limit).await?;
-        Ok(events.iter().map(|e| e.lamport).max().unwrap_or(0)) // unwrap_or: an empty page has no lamport; 0 = never read
+    async fn high_water_mark(&self) -> Result<u64, String> {
+        // One tip per room from the transcript's index (O(1) on the daemon). Paging 64 events
+        // per room for the same number took ~4-5 s per mind at boot and timed out the daemon RPC
+        // for Atlas and Benchy, leaving them unhosted (the M5, 2026-12-13 23:17Z, and at every
+        // restart that day).
+        let tip = self.runtime.subscribed_tip().await.map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))?;
+        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
     }
 
     async fn next_message(&mut self) -> Result<Option<IncomingMessage>, String> {
-        self.next_message_inner(true, true).await
+        // boxed once per message: the inner read nests airc's futures past the compiler's layout depth inline (airc 25f9755a)
+        Box::pin(self.next_message_inner(true, true)).await
     }
 
     async fn perceive_ready(
         &mut self,
     ) -> Result<&std::collections::VecDeque<Arc<IncomingMessage>>, String> {
         for _ in 0..CATCH_UP_PAGE {
-            if self.perceived_backlog.len() >= INBOX_CAPACITY {
-                return Err(
-                    "retained room attention reached inbox capacity; input remains queued"
-                        .to_string(),
-                );
-            }
-            match self.next_message_inner(false, false).await? {
+            match Box::pin(self.next_message_inner(false, false)).await? {
                 Some(message) => self.perceived_backlog.push_back(Arc::new(message)),
                 None => break,
             }
@@ -355,7 +327,7 @@ pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingM
     // AircRagSource's existing presence folding and filled active turns with
     // other residents' work broadcasts. Media-bearing messages remain input.
     if turn.media.is_empty()
-        && crate::cognition::presence_glyph::is_presence_line(&turn.text)
+        && continuum_airc_protocol::LineKind::of(event.kind, &event.headers) == continuum_airc_protocol::LineKind::Receipt
     {
         return Err("work_presence");
     }

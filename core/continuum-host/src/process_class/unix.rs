@@ -1,10 +1,7 @@
-pub(super) fn below_the_foreground(cmd: &mut tokio::process::Command) {
-    // SAFETY: setpriority is async-signal-safe and touches only the forked child, before exec.
-    unsafe {
-        cmd.pre_exec(|| {
-            // A failure keeps the parent's class: the child still runs, at the foreground's priority.
-            libc::setpriority(libc::PRIO_PROCESS, 0, libc::PRIO_MAX);
-            Ok(())
-        });
+pub(super) fn below_the_foreground(pid: u32) -> std::io::Result<()> {
+    // SAFETY: setpriority reads its arguments only; `pid` is a child this process just spawned.
+    match unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, libc::PRIO_MAX) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
     }
 }

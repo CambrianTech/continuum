@@ -44,7 +44,7 @@ fn parse() -> Result<Args, String> {
     let home = continuum_home();
     let mut a = Args {
         captures: None,
-        synthetic: SyntheticSpec { minds: 4, acts: 24, shared_head_chars: 8_000, base_chars: 24_000, tail_chars: 2_000, reply_chars: 600, switch: 0.6, seed: 1, n_predict: 8 },
+        synthetic: SyntheticSpec { bases: Vec::new(), acts: 24, shared_head_chars: 8_000, tail_chars: 2_000, reply_chars: 600, switch: 0.6, seed: 1, n_predict: 8 },
         selection: CaptureSelection { minds: 4, purpose: Some("cognition/act".into()), acts_per_mind: 6, message_tail_chars: None, n_predict: 8, order: CaptureOrder::Time },
         model: home.join("models/validators/qwen35-0.8b.gguf"),
         engine_bin: None,
@@ -59,6 +59,8 @@ fn parse() -> Result<Args, String> {
         quiet: false,
         engine_extra: Vec::new(),
     };
+    // the synthetic minds' count and starting size, in either flag order; their starts are built once both are read
+    let (mut minds, mut base) = (4usize, 24_000usize);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -84,7 +86,7 @@ fn parse() -> Result<Args, String> {
             "--quiet" => a.quiet = true,
             "--minds" => {
                 let n: usize = num!();
-                a.synthetic.minds = n;
+                minds = n;
                 a.selection.minds = n;
             }
             "--n-predict" => {
@@ -94,7 +96,7 @@ fn parse() -> Result<Args, String> {
             }
             "--acts" => a.synthetic.acts = num!(),
             "--head-chars" => a.synthetic.shared_head_chars = num!(),
-            "--base-chars" => a.synthetic.base_chars = num!(),
+            "--base-chars" => base = num!(),
             "--tail-chars" => a.synthetic.tail_chars = num!(),
             "--reply-chars" => a.synthetic.reply_chars = num!(),
             "--switch" => a.synthetic.switch = num!(),
@@ -117,6 +119,7 @@ fn parse() -> Result<Args, String> {
             other => return Err(format!("unknown flag {other} (see core/serving-replay/README.md)")),
         }
     }
+    a.synthetic.bases = vec![base; minds];
     Ok(a)
 }
 

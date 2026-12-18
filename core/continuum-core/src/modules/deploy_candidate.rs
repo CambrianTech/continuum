@@ -162,7 +162,6 @@ mod tests {
             checks,
             hold: None,
             build_in_flight: false,
-            tree_dirty: false,
             now_ms: 10,
         })
     }

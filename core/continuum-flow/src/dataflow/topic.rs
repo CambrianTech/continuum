@@ -3,7 +3,7 @@
 use super::identity::RunId;
 
 /// A topic's routing name. Routing is by this header, never by reading a payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 pub struct TopicName(pub &'static str);
 
 /// How a topic is read: every item of an event stream matters and is read through a cursor; only
@@ -16,7 +16,7 @@ pub enum TopicKind {
 
 /// The exact input a run saw: a topic and the cursor or revision it read through, captured at
 /// dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct InputRevision {
     pub topic: TopicName,
     pub through: u64,

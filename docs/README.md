@@ -25,6 +25,7 @@ How the whole thing composes. Read these first; on architecture questions they w
 |---|---|
 | How do modules compose, expose commands and run across nodes? | [Module architecture](architecture/MODULE-ARCHITECTURE.md) |
 | What is a mind and how does she run: her parts, attention, many activities, memory, the genome, the three forms of learning? | **[The whole mind](architecture/THE-WHOLE-MIND.md)**. |
+| How is a mind built from SAGE parts: the `MindPart` parent, her state's one owner, and every part's events reaching her tools, the desktop and the grid? | **[Mind parts](architecture/MIND-PARTS.md)** (design). |
 | What does every worker stand on: components, the bus, need, the clock, the rules every part keeps? | **[SAGE](architecture/SAGE.md)**. |
 | How does a concern's long work run: what wakes it, what it costs, how much one run does, how it is stopped, what it publishes? | **[The stage contract](architecture/STAGE-CONTRACT.md)**. |
 | How is everything finite that is shared given out and given back: claims, the one authority, holders, every lease type? | **[Shared resources](architecture/SHARED-RESOURCES.md)**. |
@@ -33,6 +34,8 @@ How the whole thing composes. Read these first; on architecture questions they w
 | How is a mind's act made fast: the efficiency law, the engine's objects, its context codec, its configuration? | **[Continuum Engine](architecture/CONTINUUM-ENGINE.md)**. |
 | How does a resident learn on the serving engine? | [In-process learning](architecture/IN-PROCESS-LEARNING.md): a reply learned on her live sequence as the exact walk in tiles, how a tile is priced and fitted, and the learner as a stage on the Core. |
 | How are native data, entity schemas, typed queries and migrations represented? | [Rust ORM architecture](infrastructure/RUST-ORM-ARCHITECTURE.md) covers the boundary between storage and serving. [Disk resource reporters](../core/continuum-kernel/src/system_resources/disk_reporters.rs) implement retention accounting. |
+| Which models can a node run, how does it get them with no human, which quant tier, and which does it serve? | **[Models: catalog, acquisition and fit](cognition/DYNAMIC-PERSONA-AND-MODEL.md)** owns the catalog and the choice. Reaching a model across endpoints is the [model endpoint fabric](architecture/MODEL-ENDPOINT-FABRIC.md); adopting a new base is the [adoption checklist](planning/MODEL-ADOPTION-CHECKLIST.md). |
+| How is a mind born (the nursery): her identity drawn from her seed, her spec as data, the roster a node raises? | **[Procedural persona genesis](cognition/PROCEDURAL-PERSONA-GENESIS.md)** owns who she is; personas as data and the roster are sections 4B and 5 of [Models: catalog, acquisition and fit](cognition/DYNAMIC-PERSONA-AND-MODEL.md). |
 | How does work move between nodes? | [Grid addressing and routing](architecture/GRID-ADDRESSING-AND-ROUTING.md) and [grid capacity](architecture/GRID-ELASTIC-CAPABILITY.md). |
 | How do voice and video reach a resident? | [Live call architecture](live/LIVE-CALL-ARCHITECTURE.md) and [perception facts](architecture/PERCEPTION-FACTS.md). |
 | Where is a slow turn losing time? | [Runtime probes](architecture/RTOS-DEBUGGER-PROBES.md), and the lane's measurements in [the lane on SAGE](architecture/THE-LANE-ON-SAGE.md). |

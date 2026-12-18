@@ -13,10 +13,16 @@ pub enum MemoryRole {
     OptimizerStatic,
     /// The optimizer's host state.
     OptimizerHost,
-    /// The shared training workspace a reply would need.
+    /// The walk's host memory for a lesson: its gradient accumulator and its recurrent checkpoints.
+    WalkHost,
+    /// What a lesson's largest tile needs in all of a shared compute buffer: the bound native admission holds its
+    /// graph to, never leased (the buffer already holds part of it).
     SharedComputeRequired,
     /// Shared workspace the context already holds: evidence, never a further lease.
     SharedComputeHeld,
+    /// What the buffer must grow past what it holds for that tile (`required - held`): the leased part, since the
+    /// allocator frees what it holds before it allocates the larger buffer (ggml-alloc's realloc).
+    SharedComputeGrowth,
 }
 
 impl MemoryRole {
@@ -28,7 +34,17 @@ impl MemoryRole {
             b"optimizer_host_required" => Some(Self::OptimizerHost),
             b"shared_compute_required" => Some(Self::SharedComputeRequired),
             b"shared_compute_held" => Some(Self::SharedComputeHeld),
+            b"walk_host_required" => Some(Self::WalkHost),
             _ => None,
+        }
+    }
+
+    /// Whether a row of this role is memory leased for learning, or a bound and evidence that are not: the one
+    /// counting rule every lease, view and fit counts by.
+    pub fn leases(self) -> bool {
+        match self {
+            Self::Weights | Self::OptimizerStatic | Self::OptimizerHost | Self::WalkHost | Self::SharedComputeGrowth => true,
+            Self::SharedComputeRequired | Self::SharedComputeHeld => false,
         }
     }
 }
@@ -41,4 +57,23 @@ pub struct MemoryRow {
     pub role: MemoryRole,
     pub bytes: u64,
     pub host: bool,
+}
+
+impl MemoryRow {
+    /// One growth row per shared compute buffer `rows` require: what it must grow past what it holds, zero when the
+    /// buffer holds enough. A buffer with no held row holds nothing.
+    pub fn growths(rows: &[MemoryRow]) -> Vec<MemoryRow> {
+        let same = |a: &MemoryRow, b: &MemoryRow| a.device == b.device && a.buffer_type == b.buffer_type && a.host == b.host;
+        rows.iter()
+            .filter(|row| row.role == MemoryRole::SharedComputeRequired)
+            .map(|required| {
+                let held = rows.iter().filter(|row| row.role == MemoryRole::SharedComputeHeld && same(row, required)).map(|row| row.bytes).max();
+                let bytes = match held {
+                    Some(held) => required.bytes.saturating_sub(held),
+                    None => required.bytes,
+                };
+                MemoryRow { role: MemoryRole::SharedComputeGrowth, bytes, ..required.clone() }
+            })
+            .collect()
+    }
 }

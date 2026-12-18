@@ -408,19 +408,17 @@ pub fn command_for(
     cwd: Option<&Path>,
     cargo_grant: Option<&CargoTargetGrant>,
 ) -> tokio::process::Command {
-    // Every child a caller spawns runs below the engine that serves her: it takes the cores serving
-    // leaves idle and yields when serving needs them (continuum_host::process_class).
+    // Every child a caller spawns runs below the engine that serves her: its spawner lowers it right after the
+    // spawn (system_resources::child_class), so it takes the cores serving leaves idle and yields when serving needs them.
     let Some(confinement) = confinement else {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
-        continuum_host::process_class::below_the_foreground(&mut cmd);
         return cmd;
     };
-    let (mut cmd, receipt) = confined_command(confinement, program, args, cwd, cargo_grant);
-    continuum_host::process_class::below_the_foreground(&mut cmd);
+    let (cmd, receipt) = confined_command(confinement, program, args, cwd, cargo_grant);
     match &receipt {
         Enforcement::Enforced { mechanism } => continuum_base::probe!(
             class = "shell.confinement",

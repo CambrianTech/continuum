@@ -66,7 +66,7 @@ async fn adapter_parks_without_caller_lane_and_reacquires_before_http(
         messages: vec![ChatMessage::text("user", "act")],
         purpose: Some("turn".into()),
         persona_id: Some(uuid::Uuid::new_v4().to_string()),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let (sink, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut call = Box::pin(with_serving_lane(

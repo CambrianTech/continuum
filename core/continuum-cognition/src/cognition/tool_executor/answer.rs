@@ -66,11 +66,15 @@ impl Status {
     }
 }
 
-/// The arguments that say WHICH call this was (a path, a command line, an id), echoed whole in
-/// line 1. Everything else she passed is in her own call, which sits right above the result.
+/// The arguments that say WHICH call this was (a path, a command line, an id) or WHAT it selected
+/// (a column, availability, a group, a priority), echoed whole in line 1. A selector left out read
+/// as no selection: `work/list(claimable=true)` rendered `ok work/list()` above 686 cards, so the
+/// result's size said nothing of what she asked (Aris, the M5, 2026-12-13). Everything else she
+/// passed is in her own call, which sits right above the result.
 const IDENTIFYING: &[&str] = &[
     "file_path", "path", "cmd", "command", "pattern", "query", "url", "execution_id", "outputId",
-    "act", "card_id", "cardId", "submission_id", "room", "name", "branch", "title",
+    "act", "card_id", "cardId", "submission_id", "room", "name", "branch", "title", "state", "claimable",
+    "group", "priority", "number",
 ];
 
 /// Line 1: what ended, how, and which call it was. The arguments go through the one call

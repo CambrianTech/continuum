@@ -24,11 +24,13 @@ use crate::level::Level;
 use crate::source::{Item, Source};
 
 /// One tail item as the view judged it for this act: where it goes, its level, what it renders.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Judged<T> {
     id: SourceId,
     element: ElementId,
     level: Level,
+    /// Who may read it (its item's visibility).
+    visibility: crate::perceived::Visibility,
     /// What her prompt shows of it.
     pub text: T,
 }
@@ -48,11 +50,12 @@ impl<T: Block> Judged<T> {
     fn at(tail: &dyn Source<T>, item: Item<T>, level: Level) -> Self {
         let id = key(tail.name(), &item.key);
         let element = item.id();
+        let visibility = item.visibility;
         let text = match level {
             Level::Page => item.summary.clone().unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
             _ => crate::source::whole(tail, item),
         };
-        Self { id, element, level, text }
+        Self { id, element, level, text, visibility }
     }
 
     /// The occurrence it shows: which item of her tail it is.
@@ -118,14 +121,15 @@ impl<T: Block> View<T> {
     /// Append what the served prompt's tail carried ([`View::judge_tail`]), in order: from here on
     /// it is held, so her next prompt extends this one.
     pub fn append_tail(&mut self, judged: Vec<Judged<T>>) -> Advance {
+        self.offered.clear(); // answered, or held now: nothing stays in flight
         let mut advance = Advance::default();
-        for Judged { id, element, level, text } in judged {
+        for Judged { id, element, level, text, visibility } in judged {
             if matches!(level, Level::Repeat { .. }) {
                 self.repeats.insert(id.clone());
                 advance.repeats += 1;
             }
             let chars = text.chars();
-            if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text) {
+            if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
                 advance.items += 1;
                 advance.chars += chars;
             }
@@ -136,5 +140,35 @@ impl<T: Block> View<T> {
             None => self.appended.push(advance.chars),
         }
         advance
+    }
+
+    /// The prompt carrying `judged` as its tail is handed to the engine now. A context is a FIFO (CONTINUUM-ENGINE,
+    /// "governing law": nothing already sent is ever moved), and the engine prefills what it is handed long before it
+    /// answers, so the order is fixed here, not at the answer: an act that ends unanswered (a stop, a restart, a new
+    /// stimulus) is followed by one that extends these bytes. Aris on the M5, 2026-12-11: a 213k-token result waited
+    /// in her tail behind a 52k-char view; each wake's notices and each board line arrived ahead of it, and every
+    /// attempt prefilled it again (prompt 239,207, reused 25,845; four times between 07:04Z and 08:25Z, no turn served).
+    pub fn offer_tail(&mut self, judged: Vec<Judged<T>>) {
+        self.offered = judged;
+    }
+
+    /// The engine refused the offered prompt before holding any of it (it does not fit, her grant moved): her next
+    /// render judges her tail afresh, as if it had never been offered.
+    pub fn withdraw_tail(&mut self) {
+        self.offered.clear();
+    }
+
+    /// Hold the tail offered and never answered, at the start of her next act: appended as it was offered, and
+    /// nothing may rewind past it ([`View::readmit`] answers `None`), because the engine may hold every token of
+    /// it. `None` when nothing is in flight.
+    pub fn hold_offered(&mut self) -> Option<Advance> {
+        if self.offered.is_empty() {
+            return None;
+        }
+        let offered = std::mem::take(&mut self.offered);
+        let advance = self.append_tail(offered);
+        self.sent_events = self.epoch.events().len();
+        self.act = None;
+        Some(advance)
     }
 }

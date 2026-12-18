@@ -436,6 +436,12 @@ mod tests {
         let (child, held) = stand_in_engine(test);
         let pid = child.id();
         let endpoint = crate::inference::slots::directory().endpoint(root);
+        // A sibling test that ended earlier may have left this root's generation unobserved, if the OS handed us back its ephemeral port — same binary, one process-global directory. That engine was killed with its own test (release(), or kill_on_drop on drop), so only the observation of its exit is missing, and no one will ever make it: establish that fact before starting our own generation (card 2bfa3fc9).
+        if let Some(predecessor) = endpoint.incumbent() {
+            if !predecessor.has_exited() {
+                predecessor.observed_exit();
+            }
+        }
         let transition = endpoint.transition().await;
         let generation = transition.start_generation().expect("the engine's generation");
         process.install_child(child, generation.clone(), None, None);
@@ -689,6 +695,28 @@ mod tests {
         // evidence, never the dead incumbent's capability (Codex on 2b37cbfab).
         assert_eq!(*cell.lock(), ServedEngine::default(), "a discarded candidate leaves no evidence");
         assert!(!evidence_takes_tail_tools(cell), "and no retired engine's capability");
+        release(process).await;
+    }
+
+    // what this catches (card 2bfa3fc9; Codex on #5954, engine job 1/1631): an ephemeral port the OS hands back to a later fake_engine in the same binary names an endpoint whose predecessor test left behind a started, never-exited generation — one process-global directory, retained state. The fixture died at setup: start_generation refused with "predecessor engine exit remains unverified". That predecessor's engine was killed with its own test (release(), or kill_on_drop on drop), so only the observation of its exit is missing; timed_out_launch establishes that fact before starting our own generation.
+    #[tokio::test]
+    async fn a_retained_predecessor_on_a_reused_root_is_drained_before_setup() {
+        const TEST: &str = "a_retained_predecessor_on_a_reused_root_is_drained_before_setup";
+        if serve_as_stand_in() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The collision state, made deterministic: a live fake engine at the root, and an endpoint already holding a started generation whose exit no one will ever observe — exactly what a finished sibling test leaves when its port comes back.
+        let root = fake_engine(ready(false), ready(true)).await;
+        {
+            let endpoint = crate::inference::slots::directory().endpoint(&root);
+            let transition = endpoint.transition().await;
+            let predecessor = transition.start_generation().expect("test: the retained predecessor starts");
+            assert!(!predecessor.has_exited(), "the collision state: a started generation whose exit is unobserved");
+        }
+        // Before the fix this panics with "predecessor engine exit remains unverified".
+        let (process, generation, _pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
+        assert!(!generation.has_exited(), "the fixture's own generation is live");
         release(process).await;
     }
 }

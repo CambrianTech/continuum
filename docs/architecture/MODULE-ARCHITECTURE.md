@@ -423,7 +423,6 @@ model, finds an owner by its folder and never reconstructs it from functions spr
 | `genome/` | `Genome` | one persona's genome; `compose(base, perception)` |
 | `genome/trials/` | `GeneTrials`, `GeneTrial` | her trial store, each gene's standing, `StoreUnresolved` |
 | `genome/signatures/` | `SignatureStore` | where her genes route |
-| `genome/residency/` | `GeneResidency` | which genes sit on the device |
 | `genome/selection/` | `select`, `Need`, `Candidate`, `Phenotype` | choosing a turn's genes (today `composer`) |
 | `genome/manifest/` | the adapter manifest | genes the engine may load |
 | `learner/` | the in-place learner | seat, custody, learning memory |
@@ -653,7 +652,7 @@ every persona: they physically hold her bytes under her handles and own their bu
 her policy, and she never holds theirs.
 
 **Where today's code stands against this map:** `WorkspaceCycle`, `WorkingMemory`,
-`RecallFaculty`, `Genome`, `GeneResidency` and `Phenotype` exist as objects. The hippocampus is
+`RecallFaculty`, `Genome` and `Phenotype` exist as objects. The hippocampus is
 one node-wide service module (`HippocampusModule`), not her own organ; the amygdala, the engram,
 the body and the `Persona` root have no owner yet; the substrate's `BrainRegion` trait is how an
 organ is scheduled, and her organs implement it. Each repair moves its area onto this map (§9.3's

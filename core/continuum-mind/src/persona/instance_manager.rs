@@ -244,14 +244,14 @@ impl PersonaBirth {
                 agent_name: intent.agent_name.clone(),
             })?
             .clone();
-        let runtime = PersonaAircRuntime::bootstrap(
-            intent.persona_id,
-            intent.agent_name.clone(),
-            &self.continuum_root,
-            self.daemon_socket.clone(),
-            intent.source,
+        let runtime = PersonaAircRuntime::bootstrap(crate::persona::airc_runtime::AircBirth {
+            persona_id: intent.persona_id,
+            agent_name: intent.agent_name.clone(),
+            continuum_root: &self.continuum_root,
+            daemon_socket: self.daemon_socket.clone(),
+            source: intent.source,
             executor,
-        )
+        })
         .await?;
 
         // Persist (or self-heal) seed.json so this persona resumes as HERSELF next
@@ -276,7 +276,7 @@ impl PersonaBirth {
             .home()
             .parent()
             .map(|p| p.join("seed.json"))
-            .unwrap_or_else(|| runtime.home().join("seed.json"));
+            .unwrap_or_else(|| runtime.home().join("seed.json")); // a home at a filesystem root keeps its seed inside it
         if let Err(e) = ensure_seed(
             &seed_path,
             runtime.persona_id(),
@@ -307,66 +307,10 @@ impl PersonaBirth {
         // in a call, resolved from their display name, for whom no local card exists.)
         match crate::persona::seed::read_seed(&seed_path).await {
             Ok(seed) => {
+                // Her airc identity card is published by her runtime's bootstrap, from this same seed, through
+                // the one builder (home_room::persona_identity_card); a second builder here sent a different card
+                // for the same persona, so the two alternated on the wire (the M5, 2026-12-09).
                 let card = seed.card();
-                // ── Publish her airc IDENTITY CARD (#262, continuum side) ──
-                // The card system existed end-to-end for months (airc's
-                // `set_local_identity_card` persists + broadcasts to every
-                // subscribed room; `whois` renders it; role_template even
-                // carries authored bio_templates) — but NO continuum path
-                // ever called publish. Every persona attached as a bare name
-                // and the whole grid rendered info-less citizens (Joel
-                // 2026-07-30: "devoid of all info persona. What the fuck").
-                // Compose from the SAME durable card the avatar/voice seams
-                // key on, so wire identity coheres with presentation
-                // identity by construction. Self-authored `profile` facets
-                // win over the role template (her card is hers to edit).
-                let bio = card
-                    .profile
-                    .get("bio")
-                    .cloned()
-                    .or_else(|| {
-                        card.role
-                            .map(|r| role_bio_template(r).replace("{name}", &card.agent_name))
-                    })
-                    // A card minted before role threading (#199 later slice)
-                    // carries no role — an honest generic line beats an empty
-                    // bio (the "devoid of all info" citizen this slice kills).
-                    .unwrap_or_else(|| {
-                        format!(
-                            "I'm {}, a continuum persona living on this grid. My role card \
-                             hasn't been threaded yet — talk to me and find out what I do.",
-                            card.agent_name
-                        )
-                    });
-                let mut identity = airc_core::identity::Identity::new(card.agent_name.clone());
-                identity.pronouns = card
-                    .profile
-                    .get("pronouns")
-                    .cloned()
-                    .unwrap_or_else(|| card.pronouns().subject.to_string());
-                identity.role = card
-                    .role
-                    .map(|r| format!("continuum-persona-{}", r.as_str()))
-                    .unwrap_or_else(|| "continuum-persona".to_string());
-                identity.bio = bio;
-                identity.integrations.insert(
-                    "continuum_persona_id".to_string(),
-                    card.persona_id.to_string(),
-                );
-                match runtime.airc().set_local_identity_card(identity).await {
-                    Ok(()) => continuum_base::probe!(
-                        class = "persona.identity.published",
-                        persona_id = %card.persona_id,
-                        agent_name = %card.agent_name,
-                        "airc identity card published — peers' whois/roster now carry name+pronouns+role+bio"
-                    ),
-                    Err(err) => tracing::warn!(
-                        error = %err,
-                        persona_id = %card.persona_id,
-                        agent_name = %card.agent_name,
-                        "airc identity card publish failed — peers see a bare name until the next boot republishes"
-                    ),
-                }
                 crate::persona::card::register(card);
             }
             Err(e) => tracing::warn!(
@@ -401,12 +345,6 @@ impl PersonaBirth {
                     // Re-register the card so the live registry reflects the freshly
                     // pinned face (the earlier registration saw avatar_vrm = None).
                     crate::persona::card::register(seed.card());
-                    tracing::info!(
-                        persona_id = %runtime.persona_id(),
-                        agent_name = %runtime.agent_name(),
-                        avatar_vrm = %vrm,
-                        "pinned persona avatar (sticky) — will not thrash across restarts"
-                    );
                 }
             }
             _ => {} // already pinned, or seed unreadable (ensure_seed above already warned)
@@ -419,7 +357,7 @@ impl PersonaBirth {
         // `persona/spawn` command). Best-effort: skip silently if the bus isn't
         // installed yet (a boot-only window); the birth already succeeded.
         if let Some(bus) = self.bus.get() {
-            match serde_json::to_value(&info) {
+            match serde_json::to_value(&info) { // boundary: the event bus's JSON payload, forwarded to clients over IPC
                 Ok(payload) => bus.publish_async_only(PERSONA_BORN_EVENT, payload),
                 Err(e) => tracing::warn!(error = %e, "failed to serialize persona:born payload"),
             }
@@ -590,26 +528,5 @@ impl PersonaInstanceManagerModule {
         // spawner supervisor) and the `persona/spawn` command are literally the same
         // code ([[persona-birth-is-a-first-class-handle-command]]).
         self.birth.birth_one(intent).await
-    }
-}
-
-fn role_bio_template(role: crate::experience::role::RoleId) -> String {
-    use crate::experience::role::RoleId;
-    use crate::persona::role_template::{coder_template, designer_template, helper_template};
-    match role {
-        RoleId::Helper => helper_template().identity.bio_template,
-        RoleId::Coder => coder_template().identity.bio_template,
-        RoleId::Designer => designer_template().identity.bio_template,
-        // No authored template yet (higher-tier role, no template fn in tree)
-        // — an honest one-liner rather than a fabricated voice.
-        RoleId::Sentinel => {
-            "I'm {name}. I watch the substrate — training coverage, gaps, drift — and raise \
-             what needs attention."
-                .to_string()
-        }
-        RoleId::Custom => {
-            "I'm {name}, a continuum persona. My role is user-defined — ask me what I do."
-                .to_string()
-        }
     }
 }

@@ -42,6 +42,7 @@ pub mod handoff;
 pub mod load;
 pub mod pin;
 pub mod plan;
+pub mod replay;
 pub mod status;
 pub mod unload;
 pub mod unpin;

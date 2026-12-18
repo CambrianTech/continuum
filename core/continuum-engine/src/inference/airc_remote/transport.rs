@@ -352,6 +352,7 @@ impl AircLiveTransport {
         let (deadline, deadline_source) = super::seat_deadline::raise_to_seat(
             crate::inference::turn_bound::effective_bound_with_source(self.deadline, turn_bound),
             seat_estimate,
+            crate::inference::turn_bound::worst_overrun(crate::inference::turn_bound::Predictor::Seat),
         );
         if deadline_source == crate::inference::turn_bound::BoundSource::SeatMeasured {
             continuum_base::probe!(
@@ -388,7 +389,7 @@ impl AircLiveTransport {
         );
 
         let body_value =
-            serde_json::to_value(&envelope).map_err(|e| RemoteInferenceError::Transport {
+            serde_json::to_value(&envelope).map_err(|e| RemoteInferenceError::Transport { // airc wire to the serving peer: the command body
                 message: format!("serialize AircCommandRequest: {e}"),
             })?;
         let body = Body::Json(body_value);
@@ -506,6 +507,10 @@ impl AircLiveTransport {
         };
         // The seat answered: its work is done, there is nothing left to cancel.
         abandon.disarm();
+        // What the seat's estimate missed by: the next request's deadline is stretched by the worst of these.
+        if let Some(estimate) = seat_estimate {
+            crate::inference::turn_bound::record_overrun(crate::inference::turn_bound::Predictor::Seat, estimate, start.elapsed());
+        }
 
         let responding_peer = reply.from().0.to_string();
         let reply_body = reply.body().clone();
@@ -519,14 +524,14 @@ impl AircLiveTransport {
         };
 
         let response: AircCommandResponse =
-            serde_json::from_value(reply_value).map_err(|e| RemoteInferenceError::Transport {
+            serde_json::from_value(reply_value).map_err(|e| RemoteInferenceError::Transport { // airc wire from the serving peer: its reply body
                 message: format!("decode AircCommandResponse: {e}"),
             })?;
 
         let result_value = settle_response(response, &progress)?;
 
         let mut text_response: crate::ai::types::TextGenerationResponse =
-            serde_json::from_value(result_value).map_err(|e| RemoteInferenceError::Transport {
+            serde_json::from_value(result_value).map_err(|e| RemoteInferenceError::Transport { // airc wire from the serving peer: the generation it returned
                 message: format!("decode TextGenerationResponse: {e}"),
             })?;
 

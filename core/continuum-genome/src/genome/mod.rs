@@ -5,7 +5,7 @@
 //!   verdict (`gene_trial`), fitness (`fitness`, `fitness_ledger`).
 //! - Which genes shape a TURN, and at what scale: `composer` (the phenotype, by distance).
 //! - Where a node's loaded genes LIVE (device or host RAM), within the one device budget:
-//!   `gene_residency`.
+//!   the engine (`llamacpp/gene_load.rs`).
 //! - Finding a gene or artifact to reuse: `recall*`, `candidate_source_store`, `tier::TierRole`.
 
 pub mod adapter_manifest;
@@ -17,7 +17,7 @@ pub mod corpus_ref;
 pub mod gym_grader;
 pub mod fitness_ledger;
 pub mod examiner;
-pub mod gene_residency;
+pub mod gene_catalog;
 pub mod gene_trial;
 pub mod learner;
 pub mod composer;

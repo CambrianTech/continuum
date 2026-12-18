@@ -21,11 +21,12 @@ impl ResourceLeaseLedger {
     }
 
     fn tell_place(&mut self) {
-        for kind in ResourceKind::ALL {
+        let kinds = self.kinds();
+        for &kind in &kinds {
             let pool = self.backing.get(&kind).copied();
             self.core.back(Back { place: kind, pool });
         }
-        for kind in ResourceKind::ALL {
+        for kind in kinds {
             let capacity = self.capacity(kind);
             let budget = capacity.saturating_sub(self.external(kind));
             self.core.apply(&Act::Room { place: kind, capacity: Bytes(capacity), budget: Bytes(budget) });
@@ -71,8 +72,8 @@ impl ResourceLeaseLedger {
         let its_landed = self
             .leases
             .values()
-            .filter(|held| held.lease.kind == kind && held.lease.consumer_id == consumer)
-            .map(|held| held.lease.bytes.saturating_sub(held.pending(self.observed_for(kind))))
+            .filter(|held| held.meta.kind == kind && held.meta.consumer_id == consumer)
+            .map(|held| { let bytes = self.held_bytes(held); bytes.saturating_sub(held.pending(self.observed_for(kind), bytes)) })
             .fold(0u64, u64::saturating_add);
         let axes = std::iter::once(kind).chain(self.backing.get(&kind).copied());
         axes.map(|axis| {
@@ -84,7 +85,7 @@ impl ResourceLeaseLedger {
             let retained = self
                 .measured
                 .iter()
-                .flat_map(|(owner, footprints)| { let kinds = &kinds; footprints.iter().filter(move |f| kinds.contains(&f.kind) && (owner != consumer || f.kind != kind)) })
+                .flat_map(|(owner, read)| { let kinds = &kinds; read.footprints.iter().filter(move |f| kinds.contains(&f.kind) && (owner != consumer || f.kind != kind)) })
                 .map(|f| f.bytes)
                 .fold(0u64, u64::saturating_add);
             let landed = kinds.iter().map(|k| self.landed_on(*k)).fold(0u64, u64::saturating_add);
@@ -106,8 +107,8 @@ impl ResourceLeaseLedger {
     fn landed_on(&self, kind: ResourceKind) -> u64 {
         self.leases
             .values()
-            .filter(|held| held.lease.kind == kind)
-            .map(|held| held.lease.bytes.saturating_sub(held.pending(self.observed_for(kind))))
+            .filter(|held| held.meta.kind == kind)
+            .map(|held| { let bytes = self.held_bytes(held); bytes.saturating_sub(held.pending(self.observed_for(kind), bytes)) })
             .fold(0u64, u64::saturating_add)
     }
 }

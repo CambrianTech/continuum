@@ -40,7 +40,6 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 const VALIDATE_PROVIDER: &str = "groq";
-const DEFAULT_VALIDATE_MODEL: &str = "llama-3.1-8b-instant";
 const VALIDATE_TEMPERATURE: f32 = 0.1;
 const VALIDATE_CONFIDENCE: f32 = 0.9;
 
@@ -78,9 +77,8 @@ pub struct ValidateResponseRequest {
     pub generated_response: String,
     pub original_question: String,
     pub question_sender: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub model: Option<String>,
+    /// The validator model: REQUIRED, the host's choice (no default model stands in).
+    pub model: String,
 }
 
 /// IPC response: the validation decision + provenance.
@@ -171,10 +169,7 @@ pub fn reason_for(decision: ResponseDecision) -> &'static str {
 pub async fn evaluate_validate_response(
     request: ValidateResponseRequest,
 ) -> Result<ValidateResponseDecision, ValidateResponseError> {
-    let model = request
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_VALIDATE_MODEL.to_string());
+    let model = request.model.clone();
     let inference_request = build_validate_generation_request(&request, model.clone());
 
     let registry_arc = global_registry();
@@ -217,11 +212,13 @@ fn build_validate_generation_request(
                         .to_string(),
                 ),
                 name: None,
+                generated: None,
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: MessageContent::Text(build_validate_prompt(request)),
                 name: None,
+                generated: None,
             },
         ],
         system_prompt: None,
@@ -241,28 +238,32 @@ fn build_validate_generation_request(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: Some(ResponseFormat::Text),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("cognition/validate-response-decision".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model the tests pass explicitly: the request requires one, nothing defaults it.
+    const TEST_MODEL: &str = "llama-3.1-8b-instant";
 
     fn req(draft: &str, question: &str) -> ValidateResponseRequest {
         ValidateResponseRequest {
             generated_response: draft.to_string(),
             original_question: question.to_string(),
             question_sender: "alice".to_string(),
-            model: None,
+            model: TEST_MODEL.to_string(),
         }
     }
 
@@ -355,9 +356,9 @@ mod tests {
     #[test]
     fn generation_request_uses_groq_defaults() {
         let r = req("d", "q");
-        let g = build_validate_generation_request(&r, DEFAULT_VALIDATE_MODEL.to_string());
+        let g = build_validate_generation_request(&r, TEST_MODEL.to_string());
         assert_eq!(g.provider.as_deref(), Some(VALIDATE_PROVIDER));
-        assert_eq!(g.model.as_deref(), Some(DEFAULT_VALIDATE_MODEL));
+        assert_eq!(g.model.as_deref(), Some(TEST_MODEL));
         assert_eq!(g.temperature, Some(VALIDATE_TEMPERATURE));
         // No client-imposed ceiling — the model owns its generation length.
         assert_eq!(g.max_tokens, None);

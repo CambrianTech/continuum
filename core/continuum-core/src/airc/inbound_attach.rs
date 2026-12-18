@@ -72,11 +72,6 @@ impl AttachRegistry {
         // The set is held for one insert (parking_lot: no poison to launder).
         let fresh = self.attached.lock().insert(room);
         if fresh {
-            continuum_base::probe!(
-                class = "airc.attach.room_bridged",
-                room = %room.as_uuid(),
-                "daemon attach spawned for an adopted room — its transcript now reaches the projection bus"
-            );
             spawn_daemon_attach(self.socket.clone(), room, self.bus.clone(), &self.rt);
         }
     }
@@ -294,19 +289,8 @@ pub async fn run_daemon_attach(
             return Ok(());
         };
         // The daemon's cursor-advance frames (seam summary + the 1/s live
-        // HEARTBEAT, airc 9390c32e8) are the authoritative watermark. The
-        // probe makes every advance VISIBLE — 2026-07-30's verification found
-        // a silently-stale watermark with no way to tell whether frames never
-        // arrived or the persist failed quietly ([[glass-box]]: success needs
-        // receipts too, not only failures).
+        // HEARTBEAT, airc 9390c32e8) are the authoritative watermark.
         if let Response::AttachCursorAdvanced { advanced_to, .. } = &response {
-            tracing::info!(
-                room = %channel,
-                epoch = advanced_to.epoch,
-                counter = advanced_to.counter,
-                probe_class = "airc.cursor.advanced",
-                "attach watermark advanced (daemon heartbeat) — persisting"
-            );
             persist_cursor(&lines, &channel, advanced_to).await;
         }
         handle_attach_response(response, &bus, &lines).await?;
@@ -449,9 +433,6 @@ pub async fn publish_transcript_event(
             } else if let Some((name, payload)) = wall_changed_from_event(event) {
                 bus.publish_async_only(name, payload);
             } else if let Some((name, payload)) = kanban_changed_from_event(event) {
-                // The same change notice for every citizen's board index: the room this core
-                // attached is re-read on each index's next ask, never rebuilt per tick.
-                crate::persona::work_board::board_index::room_changed(event.room_id);
                 bus.publish_async_only(name, payload);
             }
             return Ok(());

@@ -22,13 +22,14 @@ fn tool_answer() -> TextGenerationResponse {
         provider: "local".into(),
         usage: UsageMetrics { input_tokens: 120, output_tokens: 9, total_tokens: 129, estimated_cost: None },
         response_time_ms: 0,
-        request_id: "r1".into(),
+        request_id: continuum_engine::ai::RequestId::mint(),
         content: None,
         tool_calls: Some(vec![ToolCall { id: "call_1".into(), name: "read_file".into(), input: json!({"path": "a.rs"}) }]),
         reasoning: None,
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     }
 }
 

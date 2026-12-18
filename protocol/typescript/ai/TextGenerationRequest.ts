@@ -2,6 +2,7 @@
 import type { ActiveAdapterRequest } from "./ActiveAdapterRequest";
 import type { ChatMessage } from "./ChatMessage";
 import type { NativeToolSpec } from "./NativeToolSpec";
+import type { RequestId } from "./RequestId";
 import type { ResponseFormat } from "./ResponseFormat";
 import type { ToolChoice } from "./ToolChoice";
 
@@ -39,7 +40,14 @@ tailTools?: Array<NativeToolSpec>,
  * so a page-in resumes at the end of her view rather than at the shared head (card
  * 3512f496). `None` when the prompt has no view.
  */
-viewMessages?: number, toolChoice?: ToolChoice, 
+viewMessages?: number, 
+/**
+ * How many leading `messages` are her settled front: the ones her next epoch start is expected to render again
+ * (`continuum_context::view::View::settled_front`), so where a checkpoint of her recurrent state is worth most
+ * when her next act resumes after a turnover rather than within her epoch (Sahar on the 5090, #2507: 7,420
+ * tokens shared with her next start, none reused). At most `view_messages`; `None` when the prompt has no view.
+ */
+settledMessages?: number, toolChoice?: ToolChoice, 
 /**
  * Force the model to output a specific format (e.g. JSON object).
  * OpenAI-compatible: serializes as `{"type": "json_object"}` etc. The
@@ -49,7 +57,7 @@ viewMessages?: number, toolChoice?: ToolChoice,
  * mode at the source instead of papering over it with a parser
  * fallback (banned by the 'no fallbacks' directive).
  */
-responseFormat?: ResponseFormat, activeAdapters?: Array<ActiveAdapterRequest>, requestId?: string, userId?: string, roomId?: string, purpose?: string, 
+responseFormat?: ResponseFormat, activeAdapters?: Array<ActiveAdapterRequest>, requestId: RequestId, userId?: string, roomId?: string, purpose?: string, 
 /**
  * Persona generating this request — the inference's "owner" for
  * per-persona resource attribution (KV cache bytes, GPU pressure,

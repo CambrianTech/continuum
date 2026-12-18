@@ -11,6 +11,9 @@ use ts_rs::TS;
 
 pub use super::think::{DispatchTerms, Think, ThinkBudget};
 
+mod provider;
+pub use provider::{CostPer1kTokens, EmbeddingInput, EmbeddingRequest, EmbeddingResponse, HealthState, HealthStatus, ModelInfo};
+
 /// Chat message for text generation
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ChatMessage.ts")]
@@ -21,6 +24,13 @@ pub struct ChatMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// Her own generated span, when this is a turn she wrote on this node's engine: the engine sends its ids again
+    /// in place of rendering her turn from text. Never on a wire: a serialized message carries its parts alone (her
+    /// saved view keeps the span with her turn, `ContextMessage`).
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub generated: Option<super::generated_span::GeneratedSpan>,
 }
 
 /// Message content - either plain text or multimodal content blocks
@@ -36,7 +46,7 @@ pub enum MessageContent {
 }
 
 /// Content part for multimodal and tool protocol messages
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ContentPart.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
@@ -67,7 +77,7 @@ pub enum ContentPart {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ImageInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct ImageInput {
@@ -82,7 +92,7 @@ pub struct ImageInput {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/AudioInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct AudioInput {
@@ -97,7 +107,7 @@ pub struct AudioInput {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/VideoInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInput {
@@ -206,8 +216,49 @@ fn default_adapter_scale() -> f64 {
     1.0
 }
 
+/// One generation's identity: minted where its request is built (`RequestId::mint`), carried by the request into the
+/// engine, echoed by every event the generation emits, and the key her next act follows. Every request has one; there
+/// is no request without it to guess one for.
+/// A uuid v7, so ids sort by when they were minted. A binary record holds its 16 bytes; JSON and the wire hold its
+/// hyphenated text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(transparent)]
+#[ts(export, export_to = "../../../protocol/typescript/ai/RequestId.ts", type = "string")]
+pub struct RequestId(uuid::Uuid);
+
+impl RequestId {
+    /// A new generation's id, where its request is built: v7, ordered by its mint time.
+    pub fn mint() -> Self {
+        Self(uuid::Uuid::now_v7())
+    }
+
+    /// The id a caller already holds for this generation (its act, its wire request).
+    pub fn of(uuid: uuid::Uuid) -> Self {
+        Self(uuid)
+    }
+
+    pub fn as_uuid(&self) -> uuid::Uuid {
+        self.0
+    }
+}
+
+/// A request id read back from its text (a view's source key, a captured call): its text is a uuid, or it is not one.
+impl std::str::FromStr for RequestId {
+    type Err = uuid::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+impl std::fmt::Display for RequestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Text generation request
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(
     export,
     export_to = "../../../protocol/typescript/ai/TextGenerationRequest.ts"
@@ -281,6 +332,13 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub view_messages: Option<u32>,
+    /// How many leading `messages` are her settled front: the ones her next epoch start is expected to render again
+    /// (`continuum_context::view::View::settled_front`), so where a checkpoint of her recurrent state is worth most
+    /// when her next act resumes after a turnover rather than within her epoch (Sahar on the 5090, #2507: 7,420
+    /// tokens shared with her next start, none reused). At most `view_messages`; `None` when the prompt has no view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub settled_messages: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,
@@ -302,9 +360,7 @@ pub struct TextGenerationRequest {
     pub active_adapters: Option<Vec<ActiveAdapterRequest>>,
 
     // Request metadata
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub request_id: Option<String>,
+    pub request_id: RequestId,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user_id: Option<String>,
@@ -339,6 +395,50 @@ pub struct TextGenerationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "{ secs: number, nanos: number }")]
     pub turn_bound: Option<std::time::Duration>,
+}
+
+impl TextGenerationRequest {
+    /// A request for `messages` under `request_id`, every option stated absent: a caller sets what it means with struct
+    /// update (`..TextGenerationRequest::new(id, messages)`), never a default it did not choose.
+    pub fn new(request_id: RequestId, messages: Vec<ChatMessage>) -> Self {
+        Self {
+            messages,
+            system_prompt: None,
+            model: None,
+            provider: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            top_k: None,
+            repeat_penalty: None,
+            frequency_penalty: None,
+            repeat_last_n: None,
+            stop_sequences: None,
+            tools: None,
+            tail_tools: None,
+            view_messages: None,
+            settled_messages: None,
+            tool_choice: None,
+            response_format: None,
+            active_adapters: None,
+            request_id,
+            user_id: None,
+            room_id: None,
+            purpose: None,
+            persona_id: None,
+            turn_bound: None,
+        }
+    }
+
+    /// A new generation's request: its id minted here, where it is built.
+    pub fn mint(messages: Vec<ChatMessage>) -> Self {
+        Self::new(RequestId::mint(), messages)
+    }
+
+    /// Every tool she was offered: the head's surface, then the verbs she loaded into the tail.
+    pub fn offered_tools(&self) -> impl Iterator<Item = &NativeToolSpec> {
+        self.tools.as_deref().into_iter().flatten().chain(self.tail_tools.as_deref().into_iter().flatten())
+    }
 }
 
 /// How a prompt's price is admitted: whether a price below its estimate is backed by the engine's
@@ -420,7 +520,9 @@ pub struct TextGenerationResponse {
     pub usage: UsageMetrics,
     #[ts(type = "number")]
     pub response_time_ms: u64,
-    pub request_id: String,
+    /// The request this answers: its own id, echoed by every adapter (a provider's id for the call is its own
+    /// concern, never this).
+    pub request_id: RequestId,
 
     /// Full content blocks (text + tool_use blocks)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -460,6 +562,12 @@ pub struct TextGenerationResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub timing: Option<GenerationTiming>,
+
+    /// The ids the engine decoded for her, as one block in token form (`GeneratedSpan`): the turn her context keeps
+    /// holds it, so her next whole send carries her own ids. In-process only, never serialized.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub generated: Option<super::generated_span::GeneratedSpan>,
 }
 
 /// Per-call inference timing breakdown, sourced from llama-server's `timings`
@@ -501,6 +609,9 @@ pub struct GenerationTiming {
 pub enum FinishReason {
     Stop,
     Length,
+    /// The engine halted her answer as a runaway repeat (one exact cycle past everything she
+    /// wrote before it): never a limit, so it is never read as one.
+    Repeated,
     ToolUse,
     Error,
     /// The stream ended without the backend saying why (no `finish_reason` arrived). Not a
@@ -517,6 +628,7 @@ impl FinishReason {
     pub fn generation_end(self) -> continuum_tool_protocol::GenerationEnd {
         match self {
             FinishReason::Length => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            FinishReason::Repeated => continuum_tool_protocol::GenerationEnd::Repeated,
             FinishReason::Unreported => continuum_tool_protocol::GenerationEnd::Unreported,
             FinishReason::Error => continuum_tool_protocol::GenerationEnd::Failed,
             FinishReason::Stop | FinishReason::ToolUse => continuum_tool_protocol::GenerationEnd::Finished,
@@ -529,6 +641,7 @@ impl std::fmt::Display for FinishReason {
         match self {
             FinishReason::Stop => write!(f, "stop"),
             FinishReason::Length => write!(f, "length"),
+            FinishReason::Repeated => write!(f, "repeated"),
             FinishReason::ToolUse => write!(f, "tool_use"),
             FinishReason::Error => write!(f, "error"),
             FinishReason::Unreported => write!(f, "unreported"),
@@ -622,126 +735,6 @@ impl RoutingInfo {
     }
 }
 
-/// Provider health status
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/ai/HealthStatus.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct HealthStatus {
-    pub status: HealthState,
-    pub api_available: bool,
-    #[ts(type = "number")]
-    pub response_time_ms: u64,
-    pub error_rate: f32,
-    #[ts(type = "number")]
-    pub last_checked: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/ai/HealthState.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum HealthState {
-    Healthy,
-    Degraded,
-    Unhealthy,
-    InsufficientFunds,
-    RateLimited,
-}
-
-/// Model information — ALL fields REQUIRED.
-/// The adapter knows its model. No optionals, no defaults, no guessing.
-/// If an adapter can't provide a field, it's not ready to register.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/ai/ModelInfo.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct ModelInfo {
-    pub id: String,
-    pub name: String,
-    pub provider: String,
-    /// What this model can do. ONE capability vocabulary across the whole
-    /// substrate: [`crate::model_registry::Capability`]. There is no second
-    /// enum and no bool mirror — modality routing (vision/audio bridge),
-    /// tool-use gating, streaming, and embedding/image-gen support all read
-    /// this set via [`ModelInfo::has`]. (#55 / #65 capability collapse —
-    /// ModelCapability + ModalitySet deleted; #66 — supports_* bools deleted.)
-    /// `Vec` (not the internal `BTreeSet`) is the idiomatic JSON-array shape
-    /// for this wire DTO; the registry hands it an already-deduped set.
-    pub capabilities: Vec<crate::model_registry::Capability>,
-    pub context_window: u32,
-    pub max_output_tokens: u32,
-    pub cost_per_1k_tokens: CostPer1kTokens,
-    /// Measured or estimated inference speed on current hardware.
-    /// Used by RAG budget and slot coordination.
-    #[ts(type = "number")]
-    pub tokens_per_second: f32,
-}
-
-impl ModelInfo {
-    /// Does this model declare `cap`? The ONE accessor — streaming, tool-use,
-    /// vision, embedding all resolve here, never a bool mirror that can drift
-    /// from `capabilities`. Mirrors [`crate::ai::adapter::AdapterCapabilities::has`].
-    pub fn has(&self, cap: crate::model_registry::Capability) -> bool {
-        self.capabilities.contains(&cap)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/ai/CostPer1kTokens.ts"
-)]
-#[serde(rename_all = "camelCase")]
-pub struct CostPer1kTokens {
-    pub input: f64,
-    pub output: f64,
-}
-
-/// Embedding request
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/ai/EmbeddingRequest.ts"
-)]
-#[serde(rename_all = "camelCase")]
-pub struct EmbeddingRequest {
-    pub input: EmbeddingInput,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub provider: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/ai/EmbeddingInput.ts"
-)]
-#[serde(untagged)]
-pub enum EmbeddingInput {
-    Single(String),
-    Multiple(Vec<String>),
-}
-
-/// Embedding response
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/ai/EmbeddingResponse.ts"
-)]
-#[serde(rename_all = "camelCase")]
-pub struct EmbeddingResponse {
-    pub embeddings: Vec<Vec<f32>>,
-    pub model: String,
-    pub provider: String,
-    pub usage: UsageMetrics,
-    #[ts(type = "number")]
-    pub response_time_ms: u64,
-}
-
 // ============================================================================
 // HELPER FUNCTIONS
 // ============================================================================
@@ -753,6 +746,7 @@ impl ChatMessage {
             role: role.into(),
             content: MessageContent::Text(content.into()),
             name: None,
+            generated: None,
         }
     }
 
@@ -770,6 +764,7 @@ impl ChatMessage {
                 is_error: if is_error { Some(true) } else { None },
             }]),
             name: None,
+            generated: None,
         }
     }
 
@@ -790,6 +785,7 @@ impl ChatMessage {
                     .collect(),
             ),
             name: None,
+            generated: None,
         }
     }
 
@@ -811,6 +807,7 @@ impl ChatMessage {
                     .collect(),
             ),
             name: None,
+            generated: None,
         }
     }
 
@@ -850,35 +847,6 @@ impl TextGenerationResponse {
     }
 }
 
-impl HealthStatus {
-    /// A nominal-healthy status — the sensible default for adapters that
-    /// don't run a real probe (in-process local adapters, test fixtures,
-    /// heuristic adapters). Cloud adapters that DO probe their endpoint
-    /// override `health_check` and build a status from the live result.
-    pub fn healthy() -> Self {
-        Self {
-            status: HealthState::Healthy,
-            api_available: true,
-            response_time_ms: 0,
-            error_rate: 0.0,
-            last_checked: 0,
-            message: None,
-        }
-    }
-}
-
-impl Default for HealthStatus {
-    fn default() -> Self {
-        Self {
-            status: HealthState::Unhealthy,
-            api_available: false,
-            response_time_ms: 0,
-            error_rate: 1.0,
-            last_checked: 0,
-            message: Some("Not checked".to_string()),
-        }
-    }
-}
 
 // ============================================================================
 // TESTS TO GENERATE TS TYPES

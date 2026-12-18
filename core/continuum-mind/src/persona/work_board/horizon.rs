@@ -9,8 +9,6 @@ use airc_lib::{Airc, ClaimId, WorkCardId};
 
 use crate::sdk_codegen::CommandError;
 
-use crate::cognition::card_facts::short8;
-
 /// The room whose board holds `card_id` — the ONE place that answers *which
 /// activity does this card belong to*.
 ///
@@ -188,7 +186,7 @@ pub fn not_found_in(
         return CommandError::NotFound(format!(
             "claim {requested}: no claims at all on the boards of the rooms you are in ({}) — \
              a claim that is gone from the board has EXPIRED or been released; if it was \
-             yours, re-claim the card (work/claim) and retry — YOUR WORK IS UNTOUCHED, a lapsed claim takes nothing from your checkout",
+             yours, claim the card again and retry — YOUR WORK IS UNTOUCHED, a lapsed claim takes nothing from your checkout",
             readable_rooms.join(", ")
         ));
     }
@@ -207,30 +205,29 @@ pub async fn board_horizon(airc: &Arc<Airc>) -> Result<BoardHorizon, airc_lib::A
     board_horizon_for_card(airc, None).await
 }
 
-/// A fully identified card needs only its first containing board, as the existing
-/// resolver's first match does. Prefixes need the complete horizon to detect ambiguity.
-/// Keep one walk and one read-failure policy for both; unrelated later rooms must not
-/// delay an already located card (44c5612e: Intel work/get took 121–161 seconds while
-/// its containing board read in under one second).
+/// A card whose room is already known is read from that one room's log: the truth a write is decided on, at the cost
+/// of one board. A card no known board holds, and a prefix (which must see every board to be unambiguous), reads
+/// every room at once, so one slow room costs its own time and no other's (44c5612e: Intel work/get took 121-161 s
+/// walking them in turn, while the board that held the card read in under one).
 pub async fn board_horizon_for_card(
     airc: &Arc<Airc>,
     card_id: Option<WorkCardId>,
 ) -> Result<BoardHorizon, airc_lib::AircError> {
-    let set = airc.subscription_set().await?;
-    let mut horizon = BoardHorizon {
-        boards: Vec::new(),
-        unreadable: Vec::new(),
-    };
-    for sub in set.all() {
-        let room = sub.as_room();
-        match airc.work_board_in(&room).await {
-            Ok(board) => {
-                let found = card_id.is_some_and(|id| board.card(id).is_some());
-                horizon.boards.push((room, board));
-                if found {
-                    break;
-                }
+    if let Some(id) = card_id {
+        if let Some((room, _)) = super::her_boards::card(airc, id).await {
+            let board = airc.work_board_in(&room).await?;
+            if board.card(id).is_some() {
+                return Ok(BoardHorizon { boards: vec![(room, board)], unreadable: Vec::new() });
             }
+        }
+    }
+    let set = airc.subscription_set().await?;
+    let rooms: Vec<airc_lib::Room> = set.all().map(|sub| sub.as_room()).collect();
+    let read = futures::future::join_all(rooms.into_iter().map(|room| async move { (airc.work_board_in(&room).await, room) })).await;
+    let mut horizon = BoardHorizon { boards: Vec::new(), unreadable: Vec::new() };
+    for (board, room) in read {
+        match board {
+            Ok(board) => horizon.boards.push((room, board)),
             Err(e) => horizon.unreadable.push((room.name, e.to_string())),
         }
     }
@@ -316,7 +313,6 @@ async fn _walk_board_horizon(
 pub async fn follow_card_room(
     airc: &Arc<Airc>,
     card_id: WorkCardId,
-    verb: &'static str,
 ) -> Option<String> {
     // The card's room: the subscribed room whose board holds it. The round tracker's
     // node-wide fallback went with the detached runner (card c4f4b8cd step 2).
@@ -329,14 +325,6 @@ pub async fn follow_card_room(
     if airc.join(&room_name).await.is_err() {
         return None;
     }
-    continuum_base::probe!(
-        class = "work.followed_card_room",
-        verb = verb,
-        card_id = %short8(card_id.as_uuid()),
-        room = %room_name,
-        "a by-id mutation targeted a card outside the current room — switched to \
-         the card's room and retried (accept-or-redirect, never refuse-and-instruct)"
-    );
     Some(room_name)
 }
 

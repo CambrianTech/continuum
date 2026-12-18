@@ -2,13 +2,20 @@
 //! reads and writes, and the OS pager moves them between memory and the drive (UNIFIED-PAGING.md, the
 //! `Mapping` link). Demoting a region writes its dirty pages back and lets the OS drop them; promoting
 //! asks the OS to read it ahead. Nothing is copied by the caller and nothing is encoded: the file's
-//! bytes are the region's bytes. What differs by OS is the four calls (map, flush, release, prefetch);
-//! the contract is here once.
+//! bytes are the region's bytes. What differs by OS is the seven calls (extend, map, flush, release,
+//! prefetch, the pages in memory, and the file's written ranges); the contract is here once.
+//!
+//! A region over a sparse file (a mind's KV, sized to her whole window and written only where her rows reached)
+//! promotes only what it holds: the file's written ranges when it was opened, then the pages that were in memory
+//! when it was last demoted. A promote of the whole length would fault its holes in as zero pages.
 
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::ptr::NonNull;
+
+use std::sync::{Mutex, MutexGuard};
 
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
@@ -20,6 +27,9 @@ pub struct MappedRegion {
     len: usize,
     map: os::Map,
     file: File,
+    /// The byte ranges a promote brings back: the file's written ranges, read before it was mapped (macOS reports a
+    /// mapped file as data end to end, measured on the M5 2026-12-12), then the pages in memory at each demote.
+    held: Mutex<Vec<Range<usize>>>,
 }
 
 // SAFETY: the region is plain memory owned by this value. It holds no thread-bound state, and every
@@ -29,17 +39,32 @@ unsafe impl Sync for MappedRegion {}
 
 impl MappedRegion {
     /// Map `len` bytes of the file at `path`, created if absent and extended to `len` if shorter (the
-    /// extension is sparse: no byte is written, and an untouched page costs neither memory nor drive).
+    /// extension is sparse on every OS: no byte is written, and an untouched page costs neither memory nor
+    /// drive; a volume that cannot hold a sparse file refuses the extension rather than allocating it).
     pub fn create(path: &Path, len: usize) -> io::Result<Self> {
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
-        if file.metadata()?.len() < len as u64 {
-            file.set_len(len as u64)?;
+        Self::over(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?, len)
+    }
+
+    /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
+    /// and it is gone when the region drops or the process dies, so a crash leaves nothing to sweep (the forms a
+    /// block makes; UNIFIED-PAGING.md, "Blocks of blocks: a tree").
+    pub fn scratch(dir: &Path, len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
         }
+        Self::over(tempfile::tempfile_in(dir)?, len)
+    }
+
+    fn over(file: File, len: usize) -> io::Result<Self> {
+        if file.metadata()?.len() < len as u64 {
+            os::extend(&file, len as u64)?;
+        }
+        let held = os::written(&file, len)?;
         let (map, base) = os::map(&file, len)?;
-        Ok(Self { base, len, map, file })
+        Ok(Self { base, len, map, file, held: Mutex::new(held) })
     }
 
     pub fn len(&self) -> usize {
@@ -71,13 +96,58 @@ impl MappedRegion {
     /// mapped: its next touch reads back from the drive, so demoting never loses a byte.
     pub fn demote(&self) -> io::Result<()> {
         os::flush(&self.map, &self.file, self.base, self.len)?;
-        os::release(self.base, self.len)
+        let held = self.in_memory()?;
+        os::release(&self.file, self.base, self.len)?;
+        *self.held()? = held;
+        Ok(())
     }
 
-    /// Ask the OS to read the whole region ahead of use. Returns once the request is made; the pages
-    /// arrive on the OS's own IO.
+    /// Ask the OS to read the region's written bytes ahead of use: only the file's allocated ranges, so a sparse
+    /// region (a mind's KV over her whole window, written only where her rows reached) reads what she holds and never
+    /// faults its holes into memory as zero pages. Returns once the requests are made; the pages arrive on the OS's
+    /// own IO.
     pub fn promote(&self) -> io::Result<()> {
-        os::prefetch(self.base, self.len)
+        for range in self.held()?.iter() {
+            let end = range.end.min(self.len);
+            if range.start >= end {
+                continue;
+            }
+            // SAFETY: `start < end <= len`, inside the live mapping.
+            let at = unsafe { NonNull::new_unchecked(self.base.as_ptr().add(range.start)) };
+            os::prefetch(at, end - range.start)?;
+        }
+        Ok(())
+    }
+
+    /// The bytes a promote would ask for.
+    pub fn held_bytes(&self) -> io::Result<usize> {
+        Ok(self.held()?.iter().map(|range| range.len()).sum())
+    }
+
+    fn held(&self) -> io::Result<MutexGuard<'_, Vec<Range<usize>>>> {
+        self.held.lock().map_err(|_| io::Error::other("a demote panicked while it replaced the held ranges"))
+    }
+
+    /// The region's pages in memory now, as byte ranges.
+    fn in_memory(&self) -> io::Result<Vec<Range<usize>>> {
+        let page = crate::page::size()?;
+        let bits = os::in_memory(self.base, self.len, page)?;
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for (at, _) in bits.iter().enumerate().filter(|(_, resident)| **resident) {
+            let (start, end) = (at * page, ((at + 1) * page).min(self.len));
+            match ranges.last_mut() {
+                Some(last) if last.end == start => last.end = end,
+                _ => ranges.push(start..end),
+            }
+        }
+        Ok(ranges)
+    }
+
+    /// The bytes of the region in memory now, measured by the OS page by page (whole pages). The governor
+    /// charges this, never a holder's own account of what it uses.
+    pub fn resident(&self) -> io::Result<usize> {
+        let page = crate::page::size()?;
+        Ok(os::in_memory(self.base, self.len, page)?.into_iter().filter(|resident| *resident).count() * page)
     }
 
     /// Write every dirty page to the drive, keeping the pages in memory.
@@ -117,6 +187,68 @@ mod tests {
         let reopened = MappedRegion::create(&path, len).expect("test: reopened");
         assert!(reopened.as_slice().iter().enumerate().all(|(i, &b)| b == (i % 251) as u8), "the file holds the region's bytes");
         assert!(MappedRegion::create(&dir.path().join("none"), 0).is_err(), "zero bytes is refused");
+    }
+
+    // what this catches (Codex, 2026-12-07, NTFS: an untouched 64 MiB region, named or scratch, had 64 MiB
+    // allocated on the drive before a byte was mapped): an extension that is not sparse. Physical allocation is
+    // read from the file system, never inferred from the file's length.
+    #[test]
+    fn an_untouched_region_allocates_nothing_and_a_touch_allocates_only_its_page() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let len = 64 * 1024 * 1024;
+        let named = MappedRegion::create(&dir.path().join("mind.kv"), len).expect("test: a named region");
+        let scratch = MappedRegion::scratch(dir.path(), len).expect("test: a scratch region");
+        for region in [named, scratch] {
+            let mut region = region;
+            let before = os::allocated(&region.file).expect("test: allocation before touch");
+            assert!(before < len as u64 / 64, "untouched: {before} bytes allocated of {len}");
+            region.as_mut_slice()[len - 1] = 0xA5;
+            region.flush().expect("test: flush");
+            let after = os::allocated(&region.file).expect("test: allocation after touch");
+            assert!(after > before && after < len as u64 / 64, "one touched page: {after} bytes allocated of {len}");
+            assert_eq!(region.as_slice()[len - 1], 0xA5, "the touched byte reads back");
+        }
+    }
+
+    // what this catches: a promote that reads a sparse region's holes (a mind's KV over her whole window faulting
+    // gigabytes of zero pages in at a bind): only the written ranges are asked for, and they cover every write.
+    #[test]
+    fn promote_asks_only_for_the_written_ranges() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let (path, len) = (dir.path().join("mind.kv"), 64 * 1024 * 1024);
+        let mut region = MappedRegion::create(&path, len).expect("test: a named region");
+        assert_eq!(region.held_bytes().expect("test: held"), 0, "a new file holds nothing to promote");
+        region.as_mut_slice()[len - 1] = 0xA5;
+        region.demote().expect("test: demote");
+        let held = region.held_bytes().expect("test: held");
+        assert!(held > 0 && held < len / 16, "a demote holds the pages that were in memory: {held} of {len}");
+        region.promote().expect("test: promote");
+        drop(region);
+        let reopened = MappedRegion::create(&path, len).expect("test: reopened");
+        let ranges = reopened.held().expect("test: held").clone();
+        assert!(ranges.iter().any(|range| range.contains(&(len - 1))), "reopened, the written byte is held: {ranges:?}");
+        let held: usize = ranges.iter().map(|range| range.len()).sum();
+        assert!(held < len / 16, "reopened, only the written ranges are held: {held} of {len} in {ranges:?}");
+        assert_eq!(reopened.as_slice()[len - 1], 0xA5, "the written byte reads back");
+    }
+
+    // what this catches: a residency reading that trusts the region's length or a holder's account rather
+    // than the OS (the 5090, 2026-12-07: Kimi's 9.28 GB file had 8.1 GB in memory, measured only by the OS).
+    // A fresh region holds nothing in memory, a touched page is counted, and a demote gives its pages back.
+    #[test]
+    fn resident_bytes_are_the_pages_in_memory() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let len = 16 * 1024 * 1024;
+        let mut region = MappedRegion::create(&dir.path().join("mind.kv"), len).expect("test: a region");
+        assert_eq!(region.resident().expect("test: resident"), 0, "untouched");
+        let touched = len / 2;
+        region.as_mut_slice()[..touched].fill(3);
+        let held = region.resident().expect("test: resident after touch");
+        // the OS may map pages beside a fault (Linux fault-around, readahead: +131,072 B on CI, Codex 2026-12-08), so
+        // the reading follows what is in memory, never the region's length: the untouched half is not counted
+        assert!(held >= touched && held < touched + (len - touched) / 2, "half touched: {held} of {len}");
+        region.demote().expect("test: demote");
+        assert!(region.resident().expect("test: resident after demote") < touched / 4, "a demote gives the pages back");
     }
 
     // what this catches (Codex, 2026-11-25, Windows: a rename with another mapping holder outstanding):

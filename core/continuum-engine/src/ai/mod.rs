@@ -17,7 +17,7 @@
 //! deepseek.initialize().await?;
 //! registry.register(Arc::new(deepseek), 0);
 //!
-//! let mut anthropic = AnthropicAdapter::new();
+//! let mut anthropic = AnthropicAdapter::new()?;
 //! anthropic.initialize().await?;
 //! registry.register(Arc::new(anthropic), 1);
 //!
@@ -29,6 +29,7 @@
 pub mod adapter;
 pub mod anthropic_adapter;
 pub mod embedding;
+pub mod generated_span;
 // HeuristicInferenceAdapter is gated behind `cfg(any(test, feature =
 // "test-fixtures"))`. Production binaries built without the feature
 // do not contain it at all — the compiler enforces what the doctrine
@@ -64,6 +65,6 @@ pub use openai_adapter::OpenAICompatibleAdapter;
 pub use types::{
     ActiveAdapterRequest, ChatMessage, ContentPart, EmbeddingInput, EmbeddingRequest,
     EmbeddingResponse, FinishReason, HealthState, HealthStatus, MessageContent, ModelInfo,
-    NativeToolSpec, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
+    NativeToolSpec, RequestId, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
     ToolChoice, ToolInputSchema, ToolResult, UsageMetrics,
 };
