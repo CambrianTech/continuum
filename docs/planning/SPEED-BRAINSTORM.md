@@ -489,3 +489,17 @@ Order of the experiment (agreed by airc, 06:16Z), offline on recorded sessions:
 3. Only then: does a correction learned on one node help another.
 Needs ordered per-layer top-k routing traces per mind; the engine records lived routing per context
 (`llama/src/safe/routing.rs`), and whether that reaches disk in order is the first thing to establish.
+
+Found while preparing it (Codex, 06:17-06:19Z; his readings, not re-checked by Fable):
+- **Ordered routing already exists in the fork** (fef74cf9): `llama-lived-routing.h` keeps per sequence
+  [position][layer][n_used], overwritten on reuse; `llama_get_lived_routing` (`llama-lived-routing.cpp:386`) exports
+  [layer][position][k] as I32, -1 for an unrouted layer. Export on completed spans offline, before reuse, never per
+  token while serving. The safe Rust wrapper (`routing.rs`) exposes the bytes and has no id getter yet: that getter
+  is the one piece to add. No second observer.
+- **Scoring:** count capacity misses from the ordered ids; pinned replay for attribution only, unpinned end to end
+  for adoption.
+- **A defect in the predictor we have** (5090, c6b29784ee): `LiveExpertObserver::predicted` passes every lifetime hit
+  as fired so far, `CrossLayerExpertPredictor` excludes fired ids, and every learned successor is a lifetime hit, so
+  a stable snapshot predicts nothing; its unit test accepts empty. It needs the current pass's prefix kept apart
+  from actual residency, and a test that predicts after an eviction. Whether the live SAGE path uses that pager is
+  not established. Owner: Codex.
