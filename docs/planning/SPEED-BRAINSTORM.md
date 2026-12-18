@@ -539,3 +539,29 @@ and her retrieved context for that activity at once, and gives it back when she 
 ONE-BUDGET.md and `allocation/priced.rs` first; the owner of RAG pricing stays where it is. Validator, offline on
 recorded sessions: at an equal token budget, uniform item detail against use-weighted detail, scored by answer
 quality on unseen work and by how often she re-reads something that was collapsed (a re-read is the miss).
+
+### Can a mind learn which KV blocks need full precision? (2026-12-18)
+
+A mind switching back to a code review might need the exact lines around a disputed change before
+she needs the rest of the file. Test two predictions separately. **When will she reuse a block?**
+**What would she lose if we reduced its precision?** A rarely revisited detail can decide the answer.
+
+- **Predict ahead.** Try a small JEPA predictor in the existing SAGE worker. From the current activity,
+  recent activations and memory events, predict the representation at the next step and after a switch.
+  Use the observed future state as the training target. Learn to estimate reuse time and sensitivity
+  from prediction features. Test whether surprise predicts a benefit from extra precision.
+- **Act through existing owners.** Emit a typed, expiring hint scoped to the mind, activity and cache
+  generation. The pager can prewarm likely blocks before a swap, keep sensitive ones at full precision,
+  compress others or evict recoverable blocks. The placer prices transfer time, memory pressure and
+  competing minds. Discard stale hints. Preserve access to the full window and keep prediction off
+  the decode critical path.
+- **Learn from interventions.** On sampled offline turns, replay the same checkpoint, prefix and seed.
+  Keep the original KV in one arm and change one block in the other. Measure next-token distribution
+  drift at the same prefix, then let both answers run freely and compare verified outcomes and abstention.
+  Test prewarming separately with identical bytes and precision. Record restoration cost and late or
+  wasted prefetches. A frequently read block alone tells us little about the effect of compressing it.
+- **Validate over time.** Compare recency, frequency, shuffled hints, a frozen predictor and continual
+  updates on chronological, interleaved sessions at equal memory and transfer budgets. Count predictor
+  and training time, packing, peak transition bytes, p99 stalls and latency for other minds. Require
+  preserved task quality and a measured service gain on unseen work after restart. The K3 expert IDs
+  cannot establish this result. Collect KV reuse, representation and outcome observations first.
