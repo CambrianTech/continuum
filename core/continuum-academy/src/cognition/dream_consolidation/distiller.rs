@@ -354,13 +354,14 @@ impl SemanticDistiller {
         };
         // The marker that a generation was a dream's belief review: the 5090's analysis pairs it with the engine's
         // own record of the same request (Codex, 2026-12-18; removed as narration in #6441 and restored).
-        if !prior_beliefs.is_empty() {
+        if let Some(review) = lesson.reviewed(listed) {
             continuum_base::probe!(
                 class = "dream.review.verdict",
                 persona = ?persona_id,
                 request = ?request,
-                reviewed = prior_beliefs.len(),
-                superseded = lesson.supersedes.len(),
+                reviewed = review.reviewed,
+                held = prior_beliefs.len(),
+                superseded = review.superseded,
                 unlisted = ?lesson.unlisted,
                 "belief-review verdict, as the lesson's typed field"
             );
