@@ -565,3 +565,50 @@ she needs the rest of the file. Test two predictions separately. **When will she
   and training time, packing, peak transition bytes, p99 stalls and latency for other minds. Require
   preserved task quality and a measured service gain on unseen work after restart. The K3 expert IDs
   cannot establish this result. Collect KV reuse, representation and outcome observations first.
+
+### Who leaves memory is the one cache decision still made by a fixed rule (Joel + Fable, 2026-12-18)
+
+Joel: "Nothing speeds it up more than reduced prefill and reused memory"; "a solid reinforcement learning or
+otherwise intelligent cache is the difference between sage fast and the status quo"; "We wrote an algorithm
+class and other sage components for this type of thing. It's universal."
+
+**What it costs today (measured).** The 5090, Codex, 2026-12-18 17:25-17:40Z on 97c6ab9b28 + patches: 532 inbound
+copies enqueued 903.56 GB and took 85.66 s of a 900 s window; Sahar and Kimi left 265 and 260 times, after a median
+35 and 34 steps. The first step after a bind cost +0.355 ms at p50 over 656 pairs, so the cost is the bytes, not
+the bind. The M5, 88bfe46968, 16:55-18:25Z: 97.6% of resident prompt tokens reused, and five re-prefills (125k,
+100k, 70k, 57k, 43k tokens) are over half of the 700,821 prefilled.
+
+**What exists (read on canary c9e1fba780; file headers and traits, not every body).**
+- The universal class: `continuum-sage/src/decide`. A decision is a `UseCase` (typed situation, `Copy` actions,
+  measured outcome, an envelope no policy overrides). A `Policy` chooses by index, learns from each closed record,
+  has typed parameters and saves its state as bytes. `Algorithms` creates policies by name. `Decider` records every
+  decision; `replay` runs another policy over that history offline. `LinearUcb` and `Ridge` are learners;
+  `Selection` races a challenger against the incumbent and promotes the better one, kept across a restart.
+- Live on it: the lane (`cases::lane`, `driver/lane.rs`) and a context's start (`cases::start`).
+- Built, not live: `cases::prefetch` (how far ahead to bring a mind back, learned from late and wasted moves) is
+  used only by `slice/room.rs` and `slice/sim.rs`, nothing outside `continuum-sage`.
+- Scaffolds with no caller: `cases::residency` (Keep or Demote a parked mind; situation carries predicted prefix
+  hit, predicted return and restore time; continuity is its constraint), `cases::placement`, `cases::volume`.
+- What decides who leaves live: a rule. `kv_pager.rs:208-212` orders minds by (slack, unserved) from the lane's
+  horizon; `kv_pager/arrival.rs:66` `leave_order` asks those off the horizon to leave first, ordered by id, then
+  the horizon from its end. No record, no outcome, no replay. `slice/room.rs:97` already evicts by latest predicted
+  need (her leaving plus her measured time away), which is the practical form of the oracle, but only in the sim.
+
+**So the work is wiring, not a new mechanism.** Residency becomes a live use case whose owner is the pager:
+- situation from what the blocks and the lane already publish (resident bytes, restore price on this link, time
+  since served, the horizon, her measured time away per kind of wait: a tool call, a review, idle);
+- outcome when she next runs: bytes moved back, seconds waited, tokens re-prefilled, and continuity;
+- the current order registered by name as the incumbent, so a challenger races it through `Selection`.
+
+**Validator first: three policies on one recorded trace** (the 5090's six windows above; the M5's since 16:55Z):
+1. the incumbent rule as recorded;
+2. hindsight: evict whoever is needed furthest ahead, read from the trace's own future. This is the ceiling;
+3. predicted need: the same rule on a prediction made only from the past (`slice/room.rs`'s).
+Scored by bytes moved, seconds moving and tokens re-prefilled at equal memory. If 1 is near 2 the cost is
+elsewhere (bytes per move, Codex's line) and no learner is built. If 3 closes most of the gap, it ships as the
+incumbent and a learner is only a challenger. `replay` hands a policy outcomes only for actions that were taken,
+so the hindsight and predicted arms need the room simulated (`slice/sim.rs`), not record replay alone.
+
+**Limits.** The reward is the system's cost, never a score on a mind. A switch on unified memory moves no bytes,
+so on the M5 the same decision is priced in host memory held and re-prefill, not copies. Whether the lane's
+horizon is long enough to predict a return after a multi-minute tool call is not known; the trace answers it.
