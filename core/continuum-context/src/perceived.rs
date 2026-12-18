@@ -229,7 +229,7 @@ impl Perceived {
                 Cause::Unrecorded => Link::Unrecorded,
             };
             let waits_on = arrival.waits_on.map(|id| self.link(id, position));
-            let answers: Vec<Position> = self.waiting.remove(&arrival.id).into_iter().flatten().collect();
+            let answers: Vec<Position> = self.waiting.remove(&arrival.id).unwrap_or_default(); // unwrap_or_default: nothing waiting on it is an empty list of answers
             self.at.insert(arrival.id, position);
             self.entries.push(Entry { arrival, step, cause, waits_on, answers });
         }
@@ -302,8 +302,7 @@ mod tests {
         let mut history = Perceived::new();
         history.offer(arrival(10, Cause::Root(Origin::External), 5));
         history.seal(Some(arrival(11, Cause::Root(Origin::ActivityStart), 9)));
-        let ids: Vec<u128> = history.entries().iter().map(|entry| entry.arrival.id.as_u128()).collect();
-        assert_eq!(ids, [11, 10]);
+        assert!(history.entries().iter().map(|entry| entry.arrival.id.as_u128()).eq([11, 10]));
     }
 
     // what this catches: a cause perceived after its effect rewriting the effect's sealed entry (her context would
@@ -360,7 +359,7 @@ mod tests {
         assert_eq!(other.len(), 1, "she is seen to have it");
         assert_eq!(other[0].content, Content::Private);
         assert!(!format!("{:?}", other[0]).contains("private thought"));
-        let hers: Vec<Shown<'_>> = history.view(Activity::from_u128(1), Reader::Owner).collect();
-        assert_eq!(hers[0].content, Content::Readable(b"her private thought"));
+        let hers = history.view(Activity::from_u128(1), Reader::Owner).next().expect("test: her own view holds it"); // expect: the test's own precondition
+        assert_eq!(hers.content, Content::Readable(b"her private thought"));
     }
 }

@@ -515,8 +515,8 @@ impl LlamaCppBackend {
                         type_k: self.config.type_k,
                         type_v: self.config.type_v,
                         lane_algorithm: self.config.lane_algorithm,
-                        lane_capture: self.config.lane_capture.clone(),
-                        in_work: self.config.in_work.clone(),
+                        lane_capture: self.config.lane_capture.clone(), // cold: once, when the scheduler spawns
+                        in_work: self.config.in_work.clone(), // cold: once, when the scheduler spawns
                         genes: Arc::clone(&self.genes),
                     },
                 ),
@@ -529,7 +529,7 @@ impl LlamaCppBackend {
         }
         match scheduler {
             Ok(scheduler) => Ok(scheduler),
-            Err(refused) => Err(refused.to_string()),
+            Err(refused) => Err(refused.to_string()), // cold: refusal path
         }
     }
 
@@ -599,7 +599,7 @@ impl LlamaCppBackend {
 
         let scheduler = self.scheduler(allocation)?;
         if let Err(refused) = scheduler.enqueue(req) {
-            return Err(InferenceError::Transient(refused.to_string()));
+            return Err(InferenceError::Transient(refused.to_string())); // cold: refusal path of a full queue
         }
         let frames = scheduler.snapshot();
 
@@ -621,7 +621,10 @@ impl LlamaCppBackend {
     }
 
     fn turn_blocks(&self) -> Result<Arc<super::TurnBlocks>, super::TurnBlockRefused> {
-        self.turn_blocks.get_or_init(|| super::TurnBlocks::of(Arc::clone(&self.model)).map(Arc::new)).clone()
+        match self.turn_blocks.get_or_init(|| super::TurnBlocks::of(Arc::clone(&self.model)).map(Arc::new)) {
+            Ok(blocks) => Ok(Arc::clone(blocks)),
+            Err(refused) => Err(refused.clone()), // cold: the engine's one refusal, handed back on a refusal path
+        }
     }
 }
 

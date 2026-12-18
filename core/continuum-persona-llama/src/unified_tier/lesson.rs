@@ -35,7 +35,7 @@ impl Tokens {
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
-    TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) }
+    TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) } // cold: a refusal's text
 }
 
 impl UnifiedTier<'_, '_> {

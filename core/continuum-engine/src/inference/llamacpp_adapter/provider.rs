@@ -149,7 +149,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string())
+        self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string()) // cold: refusal path
     }
 
     /// One turn on the in-process engine, its failure typed at this seam: a turn the Core cannot
@@ -284,8 +284,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
         // template refuses is said, and her turn renders whole from text.
         let spliced = match dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
-            true => match backend.vocabulary().map_err(|refused| refused.to_string()).and_then(|vocabulary| {
-                continuum_base::time_sync!("inference.render_spliced", super::spliced::spliced(&request, thinking, vocabulary, &render_body)).map_err(|refused| refused.to_string())
+            true => match backend.vocabulary().map_err(|refused| refused.to_string()).and_then(|vocabulary| { // cold: the refusal's text, only when a render refuses
+                continuum_base::time_sync!("inference.render_spliced", super::spliced::spliced(&request, thinking, vocabulary, &render_body)).map_err(|refused| refused.to_string()) // cold: the refusal's text, only when a render refuses
             }) {
                 Ok(spliced) => spliced,
                 Err(refused) => {
@@ -309,7 +309,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 }
                 .and_then(|body| render_body(&body))
             });
-            let render = rendered.map_err(|refused| refused.to_string())?; // a render refusal is Transient, as it was
+            let render = rendered.map_err(|refused| refused.to_string())?; // cold: a render refusal is Transient, as it was
             (render.prompt().to_owned(), Vec::new(), Some(render))
         } else {
             let mut collected_media: Vec<(llama::MediaKind, Vec<u8>)> = Vec::new();
@@ -395,8 +395,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // a spliced prompt is checkpointed at the seam after her last span (`HeldViews::spliced`), never rendered again
         let (stable_prefix, settled_prefix) = match (&chat_render, dispatched.terms().after, &spliced_parts) {
             (Some(render), None, None) => (
-                super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
-                super::chat_turn::settled_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
+                super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?, // cold: the refusal's text, only when a render refuses
+                super::chat_turn::settled_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?, // cold: the refusal's text, only when a render refuses
             ),
             _ => (None, None),
         };
@@ -493,7 +493,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     backend_for_blocking.submit_for_persona(
                         allocation, persona_id, stream,
                         crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
-                            Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? },
+                            Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? }, // cold: the refusal's text, only when a render refuses
                             None => match spliced_for_blocking.as_deref() {
                                 Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
                                 None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), settled_prefix: settled_for_blocking.as_ref().and_then(|front| front.of(&prompt_for_blocking)) },
@@ -589,7 +589,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     turn.probe_if_empty(output, &request);
                     (turn.text, turn.reasoning, turn.tool_calls)
                 }
-                Err(refused) => return Err(refused.to_string().into()),
+                Err(refused) => return Err(refused.to_string().into()), // cold: refusal path
             },
             None => (written, None, None),
         };
@@ -706,7 +706,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let lease = residency
             .lease(backend.pooled_bytes(batch.width())?, texts.len())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?; // cold: refusal path
         let embeddings = embedding.run(batch, lease).await?;
         Ok(EmbeddingResponse {
             embeddings,

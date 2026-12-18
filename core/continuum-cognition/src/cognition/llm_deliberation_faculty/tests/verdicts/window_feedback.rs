@@ -236,7 +236,7 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
                 .with_context_window(window)
                 .with_tools(vec![read_tool()])
-                .with_working_memory(wm.clone())
+                .with_working_memory(wm)
                 .with_working_set(registry)
                 .with_prompt_capture(Arc::new(FramePromptCaptureSink::at(home.path(), persona)));
         let mut turns: Vec<_> = (0..160)
@@ -675,7 +675,7 @@ async fn a_refusal_never_shrinks_her_window_for_the_acts_after_it() {
     adapter.rejections.lock().expect("fixture rejection queue").push_back(
         crate::ai::inference_error::InferenceError::ContextExceeded { requested: 9_000, available: 8_192 },
     );
-    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter)
         .with_context_window(window)
         .with_working_memory(Arc::new(crate::cognition::working_memory::WorkingMemory::new(8)))
         .with_working_set(crate::cognition::working_set::WorkingSetRegistry::new());

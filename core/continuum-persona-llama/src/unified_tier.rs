@@ -586,7 +586,7 @@ impl Execute for UnifiedTier<'_, '_> {
         step.land(Some(self.ctx));
         match self.ctx.failed() {
             false => Ok(()),
-            true => Err(TierRefusal { tier: TIER, mind: step.mind, reason: "the device failed her step", native: Native::DeviceFailed(llama::DecodeRefusal::ComputeFailed.to_string()) }),
+            true => Err(TierRefusal { tier: TIER, mind: step.mind, reason: "the device failed her step", native: Native::DeviceFailed(llama::DecodeRefusal::ComputeFailed.to_string()) }), // cold: only when the device failed her step
         }
     }
 

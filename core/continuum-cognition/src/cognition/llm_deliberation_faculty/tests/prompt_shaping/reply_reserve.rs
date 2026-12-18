@@ -295,7 +295,7 @@ fn stable_framing_serializes_before_higher_salience_volatile_grounding() {
     // Stable standing-framing bids LOWER salience but is session-stable.
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("room-roster".to_string()),
+            FacultyId::Custom("room-roster".into()),
             "STABLE_ROSTER: alice, bob, carol present",
             0.5,
             "framing",
@@ -415,7 +415,7 @@ fn stable_tier_bytes_are_identical_however_salience_ranks_them() {
             "recalled",
         ));
         ws.broadcast.push(Contribution::context(
-            FacultyId::Custom("affect".to_string()),
+            FacultyId::Custom("affect".into()),
             "VOLATILE_AFFECT: mild time pressure",
             sal.1,
             "felt",
@@ -529,7 +529,7 @@ fn a_block_its_source_cut_short_says_so_even_when_every_part_fits() {
     assert!(cut.contains("+ more not shown (context budget)"), "a further cut must count what it left out PLUS the source's remainder\n{cut}");
     assert!(!cut.contains("to see all 62"), "the delivered parts are not the source's total\n{cut}");
     let empty = render(
-        Contribution::context(FacultyId::Custom("room-board".to_string()), String::new(), 0.5, "nothing fit".to_string())
+        Contribution::context(FacultyId::Custom("room-board".into()), String::new(), 0.5, "nothing fit")
             .with_expand_command(Some("work/list"))
             .with_source_truncated(true),
         4_000,
@@ -642,7 +642,7 @@ fn an_indivisible_top_salience_block_can_lose_its_slot_to_a_cheaper_lesser_one()
         .collect::<Vec<_>>()
         .join("\n");
     ws.broadcast.push(Contribution::context(
-        FacultyId::Custom("workspace-map".to_string()),
+        FacultyId::Custom("workspace-map".into()),
         map_body.clone(),
         0.90,
         "map",
@@ -655,8 +655,8 @@ fn an_indivisible_top_salience_block_can_lose_its_slot_to_a_cheaper_lesser_one()
     // no 0.30 to lose to. The first cut of this test used one, which is why it
     // passed against a sensor that could not fire in production.
     ws.broadcast.push(Contribution::context(
-        FacultyId::Custom("recall".to_string()),
-        "you once renamed a file".to_string(),
+        FacultyId::Custom("recall".into()),
+        "you once renamed a file",
         0.90,
         "recall",
     ));
@@ -702,7 +702,7 @@ fn an_indivisible_contribution_is_still_dropped_whole_never_cut_mid_content() {
         .repeat(4);
     ws.broadcast.push(Contribution::context(
         FacultyId::Recall,
-        engram.clone(),
+        engram,
         0.9,
         "recalled",
     ));
@@ -770,7 +770,7 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     // Standing framing is the room's: it rides her messages, never the system message.
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("room-roster".to_string()),
+            FacultyId::Custom("room-roster".into()),
             "ROSTER: alice, bob present",
             0.5,
             "framing",
@@ -781,7 +781,7 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     // thoughts reach the prompt from working memory itself, as a source of her view.)
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("scratchpad".to_string()),
+            FacultyId::Custom("scratchpad".into()),
             "Your recent thinking (working memory):\n- I wrote login.html first",
             0.7,
             "wm",
@@ -818,7 +818,7 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     ws.broadcast.pop();
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("scratchpad".to_string()),
+            FacultyId::Custom("scratchpad".into()),
             "Your recent thinking (working memory):\n- I wrote login.html first\n- Then I read it back to verify",
             0.7,
             "wm",

@@ -55,27 +55,27 @@ impl LlamaCppAdapter {
     where
         I: IntoIterator<Item = &'a crate::model_registry::Model>,
     {
-        let candidates: Vec<&crate::model_registry::Model> = models.into_iter().collect();
+        let candidates: Vec<&crate::model_registry::Model> = models.into_iter().collect(); // cold: once, when the provider is built from the registry
         let with_path: Vec<&crate::model_registry::Model> = candidates
             .iter()
             .copied()
             .filter(|m| m.gguf_local_path.is_some())
-            .collect();
+            .collect(); // cold: once, when the provider is built from the registry
         let model = with_path.first().ok_or_else(|| NoLocalModelLoadable {
-            provider_id: LLAMACPP_PROVIDER_ID.to_string(),
+            provider_id: LLAMACPP_PROVIDER_ID.to_string(), // cold: once, when the provider is built from the registry
             rows_in_registry: candidates.len(),
             rows_with_gguf_local_path: 0,
         })?;
         let model_path = model
             .gguf_local_path
-            .clone()
+            .clone() // cold: once, when the provider is built from the registry
             .expect("gguf_local_path present — filtered above"); // expect: the filter above kept only models with a local GGUF
         Ok(Self {
             backend: Arc::new(RwLock::new(None)),
             engine: Arc::new(RwLock::new(None)),
             model_path,
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
-            default_model: model.id.clone(),
+            default_model: model.id.clone(), // cold: once, when the provider is built from the registry
             generation: GenerationSupport::EmbeddingOnly,
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default(),
             n_seq_max_override: None,
@@ -132,9 +132,9 @@ impl LlamaCppAdapter {
         Self {
             backend: Arc::new(RwLock::new(None)),
             engine: Arc::new(RwLock::new(None)),
-            model_path: launch.gguf_path.clone(),
+            model_path: launch.gguf_path.clone(), // cold: once per engine launch
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
-            default_model: launch.model_id.clone(),
+            default_model: launch.model_id.clone(), // cold: once per engine launch
             generation: GenerationSupport::Enabled { context: launch.context_length, streams: std::num::NonZeroU32::MIN },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default(),
             n_seq_max_override: Some(launch.n_seq_max),
@@ -354,7 +354,7 @@ impl LlamaCppAdapter {
         };
 
         LlamaCppConfig {
-            model_path: self.model_path.clone(),
+            model_path: self.model_path.clone(), // cold: once, at the lazy backend load
             mmproj_path,
             n_gpu_layers,
             // n_seq_max comes from the adapter's override clamped by
@@ -414,7 +414,7 @@ impl LlamaCppAdapter {
         }
 
         let arc = Arc::new(backend);
-        *guard = Some(arc.clone());
+        *guard = Some(arc.clone()); // cold: once, at the lazy backend load
         Ok(arc)
     }
 

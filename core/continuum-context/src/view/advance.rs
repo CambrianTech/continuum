@@ -193,7 +193,7 @@ mod tests {
         use crate::depth::Collapsible;
         use crate::rereads::{Hazard, Tally};
         let claim = crate::view::Claim {
-            source: "results".to_owned(),
+            source: "results".into(),
             priority: 0,
             floor: 1,
             full: 10,

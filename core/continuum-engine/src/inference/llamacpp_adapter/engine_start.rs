@@ -94,7 +94,7 @@ impl EngineLaunch {
     /// The backend config, field by field: no defaults behind it.
     pub(super) fn config(&self, mmproj_path: Option<std::path::PathBuf>) -> LlamaCppConfig {
         LlamaCppConfig {
-            model_path: self.gguf_path.clone(),
+            model_path: self.gguf_path.clone(), // cold: once per engine start
             n_batch: self.n_batch.get(),
             n_ubatch: self.n_ubatch.get(),
             n_gpu_layers: self.offload.n_gpu_layers(),
@@ -107,8 +107,8 @@ impl EngineLaunch {
             type_v: self.kv.v,
             mmproj_path,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
-            lane_capture: self.lane_capture.clone(),
-            in_work: self.in_work.clone(),
+            lane_capture: self.lane_capture.clone(), // cold: once at model load
+            in_work: self.in_work.clone(), // cold: once at model load
         }
     }
 }
@@ -119,9 +119,9 @@ impl LlamaCppAdapter {
         Self {
             backend: Arc::new(RwLock::new(None)),
             engine: Arc::new(RwLock::new(None)),
-            model_path: launch.gguf_path.clone(),
+            model_path: launch.gguf_path.clone(), // cold: once per engine start
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
-            default_model: launch.model_id.clone(),
+            default_model: launch.model_id.clone(), // cold: once per engine start
             generation: GenerationSupport::Enabled { context: launch.context.get(), streams: launch.streams },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default().with_active(launch.kv.k, launch.kv.v),
             n_seq_max_override: None,
@@ -149,7 +149,7 @@ impl LlamaCppAdapter {
     pub fn start_engine(&self) -> Result<Started, String> {
         let allocation = self.allocation()?;
         let started = self.ensure_loaded()?.start_scheduler(allocation)?;
-        *self.engine.write() = Some(started.clone());
+        *self.engine.write() = Some(started.clone()); // cold: once at engine start
         Ok(started)
     }
 

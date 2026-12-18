@@ -13,7 +13,7 @@ use super::super::LlmDeliberationFaculty;
 impl LlmDeliberationFaculty {
     /// `request` as a capture may keep it: every message her view rendered from a private block
     /// replaced by a marker. Unchanged when her view holds nothing private.
-    pub(in super::super) fn projected_for_capture(&self, activity: continuum_persona_engine::protocol::ActivityId, request: &TextGenerationRequest) -> TextGenerationRequest {
+    pub(in super::super) fn projected_for_capture<'r>(&self, activity: continuum_persona_engine::protocol::ActivityId, request: &'r TextGenerationRequest) -> std::borrow::Cow<'r, TextGenerationRequest> {
         let private: Vec<ChatMessage> = self.views.with(activity, |view| match view {
             Some(view) => view
                 .render_visible()
@@ -22,21 +22,21 @@ impl LlmDeliberationFaculty {
                 .collect(),
             None => Vec::new(),
         });
-        project(request, &private)
+        match private.is_empty() {
+            true => std::borrow::Cow::Borrowed(request),
+            false => std::borrow::Cow::Owned(project(request, &private)),
+        }
     }
 }
 
 /// `request` with each message equal to one of `private` replaced by a marker of its length.
 fn project(request: &TextGenerationRequest, private: &[ChatMessage]) -> TextGenerationRequest {
     let mut projected = request.clone();
-    if private.is_empty() {
-        return projected;
-    }
     for message in &mut projected.messages {
         if private.iter().any(|hers| same(hers, message)) {
             message.content = MessageContent::Text(match chars_of(&message.content) {
                 Some(chars) => format!("[private: {chars} chars from her mind room, withheld]"),
-                None => "[private: a part list of unknown length from her mind room, withheld]".to_owned(),
+                None => "[private: a part list of unknown length from her mind room, withheld]".to_owned(), // cold: a part list that does not serialize, a malformed message
             });
         }
     }
@@ -67,7 +67,7 @@ mod tests {
     use super::*;
 
     fn text(role: &str, text: &str) -> ChatMessage {
-        ChatMessage::text(role, text.to_owned())
+        ChatMessage::text(role, text)
     }
 
     // what this catches: a public turn's capture keeping a thought she had in her mind room, now that

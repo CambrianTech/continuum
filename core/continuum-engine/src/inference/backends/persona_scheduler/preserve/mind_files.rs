@@ -146,7 +146,7 @@ impl Preserved {
         let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
         if let Some(path) = kv.as_ref().filter(|path| matches!(path.try_exists(), Ok(false))) {
-            return Err(RestoreRefusal::KvGone { path: path.clone() });
+            return Err(RestoreRefusal::KvGone { path: path.clone() }); // cold: refusal path of a restore
         }
         let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
         // each checkpoint alone: one that does not come back is a probe, and the rest still do
@@ -157,7 +157,7 @@ impl Preserved {
                 .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, slot = ?kept.slot, why = %lost, "a checkpoint of hers did not come back; a rewind past it re-prefills from the one below"))
                 .ok()
                 .map(|blocks| RestoredCheckpoint { blocks, end, slot: kept.slot })
-        }).collect();
+        }).collect(); // cold: a restore from disk at engine start
         Ok(Restored { blocks, held, checkpoints })
     }
 
@@ -174,7 +174,7 @@ impl Preserved {
     fn read_tokens(&self, name: &str, count: u64) -> Result<Vec<i32>, RestoreRefusal> {
         use std::io::Read;
         let path = self.path(name);
-        let refused = |source| RestoreRefusal::Tokens { path: path.clone(), source };
+        let refused = |source| RestoreRefusal::Tokens { path: path.clone(), source }; // cold: built only when a restore is refused
         let mut file = std::fs::File::open(&path).map_err(refused)?;
         let found = file.metadata().map_err(refused)?.len();
         let expected = count.saturating_mul(TOKEN_BYTES as u64);
@@ -205,7 +205,7 @@ impl Preserved {
                 .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = kept.end as u64, slot = ?kept.slot, why = %lost, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"))
                 .ok()
                 .map(|()| PreservedCheckpoint { file, end: kept.end as u64, slot: kept.slot })
-        }).collect();
+        }).collect(); // cold: a hand-over to disk at a stop or fault
         continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
@@ -255,7 +255,7 @@ mod tests {
         let preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let held: [i32; 3] = [151_644, -1, 7];
         std::fs::write(preserved.path("her.tok"), bytemuck::cast_slice(&held)).expect("test: write"); // expect: the test's own precondition
-        assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held.to_vec()); // expect: the test's own precondition
+        assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held); // expect: the test's own precondition
         let torn = preserved.read_tokens("her.tok", 4).expect_err("test: torn is refused"); // expect: the test's own precondition
         assert!(matches!(torn, RestoreRefusal::TokenLength { found: 12, count: 4, expected: 16, .. }), "{torn}");
         assert!(!torn.names_nothing(), "a torn history is still on disk: its entry is held");

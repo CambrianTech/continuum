@@ -257,8 +257,7 @@ mod tests {
         entries.extend((0..5u64).map(|n| Entry::new(format!("merged:{n}"), "a merged card", ()).in_group(history.clone(), n)));
         entries.push(Entry::new("mine:b", "my card b", ()));
         let units = collapse(entries);
-        let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
-        assert_eq!(keys, ["nav:open", "open:2", "open:1", "open:0", "nav:merged", "mine:a", "mine:b"]);
+        assert!(units.iter().map(|u| u.key.as_str()).eq(["nav:open", "open:2", "open:1", "open:0", "nav:merged", "mine:a", "mine:b"]));
         assert_eq!(units[0].full, "▸ open (6) → `work/list state=open`");
         assert_eq!(units[0].origin, Origin::Node { group: "open", count: 6, expand: live.expand.clone() });
         assert!(units.iter().filter(|u| u.tally).all(|u| u.key.starts_with("nav:")));
@@ -275,7 +274,7 @@ mod tests {
         let entries: Vec<Entry<u64>> = recencies.iter().enumerate().map(|(n, r)| Entry::new(n, "card", *r).in_group(live(), *r)).collect();
         let units = collapse(entries);
         assert_eq!(units[0].origin, Origin::Node { group: "open", count: 5, expand: Expand::verb("work/list").with("before", "6") });
-        let standing: Vec<u64> = units.iter().filter_map(|u| match u.origin { Origin::Entry(r) => Some(r), Origin::Node { .. } => None }).collect();
-        assert_eq!(standing, [6, 6, 7, 8], "both entries at the boundary stand");
+        let standing = units.iter().filter_map(|u| match u.origin { Origin::Entry(r) => Some(r), Origin::Node { .. } => None });
+        assert!(standing.eq([6, 6, 7, 8]), "both entries at the boundary stand");
     }
 }

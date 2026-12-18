@@ -104,13 +104,12 @@ impl LlmDeliberationFaculty {
     pub(super) fn without_generated_call(&self, activity: ActivityId, judged: &mut Vec<Judged<ContextMessage>>) {
         self.views.with(activity, |view| {
             let Some(turn) = view.and_then(|view| view.her_turn()) else { return };
-            let made: Vec<&String> = calls(turn.block).collect();
-            if made.is_empty() {
+            if calls(turn.block).next().is_none() {
                 return;
             }
             judged.retain(|item| {
-                let ids: Vec<&String> = calls(&item.text).collect();
-                ids.is_empty() || !ids.iter().all(|id| made.contains(id))
+                let mut ids = calls(&item.text).peekable();
+                ids.peek().is_none() || !ids.all(|id| calls(turn.block).any(|made| made == id))
             });
         });
     }

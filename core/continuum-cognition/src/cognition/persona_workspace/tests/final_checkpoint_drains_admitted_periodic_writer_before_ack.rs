@@ -102,13 +102,13 @@ use super::*;
             context_id: None,
             id,
             kind: EngramKind::Episodic,
-            content: "the deploy pipeline went green after the 4pm fix".to_string(),
+            content: "the deploy pipeline went green after the 4pm fix".into(),
             origin: EngramOrigin::Chat(ChatMessageRef {
                 message_id: Uuid::new_v4(),
                 room_id: Uuid::new_v4(),
                 sender_id: Uuid::new_v4(),
                 posted_at_ms: now_ms,
-                content_hash: "h".to_string(),
+                content_hash: "h".into(),
             }),
             recall_keys: Vec::new(),
             admitted_at_ms: now_ms,
@@ -132,8 +132,8 @@ use super::*;
     pub(super) fn cfg_for(persona_id: Uuid) -> PersonaBrainConfig {
         PersonaBrainConfig {
             persona_id,
-            persona_name: "Ivar".to_string(),
-            system_prompt: "You are Ivar, an engineer on the grid.".to_string(),
+            persona_name: "Ivar".into(),
+            system_prompt: "You are Ivar, an engineer on the grid.".into(),
             admission: seed_admission(1_000_000_000),
             adapter: Arc::new(HeuristicInferenceAdapter::new()),
             grounding_sources: Vec::new(),
@@ -180,9 +180,9 @@ use super::*;
         let asha = Uuid::new_v4();
         let atlas = Uuid::new_v4();
         let mut asha_cfg = cfg_for(asha);
-        asha_cfg.persona_name = "Asha".to_string();
+        asha_cfg.persona_name = "Asha".into();
         let mut atlas_cfg = cfg_for(atlas);
-        atlas_cfg.persona_name = "Atlas".to_string();
+        atlas_cfg.persona_name = "Atlas".into();
         registry
             .register_from_cfg(asha_cfg)
             .expect("test: resident checkpoint is readable");
@@ -449,7 +449,7 @@ use super::*;
         // turn's directedness or self-initiation; reconstruct as ambient /
         // message-driven (the live defaults). TODO(#9): carry directedness on the
         // trace so a replayed directed turn shows the silence escape withheld as it was.
-        let mut context_ws = Workspace::in_room(burst.to_string(), trace.room_id);
+        let mut context_ws = Workspace::in_room(burst, trace.room_id);
         context_ws.broadcast = trace.context_broadcast.clone();
         let view = delib.prompt_view(&context_ws);
         eprintln!("\n--------------- WHAT THE LLM WAS FED ---------------");
@@ -491,7 +491,7 @@ use super::*;
         /// Test/stub source — floorless, so it never encodes a production floor.
         async fn deliver(&self, _ctx: &crate::cognition::rag_budget::RagContext) -> crate::cognition::rag_budget::RagDelivery {
             crate::cognition::rag_budget::RagDelivery {
-                source_id: "classify-stub".to_string(),
+                source_id: "classify-stub".into(),
                 items: Vec::new(),
                 tokens_used: 0,
                 truncated: false,
@@ -598,7 +598,7 @@ use super::*;
             /// Test/stub source — floorless, so it never encodes a production floor.
             async fn deliver(&self, _ctx: &crate::cognition::rag_budget::RagContext) -> crate::cognition::rag_budget::RagDelivery {
                 crate::cognition::rag_budget::RagDelivery {
-                    source_id: "workspace-map".to_string(),
+                    source_id: "workspace-map".into(),
                     items: vec![crate::cognition::rag_budget::RagItem {
                         key: String::new(),
                         summary: None,

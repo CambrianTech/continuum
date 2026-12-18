@@ -310,7 +310,7 @@ fn offered_act_2(acts: &mut Acts) -> Result<(View<String>, Vec<Judged<String>>, 
     view.sent();
     acts.push("code/github/pr-checks", r#"{"pr":6384}"#, ToolEffect::Observes, "result 2, 536k chars of logs");
     let judged = view.judge_tail(&Tail(vec![tail_item(acts, 2)]), &acts.through(1), |_| Level::Full);
-    let sent = [rendered(&view), "[#2 code/github/pr-checks] result 2, 536k chars of logs".to_owned()].join("\n");
+    let sent = [rendered(&view).as_str(), "[#2 code/github/pr-checks] result 2, 536k chars of logs"].join("\n");
     Ok((view, judged, sent))
 }
 
@@ -376,7 +376,7 @@ fn a_served_tail_is_the_next_acts_prefix_and_its_act_never_arrives_twice() -> Re
     let mut shown = tail_item(&acts, 2);
     shown.full = "result 2 as her tail sent it".to_owned();
     let judged = view.judge_tail(&Tail(vec![shown]), &acts.through(1), |_| Level::Full);
-    let sent = [rendered(&view), "result 2 as her tail sent it".to_owned()].join("\n");
+    let sent = [rendered(&view).as_str(), "result 2 as her tail sent it"].join("\n");
     view.append_tail(judged);
     view.sent();
     assert_eq!(rendered(&view), sent, "her view ends with her tail exactly as it was sent");

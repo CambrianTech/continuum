@@ -30,7 +30,7 @@ fn directedness_flip_keeps_the_grounding_inside_the_reusable_prefix() {
         let mut ws = Workspace::new("the team is chatting about the plan");
         ws.broadcast.push(
             Contribution::context(
-                FacultyId::Custom("room-roster".to_string()),
+                FacultyId::Custom("room-roster".into()),
                 "ROSTER: alice, bob present",
                 0.5,
                 "framing",
@@ -97,7 +97,7 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         ws.now_ms = Some(1_700_000_180_000);
         // Marked exactly as `RagSourceFaculty::contribute` marks a standing source's bid.
         ws.broadcast.push(
-            Contribution::context(FacultyId::Custom("room-doctrine".to_string()), doctrine, 0.9, "framing")
+            Contribution::context(FacultyId::Custom("room-doctrine".into()), doctrine, 0.9, "framing")
                 .with_parts(vec![doctrine.to_string()])
                 .standing_grounding()
                 .session_stable()
@@ -105,7 +105,7 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         );
         // A context no producer marked as a view block: it must still stay out of the head.
         ws.broadcast.push(
-            Contribution::context(FacultyId::Custom("room-roster".to_string()), roster, 0.9, "framing")
+            Contribution::context(FacultyId::Custom("room-roster".into()), roster, 0.9, "framing")
                 .session_stable(),
         );
         Ok(faculty.prompt_view(&ws))

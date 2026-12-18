@@ -187,7 +187,7 @@ fn summary(bytes: &[u8]) -> Result<CheckpointSummary, AdoptionError> {
         previous = Some(*seq);
     }
     Ok(CheckpointSummary {
-        build_sha: wm.build_sha.clone(),
+        build_sha: wm.build_sha.clone(), // cold: an explicit one-time checkpoint adoption, beside its file writes
         saved_at_ms: wm.saved_at_ms,
         next_action_seq: wm.next_action_seq,
         entries: wm.entries.len(),
@@ -317,7 +317,7 @@ fn preserve(path: &Path, bytes: &[u8]) -> Result<(), AdoptionError> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             if read_bounded(path)? != bytes {
-                return Err(AdoptionError::EvidenceConflict(path.display().to_string()));
+                return Err(AdoptionError::EvidenceConflict(path.display().to_string())); // cold: an explicit one-time checkpoint adoption, beside its file writes
             }
             continuum_host::durable::fence_path(path)?;
             Ok(())
@@ -350,7 +350,7 @@ pub fn adopt(
     }
     let _lock = lock_checkpoint(&destination, false)?;
     ensure_offline()?;
-    let encoded_plan = serde_json::to_vec(plan).map_err(|error| invalid(error.to_string()))?; // file on disk: the plan preserved as adoption evidence
+    let encoded_plan = serde_json::to_vec(plan).map_err(|error| invalid(error.to_string()))?; // file on disk: the plan preserved as adoption evidence // cold: an explicit one-time checkpoint adoption, beside its file writes
     let parent = destination
         .parent()
         .ok_or_else(|| invalid("destination has no parent"))?;
@@ -365,12 +365,12 @@ pub fn adopt(
     let intent = evidence.join("plan.json");
     let receipt_path = evidence.join("receipt.json");
     let mut receipt = AdoptionReceipt {
-        plan: plan.clone(),
+        plan: plan.clone(), // cold: an explicit one-time checkpoint adoption, beside its file writes
         assurance: AdoptionAssurance::SelectedLegacySnapshotWithDeclaredPersonaBinding,
         legacy_final_flush_acknowledged: false,
-        source_archive: archive.clone(),
-        prior_destination_archive: plan.prior_destination.as_ref().map(|_| prior.clone()),
-        receipt_path: receipt_path.clone(),
+        source_archive: archive.clone(), // cold: an explicit one-time checkpoint adoption, beside its file writes
+        prior_destination_archive: plan.prior_destination.as_ref().map(|_| prior.clone()), // cold: an explicit one-time checkpoint adoption, beside its file writes
+        receipt_path: receipt_path.clone(), // cold: an explicit one-time checkpoint adoption, beside its file writes
         already_applied: false,
     };
 
@@ -404,7 +404,7 @@ pub fn adopt(
             // acknowledging recovery, even if its first attempt failed here.
             continuum_host::durable::fence_path(&destination)?;
             let encoded_receipt =
-                serde_json::to_vec(&receipt).map_err(|error| invalid(error.to_string()))?; // file on disk: the adoption receipt
+                serde_json::to_vec(&receipt).map_err(|error| invalid(error.to_string()))?; // file on disk: the adoption receipt // cold: an explicit one-time checkpoint adoption, beside its file writes
             preserve(&receipt_path, &encoded_receipt)?;
             receipt.already_applied = true;
             return Ok(receipt);
@@ -455,7 +455,7 @@ pub fn adopt(
         ));
     }
     let encoded_receipt =
-        serde_json::to_vec(&receipt).map_err(|error| invalid(error.to_string()))?; // file on disk: the adoption receipt
+        serde_json::to_vec(&receipt).map_err(|error| invalid(error.to_string()))?; // file on disk: the adoption receipt // cold: an explicit one-time checkpoint adoption, beside its file writes
     preserve(&receipt_path, &encoded_receipt)?;
     Ok(receipt)
 }

@@ -10,17 +10,16 @@ use super::*;
 /// One member's outcome: the turn at `index` advanced, ended, or was refused.
 pub(super) type Stepped = (usize, Result<Advanced, TurnError>);
 
-impl Driver<'_, '_> {
+impl<'d, 'e> Driver<'d, 'e> {
     /// The oldest turn of each bound mind that is mid-generation, in turn order: who may ride a step.
-    pub(super) fn bound_decoding(&self, turns: &[Turn]) -> Vec<usize> {
+    pub(super) fn bound_decoding<'a>(&'a self, turns: &'a [Turn]) -> impl Iterator<Item = usize> + use<'a, 'd, 'e> {
         let mut seen = HashSet::new();
         turns
             .iter()
             .enumerate()
-            .filter(|(_, turn)| seen.insert(turn.id))
-            .filter(|(_, turn)| matches!(turn.phase, Phase::Decoding { .. }) && self.is_bound(turn.id))
+            .filter(move |(_, turn)| seen.insert(turn.id))
+            .filter(move |(_, turn)| matches!(turn.phase, Phase::Decoding { .. }) && self.is_bound(turn.id))
             .map(|(index, _)| index)
-            .collect()
     }
 
     /// The members of the decode step the lane picked `picked` (a turn mid-generation) for: she leads, the other bound
@@ -43,7 +42,7 @@ impl Driver<'_, '_> {
     /// goes alone: its row and its lesson are hers only. The lead's outcome is among those returned.
     pub(super) fn prefill_beside(&mut self, turns: &mut [Turn], lead: usize, pos: usize) -> Vec<Stepped> {
         // the lead is one of the minds the step carries: her riders are the rest
-        let riders: Vec<usize> = self.bound_decoding(turns).into_iter().filter(|&index| index != lead).take(self.step_minds.get() as usize - 1).collect();
+        let riders: Vec<usize> = self.bound_decoding(turns).filter(|&index| index != lead).take(self.step_minds.get() as usize - 1).collect();
         let chunk = match self.plan_chunk(&turns[lead], pos, riders.len()) {
             Ok(chunk) => chunk,
             Err(refused) => return vec![(lead, Err(refused))],
@@ -101,11 +100,11 @@ impl Driver<'_, '_> {
             let work: Vec<(PersonaId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();
             let carried = lead.iter().map(|(index, _)| *index).chain(going.iter().map(|&(index, ..)| index));
             match self.engine.submit_batch(&work) {
-                Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Decode(refused.clone()))))),
+                Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Decode(refused.clone()))))), // cold: a refused batch, one copy of why per carried mind
                 Ok(()) => match {
                                 self.engine.settle()
                 } {
-                    Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Tier(refused.clone()))))),
+                    Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Tier(refused.clone()))))), // cold: a refused tier settle, one copy of why per carried mind
                     Ok(()) => {
                         let took = stepping.elapsed();
                         if let Some((index, chunk)) = &lead {
@@ -152,7 +151,7 @@ impl Driver<'_, '_> {
 
 /// A decode step led by `picked`: she first, then `riders` (bound minds mid-generation, in turn order) other than her,
 /// `cap` minds in all. `None` when she is not bound, so the lane's pick is never decoded around.
-fn led_by(picked: usize, picked_bound: bool, riders: Vec<usize>, cap: std::num::NonZeroU32) -> Option<Vec<usize>> {
+fn led_by(picked: usize, picked_bound: bool, riders: impl IntoIterator<Item = usize>, cap: std::num::NonZeroU32) -> Option<Vec<usize>> {
     if !picked_bound {
         return None;
     }

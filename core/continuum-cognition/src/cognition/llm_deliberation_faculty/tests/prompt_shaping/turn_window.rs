@@ -119,8 +119,7 @@ async fn a_busy_room_cannot_make_a_citizen_mute() {
     // Every update is a conversation turn of her view keyed by its event, so the room
     // cannot inflate the required input at all (it was required under a quarter-window
     // share); the newest reaches the prompt whole.
-    let text: Vec<String> = view.messages.iter().map(|m| m.content_text().to_string()).collect();
-    assert!(text.iter().any(|t| t.contains("update 39")), "the newest update reaches her prompt");
+    assert!(view.messages.iter().any(|m| m.content_text().contains("update 39")), "the newest update reaches her prompt");
     assert!(
         !view.messages.last().is_some_and(|m| m.content_text().contains("[Room message received during this turn")),
         "room updates ride her view, not the required tail"
@@ -265,23 +264,20 @@ async fn own_history_preserves_corrections_at_each_inference_step() {
                 "history retains event dates across later turns"
             );
         }
-        let history: Vec<_> = request
-            .messages
-            .iter()
-            .filter(|message| message.role == "assistant" && matches!(&message.content, crate::ai::types::MessageContent::Text(_)))
-            .map(|message| message.content_text())
-            .collect();
-        let expected: Vec<_> = own_reports[..=step]
-            .iter()
-            .enumerate()
-            .map(|(index, report)| {
-                format!(
-                    "[occurred 2023-11-{:02}T22:13:20.123Z] {report}",
-                    14 + index
-                )
-            })
-            .collect();
-        assert_eq!(history, expected);
+        assert!(
+            request
+                .messages
+                .iter()
+                .filter(|message| message.role == "assistant" && matches!(&message.content, crate::ai::types::MessageContent::Text(_)))
+                .map(|message| message.content_text())
+                .eq(own_reports[..=step].iter().enumerate().map(|(index, report)| {
+                    format!(
+                        "[occurred 2023-11-{:02}T22:13:20.123Z] {report}",
+                        14 + index
+                    )
+                })),
+            "her own turns keep their dates at step {step}"
+        );
         for update in &peer_updates[..=step] {
             assert!(request.messages.iter().any(|message| {
                 message.role == "user"

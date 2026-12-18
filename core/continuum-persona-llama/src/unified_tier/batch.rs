@@ -128,7 +128,7 @@ impl UnifiedTier<'_, '_> {
             // The refusal says what the engine held when it refused (the M5, 2026-11-21: a cold 26-36k replay
             // prefill refused with no KV slot ~31 s in; the cause is not yet known).
             let occupied: Vec<(usize, Option<MindId>, Option<Pos>)> =
-                self.streams.iter().enumerate().map(|(at, held)| (at, *held, self.ctx.memory_seq_pos_max(stream_at(at).seq()))).collect();
+                self.streams.iter().enumerate().map(|(at, held)| (at, *held, self.ctx.memory_seq_pos_max(stream_at(at).seq()))).collect(); // cold: only when the engine refused a decode, for the refusal's probe
             continuum_base::probe!(
                 class = "persona.engine.decode_refused",
                 persona = ?first,
@@ -145,7 +145,7 @@ impl UnifiedTier<'_, '_> {
                 "the engine refused a decode: what it held then"
             );
             let native = match message {
-                llama::DecodeRefusal::ComputeFailed => Native::DeviceFailed(message.to_string()),
+                llama::DecodeRefusal::ComputeFailed => Native::DeviceFailed(message.to_string()), // cold: only when the engine refused a decode
                 // a full pool, typed: who gives room is the block layer's residency owner (card f3f7b030, slice b2)
                 llama::DecodeRefusal::NoRoom => Native::NoRoom,
                 other => Native::Reported(other.into()),

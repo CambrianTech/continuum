@@ -112,7 +112,7 @@ pub fn overflow(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> Opti
         return None;
     }
     let (binding, binding_limit) = limits.max_by_key(|&(_, limit)| limit).unwrap_or(("", 0)); // unwrap_or: an overflow has at least one limit
-    Some(IrreducibleShortfall { needed, window, binding: binding.to_owned(), binding_limit })
+    Some(IrreducibleShortfall { needed, window, binding: binding.to_owned(), binding_limit }) // cold: an overflow is a refusal reported once, never a step the planner repeats
 }
 
 /// The value of one combination, exactly: `None` when it does not fit.

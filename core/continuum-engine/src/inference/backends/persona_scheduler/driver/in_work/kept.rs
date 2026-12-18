@@ -97,7 +97,7 @@ impl KeptShadows {
             continuum_host::durable::fence_path(&weights).map_err(Unkept::Durable)?;
             std::fs::copy(block, &moments).map_err(Unkept::Durable)?;
             continuum_host::durable::fence_path(&moments).map_err(Unkept::Durable)?;
-            self.store.save(&key, &self.served, &Positional(pair.clone()))?;
+            self.store.save(&key, &self.served, &Positional(pair.clone()))?; // cold: a durable commit of her learning, beside two fsyncs, never per step
             Ok(())
         })();
         // kept: what her record no longer names goes. Not kept: her record stands, and what was just written goes
@@ -164,7 +164,7 @@ mod tests {
         assert!(kept.last(HER).is_none(), "nothing learned yet");
         commit(&kept, home.path(), HER, b"one").expect("test: kept"); // expect: the test's own precondition
         commit(&kept, home.path(), HER, b"two").expect("test: kept"); // expect: the test's own precondition
-        assert_eq!(next_start(home.path(), "m", HER), Some((b"two".to_vec(), b"two".to_vec())));
+        assert_eq!(next_start(home.path(), "m", HER).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((&b"two"[..], &b"two"[..])));
         assert_eq!(pair_files(home.path()), 2, "the pair it replaced is gone");
     }
 
@@ -176,7 +176,7 @@ mod tests {
         commit(&kept, home.path(), HER, b"one").expect("test: kept"); // expect: the test's own precondition
         let no_block = kept.keep(HER, &home.path().join("gone.opt"), || Ok(()), |path| { std::fs::write(path, b"two").expect("test: weights"); Ok(()) }); // expect: the test's own precondition
         assert!(matches!(no_block, Err(Unkept::Durable(_))), "{no_block:?}");
-        assert_eq!(next_start(home.path(), "m", HER), Some((b"one".to_vec(), b"one".to_vec())));
+        assert_eq!(next_start(home.path(), "m", HER).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((&b"one"[..], &b"one"[..])));
         assert_eq!(pair_files(home.path()), 2, "the half it wrote is gone");
     }
 
@@ -190,7 +190,7 @@ mod tests {
         commit(&here, home.path(), peer, b"a peer's").expect("test: kept"); // expect: the test's own precondition
         commit(&other, home.path(), HER, b"on another model").expect("test: kept"); // expect: the test's own precondition
         for (model, persona, learned) in [("m", HER, &b"hers"[..]), ("m", peer, b"a peer's"), ("n", HER, b"on another model")] {
-            assert_eq!(next_start(home.path(), model, persona), Some((learned.to_vec(), learned.to_vec())), "{model} {persona}");
+            assert_eq!(next_start(home.path(), model, persona).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((learned, learned)), "{model} {persona}");
         }
     }
 

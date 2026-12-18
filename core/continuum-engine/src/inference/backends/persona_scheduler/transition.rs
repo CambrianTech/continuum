@@ -177,7 +177,6 @@ mod tests {
 
         let mut turn = Milestones::default();
         assert!(turn.start());
-        let reported: Vec<bool> = [true, true, true].into_iter().map(|ok| turn.step(ok)).collect();
-        assert_eq!(reported, [true, false, false], "a multi-chunk turn reports its first progress once");
+        assert!([true, true, true].into_iter().map(|ok| turn.step(ok)).eq([true, false, false]), "a multi-chunk turn reports its first progress once");
     }
 }

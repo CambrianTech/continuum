@@ -83,11 +83,8 @@ pub struct KvPager {
 
 impl KvPager {
     /// Every mind it holds, soonest needed first: the horizon's order, then any off it (her hosting ended) after.
-    fn by_need(&self) -> Vec<PersonaId> {
-        let on: HashSet<PersonaId> = self.order.iter().copied().collect();
-        let mut minds: Vec<PersonaId> = self.order.iter().copied().filter(|mind| self.held.contains_key(mind)).collect();
-        minds.extend(self.held.keys().copied().filter(|mind| !on.contains(mind)));
-        minds
+    fn by_need(&self) -> impl Iterator<Item = PersonaId> + '_ {
+        self.order.iter().copied().filter(|mind| self.held.contains_key(mind)).chain(self.held.keys().copied().filter(|mind| !self.order.contains(mind)))
     }
 
     /// Relief: keep the soonest-needed parked minds within room, let the rest go.
@@ -99,7 +96,8 @@ impl KvPager {
         let coming = self.coming.as_ref().map(|(coming, _)| *coming);
         let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|(_, residency)| residency.as_ref()?.device_memory()));
         let Some(device) = device else {
-            self.keep = self.held.keys().copied().collect(); // no device here holds pages resident by a view
+            self.keep.clear();
+            self.keep.extend(self.held.keys().copied()); // no device here holds pages resident by a view
             self.answer(coming.map(|coming| Answer { coming, short: 0, leave: Vec::new(), after: self.gone })); // nor bounds a bind
             return;
         };
@@ -120,7 +118,7 @@ impl KvPager {
         // the resident keep their places before any comes back: minds take the Core in turn, so trading a resident
         // mind for a sooner-needed one misses at every bind (the M5, 2026-12-12 21:50Z: 77 let go and 77 missed a
         // minute at a steady room, each miss's step 93 ms against 33)
-        let order: Vec<(PersonaId, u64, bool)> = self.by_need().into_iter()
+        let order: Vec<(PersonaId, u64, bool)> = self.by_need()
             .filter(|mind| coming.is_none_or(|coming| coming.mind != *mind))
             .filter_map(|mind| self.held.get(&mind).filter(|held| !held.bound).map(|held| (mind, held.reached, held.residency.resident() == Some(true))))
             .collect();
@@ -168,7 +166,12 @@ impl KvPager {
             let others = (device.allocated as u64).saturating_sub(parked);
             let still: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
             let short = arrival::Fit { working_set: device.working_set as u64, others, parked_resident: still, need: coming.need }.short();
-            let leave = if short > 0 { arrival::leave_order(&self.bound, &self.by_need(), coming.mind) } else { Vec::new() };
+            let leave = if short > 0 {
+                let by_need: Vec<PersonaId> = self.by_need().collect(); // cold: once per arrival that does not fit
+                arrival::leave_order(&self.bound, &by_need, coming.mind)
+            } else {
+                Vec::new()
+            };
             Answer { coming, short, leave, after: self.gone }
         });
         self.answer(answer);
@@ -205,7 +208,8 @@ impl Readies for KvPager {
         // least slack first; among equal slack the most recently served, whose next turn is the nearest
         let mut minds: Vec<_> = horizon.minds.iter().map(|upcoming| (upcoming.slack, unserved(upcoming.unserved), upcoming.mind)).collect();
         minds.sort_by_key(|&(slack, unserved, _)| (slack, unserved));
-        self.order = minds.into_iter().map(|(_, _, mind)| mind).collect();
+        self.order.clear();
+        self.order.extend(minds.into_iter().map(|(_, _, mind)| mind));
         self.relieve();
     }
 

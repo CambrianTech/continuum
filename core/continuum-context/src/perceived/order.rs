@@ -10,8 +10,7 @@ use super::Arrival;
 /// `batch` in its one order. An element waits for each cause or wait inside the batch; among the ready, the earliest
 /// said goes first, then the lowest id. A cycle (no element ready) is broken at its earliest said, lowest id, so the
 /// order stays total and deterministic whatever producers claim.
-pub fn causes_first(batch: impl IntoIterator<Item = Arrival>) -> Vec<Arrival> {
-    let batch: Vec<Arrival> = batch.into_iter().collect();
+pub fn causes_first(batch: Vec<Arrival>) -> Vec<Arrival> {
     let index: HashMap<ElementId, usize> = batch.iter().enumerate().map(|(i, arrival)| (arrival.id, i)).collect();
     let mut blocked_by = vec![0usize; batch.len()];
     let mut unblocks: Vec<Vec<usize>> = vec![Vec::new(); batch.len()];
@@ -83,9 +82,10 @@ mod tests {
     // what this catches: an effect said earlier than its cause (another node's clock) ordered before it.
     #[test]
     fn a_cause_goes_first_even_when_its_clock_says_later() {
-        let effect = arrival(2, Cause::Of(ElementId::from_u128(1)), 1);
-        let cause = arrival(1, Cause::Root(Origin::External), 9);
-        assert_eq!(ids(vec![effect.clone(), cause.clone()]), [1, 2]);
+        let pair = || (arrival(2, Cause::Of(ElementId::from_u128(1)), 1), arrival(1, Cause::Root(Origin::External), 9));
+        let (effect, cause) = pair();
+        assert_eq!(ids(vec![effect, cause]), [1, 2]);
+        let (effect, cause) = pair();
         assert_eq!(ids(vec![cause, effect]), [1, 2]);
     }
 

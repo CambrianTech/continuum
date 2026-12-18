@@ -236,7 +236,7 @@ impl History {
             .chain(self.rungs.iter().map(|kept| (kept, preserve::CheckpointSlot::Rung)))
             .filter(|(kept, _)| &kept.basis == under)
             .map(|(kept, slot)| preserve::LeavingCheckpoint { blocks: &kept.blocks, end: kept.end, slot })
-            .collect()
+            .collect() // cold: a mind handed over to disk at a stop or fault, never per step
     }
 
     /// Her history back from a restart with every checkpoint that came back with her blocks, each to its place, under
@@ -244,7 +244,7 @@ impl History {
     pub(super) fn with_checkpoints(mut self, restored: impl IntoIterator<Item = preserve::RestoredCheckpoint>, basis: &Basis) -> Self {
         let held = self.held.len();
         for checkpoint in restored {
-            let kept = KeptCheckpoint { blocks: checkpoint.blocks, end: checkpoint.end, basis: basis.clone() };
+            let kept = KeptCheckpoint { blocks: checkpoint.blocks, end: checkpoint.end, basis: basis.clone() }; // cold: a restore from disk at engine start
             match KEPT_SLOTS.iter().position(|slot| *slot == checkpoint.slot) {
                 Some(at) => self.kept[at] = Some(kept),
                 None => self.rungs.put(kept, held),
@@ -443,9 +443,9 @@ mod tests {
         history.cut(3);
         assert_eq!(history.follows(first), Ok(3), "and cut back to it, it still stands");
 
-        let handed = history.mark().map(|(request, end)| (request.to_owned(), end as u64));
+        let handed = history.mark().map(|(request, end)| (request, end as u64));
         let mut restored = History::from(vec![1, 2, 3, 4]);
-        assert_eq!(restored.ending_with(handed.clone()), Ok(()));
+        assert_eq!(restored.ending_with(handed), Ok(()));
         assert_eq!(restored.follows(first), Ok(3), "after a restart, followed at its end as before it");
         let mut short = History::from(vec![1, 2]);
         assert_eq!(short.ending_with(handed), Err(MarkPastHeld { end: 3, held: 2 }), "a mark past what she came back with is refused");
@@ -475,8 +475,7 @@ mod tests {
         assert_eq!(history.deepest_at_or_below(usize::MAX), Some(80));
         assert_eq!(history.deepest_at_or_below(60), Some(40), "a rewrite at 60 rewinds to her previous view end");
         view_at(&mut history, 90);
-        let views: Vec<usize> = history.kept[..2].iter().flatten().map(|kept| kept.end).collect();
-        assert_eq!(views, [90, 80], "the newest and the one before it, the oldest's buffer reused");
+        assert!(history.kept[..2].iter().flatten().map(|kept| kept.end).eq([90, 80]), "the newest and the one before it, the oldest's buffer reused");
         history.withdraw_view(85);
         assert_eq!(history.view_end(), Some(90), "another turn's view end is left as it is");
         history.withdraw_view(90);

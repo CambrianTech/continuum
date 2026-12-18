@@ -101,8 +101,8 @@ impl Driver<'_, '_> {
         let held = stream.parts().tokens.tokens();
         let shared = kept_of(held, &stream.parts().genome, rendered, basis, last_context);
         if shared < held.len() {
-            self.engine.clear_active().map_err(|why| why.to_string())?;
-            self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?;
+            self.engine.clear_active().map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+            self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
         }
         self.record(|stream| stream.genome = basis.clone()).map_err(|why| why.to_string())?;
         let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
@@ -117,12 +117,12 @@ impl Driver<'_, '_> {
                 return Err(Unbrought::Yielded);
             }
             let end = slice_end(pos, last_context, self.batch_tokens(), turns_wait.then_some(rows));
-            let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
+            let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?; // cold: refusal path of a lesson's prefill
             self.engine
                 .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(genes), learns: None })
-                .map_err(|why| why.to_string())?;
-            self.engine.settle().map_err(|why| why.to_string())?;
-            self.record(|stream| stream.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?;
+                .map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+            self.engine.settle().map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+            self.record(|stream| stream.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
             pos = end;
         }
         if pos > shared {

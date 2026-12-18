@@ -160,7 +160,7 @@ impl LlmDeliberationFaculty {
     pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
         self.resume_head();
         let held = self.tools_epoch.lock().clone();
-        let sent_head = self.sent_head.lock().clone();
+        let sent_head = self.sent_head_handles();
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -201,8 +201,8 @@ impl LlmDeliberationFaculty {
                 }
                 let mut sent = self.surface.retained(&held.names, held.reason, sent_head.as_ref());
                 let resent = self.surface.names_of(&sent);
-                let unheld: Vec<&str> = held.names.iter().filter(|name| !resent.contains(name)).map(String::as_str).collect();
-                if !unheld.is_empty() {
+                if held.names.iter().any(|name| !resent.contains(name)) {
+                    let unheld: Vec<&str> = held.names.iter().filter(|name| !resent.contains(name)).map(String::as_str).collect(); // cold: only when her held head names a verb her surface no longer authorizes, a defect that is reported
                     // With no text of it held, a verb her surface no longer authorizes leaves her head shorter than the
                     // bytes her engine holds: every token after it re-prefills (the M5, 2026-12-16
                     // 02:56Z: Aiko diverged at 6,977 of 294,344, her engine holding `code_git_merge`).
@@ -266,9 +266,8 @@ impl LlmDeliberationFaculty {
     /// What this build changed of the tools in the head she holds, said as her view's block; `None` when nothing did.
     pub(in super::super) fn head_changes(&self) -> Option<String> {
         self.resume_head();
-        let held = self.tools_epoch.lock().clone()?;
-        let sent = self.sent_head.lock().clone()?;
-        let changes = self.surface.changes_since(&held, &sent);
+        let sent = self.sent_head_handles()?;
+        let changes = self.surface.changes_since(self.tools_epoch.lock().as_ref()?, &sent);
         if changes.is_empty() {
             return None;
         }
@@ -277,7 +276,7 @@ impl LlmDeliberationFaculty {
             match change {
                 VerbChange::Changed { now } => {
                     // boundary: her prompt reads a schema as JSON, as the list at the top shows it
-                    let parameters = now.input_schema.properties.to_string();
+                    let parameters = now.input_schema.properties.to_string(); // cold: only when this build changed a held tool's schema, said once into her view
                     said.push_str(&format!("\n{}: {}\nparameters: {parameters}", now.name, now.description));
                     if let Some(required) = now.input_schema.required.as_ref().filter(|required| !required.is_empty()) {
                         said.push_str(&format!("\nrequired: {}", required.join(", ")));
@@ -293,7 +292,7 @@ impl LlmDeliberationFaculty {
     fn held_text(&self, surface: &SelectedSurface, levels: &[usize], menu: &BTreeSet<String>) -> Option<SentHead> {
         let names = self.surface.names_of(surface);
         let same = self.tools_epoch.lock().as_ref().is_some_and(|held| held.names == names && held.levels == levels && held.menu == *menu);
-        if same { self.sent_head.lock().clone() } else { None }
+        if same { self.sent_head_handles() } else { None }
     }
 
     /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
@@ -397,6 +396,11 @@ impl LlmDeliberationFaculty {
         let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu, listed };
         let head = HeldHead { tools: epoch, sent: Self::sent_as(&system, &sent) };
         (sent, system, Some(head))
+    }
+
+    /// The text her held head was sent with: two shared handles, not a copy of the text.
+    fn sent_head_handles(&self) -> Option<SentHead> {
+        self.sent_head.lock().as_ref().map(|sent| SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) })
     }
 
     /// The text an act sends for its head.

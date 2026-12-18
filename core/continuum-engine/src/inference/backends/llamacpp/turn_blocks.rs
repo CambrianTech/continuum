@@ -72,7 +72,7 @@ impl From<TurnBlockRefused> for crate::ai::inference_error::InferenceError {
     fn from(refused: TurnBlockRefused) -> Self {
         match &refused {
             TurnBlockRefused::Place(place) => place_refused(place),
-            TurnBlockRefused::NoBoard | TurnBlockRefused::Encoder(_) | TurnBlockRefused::Flash(_) => Self::Transient(refused.to_string()),
+            TurnBlockRefused::NoBoard | TurnBlockRefused::Encoder(_) | TurnBlockRefused::Flash(_) => Self::Transient(refused.to_string()), // cold: refusal path
         }
     }
 }
@@ -89,7 +89,7 @@ impl TurnBlocks {
 
     /// The runtime for `model`'s spans with their forms in `regions` (the node's board in [`Self::of`]).
     pub(crate) fn with(model: Arc<Model>, regions: Arc<dyn continuum_blocks::Regions>) -> Result<Self, TurnBlockRefused> {
-        let encode = ModelEncoder::of(model).map_err(|refused| TurnBlockRefused::Encoder(refused.0.to_string()))?;
+        let encode = ModelEncoder::of(model).map_err(|refused| TurnBlockRefused::Encoder(refused.0.to_string()))?; // cold: refusal path of the engine's one block runtime build
         Ok(Self { library: Library::default(), encoders: Encoders { encode: Arc::new(encode), embed: Arc::new(NoEmbedder) }, regions, cache: Arc::new(Told), arrivals: std::sync::atomic::AtomicU64::new(0) })
     }
 
@@ -106,7 +106,7 @@ impl TurnBlocks {
             id: ElementId::of(&[b"generated", id.as_bytes()]),
             origin: Origin { kind: Kind::Generated, from: ElementId::of(&[b"act", id.as_bytes()]) },
             under: None,
-            encoders: self.encoders.clone(),
+            encoders: Encoders { encode: Arc::clone(&self.encoders.encode), embed: Arc::clone(&self.encoders.embed) },
             regions: Arc::clone(&self.regions),
             cache: Arc::clone(&self.cache),
             frame,
@@ -128,7 +128,7 @@ impl TurnBlocks {
             id: ElementId::of(&[b"rendered", &self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_le_bytes()]),
             origin: Origin { kind: Kind::Message, from: ElementId::of(&[b"rendered"]) },
             under: None,
-            encoders: self.encoders.clone(),
+            encoders: Encoders { encode: Arc::clone(&self.encoders.encode), embed: Arc::clone(&self.encoders.embed) },
             regions: Arc::clone(&self.regions),
             cache: Arc::clone(&self.cache),
             frame,

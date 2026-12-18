@@ -259,7 +259,7 @@ mod the_newest_result_over_her_window {
         let ws = Workspace::new("what does the file say?");
         let view = alone.prompt_view_with_visual_feedback(&ws, WINDOW, PromptCalibration::default(), None);
         assert!(view.capacity_error.is_none(), "alone, the result fits whole: {:?}", view.capacity_error);
-        assert_eq!(tool_results(&view), vec![("call-aris".to_owned(), whole.clone())], "and is untouched");
+        assert!(tool_results(&view).iter().map(|(id, text)| (id.as_str(), text.as_str())).eq([("call-aris", whole.as_str())]), "and is untouched");
         let beside = faculty_at(&whole, Arc::new(HeuristicInferenceAdapter::new()), WINDOW);
         let memory = beside.working_memory.as_ref().expect("test: her memory"); // JUSTIFIED: test fixture
         for n in 0..60 {
@@ -337,7 +337,7 @@ mod the_newest_result_over_her_window {
         let ws = Workspace::new("what does the evidence say?");
         let view = faculty.prompt_view_with_visual_feedback(&ws, ARIS_WINDOW, aris_calibration(), None);
         assert!(view.capacity_error.is_none());
-        assert_eq!(tool_results(&view), vec![("call-aris".to_owned(), small)]);
+        assert!(tool_results(&view).iter().map(|(id, text)| (id.as_str(), text.as_str())).eq([("call-aris", small.as_str())]));
     }
 
     /// Her refusal on the M5 (2026-10-27 04:29Z), exactly as the engine counted it.

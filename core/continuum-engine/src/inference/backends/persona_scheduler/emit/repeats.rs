@@ -94,7 +94,7 @@ impl Repeats {
     pub(super) fn last(&self, period: u32) -> Vec<i32> {
         let span = self.ring.len();
         let period = (period as usize).min(span).min(self.seen);
-        (self.seen - period..self.seen).map(|at| self.ring[at % span]).collect()
+        (self.seen - period..self.seen).map(|at| self.ring[at % span]).collect() // cold: only a repeat's first report, to read the loop
     }
 
     /// Tokens taken so far.

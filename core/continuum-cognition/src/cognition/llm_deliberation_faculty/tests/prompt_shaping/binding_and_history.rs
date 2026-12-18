@@ -95,7 +95,7 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
 // protected at all. Source-owned causal grouping is what closes those.
 #[test]
 fn the_recent_move_protection_states_its_own_limits() {
-    let msg = |role: &str, body: &str| ChatMessage::text(role, body.to_string());
+    let msg = |role: &str, body: &str| ChatMessage::text(role, body);
     let of = |history: Vec<ChatMessage>| PromptMessages {
         streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
@@ -198,10 +198,8 @@ fn segment_map_names_the_run_a_reuse_frontier_dies_in() {
         ChatMessage::text("user", "Alice: and the grade?"),
     ];
     let map = segment_map("SYSTEM ".repeat(100).as_str(), &msgs);
-    let labels: Vec<&str> = map.iter().map(|(l, _)| *l).collect();
-    assert_eq!(
-        labels,
-        vec!["system", "history", "grounding", "history"],
+    assert!(
+        map.iter().map(|(l, _)| *l).eq(["system", "history", "grounding", "history"]),
         "runs merge by label in send order: {map:?}"
     );
     assert!(
@@ -274,22 +272,16 @@ fn near_duplicate_own_turns_remain_visible_with_repetition_evidence() {
         apology_renders, 3,
         "similarity must not erase actual speech: {view:?}"
     );
-    let own: Vec<_> = view
-        .messages
-        .iter()
-        .filter(|message| message.role == "assistant")
-        .map(|message| message.content_text())
-        .collect();
-    assert_eq!(
-        own,
-        [v1, v2, v3]
+    assert!(
+        view.messages
             .iter()
-            .enumerate()
-            .map(|(index, body)| format!(
+            .filter(|message| message.role == "assistant")
+            .map(|message| message.content_text())
+            .eq([v1, v2, v3].iter().enumerate().map(|(index, body)| format!(
                 "[occurred 1970-01-01T00:00:00.{:03}Z] {body}",
                 index * 2 + 1
-            ))
-            .collect::<Vec<_>>()
+            ))),
+        "her own turns keep their dates: {view:?}"
     );
 
     // The same raw history still supports the repetition observation.
@@ -322,7 +314,7 @@ fn catalog_fits_the_minimum_serving_window() {
             description: "A registry command with a one-line summary for the catalog."
                 .to_string(),
             input_schema: ToolInputSchema {
-                schema_type: "object".to_string(),
+                schema_type: "object".into(),
                 properties: json!({ "path": { "type": "string" } }),
                 required: Some(vec!["path".to_string()]),
                 definitions: None,

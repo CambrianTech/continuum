@@ -28,7 +28,7 @@ impl UnifiedTier<'_, '_> {
         // what a stream wears is read by every step submitted before: those must have landed under the genes they were
         // built with before hers change (libllama returns from decode before the device finishes; Codex on a2ea2eac9f).
         self.settle()?;
-        let named: Vec<(&LoraAdapter, f32)> = genes.iter().map(|(adapter, scale)| (adapter.as_ref(), *scale)).collect();
+        let named: Vec<(&LoraAdapter, f32)> = genes.iter().map(|(adapter, scale)| (adapter.as_ref(), *scale)).collect(); // cold: only when her genes change, past the same-genes return above
         self.ctx.name_seq_genes(stream.seq(), &named).map_err(|refusal| match refusal {
             SeqGenesRefusal::SequenceOutside { .. } => refused(mind, "her stream is outside the context"),
             SeqGenesRefusal::NotOnModel => refused(mind, "her genes name an adapter not loaded on this model"),

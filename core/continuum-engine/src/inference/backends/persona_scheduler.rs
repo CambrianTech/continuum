@@ -402,7 +402,7 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
     }
 
     fn settle(&self, _turns_time: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
-        let sender = SUSPENDS.lock().clone();
+        let sender = SUSPENDS.lock().clone(); // cold: once, when the node stops
         Box::pin(async move {
             let held = |why: &str| {
                 vec![crate::runtime::HeldCustody { endpoint: format!("persona_engine: {why}"), process: None, state: crate::runtime::CustodyState::Retained }]
@@ -468,7 +468,7 @@ impl Scheduler {
                     Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
                     Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
                 }
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
+                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, emit, record, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
                 drop(overrun);
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
@@ -478,7 +478,7 @@ impl Scheduler {
                 }
             })
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
-        *SUSPENDS.lock() = Some(request_tx.clone());
+        *SUSPENDS.lock() = Some(request_tx.clone()); // cold: once, when the engine spawns
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
         Ok(Self { request_tx, state, work, snapshot, progress })
     }

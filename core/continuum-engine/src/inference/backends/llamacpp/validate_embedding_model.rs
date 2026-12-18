@@ -19,7 +19,7 @@ pub fn validate_embedding_model(
     let started = Instant::now();
     let vectors = embed_model(
         &model,
-        &["Continuum prebuilt embedding validation.".to_string()],
+        &["Continuum prebuilt embedding validation.".to_string()], // cold: once, validating the embedding model at load
     )?;
     let dimensions = vectors
         .first()

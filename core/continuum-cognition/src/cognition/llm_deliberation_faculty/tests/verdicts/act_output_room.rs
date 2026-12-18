@@ -101,7 +101,7 @@ async fn an_act_carries_her_measured_room_the_guard_and_its_receipt() {
     assert_eq!(allocation.revision, env!("CONTINUUM_BUILD_GIT_SHA"), "the build that sized it");
     let room = allocation.output_room.as_ref().expect("an act's output room rides its receipt");
     assert_eq!((room.cap, room.need, room.reasoning_budget), (cap, Some(434), None));
-    assert_eq!(room.model, request.model.clone().unwrap_or_default()); // unwrap_or_default: test fixture, the model the request named
+    assert_eq!(room.model, request.model.as_deref().unwrap_or_default()); // unwrap_or_default: test fixture, the model the request named
     assert_eq!(room.admission, PromptAdmission::EngineCounted);
     assert!(room.density_measured as u64 * 100 <= room.density_estimated * 84, "priced at her measured density: {room:?}");
 }
@@ -144,7 +144,7 @@ async fn a_need_past_her_window_is_refused_recorded_and_waits_for_the_governor()
     let granted = LlmDeliberationFaculty::new(persona, "Aris", "You are Aris.", adapter.clone())
         .with_context_window(65_536)
         .with_tools(vec![read_tool()])
-        .with_working_set(reg.clone());
+        .with_working_set(reg);
     let contribution = granted.contribute(&ws).await.expect("a verdict");
     assert!(contribution.capacity_refusal.is_none() && contribution.fault.is_none(), "{:?}", contribution.fault);
     let cap = adapter.seen.lock().unwrap()[0].max_tokens.expect("bounded");

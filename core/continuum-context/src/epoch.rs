@@ -46,7 +46,7 @@ impl std::fmt::Display for SourceId {
 
 impl From<SourceId> for String {
     fn from(id: SourceId) -> Self {
-        id.to_string()
+        id.to_string() // cold: serde's `into = "String"`, run when a checkpointed view is saved
     }
 }
 

@@ -389,9 +389,9 @@ fn held_head_levels_stay_while_they_fit_are_lost_loudly_and_rise_at_the_next_epo
         ..claims(Newest::Absent, Vec::new(), 8)
     };
     let collapsed = allocate(40_000, act(vec![2, 2, 1, 1]));
-    assert_eq!(collapsed.chosen(id::TOOLS).map(|c| c.rungs.clone()), Some(vec![2, 2, 1, 1]), "held while it fits");
+    assert_eq!(collapsed.chosen(id::TOOLS).map(|c| c.rungs.as_slice()), Some(&[2, 2, 1, 1][..]), "held while it fits");
     assert!(!collapsed.lost(id::TOOLS));
-    assert_eq!(collapsed.rise(id::TOOLS).map(|c| c.rungs.clone()), Some(vec![0, 0, 0, 0]), "the room now holds every verb whole");
+    assert_eq!(collapsed.rise(id::TOOLS).map(|c| c.rungs.as_slice()), Some(&[0, 0, 0, 0][..]), "the room now holds every verb whole");
     let whole = allocate(5_800, act(vec![0, 0, 0, 0]));
     assert!(whole.lost(id::TOOLS), "2,000 of whole verbs beside 5,500 of other hard limits cannot fit 5,800");
     assert!(whole.chosen(id::TOOLS).is_some_and(|c| c.cost <= 300), "re-chosen within the window: {:?}", whole.chosen(id::TOOLS));

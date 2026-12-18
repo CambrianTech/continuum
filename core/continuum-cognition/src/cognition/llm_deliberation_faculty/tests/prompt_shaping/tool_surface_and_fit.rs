@@ -32,7 +32,6 @@ fn mixed_thread_attributes_self_to_assistant_and_peers_to_user() {
     let view = faculty.prompt_view(&ws);
 
     // Three turns alternate roles → three messages, user/assistant/user.
-    let roles: Vec<&str> = view.messages.iter().map(|m| m.role.as_str()).collect();
     // Trailing extra user turn = the #152 [context] bounds fact
     // (always present). The steps-ledger is gated on a wired
     // WorkingMemory (this harness faculty has none), so no ledger
@@ -41,9 +40,8 @@ fn mixed_thread_attributes_self_to_assistant_and_peers_to_user() {
     // …plus the presence contract, which stands in her view as its own block
     // (cached once per epoch, not re-sent each act; a block leads a first start),
     // and the short live line naming it, still ask-last (the 2026-10-25 framing split).
-    assert_eq!(
-        roles,
-        vec!["user", "user", "assistant", "user", "user", "user"],
+    assert!(
+        view.messages.iter().map(|m| m.role.as_str()).eq(["user", "user", "assistant", "user", "user", "user"]),
         "view: {view:?}"
     );
     let text_of = |m: &crate::ai::types::ChatMessage| match &m.content {
@@ -141,7 +139,7 @@ fn fit_receipt_names_what_it_dropped_and_when_it_emptied_the_history() {
 
     // A budget that holds only the stimulus: the whole history goes, and the
     // receipt says emptied (the turn Kimi could not see).
-    let starved = faculty.fit_messages(prompt(history.clone()), required).expect("the stimulus fits");
+    let starved = faculty.fit_messages(prompt(history), required).expect("the stimulus fits");
     assert!(starved.receipt.emptied(), "{:?}", starved.receipt);
     assert_eq!(starved.receipt.dropped_tokens, total);
     assert_eq!(starved.receipt.history_budget, 0);
@@ -365,7 +363,7 @@ fn asha_with_hands_on(adapter: HeuristicInferenceAdapter) -> LlmDeliberationFacu
             name: (*n).to_string(),
             description: format!("{n}: does what its name says"),
             input_schema: crate::ai::types::ToolInputSchema {
-                schema_type: "object".to_string(),
+                schema_type: "object".into(),
                 properties: serde_json::json!({}),
                 required: None,
                 definitions: None,
@@ -671,7 +669,7 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
     // the rebuild: the same mind, her registry one verb larger, resumed from her checkpointed working memory
     let mut raw = before.tools.clone();
     let mut added = raw[0].clone();
-    added.name = "sage/observe".to_string();
+    added.name = "sage/observe".into();
     raw.push(added);
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let rebuilt = || LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter.clone()).with_tools(raw.clone());

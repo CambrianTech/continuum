@@ -16,7 +16,7 @@ use super::*;
         let card = |owner: Option<PeerId>, claimed: bool, expires: Option<u64>, state: CardState| WorkCard {
             card_id: WorkCardId::new(),
             repo: RepoId::new("CambrianTech/continuum").expect("valid repo id in fixture"),
-            title: "a card".to_string(),
+            title: "a card".into(),
             body: None,
             priority: Priority::P2,
             lane_id: None,
@@ -79,7 +79,7 @@ use super::*;
         let row = |owner: Option<PeerId>, claim: Option<ClaimId>, expires: Option<u64>, state: CardState| WorkCard {
             card_id,
             repo: RepoId::new("CambrianTech/continuum").expect("valid repo id in fixture"),
-            title: "a card".to_string(),
+            title: "a card".into(),
             body: None,
             priority: Priority::P1,
             lane_id: None,

@@ -132,10 +132,10 @@ impl MemoryBlock {
                 }
             })
             .collect();
-        let known: Vec<f64> = counts.iter().filter(|(_, seen)| *seen > 0).map(|(frames, seen)| *frames as f64 / *seen as f64).collect();
-        let mean = match known.len() {
+        let (sum, known) = counts.iter().filter(|(_, seen)| *seen > 0).fold((0.0_f64, 0usize), |(sum, known), (frames, seen)| (sum + *frames as f64 / *seen as f64, known + 1));
+        let mean = match known {
             0 => 0.0, // nothing under this block was ever read: it predicts nothing
-            n => known.iter().sum::<f64>() / n as f64,
+            n => sum / n as f64,
         };
         children.iter().zip(counts).map(|(child, (frames, seen))| (Arc::clone(child), (frames as f64 + mean) / (seen as f64 + 1.0))).collect()
     }

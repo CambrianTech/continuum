@@ -112,7 +112,7 @@ pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMess
         body["tools"] = json!(openai_tools(tools));
         match &request.tool_choice {
             Some(ToolChoice::Mode(mode)) => body["tool_choice"] = json!(mode),
-            Some(choice @ ToolChoice::Specific { .. }) => return Err(ChatTurnError::SpecificToolChoice { choice: choice.clone() }),
+            Some(choice @ ToolChoice::Specific { .. }) => return Err(ChatTurnError::SpecificToolChoice { choice: choice.clone() }), // cold: a refused tool choice
             None => {}
         }
     }
@@ -159,10 +159,10 @@ pub(super) fn continuation_request(request: &TextGenerationRequest, following: &
 /// What a continuation's render holds after the stub turn's words: her turn's end (the template's own
 /// end-of-turn), then what follows it, ending with the generation prompt. Refused unless the mark is held once.
 pub(super) fn tail_of(prompt: &str) -> Result<&str, ChatTurnError> {
-    let marks: Vec<usize> = prompt.match_indices(STUB_TURN).map(|(at, _)| at).collect();
-    match marks.as_slice() {
-        [at] => Ok(&prompt[at + STUB_TURN.len()..]),
-        _ => Err(ChatTurnError::TailUnmarked { found: marks.len() }),
+    let mut marks = prompt.match_indices(STUB_TURN).map(|(at, _)| at);
+    match (marks.next(), marks.next()) {
+        (Some(at), None) => Ok(&prompt[at + STUB_TURN.len()..]),
+        _ => Err(ChatTurnError::TailUnmarked { found: prompt.match_indices(STUB_TURN).count() }),
     }
 }
 
@@ -346,7 +346,7 @@ pub(super) mod tests {
             name: name.to_owned(),
             description: format!("{name} does one thing"),
             input_schema: crate::ai::types::ToolInputSchema {
-                schema_type: "object".to_owned(),
+                schema_type: "object".into(),
                 properties: json!({}),
                 required: None,
                 definitions: None,

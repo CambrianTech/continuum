@@ -32,7 +32,7 @@ pub struct LearnReply {
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
-    TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) }
+    TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) } // cold: refusal path
 }
 
 impl Learns for UnifiedTier<'_, '_> {

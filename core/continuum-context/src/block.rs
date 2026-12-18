@@ -273,8 +273,8 @@ impl MemoryBlock {
         let now = self.encoders.encode.revision();
         let (made, fresh) = match &self.born {
             Born::Tokens(made) if made.revision == now => {
-                let held = made.clone();
-                (held, Fresh::Held)
+                self.read(FormKind::Tokens, frame, Fresh::Held, made.bytes());
+                return Ok(made.read(read));
             }
             Born::Tokens(made) => return Err(FormRefused::Stale(Stale { born: made.revision, now })),
             Born::Bytes(bytes) => self

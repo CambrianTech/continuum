@@ -269,7 +269,7 @@ impl Driver<'_, '_> {
                 self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: Phase::Measured { source: shadow } });
                 say(Said::Seat { seat, state: SeatState::Measured { weights } });
             }
-            Err(refusal) => say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }),
+            Err(refusal) => say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }), // cold: refusal path of a seat
         }
     }
 
@@ -291,7 +291,7 @@ impl Driver<'_, '_> {
                 let path = std::env::temp_dir().join(format!("continuum-shadow-{}.gguf", seat.0));
                 let geometry = FreshGeometry { rank: fresh.rank, alpha: fresh.alpha, targets: &fresh.targets, seed: fresh.seed, top_layers: fresh.top_layers };
                 if let Err(refusal) = self.model.write_fresh_shadow(&path, &geometry) {
-                    return say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } });
+                    return say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }); // cold: refusal path of a seat
                 }
                 let loaded = self.model.load_lora(&path);
                 if let Err(kept) = std::fs::remove_file(&path) {
@@ -309,7 +309,7 @@ impl Driver<'_, '_> {
             Ok(adapter) => {
                 let storage = match self.gene_block(entry.mind, seat, &source) {
                     Ok(storage) => storage,
-                    Err(unplaced) => return say(Said::Seat { seat, state: SeatState::Refused { why: unplaced.to_string().into() } }),
+                    Err(unplaced) => return say(Said::Seat { seat, state: SeatState::Refused { why: unplaced.to_string().into() } }), // cold: refusal path of a seat
                 };
                 Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default(), storage })
             }
@@ -345,7 +345,7 @@ impl Driver<'_, '_> {
             Err(refusal) => {
                 // Detached: the last reference goes before the trainer hears nothing remains.
                 drop(shadow);
-                say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } });
+                say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }); // cold: refusal path of a seat
             }
         }
     }
@@ -390,7 +390,7 @@ impl Driver<'_, '_> {
         let outcome = match self.learning.seats.get(&seat) {
             Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
                 Ok(steps) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
-                Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() },
+                Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() }, // cold: a refused generation
             },
             _ => GenerationOutcome::Refused { why: "checkpoint of a seat not seated".into() },
         };
@@ -404,7 +404,7 @@ impl Driver<'_, '_> {
             Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.demote_shadow(mind_of(*mind), shadow) {
                 Ok(llama::Demoted::Paged { resident }) => SeatState::Demoted { resident },
                 Ok(llama::Demoted::NotGiven) => SeatState::Kept { why: "her optimizer is native memory on this device: nothing of ours to page".into() },
-                Err(refusal) => SeatState::Kept { why: refusal.to_string().into() },
+                Err(refusal) => SeatState::Kept { why: refusal.to_string().into() }, // cold: refusal path of a seat
             },
             Some(_) => SeatState::Kept { why: "demote of a seat not seated".into() },
             None => SeatState::Refused { why: "demote of a seat this engine does not hold".into() },
@@ -440,7 +440,7 @@ impl Driver<'_, '_> {
             if let Some(shadow) = shadow {
                 self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: true }, ..entry });
             }
-            return say(Said::Seat { seat, state: SeatState::Quarantined { why: refusal.to_string().into() } });
+            return say(Said::Seat { seat, state: SeatState::Quarantined { why: refusal.to_string().into() } }); // cold: a quarantined seat
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
@@ -559,16 +559,16 @@ impl Driver<'_, '_> {
                 Ok(Finished::Unchanged { .. }) => (StepOutcome::Unchanged, None),
                 Ok(Finished::Uncertain { steps, .. }) => (StepOutcome::Uncertain { steps }, None),
                 Ok(Finished::Failed { refusal, .. }) => {
-                    (StepOutcome::Refused { why: "her restoration was not confirmed: the seat is quarantined".into() }, Some(refusal.to_string().into()))
+                    (StepOutcome::Refused { why: "her restoration was not confirmed: the seat is quarantined".into() }, Some(refusal.to_string().into())) // cold: a quarantined seat
                 }
-                Err((refusal, _admission)) => refused(refusal.to_string()),
+                Err((refusal, _admission)) => refused(refusal.to_string()), // cold: a refused learning step
             },
-            Err(refusal) => refused(refusal.to_string()),
+            Err(refusal) => refused(refusal.to_string()), // cold: a refused learning step
         };
         self.learning.optimized = Some(stepping.elapsed());
         match self.engine.detach_shadow(mind) {
             Ok(()) => learned,
-            Err(attached) => (learned.0, Some(attached.to_string().into())),
+            Err(attached) => (learned.0, Some(attached.to_string().into())), // cold: a gene that would not attach
         }
     }
 }
@@ -588,7 +588,7 @@ impl From<String> for Unbrought {
 
 impl From<&str> for Unbrought {
     fn from(why: &str) -> Self {
-        Unbrought::Refused(why.to_string())
+        Unbrought::Refused(why.to_string()) // cold: a mind that could not be brought
     }
 }
 

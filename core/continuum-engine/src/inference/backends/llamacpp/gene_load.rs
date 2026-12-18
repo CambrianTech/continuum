@@ -65,7 +65,7 @@ impl<'d> GeneLeases<'d> {
             return true;
         }
         let kind = if buffer.host { ResourceKind::Ram } else { ResourceKind::Vram };
-        let request = LeaseRequest { consumer_id: GENES_CONSUMER_ID.to_owned(), kind, bytes: buffer.bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned };
+        let request = LeaseRequest { consumer_id: GENES_CONSUMER_ID.to_owned(), kind, bytes: buffer.bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }; // cold: once per adapter buffer while a gene file loads, never per step
         match self.daemon.acquire_guarded(&request) {
             Ok(guard) => {
                 self.held.push(guard);
@@ -104,10 +104,10 @@ impl LoadedGene {
         match (loaded, leases.refused) {
             (Ok(adapter), None) => {
                 // allocated: its bytes are resident now, never owed on top of what the board measures
-                leases.held.iter().try_for_each(LeaseGuard::landed).map_err(|refused| GeneLoadRefused::Unlanded { gene: gene.to_owned(), refused })?;
+                leases.held.iter().try_for_each(LeaseGuard::landed).map_err(|refused| GeneLoadRefused::Unlanded { gene: gene.to_owned(), refused })?; // cold: refusal path of a gene load
                 Ok(Self { adapter: Arc::new(adapter), _leases: leases.held })
             }
-            (_, Some((kind, bytes, refused))) => Err(GeneLoadRefused::Unleased { gene: gene.to_owned(), kind, bytes, refused }),
+            (_, Some((kind, bytes, refused))) => Err(GeneLoadRefused::Unleased { gene: gene.to_owned(), kind, bytes, refused }), // cold: refusal path of a gene load
             (Err(load), None) => Err(load.into()),
         }
     }
@@ -116,7 +116,7 @@ impl LoadedGene {
 impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
     fn from(refused: GeneLoadRefused) -> Self {
         match refused {
-            GeneLoadRefused::NoBoard => Self::Unavailable(refused.to_string()),
+            GeneLoadRefused::NoBoard => Self::Unavailable(refused.to_string()), // cold: refusal path
             // the unchanged turn loads once the board has room: parked on its release, never resent
             GeneLoadRefused::Unleased { kind, bytes, .. } => Self::NoPlace {
                 bytes: usize::try_from(bytes).map_or(usize::MAX, |b| b), // a buffer past usize::MAX saturates; none reaches it
@@ -128,12 +128,12 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
             },
             GeneLoadRefused::Load(load) => Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Load(load)),
             GeneLoadRefused::Unread { path, kind } => {
-                Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Unread { path: path.display().to_string(), kind })
+                Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Unread { path: path.display().to_string(), kind }) // cold: refusal path
             }
             // read again, its identity is what it holds now: the turn asked again loads that
-            GeneLoadRefused::Changed { .. } => Self::Transient(refused.to_string()),
+            GeneLoadRefused::Changed { .. } => Self::Transient(refused.to_string()), // cold: refusal path
             // a lease the board no longer knows: the board's fault, loud, and the turn may be asked again
-            GeneLoadRefused::Unlanded { .. } => Self::Transient(refused.to_string()),
+            GeneLoadRefused::Unlanded { .. } => Self::Transient(refused.to_string()), // cold: refusal path
         }
     }
 }
@@ -171,7 +171,7 @@ impl<G> GeneTable<G> {
 /// what it is (Codex on #6420: two of Kimi's trials, both 12,063,104 bytes with one preserved modified time, b227a8 and
 /// a039ef). A read is the cost of a few milliseconds beside a turn of seconds.
 fn artifact(path: &Path) -> Result<Artifact, GeneLoadRefused> {
-    Artifact::of_file(path).map_err(|error| GeneLoadRefused::Unread { path: path.to_owned(), kind: error.kind() })
+    Artifact::of_file(path).map_err(|error| GeneLoadRefused::Unread { path: path.to_owned(), kind: error.kind() }) // cold: refusal path of an unreadable gene file
 }
 
 impl GeneTable {
@@ -191,7 +191,7 @@ impl GeneTable {
             // the loader read the file again: what it loaded is what was hashed only if the bytes are those still
             match self::artifact(&gene.path)? == artifact {
                 true => Ok(loaded),
-                false => Err(GeneLoadRefused::Changed { path: gene.path.clone() }),
+                false => Err(GeneLoadRefused::Changed { path: gene.path.clone() }), // cold: refusal path, the gene file changed under its load
             }
         })?;
         Ok(WornGene { gene: gene.clone(), artifact, adapter: Arc::clone(&loaded.adapter) })

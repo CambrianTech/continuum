@@ -84,10 +84,10 @@ impl GeneBlock {
             Intent::Fresh => match std::fs::remove_file(&self.path) {
                 Ok(()) => {}
                 Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {}
-                Err(failed) => return Err(GeneBlockRefusal::Unreadable(failed.to_string())),
+                Err(failed) => return Err(GeneBlockRefusal::Unreadable(failed.to_string())), // cold: a refusal
             },
         }
-        let region = Region::mapped(TierKind::Unified, &self.path, total).map_err(|refused| GeneBlockRefusal::Mapping(refused.to_string()))?;
+        let region = Region::mapped(TierKind::Unified, &self.path, total).map_err(|refused| GeneBlockRefusal::Mapping(refused.to_string()))?; // cold: a refusal
         let base = region.as_ptr();
         let words = base.as_ptr().cast::<u64>();
         // SAFETY: the region is HEADER + bytes long and page-aligned, so its first WORDS words are aligned and inside it;
@@ -119,13 +119,13 @@ struct Asked {
 /// A saved block, read before it is mapped: exactly `asked.total` bytes long, this format's header, `asked.layout` and `asked.bytes`.
 fn check_saved(path: &Path, asked: &Asked) -> Result<(), GeneBlockRefusal> {
     let Asked { total, layout, bytes } = *asked;
-    let mut file = std::fs::File::open(path).map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?;
-    let found = file.metadata().map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?.len();
+    let mut file = std::fs::File::open(path).map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?; // cold: a refusal, in a restore from disk
+    let found = file.metadata().map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?.len(); // cold: a refusal, in a restore from disk
     if found != total {
         return Err(GeneBlockRefusal::Length { found, expected: total });
     }
     let mut header = [0u8; WORDS * 8];
-    file.read_exact(&mut header).map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?;
+    file.read_exact(&mut header).map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?; // cold: a refusal, in a restore from disk
     let word = |at: usize| {
         let mut le = [0u8; 8];
         le.copy_from_slice(&header[at * 8..at * 8 + 8]);

@@ -128,8 +128,8 @@ fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
     }
     assert_eq!((encode.encodes.load(Ordering::Relaxed), encode.decodes.load(Ordering::Relaxed)), (0, 0));
     assert!(!span.holds(FormKind::Bytes));
-    assert_eq!(span.bytes(5, <[u8]>::to_vec).ok(), Some(b"hi".to_vec()));
-    assert_eq!(span.bytes(6, <[u8]>::to_vec).ok(), Some(b"hi".to_vec()));
+    assert_eq!(span.bytes(5, |bytes| bytes == b"hi").ok(), Some(true));
+    assert_eq!(span.bytes(6, |bytes| bytes == b"hi").ok(), Some(true));
     assert_eq!(encode.decodes.load(Ordering::Relaxed), 1);
 }
 
@@ -218,10 +218,8 @@ fn a_block_keeps_what_it_is_where_it_came_from_and_what_it_cost() {
     assert!(block.tokens(1, <[i32]>::len).is_ok() && block.embedding(2, <[f32]>::len).is_ok() && block.tokens(3, <[i32]>::len).is_ok());
     let cost = block.cost();
     assert_eq!((cost.makes, cost.bytes), (2, 15 * 4 + 2 * 4), "tokens and the embedding, each made once");
-    let kept: Vec<(u64, Change)> = block.history().iter().map(|entry| (entry.frame, entry.change)).collect();
-    assert_eq!(
-        kept,
-        vec![(1, Change::Read(FormKind::Tokens)), (2, Change::Made(FormKind::Embedding)), (2, Change::Read(FormKind::Embedding)), (3, Change::Read(FormKind::Tokens))],
+    assert!(
+        block.history().iter().map(|entry| (entry.frame, entry.change)).eq([(1, Change::Read(FormKind::Tokens)), (2, Change::Made(FormKind::Embedding)), (2, Change::Read(FormKind::Embedding)), (3, Change::Read(FormKind::Tokens))]),
         "the newest four of its six states (born, made and read tokens, made and read the embedding, read tokens)"
     );
     assert!(block.history().iter().filter(|entry| matches!(entry.change, Change::Made(_))).all(|entry| entry.took.is_some()));
@@ -343,10 +341,10 @@ fn her_generated_span_stays_tokens_until_a_reader_asks_and_is_decoded_once() {
     let ids = [104, 105, 33];
     let Ok((span, first)) = library.tokens(birth(40, Kind::Generated, &encoders, &cache), &ids) else { panic!("test: no place") };
     assert_eq!(first, Found::New);
-    assert_eq!(span.tokens(1, <[i32]>::to_vec).ok(), Some(ids.to_vec()), "the engine reads the ids she generated");
+    assert_eq!(span.tokens(1, |tokens| tokens == &ids[..]).ok(), Some(true), "the engine reads the ids she generated");
     assert_eq!((calls.encodes.load(Ordering::Relaxed), calls.decodes.load(Ordering::Relaxed)), (0, 0), "no decode or encode on the engine's path");
-    assert_eq!(span.bytes(2, <[u8]>::to_vec).ok(), Some(b"hi!".to_vec()), "a reader asks for her text");
-    assert_eq!(span.bytes(3, <[u8]>::to_vec).ok(), Some(b"hi!".to_vec()));
+    assert_eq!(span.bytes(2, |bytes| bytes == b"hi!").ok(), Some(true), "a reader asks for her text");
+    assert_eq!(span.bytes(3, |bytes| bytes == b"hi!").ok(), Some(true));
     assert_eq!(calls.decodes.load(Ordering::Relaxed), 1, "decoded once, then kept");
     let Ok((again, shared)) = library.tokens(birth(41, Kind::Generated, &encoders, &cache), &ids) else { panic!("test: no place") };
     assert!(shared == Found::Shared && Arc::ptr_eq(&again, &span), "the same ids under one tokenizer are one block");
@@ -405,7 +403,7 @@ fn a_subtree_lives_in_its_parents_region_and_moves_as_one() {
     let read_back: Vec<Vec<u8>> = spans.iter().filter_map(|span| span.bytes(2, <[u8]>::to_vec).ok()).collect();
     assert_eq!(read_back, vec![b"use a;".to_vec(), b"fn b() {}".to_vec(), b"// end".to_vec()]);
     assert!(to(Placement::Resident(continuum_blocks::TierKind::Ram)).is_ok());
-    assert_eq!(spans[1].tokens(3, |ids| ids.to_vec()).ok(), Some(b"fn b() {}".iter().map(|b| i32::from(*b)).collect()));
+    assert_eq!(spans[1].tokens(3, |ids| ids.iter().copied().eq(b"fn b() {}".iter().map(|b| i32::from(*b)))).ok(), Some(true));
 }
 
 // what this catches: a pager that decides worth itself, or one that brings a subtree's regions in an order unrelated

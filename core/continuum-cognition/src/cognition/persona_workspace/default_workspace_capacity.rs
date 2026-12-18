@@ -370,7 +370,7 @@ pub(super) fn assemble_workspace_cycle(
     // and the executor (the hands). The body lives on the cycle, not the faculty —
     // executing an `Act` verdict is the organism's job, not the deliberator's.
     let persona_id = cfg.persona_id;
-    let persona_name_for_body = cfg.persona_name.to_string();
+    let persona_name_for_body = cfg.persona_name.to_string(); // cold: once, when her mind is assembled
     // (Memento-fix persistence helpers live at the bottom of this file:
     // volatile_path / save_volatile / load_volatile + PersistedVolatile.)
     let admission_for_body = Arc::clone(&cfg.admission);
@@ -538,7 +538,7 @@ pub(super) fn assemble_workspace_cycle(
     // frequent and on grid demand. `model: None` → the adapter's own default model,
     // matching the boot binding; the re-home sets it explicitly. Initial window is
     // `cfg.context_window` (task #50 — the served window for a Local persona).
-    let experience = cfg.experience.clone();
+    let experience = cfg.experience.clone(); // cold: once, when her mind is assembled
     let adapter = cfg.adapter;
     let model_binding = super::super::llm_deliberation_faculty::model_binding(
         Arc::clone(&adapter),
@@ -568,7 +568,7 @@ pub(super) fn assemble_workspace_cycle(
     let deliberation = deliberation.with_recalled(recalled);
     let mut deliberation = if cfg.forked { deliberation.forked() } else { deliberation };
     // A fork copies the living config but never marks her rooms read: it acts beside her.
-    if let Some(receipt) = cfg.read_receipt.clone().filter(|_| !cfg.forked) {
+    if let Some(receipt) = cfg.read_receipt.clone().filter(|_| !cfg.forked) { // cold: once, when her mind is assembled
         deliberation = deliberation.with_read_receipt(receipt);
     }
     if tool_executor.is_some() {

@@ -195,8 +195,8 @@ mod tests {
     fn a_second_mind_attaches_the_head_another_holds_and_prefills_the_rest() {
         let mut blocks = SharedBlocks::default();
         let head: Vec<i32> = (0..8).collect();
-        let first = [head.clone(), vec![100, 101, 102, 103]].concat();
-        let second = [head, vec![200, 201, 202, 203]].concat();
+        let first = [head.as_slice(), &[100, 101, 102, 103][..]].concat();
+        let second = [head.as_slice(), &[200, 201, 202, 203][..]].concat();
         assert_eq!(blocks.attach(mind(1), Chain::of(basis(), &first, BLOCK)), Attached { matched: 0, own: 0, donor: None });
         let attached = blocks.attach(mind(2), Chain::of(basis(), &second, BLOCK));
         assert_eq!(attached, Attached { matched: 2, own: 0, donor: Some(mind(1)) });
@@ -211,8 +211,8 @@ mod tests {
         let mut blocks = SharedBlocks::default();
         let shared: Vec<i32> = (0..8).collect();
         blocks.attach(mind(1), Chain::of(basis(), &shared, BLOCK));
-        blocks.attach(mind(2), Chain::of(basis(), &[shared.clone(), vec![9, 9, 9, 9]].concat(), BLOCK));
-        let next = blocks.attach(mind(2), Chain::of(basis(), &[shared, vec![7, 7, 7, 7]].concat(), BLOCK));
+        blocks.attach(mind(2), Chain::of(basis(), &[shared.as_slice(), &[9, 9, 9, 9][..]].concat(), BLOCK));
+        let next = blocks.attach(mind(2), Chain::of(basis(), &[shared.as_slice(), &[7, 7, 7, 7][..]].concat(), BLOCK));
         assert_eq!(next, Attached { matched: 2, own: 2, donor: None }, "her own blocks need no donor");
         assert_eq!(blocks.held(), 3);
         blocks.retire(mind(1));
@@ -240,7 +240,7 @@ mod tests {
     fn the_donor_is_the_mind_holding_the_most_of_her_chain() {
         let mut blocks = SharedBlocks::default();
         let head: Vec<i32> = (0..4).collect();
-        let longer = [head.clone(), vec![5, 5, 5, 5]].concat();
+        let longer = [head.as_slice(), &[5, 5, 5, 5][..]].concat();
         blocks.attach(mind(3), Chain::of(basis(), &head, BLOCK));
         blocks.attach(mind(2), Chain::of(basis(), &longer, BLOCK));
         blocks.attach(mind(1), Chain::of(basis(), &longer, BLOCK));

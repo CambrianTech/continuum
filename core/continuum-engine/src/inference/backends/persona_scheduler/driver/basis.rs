@@ -87,7 +87,7 @@ impl Basis {
         if signature(worn.iter().map(|worn| (&worn.gene, &worn.artifact))) != self.genes {
             return Err(unheld());
         }
-        let adapters: Vec<_> = worn.into_iter().map(|worn| (worn.adapter, worn.gene.scale)).collect();
+        let adapters: Vec<_> = worn.into_iter().map(|worn| (worn.adapter, worn.gene.scale)).collect(); // cold: a resumed mind's genes reloaded from their files, beside disk reads
         let genes: Genes = adapters.into();
         self.adapters = Some(Arc::clone(&genes));
         continuum_base::probe!(class = "persona.engine.genes_loaded", genes = %self.genes, count = self.sources.len() as u64,

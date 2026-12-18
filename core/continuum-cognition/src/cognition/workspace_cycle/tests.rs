@@ -94,7 +94,7 @@ use crate::ai::types::ToolCall;
                 "the no-cause constructor is for fixtures and must say so"
             );
             assert_eq!(
-                Burst::from("a raw string".to_string()).cause,
+                Burst::from("a raw string").cause,
                 Cause::Synthetic,
                 "a raw string arrives through no channel at all"
             );
@@ -189,8 +189,8 @@ use crate::ai::types::ToolCall;
         );
 
         c.page_in(vec![ActiveAdapterRequest {
-            name: "coder-0p5b".to_string(),
-            path: "/genes/coder.gguf".to_string(),
+            name: "coder-0p5b".into(),
+            path: "/genes/coder.gguf".into(),
             domain: String::new(),
             scale: 0.8,
         }]);
@@ -293,7 +293,7 @@ use crate::ai::types::ToolCall;
 
         let adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter> =
             Arc::new(HeuristicInferenceAdapter::new());
-        let default_id = adapter.default_model().to_string();
+        let default_id = adapter.default_model();
         assert!(
             !default_id.is_empty(),
             "fixture adapter must carry a default model"
@@ -305,7 +305,7 @@ use crate::ai::types::ToolCall;
         let (model, ctx) = c.model_loadout().expect("a bound cycle reports a loadout");
         assert_eq!(
             model.as_deref(),
-            Some(default_id.as_str()),
+            Some(default_id),
             "a None binding id resolves to the adapter's default — the served model"
         );
         assert_eq!(ctx, 20_224);
@@ -436,7 +436,7 @@ use crate::ai::types::ToolCall;
         // Custom tags pass through untouched (sentinel-forged faculties).
         assert_eq!(
             FacultyId::from_kebab("sentinel-x"),
-            FacultyId::Custom("sentinel-x".to_string())
+            FacultyId::Custom("sentinel-x".into())
         );
     }
 
@@ -466,8 +466,7 @@ use crate::ai::types::ToolCall;
             ))),
         ];
         let ws = cycle(faculties).run("the consolidated thread").await;
-        let order: Vec<&str> = ws.broadcast.iter().map(|c| c.content.as_str()).collect();
-        assert_eq!(order, ["high", "mid", "low"], "every bid, highest ML salience first: the view sizes each");
+        assert!(ws.broadcast.iter().map(|c| c.content.as_str()).eq(["high", "mid", "low"]), "every bid, highest ML salience first: the view sizes each");
     }
 
     // what this catches: ACTING-ORGANISM step 1 — the mind can express "I want to
@@ -480,13 +479,13 @@ use crate::ai::types::ToolCall;
     #[tokio::test]
     async fn deliberation_can_emit_an_act_decision() {
         let call = ToolCall {
-            id: "toolu_run_1".to_string(),
-            name: "code/run".to_string(),
+            id: "toolu_run_1".into(),
+            name: "code/run".into(),
             input: serde_json::json!({ "lang": "rust", "code": "fn main() { println!(\"{}\", (0..5).sum::<i32>()); }" }),
         };
         let act = Decision::Act {
             calls: vec![call.clone()],
-            intent: "run my solution to see what it actually prints".to_string(),
+            intent: "run my solution to see what it actually prints".into(),
             origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
         };
         let faculties: Vec<Arc<dyn Faculty>> = vec![Arc::new(FixedFaculty(Contribution::verdict(
@@ -882,7 +881,7 @@ use crate::ai::types::ToolCall;
             0.5,
             "recall",
         );
-        let candidates = vec![roster, doctrine, result.clone(), recall.clone()];
+        let candidates = vec![roster, doctrine, result.clone(), recall];
 
         // Fresh ask: fuller grounding — every bid survives, exactly like the blind
         // salience floor.

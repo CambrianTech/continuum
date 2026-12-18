@@ -72,12 +72,12 @@ impl Driver<'_, '_> {
             self.end(turn, Ending::Stopping);
         }
         let minds: Vec<_> = self.parked.values().chain(self.engine.units())
-            .filter(|mind| resident(mind)).map(|mind| mind.id()).collect();
+            .filter(|mind| resident(mind)).map(|mind| mind.id()).collect(); // cold: once, at a stop
         let blocked = |cause: Uuid, why: String| {
             let retained = if minds.is_empty() {
                 vec![(cause, why)]
             } else {
-                minds.iter().map(|mind| (mind.0, why.clone())).collect()
+                minds.iter().map(|mind| (mind.0, why.clone())).collect() // cold: once, at a stop
             };
             Suspension { preserved: 0, retained }
         };
@@ -98,12 +98,12 @@ impl Driver<'_, '_> {
         for id in minds {
             match self.preserve(id, &mut store, generation) {
                 Ok(entry) => entries.push(entry),
-                Err(why) => retained.push((id.0, why.to_string())), // the stop's report: Display at the edge
+                Err(why) => retained.push((id.0, why.to_string())), // the stop's report: Display at the edge // cold: once, at a stop
             }
         }
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
-        let served = preserve::ServedModel { model: self.model_id.clone() };
+        let served = preserve::ServedModel { model: self.model_id.clone() }; // cold: once, at a stop
         match store.publish(&served, &manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
@@ -211,7 +211,7 @@ impl Driver<'_, '_> {
         self.answers += 1;
         let answer = emit::AnswerSeq(self.answers);
         let halt = Arc::new(emit::Halt::default());
-        self.emit.send(emit::Out::Open { answer, persona: id.0, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), halt: Arc::clone(&halt) });
+        self.emit.send(emit::Out::Open { answer, persona: id.0, sink: req.response_tx.clone(), stops: std::mem::take(&mut req.stop_sequences).into(), halt: Arc::clone(&halt) });
         // her wait starts when she asked, never when this thread got to her: a turn queued behind a learning job
         // (the M5 2026-12-07 07:21Z: 79.6 s) said wait_ms 0 when it was timed from the drain
         let submitted = req.submitted;

@@ -59,7 +59,7 @@ use airc_lib::{Airc, AircError, DEFAULT_HEARTBEAT_INTERVAL};
 
 use tokio::task::JoinHandle;
 
-use tracing::{info, warn};
+use tracing::warn;
 
 use uuid::Uuid;
 

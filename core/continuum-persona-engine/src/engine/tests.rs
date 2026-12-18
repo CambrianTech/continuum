@@ -168,13 +168,11 @@ fn with_one_active() -> Harness {
 #[test]
 fn every_move_of_a_minds_blocks_leaves_one_receipt() {
     let mut h = with_one_active();
-    let first: Vec<(PersonaId, Direction)> = h.engine.take_swaps().map(|s| (s.tag.mind.persona, s.tag.direction)).collect();
-    assert_eq!(first, vec![(id(1), Direction::In)], "her copy-in");
+    assert!(h.engine.take_swaps().map(|s| (s.tag.mind.persona, s.tag.direction)).eq([(id(1), Direction::In)]), "her copy-in");
     assert!(h.engine.stage(mind(2)).is_ok());
     land_last(&h.moves);
     assert_eq!(h.engine.handoff(), Ok(Some(id(1))));
-    let switched: Vec<(PersonaId, Direction, crate::residency::By)> = h.engine.take_swaps().map(|s| (s.tag.mind.persona, s.tag.direction, s.by)).collect();
-    assert_eq!(switched, vec![(id(2), Direction::In, crate::residency::By::Copy), (id(1), Direction::Out, crate::residency::By::Copy)], "the next mind in, then the one she replaced out");
+    assert!(h.engine.take_swaps().map(|s| (s.tag.mind.persona, s.tag.direction, s.by)).eq([(id(2), Direction::In, crate::residency::By::Copy), (id(1), Direction::Out, crate::residency::By::Copy)]), "the next mind in, then the one she replaced out");
     assert_eq!(h.engine.take_swaps().count(), 0, "taken once");
 }
 
@@ -300,8 +298,7 @@ fn a_refused_copy_out_is_finished_before_the_next_switch_and_given_back_once() {
 
     assert!(matches!(h.engine.finish_retirement(), Err(RetireError::CopyOut(_))), "still refused");
     assert_eq!(h.engine.retiring(), Some(id(1)), "she stays in custody");
-    let held: Vec<_> = h.engine.units().map(|mind| mind.id()).collect();
-    assert_eq!(held, [id(2), id(1)], "both active and retiring minds remain in custody");
+    assert!(h.engine.units().map(|mind| mind.id()).eq([id(2), id(1)]), "both active and retiring minds remain in custody");
     h.refuse.set(None);
     assert!(matches!(h.engine.finish_retirement(), Err(RetireError::Release(RetireRefusal::NotLanded { .. }))), "begun, not landed");
     land_last(&h.moves);

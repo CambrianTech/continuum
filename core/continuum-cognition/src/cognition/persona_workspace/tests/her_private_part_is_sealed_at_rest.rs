@@ -40,11 +40,10 @@ fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
     save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: sealed checkpoint");
     let path = volatile_path(persona).expect("test: path");
     let dir_of = path.parent().expect("test: dir");
-    let on_disk: Vec<Vec<u8>> = std::fs::read_dir(dir_of)
+    let mut on_disk = std::fs::read_dir(dir_of)
         .expect("test: list")
-        .map(|e| std::fs::read(e.expect("test: entry").path()).unwrap_or_default())
-        .collect();
-    assert!(on_disk.iter().all(|bytes| !bytes.windows(7).any(|w| w == b"I doubt")), "nothing private plain at rest");
+        .map(|e| std::fs::read(e.expect("test: entry").path()).unwrap_or_default());
+    assert!(on_disk.all(|bytes| !bytes.windows(7).any(|w| w == b"I doubt")), "nothing private plain at rest");
     assert!(std::fs::read_to_string(&path).expect("test: shared").contains("I will review the PR"));
 
     memory.record_action_statement("a second private doubt", her_room);

@@ -128,9 +128,8 @@ fn a_memory_recalled_again_is_the_item_she_holds_and_one_that_drops_out_is_never
     assert_eq!(view.advance(&[&again as &dyn Source<_>]).items, 0, "recalled again, re-ranked: nothing new");
     let newer = Collected(Recall { surfaced: vec![memory(3, 5, "the merge waits on review")], conversation: vec![] });
     assert_eq!(view.advance(&[&newer as &dyn Source<_>]).items, 1, "only the memory she had not recalled");
-    let texts: Vec<&String> = view.render().collect();
-    assert_eq!(texts.iter().filter(|t| t.contains("Aris owns the lane")).count(), 1);
-    assert!(texts.iter().all(|t| !t.contains("no longer shown")), "a recollection is never ended");
+    assert_eq!(view.render().filter(|t: &&String| t.contains("Aris owns the lane")).count(), 1);
+    assert!(view.render().all(|t: &String| !t.contains("no longer shown")), "a recollection is never ended");
     Ok(())
 }
 
@@ -142,8 +141,7 @@ fn a_memory_recalled_again_is_the_item_she_holds_and_one_that_drops_out_is_never
 fn a_memory_of_a_line_the_conversation_holds_is_left_to_it_and_the_rest_rank_by_weight() {
     let heard = Memory { origin: Some(42), ..memory(4, 9, "ship it after the review") };
     let recall = Recall { surfaced: vec![memory(1, 8, "high"), heard, memory(2, 1, "low"), memory(1, 0, "high again")], conversation: vec![42] };
-    let keys: Vec<String> = recall.items().iter().map(|item| item.key().to_owned()).collect();
-    assert_eq!(keys, [SubjectId::Engram(2).key(), SubjectId::Engram(1).key()]);
+    assert!(recall.items().iter().map(|item| item.key()).eq([SubjectId::Engram(2).key(), SubjectId::Engram(1).key()]));
 }
 
 // what this catches: a timeline's oldest run kept as a pointer per item (Benchy's 2,536 thought

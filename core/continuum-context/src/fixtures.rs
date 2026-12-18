@@ -7,9 +7,9 @@ use crate::source::{Item, Source};
 
 /// A fixture occurrence at `key`: its id from the key, its cause unrecorded (these tests are about
 /// levels and starts, not chains).
-pub(crate) fn item(key: impl Into<String>, full: String, summary: Option<String>, pointer: Option<String>) -> Item<String> {
+pub(crate) fn item(key: impl Into<String>, full: impl Into<String>, summary: Option<String>, pointer: Option<String>) -> Item<String> {
     let key = key.into();
-    let mut item = Item::whole(ElementId::of(&[key.as_bytes()]), Cause::Unrecorded, key, full);
+    let mut item = Item::whole(ElementId::of(&[key.as_bytes()]), Cause::Unrecorded, key, full.into());
     item.summary = summary;
     item.pointer = pointer;
     item
@@ -50,7 +50,7 @@ impl Fake {
 
     /// An item she made in her mind room.
     pub fn push_private(&mut self, key: &str, text: &str) {
-        self.private.push(key.to_owned());
+        self.private.push(key.to_owned()); // cold: a fixture only tests call
         self.push(key, text);
     }
 
@@ -75,7 +75,7 @@ impl Source<String> for Fake {
             .map(|(key, text)| {
                 let summary = if self.shaped { summarize(text, Shape::Output) } else { None };
                 let visibility = if self.private.contains(key) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared };
-                item(key.to_owned(), text.to_owned(), summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility)
+                item(key, text, summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility) // cold: a fixture only tests call
             })
             .collect()
     }
@@ -88,7 +88,7 @@ impl Source<String> for Fake {
     fn retired(&self) -> Vec<Item<String>> {
         self.retired
             .iter()
-            .map(|(key, text)| item(key.to_owned(), text.to_owned(), None, Some(text.to_owned())))
+            .map(|(key, text)| item(key, text, None, Some(text.to_owned()))) // cold: a fixture only tests call
             .collect()
     }
 

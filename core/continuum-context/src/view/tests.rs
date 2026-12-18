@@ -211,7 +211,7 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
             1
         }
         fn items(&self) -> Vec<Item<String>> {
-            self.0.iter().map(|t| item(*t, (*t).to_owned(), None, None)).collect()
+            self.0.iter().map(|t| item(*t, *t, None, None)).collect()
         }
 
         fn fold(&self, _folded: &[Item<String>]) -> Option<String> {
@@ -220,7 +220,7 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
     }
     let mut turns = Turns(vec!["one", "two", "three"]);
     let (mut view, start) = View::start(&crate::cost::Chars, vec![], &[&turns], |_| vec!["three".len()])?;
-    assert_eq!((start.collapsed, rendered(&view)), (2, "three".to_owned()));
+    assert_eq!((start.collapsed, rendered(&view).as_str()), (2, "three"));
     turns.0.push("four");
     view.advance(&[&turns]);
     assert_eq!(rendered(&view), "three\nfour", "a new turn arrives whole; the collapsed stay gone");
@@ -281,7 +281,7 @@ impl Source<String> for Leveled {
     fn items(&self) -> Vec<Item<String>> {
         self.0
             .iter()
-            .map(|(key, full, summary)| item(*key, full.to_owned(), summary.to_owned(), Some(format!("[{key}]"))))
+            .map(|(key, full, summary)| item(*key, full, summary.to_owned(), Some(format!("[{key}]"))))
             .collect()
     }
 
@@ -303,8 +303,7 @@ fn an_item_too_large_to_keep_whole_takes_its_summary_and_caps_the_older_ones() -
         ("file", "x".repeat(51_827), Some("outline of the file".to_owned())),
     ]);
     let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&reads as &dyn Source<String>], |_| vec![200])?;
-    let rendered: Vec<String> = view.render().cloned().collect();
-    assert_eq!(rendered, ["older", "small", "outline of the file"]);
+    assert!(view.render().map(String::as_str).eq(["older", "small", "outline of the file"]));
     assert_eq!((start.collapsed, start.summarized), (0, 3));
     Ok(())
 }
@@ -357,8 +356,7 @@ fn a_short_item_without_a_summary_stays_whole_under_a_summary_ceiling() -> Resul
         ("file", "x".repeat(51_827), Some("outline of the file".to_owned())),
     ]);
     let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&reads as &dyn Source<String>], |_| vec![300])?;
-    let rendered: Vec<String> = view.render().cloned().collect();
-    assert_eq!(rendered, ["a short old result", "outline of the big result", "a short result", "outline of the file"]);
+    assert!(view.render().map(String::as_str).eq(["a short old result", "outline of the big result", "a short result", "outline of the file"]));
     assert_eq!((start.collapsed, start.summarized), (0, 2));
     Ok(())
 }
@@ -421,7 +419,7 @@ impl Source<String> for Spilled {
     fn items(&self) -> Vec<Item<String>> {
         let pointer = "[result #3341: saved, reopen by its handle]".to_owned();
         vec![
-            item("3340", "an older result".to_owned(), None, Some("[result #3340]".to_owned())),
+            item("3340", "an older result", None, Some("[result #3340]".to_owned())),
             {
                 let mut stored = item("3341", pointer.clone(), None, Some(pointer));
                 stored.stored = Some(crate::source::StoredWhole { chars: self.body.chars(), handle: "spill/3341".to_owned(), content: Content::Absent });
@@ -489,7 +487,7 @@ impl Source<String> for Folding {
     fn items(&self) -> Vec<Item<String>> {
         self.items
             .iter()
-            .map(|(seq, full, summary)| item(seq.to_string(), full.to_owned(), summary.to_owned(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
+            .map(|(seq, full, summary)| item(seq.to_string(), full, summary.to_owned(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
             .collect()
     }
     fn fold(&self, folded: &[Item<String>]) -> Option<String> {
@@ -544,7 +542,7 @@ fn a_start_names_its_fold_edge_and_a_released_run_leaves_the_view_unmoved() -> R
     assert!(view.folded.is_empty(), "no id is held for an act that left");
     assert!(view.log.iter().all(|entry| entry.covers.is_empty()), "the log's fold block covers nothing it must keep");
     assert_eq!(view.advance(&[&actions]), Advance::default(), "the released run arrives as nothing");
-    assert_eq!(view.render().cloned().collect::<Vec<_>>(), before, "her view's bytes did not move");
+    assert!(view.render().eq(before.iter()), "her view's bytes did not move");
     view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
     assert!(view.render().any(|block| block.starts_with("[actions #1-#97")), "the logged fold block still names the range");
     Ok(())
@@ -981,8 +979,8 @@ fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_
     let turn = SourceId::new("generated", "act-1");
     view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default(), 7);
     let before = rendered(&view);
-    let at = view.her_turn().map(|turn| (turn.message_at, turn.generation.to_owned(), turn.written_under));
-    assert_eq!(at, Some((1 + view.epoch.events().len() - 1, "act-1".to_owned(), 7)), "after the head, the newest block, the generation it is");
+    let at = view.her_turn().map(|turn| (turn.message_at, turn.generation, turn.written_under));
+    assert_eq!(at, Some((1 + view.epoch.events().len() - 1, "act-1", 7)), "after the head, the newest block, the generation it is");
     view.cover(SourceId::new("thoughts", "1"));
     thoughts.push("1", "so");
     board.push("card", "card 1b232595 moved");

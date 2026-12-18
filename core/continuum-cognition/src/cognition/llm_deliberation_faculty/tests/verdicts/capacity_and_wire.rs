@@ -109,7 +109,7 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
         assert!(
             PromptCalibration::default().estimate_all(&[ChatMessage::text(
                 "user",
-                result.clone()
+                &result
             )]) > crate::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS,
             "fixture must present a genuinely oversized action result — measured \
                      against the substrate's own unmeasured-box fill floor, since the \
@@ -453,8 +453,8 @@ async fn tool_use_response_becomes_an_act_verdict() {
     let memory = Arc::new(crate::cognition::working_memory::WorkingMemory::new(16));
     memory.set_scope(Some("task-a".into()));
     let call = ToolCall {
-        id: "t1".to_string(),
-        name: "code/read".to_string(),
+        id: "t1".into(),
+        name: "code/read".into(),
         input: json!({ "path": "deploy.md" }),
     };
     let mut resp = make_response(FinishReason::ToolUse, public, Some(vec![call.clone()]));

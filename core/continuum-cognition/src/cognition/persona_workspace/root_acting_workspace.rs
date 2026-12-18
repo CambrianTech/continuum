@@ -30,7 +30,7 @@ pub async fn root_acting_workspace(
     // hands of the fork it opened, never hers.
     if hands.context.is_none() {
         return Err(crate::sdk_codegen::CommandError::Internal(
-            "refusing to root her default hands: a measurement, solve or replay roots its own fork's hands".to_string(),
+            "refusing to root her default hands: a measurement, solve or replay roots its own fork's hands".to_string(), // cold: refusal path
         ));
     }
     drive_create_workspace(
@@ -287,10 +287,10 @@ impl PersonaWorkspaceRegistry {
     ) -> std::io::Result<HerCycles> {
         let _assembly = self.assembly.lock();
         let persona_id = cfg.persona_id;
-        let template = cfg.clone();
+        let template = cfg.clone(); // cold: once per resident registration at boot
         // Assembly restores disk state; do it outside the lookup lock.
         let mut restored = load_volatile(persona_id)?;
-        let mind = assemble_mind(cfg.clone(), restored.as_mut().and_then(|persisted| persisted.mind.take()));
+        let mind = assemble_mind(cfg.clone(), restored.as_mut().and_then(|persisted| persisted.mind.take())); // cold: once per resident registration at boot
         let (cycle, working_memory) = assemble_workspace_cycle(cfg, restored, Capture::Recorded);
         bind_archive(persona_id, &working_memory);
         // A resident keeps her learned tool head in her own store; a fork never does.
@@ -397,7 +397,7 @@ impl PersonaWorkspaceRegistry {
             .collect();
         // Her mind cycle's memory rides sealed in her own checkpoint (`save_volatile`); its own lock, after cycles'.
         let minds: std::collections::HashMap<Uuid, Arc<WorkingMemory>> =
-            self.mind_cycles.lock().iter().map(|(id, entry)| (*id, Arc::clone(&entry.working_memory))).collect();
+            self.mind_cycles.lock().iter().map(|(id, entry)| (*id, Arc::clone(&entry.working_memory))).collect(); // cold: once per checkpoint save, never per act or step
         #[cfg(all(test, feature = "stress-tests"))]
         {
             let pause = self.checkpoint_pause.lock().take();

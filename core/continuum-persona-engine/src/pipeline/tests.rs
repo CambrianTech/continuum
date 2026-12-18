@@ -169,7 +169,7 @@ fn the_copy_out_begins_after_the_bind_and_releases_only_when_landed() {
 
     landed.set(true);
     let released = roles.release_retired().expect("test: landed"); // expect: the test's own precondition
-    assert_eq!((released.id(), released.parts().tokens.clone()), (id(1), vec![1, 2, 3]), "she travels whole");
+    assert_eq!((released.id(), released.parts().tokens.as_slice()), (id(1), &[1, 2, 3][..]), "she travels whole");
     assert_eq!(roles.handoff(), Ok(Some(id(2))));
 }
 

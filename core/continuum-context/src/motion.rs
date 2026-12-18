@@ -293,7 +293,7 @@ mod tests {
             motion.act_saw("tasks", act % 2 == 1);
         }
         motion.close_epoch();
-        motion.started_in(["tasks", "kanban", "wall", "doctrine"].map(String::from).to_vec());
+        motion.started_in(Vec::from(["tasks", "kanban", "wall", "doctrine"].map(String::from)));
         let units = [unit("fresh", 900), unit("kanban", 3_000), unit("tasks", 3_000), unit("wall", 3_000), unit("doctrine", 100)];
         let order = motion.rank(&units);
         assert_eq!(names(&units, &order), ["doctrine", "wall", "tasks", "kanban", "fresh"]);

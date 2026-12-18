@@ -267,7 +267,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
                 let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
-                if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) {
+                if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) { // cold: a restore from disk at engine start
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
                 let parts = Parts { blocks, tokens, genome, learning: in_work::InWork::default(), decode: Tenure::Resident };
@@ -315,15 +315,15 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
     let refuse = |refused: &StartError| {
-        log.error(&refused.to_string());
-        state.replace(EngineState::Refused { incarnation, reason: refused.to_string().into() });
+        log.error(&refused.to_string()); // cold: a refused engine start
+        state.replace(EngineState::Refused { incarnation, reason: refused.to_string().into() }); // cold: a refused engine start
     };
     // A start refused: every submission is answered with why (a suspend finds nothing to preserve).
     let mut refuse_all = |why: String| {
         while let Some(submission) = requests.blocking_recv() {
             match submission {
                 Submission::Turn(req) => {
-                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone()));
+                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone())); // cold: a refused engine start answers each queued turn with why
                 }
                 Submission::Learning(job) => job.refuse(&why),
                 Submission::RoomChanged => {} // no engine reads the room
@@ -339,7 +339,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         Err(unknown) => {
             let refused = StartError::Lane(unknown);
             refuse(&refused);
-            refuse_all(refused.to_string());
+            refuse_all(refused.to_string()); // cold: a refused engine start
             return;
         }
     };
@@ -347,13 +347,13 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         Ok(ctx) => ctx,
         Err(refused) => {
             refuse(&refused);
-            refuse_all(refused.to_string());
+            refuse_all(refused.to_string()); // cold: a refused engine start
             return;
         }
     };
     let Some(batch) = std::num::NonZeroU32::new(ctx.n_batch()) else {
         refuse(&StartError::ZeroBatch);
-        refuse_all(StartError::ZeroBatch.to_string());
+        refuse_all(StartError::ZeroBatch.to_string()); // cold: a refused engine start
         return;
     };
     let geometry = EngineGeometry::applied(incarnation, &mut ctx, config);
@@ -368,7 +368,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         Err(why) => {
             let refused = StartError::Home(why);
             refuse(&refused);
-            refuse_all(refused.to_string());
+            refuse_all(refused.to_string()); // cold: a refused engine start
             return;
         }
     };
@@ -413,7 +413,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         compute: compute_watch::ComputeWatch::default(),
         arrival: arrival::Arrivals::watching(
             {
-                let wake = wake.clone();
+                let wake = wake.clone(); // cold: once, when the engine thread starts
                 Box::new(move || wake.upgrade().is_some_and(|requests| requests.send(Submission::RoomChanged).is_ok()))
             },
             &stages_on,
@@ -427,7 +427,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         cost,
         stopping: false,
         learning: learning::Learning::default(),
-        in_work: config.in_work.clone().map(Arc::new),
+        in_work: config.in_work.clone().map(Arc::new), // cold: once, when the engine thread starts
         genes: Arc::clone(&config.genes),
         on_board: on_board::CoreHeld::new(),
         // registered once Ready: its snapshot is every resident's latest need, and a change after it wakes the queue
@@ -533,7 +533,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(members) if members.len() > 1 => Some(driver.decode_batch(&mut turns, &members)),
                     Some(_) | None => None,
                 },
-                Phase::Prefilling { pos } if driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).iter().any(|&at| at != index) => {
+                Phase::Prefilling { pos } if driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).any(|at| at != index) => {
                     Some(driver.prefill_beside(&mut turns, index, pos))
                 }
                 Phase::Prefilling { .. } | Phase::Waiting => None,
@@ -552,7 +552,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => {
                             carried.push(at);
-                            failed = Some(refused.to_string());
+                            failed = Some(refused.to_string()); // cold: a device failure ends the incarnation
                         }
                         Err(refused) => {
                             log.warn(&format!("turn refused: {refused}"));
@@ -594,7 +594,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
-            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => continue,
+            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => continue, // cold: only a device failure, which ends or recovers the incarnation
             Err(refused) if refused.device_failed() => {
                 // The device refuses every later step on this context: end this incarnation, with why, rather
                 // than refuse each turn after it. Serving recreates the engine and resumes every mind from what
@@ -602,7 +602,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 log.error(&format!("the device failed: this engine ends: {refused}"));
                 continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
                     refusal = %refused, "the device failed a compute: every turn ends and serving recreates the engine");
-                state.replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
+                state.replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() }); // cold: a device failure ends the incarnation
                 driver.end(turns.remove(index), Ending::Refused(refused));
                 busy.begin(Doing::Stopping);
                 driver.preserve_after_fault(&mut turns);

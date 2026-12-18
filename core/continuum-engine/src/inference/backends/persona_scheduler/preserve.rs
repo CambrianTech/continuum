@@ -268,7 +268,7 @@ impl Preserved {
     pub(super) fn live_kv(&self) -> Result<continuum_persona_llama::LiveFiles, StoreError> {
         let root = self.dir.join("live");
         let (instance, reclaimed) = continuum_blocks::Instance::join(&root, &uuid::Uuid::new_v4().simple().to_string())
-            .map_err(|source| StoreError::Dir { dir: root.clone(), source })?;
+            .map_err(|source| StoreError::Dir { dir: root.clone(), source })?; // cold: refusal path of the live KV directory
         if reclaimed.instances > 0 {
             continuum_base::probe!(class = "persona.kv_home.reclaimed", instances = reclaimed.instances as u64, bytes = reclaimed.bytes, "live KV of copies that are gone was reclaimed");
         }
@@ -291,12 +291,12 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
-        let manifest = Positional(manifest.to_vec());
+        let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
         let unnamed = match unreferenced(&self.dir, &self.last) {
             Ok(unnamed) => unnamed,
-            Err(listing) => return Ok(vec![(self.dir.clone(), listing)]),
+            Err(listing) => return Ok(vec![(self.dir.clone(), listing)]), // cold: a store directory that would not list
         };
         let mut kept = Vec::new();
         for path in unnamed {

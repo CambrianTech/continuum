@@ -25,8 +25,8 @@ async fn paged_in_gene_rides_into_the_generation_request() {
     faculty.contribute(&ws).await.expect("verdict");
     // Page a gene in, then generate again — the SAME faculty, one handle.
     genome.page_in(Arc::new(vec![crate::ai::types::ActiveAdapterRequest {
-        name: "coder-0p5b".to_string(),
-        path: "/genes/coder.gguf".to_string(),
+        name: "coder-0p5b".into(),
+        path: "/genes/coder.gguf".into(),
         domain: String::new(),
         scale: 0.8,
     }]));
@@ -289,8 +289,8 @@ async fn think_only_turn_routes_the_teacher_sentinel_not_empty_speak() {
 async fn native_structured_calls_win_over_a_text_fence() {
     let persona = Uuid::new_v4();
     let native = ToolCall {
-        id: "t1".to_string(),
-        name: "code/read".to_string(),
+        id: "t1".into(),
+        name: "code/read".into(),
         input: json!({ "path": "deploy.md" }),
     };
     let text = "```json\n{\"function\": \"code/list\", \"path\": \".\"}\n```";

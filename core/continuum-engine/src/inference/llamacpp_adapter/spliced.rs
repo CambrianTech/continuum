@@ -25,11 +25,11 @@ pub(super) fn spliced(
     render: impl Fn(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<Spliced>, ChatTurnError> {
     let messages = &request.messages;
-    let spans: Vec<(usize, crate::ai::generated_span::GeneratedSpan)> = messages
+    let spans: Vec<(usize, &crate::ai::generated_span::GeneratedSpan)> = messages
         .iter()
         .enumerate()
         .filter(|(_, message)| message.role == "assistant")
-        .filter_map(|(at, message)| message.generated.clone().filter(|span| span.vocabulary() == vocabulary.revision).map(|span| (at, span)))
+        .filter_map(|(at, message)| message.generated.as_ref().filter(|span| span.vocabulary() == vocabulary.revision).map(|span| (at, span)))
         .collect();
     let Some(&(first, _)) = spans.first() else { return Ok(None) };
     // her settled front, in messages: what her next epoch start renders again (`View::settled_front`)
@@ -41,11 +41,11 @@ pub(super) fn spliced(
         None => parts.push(PromptPart::Text(head)),
     }
     let mut last = None;
-    for (k, (at, span)) in spans.iter().enumerate() {
+    for (k, &(at, span)) in spans.iter().enumerate() {
         parts.push(PromptPart::Span(span.clone()));
         let next = spans.get(k + 1).map_or(messages.len(), |(next, _)| *next);
         // a front settled past her first turn ends after her last span before it: everything to there her next start keeps
-        if settled.is_some_and(|front| *at < front && front <= next && front > first) {
+        if settled.is_some_and(|front| at < front && front <= next && front > first) {
             parts.push(PromptPart::Settled);
         }
         let rendered = render(&continuation_request(request, &messages[at + 1..next], thinking)?)?;
@@ -71,7 +71,13 @@ fn settled_within(head: String, front: Option<&str>, messages: usize, model: &ll
         }
     };
     match split {
-        Some((front, rest)) => vec![PromptPart::Text(front.to_owned()), PromptPart::Settled, PromptPart::Text(rest.to_owned())],
+        Some((front, _)) => {
+            // her head begins with the front: the front stays in `head` and only what follows it is split off
+            let at = front.len();
+            let mut head = head;
+            let rest = head.split_off(at);
+            vec![PromptPart::Text(head), PromptPart::Settled, PromptPart::Text(rest)]
+        }
         None => {
             continuum_base::probe!(class = "inference.submit.settled_unplaced", messages = messages as u64, head_chars = head.len() as u64,
                 front_chars = ?front.map(str::len), "her settled front does not render as the start of her prompt: no seam where a collapse keeps her");

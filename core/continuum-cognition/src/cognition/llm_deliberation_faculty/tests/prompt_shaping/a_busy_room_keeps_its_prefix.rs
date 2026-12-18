@@ -29,7 +29,7 @@ impl Source<String> for Stream {
             .map(|(key, text)| {
                 // A fixture turn: its id from its key, its cause unrecorded (this test is about starts).
                 let id = crate::cognition::context_streams::element(uuid::Uuid::nil(), crate::cognition::context_streams::Producer::Turn, key.as_bytes());
-                Item::whole(id, continuum_context::cause::Cause::Unrecorded, key.clone(), text.clone()).with_pointer(format!("[{key} collapsed]"))
+                Item::whole(id, continuum_context::cause::Cause::Unrecorded, key, text.clone()).with_pointer(format!("[{key} collapsed]"))
             })
             .collect()
     }

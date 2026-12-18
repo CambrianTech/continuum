@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 fn lcd_compat_launch() -> LlamaCppLaunch {
     LlamaCppLaunch {
-        model_id: "continuum-ai/qwen2.5-0.5b-instruct-GGUF".to_string(),
+        model_id: "continuum-ai/qwen2.5-0.5b-instruct-GGUF".into(),
         gguf_path: PathBuf::from("/tmp/test-qwen2.5-0.5b-instruct-q4_k_m.gguf"),
         context_length: 2048,
         n_seq_max: 1,
@@ -39,7 +39,7 @@ fn for_launch_populates_all_overrides_from_the_launch() {
 fn text_request(response_format: Option<ResponseFormat>) -> TextGenerationRequest {
     TextGenerationRequest {
         messages: vec![ChatMessage {
-            role: "user".to_string(),
+            role: "user".into(),
             content: MessageContent::Text("Return JSON.".to_string()),
             name: None,
             generated: None,
@@ -273,7 +273,7 @@ async fn owned_gene_page_in_changes_output() {
         that ignores case and non-alphanumeric characters. Reply with only the code.";
     let make_req = |adapters: Option<Vec<ActiveAdapterRequest>>| TextGenerationRequest {
         messages: vec![ChatMessage {
-            role: "user".to_string(),
+            role: "user".into(),
             content: MessageContent::Text(prompt.to_string()),
             name: None,
             generated: None,
@@ -307,7 +307,7 @@ async fn owned_gene_page_in_changes_output() {
     // context_length MUST be set explicitly — the scheduler refuses the
     // GGUF's n_ctx_train (262144) fallback (would crush Metal KV alloc).
     let adapter =
-        LlamaCppAdapter::with_model_id(base.clone(), "qwen2.5-coder-3b-instruct".to_string())
+        LlamaCppAdapter::with_model_id(base, "qwen2.5-coder-3b-instruct".to_string())
             .with_context_length(2048);
 
     let out_base = adapter
@@ -317,9 +317,9 @@ async fn owned_gene_page_in_changes_output() {
         .text;
     let out_gene = adapter
         .generate_text(make_req(Some(vec![ActiveAdapterRequest {
-            name: "coder-3b-dense".to_string(),
-            path: gene.clone(),
-            domain: "code".to_string(),
+            name: "coder-3b-dense".into(),
+            path: gene,
+            domain: "code".into(),
             scale: 1.0,
         }])), crate::ai::adapter::Dispatched::fixture())
         .await

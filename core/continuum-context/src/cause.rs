@@ -145,8 +145,8 @@ impl ContentHash {
 
     /// The hash of a whole born as token ids under tokenizer revision `revision`: its identity before it has bytes.
     pub fn of_tokens(revision: u64, ids: &[i32]) -> Self {
-        let ids: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
-        Self(length_prefixed_digest([b"tokens".as_slice(), &revision.to_le_bytes(), &ids]))
+        const _: () = assert!(cfg!(target_endian = "little"), "token ids are hashed as the little-endian bytes they lie as");
+        Self(length_prefixed_digest([b"tokens".as_slice(), &revision.to_le_bytes(), bytemuck::cast_slice::<i32, u8>(ids)]))
     }
 
     /// The address a stored whole is filed under: the hash's leading 64 bits as 16 hex digits,

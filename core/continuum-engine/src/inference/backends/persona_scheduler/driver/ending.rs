@@ -40,7 +40,7 @@ impl Ending {
     fn reason(&self) -> String {
         match self {
             Self::Answered { .. } => "answered".into(),
-            Self::Refused(refused) => refused.to_string(),
+            Self::Refused(refused) => refused.to_string(), // cold: a refused turn
             Self::Stopping => "the engine is stopping: her state is preserved".into(),
             Self::Closed => "every submission handle was dropped".into(),
         }
@@ -65,7 +65,7 @@ impl Driver<'_, '_> {
             unanswered => {
                 self.withdraw_view(&turn);
                 let reason = unanswered.reason();
-                self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() });
+                self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() }); // cold: a refused turn
                 match unanswered {
                     Ending::Refused(TurnError::ContinuationLost(lost)) => TokenEvent::ContinuationLost(lost),
                     _ => TokenEvent::Error(reason),

@@ -283,7 +283,7 @@ impl LlmDeliberationFaculty {
         // reads back as the request AND her response (card ad107e18).
         let completed = capture.as_mut().and_then(|lease| match &gen_result {
             Ok(response) => lease.finish(Some(response), None),
-            Err(error) => lease.finish(None, Some(&error.to_string())),
+            Err(error) => lease.finish(None, Some(&error.to_string())), // cold: a failed generation
         });
         crate::cognition::prompt_prefix::settle_reuse(
             self.persona_id,

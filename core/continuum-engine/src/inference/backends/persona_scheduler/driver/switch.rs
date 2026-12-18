@@ -126,8 +126,7 @@ impl Driver<'_, '_> {
         if self.engine.retiring().is_some() || !self.engine.decode_landed() {
             return Ok(());
         }
-        let beside: Vec<PersonaId> = self.engine.beside().collect();
-        let finished = beside.into_iter().find(|id| !self.live_one_offs.contains(id) && self.engine.bound_mut(*id).is_some_and(|her| !resident(her)));
+        let finished = self.engine.units().filter(|her| self.engine.beside().any(|id| id == her.id())).find(|her| !self.live_one_offs.contains(&her.id()) && !resident(her)).map(|her| her.id());
         let Some(finished) = finished else { return Ok(()) };
         self.engine.unbind_beside(finished)?;
         continuum_base::probe!(class = "persona.engine.one_off_left", persona = %finished.0, bound = self.bound() as u64, streams = self.streams as u64,

@@ -53,7 +53,7 @@ impl HeldAct {
             (false, true) => Held::Cut,
             (false, false) => return None,
         };
-        Some(Self { held, composing: calls.iter().map(|call| format!("{}({})", call.name, call.input)).collect() })
+        Some(Self { held, composing: calls.iter().map(|call| format!("{}({})", call.name, call.input)).collect() }) // cold: only a generation the engine cut or halted, which is held and reported, never executed
     }
 
     /// Her text when its generation's end held it: an answer cut or halted is never an utterance.
@@ -63,7 +63,7 @@ impl HeldAct {
             FinishReason::Repeated => Held::Repeated,
             FinishReason::Stop | FinishReason::ToolUse | FinishReason::Error | FinishReason::Unreported => return None,
         };
-        Some(Self { held, composing: text.to_string() })
+        Some(Self { held, composing: text.to_string() }) // cold: only a generation the engine cut or halted, which is held and reported, never executed
     }
 
     pub(crate) fn held(&self) -> Held {
@@ -96,6 +96,6 @@ impl HeldAct {
         if let Some(memory) = memory {
             memory.record_fact(&self.fact());
         }
-        ToolCall { id: self.held.id().to_string(), name: self.held.note().name().to_string(), input: serde_json::json!({}) }
+        ToolCall { id: self.held.id().to_string(), name: self.held.note().name().to_string(), input: serde_json::json!({}) } // cold: only a generation the engine cut or halted, which is held and reported, never executed
     }
 }
