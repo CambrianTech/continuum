@@ -41,7 +41,7 @@ use crate::persona::ChannelRegistry;
 use crate::cognition::conversation::types::PersonaState;
 use crate::runtime::{CommandResult, Runtime};
 use crate::system_resources::SystemResourceMonitor;
-use crate::{log_debug, log_error, log_info};
+use crate::{log_error, log_info};
 use dashmap::DashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

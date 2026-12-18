@@ -786,7 +786,10 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // card's ledger, over and over): work/note's `known` is required with at least one fact (minItems 1).
     // +7 measured alone in CI at bd44951a6 (job 133883093369), stacked on #6101's +86; then +5 for each fact's
     // minLength 1 (the model is told a fact cannot be empty). 18881 measured in CI at 354709612 (job 133901816976).
-    const AGENTIC_SURFACE_CEILING: u32 = 18881;
+    // 18881 -> 18886 (#6441, 2026-12-18): the stack adds `vitals/window`, `vitals/compare` and `serving/replay` to
+    // her command index (a mind can read the node's window account herself) and cuts the yield verb's
+    // description to its mechanism; net +5, measured on the M5 at 4372c2e575 (tools 17662, framing 1224).
+    const AGENTIC_SURFACE_CEILING: u32 = 18886;
     let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
     let surface = tools + framing;
     // its two parts apart, so a growth names whether her tools or her framing grew

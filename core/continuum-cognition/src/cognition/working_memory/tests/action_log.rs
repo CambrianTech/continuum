@@ -217,7 +217,7 @@ fn an_evicted_read_keeps_the_outcome_hash_it_had_resident() {
 #[test]
 fn a_run_survives_her_view_folding_the_earlier_repeats_out_of_ram() {
     use continuum_base::tool_effect::ToolEffect;
-    let (room, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let room = Uuid::from_u128(1);
     let read = |seq: u64, room: Uuid, out: &str| super::super::action_log::ActionRecord {
         seq,
         room: Some(room),

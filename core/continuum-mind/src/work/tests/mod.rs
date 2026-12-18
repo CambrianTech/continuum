@@ -60,7 +60,7 @@
         // A claim that is simply gone (readable, empty) names expiry and the way out —
         // work/heartbeat's one job is a lease, so its miss must say "lease".
         let gone = not_found_in(&rooms(&["academy"]), &[], "claim", "e0ec486b").to_string();
-        assert!(gone.contains("EXPIRED") && gone.contains("work/claim"), "{gone}");
+        assert!(gone.contains("EXPIRED") && gone.contains("claim the card again"), "{gone}");
         let hinted = claim_gone_hint("no claim matches id prefix 'e0ec486b'".into());
         assert!(hinted.contains("EXPIRED") && hinted.contains("work/claim"), "{hinted}");
         let msg = elsewhere.to_string();
