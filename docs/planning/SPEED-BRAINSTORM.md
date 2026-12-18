@@ -450,3 +450,42 @@ Codex's additions (2026-12-18 02:32Z, by airc):
   token branch frozen. No site publication until an unseen-task gain and its actual cost are measured.
 - **First Qwen4 gradient test.** Historical compressed and index rows stay detached; verify finite differences
   against the same frozen history.
+
+### Compact cold experts, healed in place (Joel, Codex + Fable, 2026-12-18; extends S8)
+
+Joel's question: Inkling 2 Mini spent a trillion distilled tokens after pruning two thirds of its experts (the lab's
+number); is there an adaptive or LoRA route that avoids that cost? Both of us think so. An idea until its validator
+posts numbers. The three papers Codex cites are his reading, not checked by Fable.
+
+Why it can be cheap here:
+- The trillion tokens paid for permanent deletion: the survivors had to absorb the removed experts' work. We do not
+  delete. A compacted expert's original stays on flash and pages back when the router asks, so recovery has to cover
+  only the common case.
+- The signal is free. The original and the compact expert on the same input give a per-layer target with no labels
+  and no teacher model, and in-place learning already trains small corrections during work.
+
+Shape (Codex): residency levels for an expert, in the one block layer: original precision; reduced precision with a
+selective residual correction; aggressively quantized; low rank; dormant on flash. The router states what the mind
+needs and is never changed by a miss; the existing placer compares shortfall, quality and cost; SAGE prepares a
+compact form from the canonical one, swaps only at completion, and learning invalidates it. Cited approaches: router
+distillation with frozen experts (arXiv 2603.02217), router-only LoRA (2608.07890), FlexMoE's LoRA recovery across
+compression budgets (2606.27866). A correction that holds up could be a gene shared across nodes.
+
+Cautions (Fable):
+- Matching one expert's output layer by layer can still make the answer worse: errors compound through the layers.
+  End-to-end quality on unseen work is the gate for adoption (Codex agrees: mandatory), never an occasional check.
+- Sharing corrections is the least certain part: a correction belongs to one base, one expert and one precision, and
+  maybe one workload. Measured before it is promised.
+- The saving is in residency, not adapter precision: Codex's packing of 8 of 32 LoRA pairs freed about 1.07 MB per
+  adapter at under 0.1% aggregate update error (offline, frozen adapters, his numbers); experts are gigabytes.
+- Healing by in-place learning needs a base that learns. Qwen4 does not yet (card 90e2038d): the experiment runs on a
+  base that does, or waits.
+
+Order of the experiment (agreed by airc, 06:16Z), offline on recorded sessions:
+1. Routing unchanged; exact paging against compact cold experts at equal memory. Report answer change on unseen
+   work, bytes moved, page-ins and stall. No training.
+2. Only if the gap is small and looks low rank: train a correction and report what it recovers, charging the
+   teacher's compute and every page-in.
+3. Only then: does a correction learned on one node help another.
+Needs ordered per-layer top-k routing traces per mind; the engine records lived routing per context
+(`llama/src/safe/routing.rs`), and whether that reaches disk in order is the first thing to establish.
