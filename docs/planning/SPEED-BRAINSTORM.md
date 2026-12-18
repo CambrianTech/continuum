@@ -439,3 +439,14 @@ these.
   attention kernel that takes the per-token bound (one integer) and never a dense tokens x rows mask
   (`dsv4_set_kq_mask` fills one by CPU loop each step); quantized rows read in place, never expanded per step;
   admission prices compute as well as pages. Validator: `step_memory` at the live window, stream count and K/V type.
+
+Codex's additions (2026-12-18 02:32Z, by airc):
+- **Expert cache validator.** The router's top-k stays invariant on a cache miss (a miss pages the expert in, it
+  never routes around it). Replay per-mind traces in time order. Compare LFU, recent-frequency and learned prefetch
+  at equal bytes, with cold start and interleaved minds; report bytes moved, p99 stall and output parity.
+- **Pruning is not free.** Inkling's pruning needed 1T healing tokens, per the lab.
+- **JEPA pilot underway** against `qwen4exp.cpp:668`, the MTP `h_nextn(t)`: input trunk(t-1) + token t, predict the
+  detached trunk(t+1), no future token as input. Rank-8 residual, paired against shifted targets and copy controls,
+  token branch frozen. No site publication until an unseen-task gain and its actual cost are measured.
+- **First Qwen4 gradient test.** Historical compressed and index rows stay detached; verify finite differences
+  against the same frozen history.
