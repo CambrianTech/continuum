@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::quantity::Quantity;
 use super::resident::{Cost, Given, GrowGrant, Report, Resident, Row, ShrinkAsk, Varies, Way, Ways};
-use crate::Qos;
+use continuum_flow::Qos;
 
 /// Where a row stands: the facts every level reports the same way.
 #[derive(Debug, Clone, Copy, PartialEq)]

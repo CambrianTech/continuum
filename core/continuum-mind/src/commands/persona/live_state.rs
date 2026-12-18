@@ -41,27 +41,18 @@ use crate::probe_query::{scan_ledger, ProbeRow, MAX_LIMIT};
 use crate::routing::probe_file_sink::ENV_PROBE_DIR;
 use crate::sdk_codegen::CommandError;
 
-/// How far back the verb looks when the caller does not say: long enough to cover a slow
-/// node's hour-long turns several times over.
-// derived-or-floor: a floor — six hours holds several of the IntelMac's longest turns.
-const DEFAULT_WINDOW_MS: u64 = 6 * 60 * 60 * 1000;
-
-/// Turns listed, newest last.
-const DEFAULT_TURNS: u32 = 10;
-
 /// Wire shape for `persona/live-state`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../protocol/typescript/persona/PersonaLiveStateParams.ts")]
 pub struct PersonaLiveStateParams {
     /// The citizen: her name or peer id, as the roster shows it.
     pub persona: String,
-    /// Look back from this epoch-ms (default: the last six hours).
-    #[ts(optional, type = "number")]
-    pub since_ms: Option<u64>,
-    /// How many recent turns to list (default 10).
-    #[ts(optional)]
-    pub turns: Option<u32>,
+    /// Look back from this epoch-ms.
+    #[ts(type = "number")]
+    pub since_ms: u64,
+    /// How many recent turns to list, newest last.
+    pub turns: u32,
 }
 
 /// How a turn ended.
@@ -201,18 +192,14 @@ fn room(v: Option<&Value>) -> Option<RoomId> {
     text(v).and_then(|t| uuid::Uuid::parse_str(&t).ok()).map(RoomId::from_uuid)
 }
 
-/// The gate named in a gated pass reason (`gate-refused/<gate>:...`), and nothing else of it.
-/// Only a reason that carries the gate prefix AND a plain identifier as the gate is named; any
-/// other text is her draft's business, so it reads as an unnamed gate (Fable on #4534: a
-/// reason without the prefix must not leak its text before the first colon).
-fn gate_name(reason: Option<&str>) -> PersonaTurnDetail {
-    let gate = reason
-        .and_then(|r| r.strip_prefix(crate::cognition::workspace::GATE_REFUSAL_PREFIX))
-        .and_then(|rest| rest.split(':').next())
-        .filter(|g| !g.is_empty() && g.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
-    match gate {
-        Some(gate) => PersonaTurnDetail::Gated { gate: gate.to_string() },
-        None => PersonaTurnDetail::GatedUnnamed,
+/// The gate a gated pass names in its probe's typed `gate` field, and nothing else of the row: her
+/// pass reason is her draft's business and never read here (Fable on #4534). A field that is not
+/// a plain identifier reads as an unnamed gate.
+fn gate_name(gate: &str) -> PersonaTurnDetail {
+    let plain = !gate.is_empty() && gate.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    match plain {
+        true => PersonaTurnDetail::Gated { gate: gate.to_string() },
+        false => PersonaTurnDetail::GatedUnnamed,
     }
 }
 
@@ -228,7 +215,8 @@ pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTu
         let lamport = text(row.fields.get("lamport"));
         match row.class.as_str() {
             "persona.turn.start" => {
-                let lamport = lamport.unwrap_or_default();
+                // a start row that names no lamport can be matched by no later row of its turn
+                let Some(lamport) = lamport else { continue };
                 by_lamport.insert(lamport.clone(), turns.len());
                 turns.push(PersonaTurnView {
                     lamport,
@@ -248,12 +236,11 @@ pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTu
                     "persona.turn.silent" => {
                         turn.outcome = PersonaTurnOutcome::Silent;
                         // a gate's name is the system's; her own pass reason is private. A row
-                        // from before the probe carried `gated` (#4533) cannot say which it was.
-                        let gated = row.fields.get("gated").map(|g| g.as_bool() == Some(true) || g.as_str() == Some("true"));
-                        turn.detail = Some(match gated {
+                        // from before the probe carried `decided_by` cannot say which it was.
+                        turn.detail = Some(match text(row.fields.get("decided_by")).as_deref() {
                             None => PersonaTurnDetail::PredatesGatedField,
-                            Some(false) => PersonaTurnDetail::Chosen,
-                            Some(true) => gate_name(text(row.fields.get("pass_reason")).as_deref()),
+                            Some("her") => PersonaTurnDetail::Chosen,
+                            Some(gate) => gate_name(gate),
                         });
                     }
                     "persona.turn.inference_failed" => {
@@ -320,7 +307,7 @@ crate::action_command! {
     run(_this, _ctx, p) => {
         let wanted = p.persona.trim().to_string();
         if wanted.is_empty() {
-            return Err(CommandError::Invalid("persona/live-state: name her (name or peer id)".into()));
+            return Err(CommandError::Invalid("name her (name or peer id)".into()));
         }
         let roster = crate::persona::PersonaAircRuntimeRegistry::try_global()
             .map(|reg| reg.roster_snapshot())
@@ -334,7 +321,7 @@ crate::action_command! {
                 if by_prefix.len() > 1 {
                     let names: Vec<&str> = by_prefix.iter().map(|(n, _)| n.as_str()).collect();
                     return Err(CommandError::Invalid(format!(
-                        "persona/live-state: '{wanted}' is the start of {} citizens' ids ({}); give more of it or her name",
+                        "'{wanted}' is the start of {} citizens' ids ({}); give more of it or her name",
                         by_prefix.len(),
                         names.join(", ")
                     )));
@@ -347,10 +334,10 @@ crate::action_command! {
             None => (wanted.clone(), None),
         };
         let as_of_ms = EpochMs::now().millis();
-        let since_ms = p.since_ms.unwrap_or_else(|| as_of_ms.saturating_sub(DEFAULT_WINDOW_MS));
+        let since_ms = p.since_ms;
         let dir = std::env::var(ENV_PROBE_DIR).map_err(|_| {
             CommandError::Invalid(format!(
-                "persona/live-state reads the probe ledger, and it is not being written here ({ENV_PROBE_DIR} is unset): \
+                "the live state is read from the probe ledger, and it is not being written here ({ENV_PROBE_DIR} is unset): \
                  this is a configuration state, not an idle citizen"
             ))
         })?;
@@ -358,7 +345,7 @@ crate::action_command! {
         let classes: HashSet<String> = ["persona.turn", "persona.act"].iter().map(|s| s.to_string()).collect();
         let (needles, turns_wanted) = (
             [Some(name.to_lowercase()), peer.map(|p| p.to_string())],
-            p.turns.unwrap_or(DEFAULT_TURNS),
+            p.turns,
         );
         let scans = tokio::task::spawn_blocking(move || {
             needles
@@ -438,9 +425,9 @@ mod tests {
             row(1, "persona.turn.input_perceived", json!({"persona": "k", "input_room": "cb2e21a1-999a-5a03-a184-df06e4ee7097", "active_room": "5dee0000-0000-4000-8000-000000000001"})),
             row(2, "persona.turn.start", json!({"persona": "Kimi", "lamport": "10", "room_id": "5dee0000-0000-4000-8000-000000000001"})),
             row(3, "persona.act.observed", json!({"persona": "Kimi", "tools": "2", "verbs": "code/shell,code/read", "wrote": false})),
-            row(4, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "10", "gated": false, "pass_reason": "my private reasoning"})),
+            row(4, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "10", "decided_by": "her", "pass_reason": "my private reasoning"})),
             row(5, "persona.turn.start", json!({"persona": "Kimi", "lamport": "11", "room_id": "5dee0000-0000-4000-8000-000000000001"})),
-            row(6, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "11", "gated": true, "pass_reason": "gate-refused/not_speech:bare_call: echo"})),
+            row(6, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "11", "decided_by": "not_speech", "pass_reason": "not_speech:bare_call: echo"})),
             row(7, "persona.turn.start", json!({"persona": "Kimi", "lamport": "12", "room_id": "5dee0000-0000-4000-8000-000000000001"})),
             row(8, "persona.act.observed", json!({"persona": "Kimi", "tools": 1, "verbs": "code/shell", "wrote": true})),
             row(9, "persona.act.observed", json!({"persona": "Kimi", "tools": "4", "wrote": false})),
@@ -484,15 +471,12 @@ mod tests {
         assert_eq!(recent[0].detail, Some(PersonaTurnDetail::PredatesGatedField));
     }
 
-    // what this catches (Fable on #4534): a gated reason WITHOUT the gate prefix leaking her
-    // own text up to its first colon. Only a prefixed reason with a plain identifier as the
-    // gate is named; everything else is an unnamed gate.
+    // what this catches (Fable on #4534): anything but a plain gate identifier named as a gate.
     #[test]
-    fn a_gated_reason_names_only_a_prefixed_plain_gate() {
-        assert_eq!(gate_name(Some("gate-refused/not_speech:bare_call: x")), PersonaTurnDetail::Gated { gate: "not_speech".into() });
-        assert_eq!(gate_name(Some("my private plan: do x")), PersonaTurnDetail::GatedUnnamed, "no prefix: her words stay hers");
-        assert_eq!(gate_name(Some("gate-refused/Her Words:x")), PersonaTurnDetail::GatedUnnamed, "not a plain identifier");
-        assert_eq!(gate_name(None), PersonaTurnDetail::GatedUnnamed);
+    fn a_gated_pass_names_only_a_plain_gate() {
+        assert_eq!(gate_name("not_speech"), PersonaTurnDetail::Gated { gate: "not_speech".into() });
+        assert_eq!(gate_name("Her Words: x"), PersonaTurnDetail::GatedUnnamed, "not a plain identifier");
+        assert_eq!(gate_name(""), PersonaTurnDetail::GatedUnnamed);
     }
 
     // what this catches: probes key a citizen by name in some classes and by peer id in others;

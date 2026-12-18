@@ -67,8 +67,8 @@ pub struct NavActivity {
     /// What kind of activity — room / content / persona (extends to
     /// livekit / game / sim as new [`NavTargetKind`] variants).
     pub kind: NavTargetKind,
-    /// Unread count since the read cursor (0 for non-room / fully-read tabs).
-    pub unread: u32,
+    /// Unread count since the read cursor: `None` where none is counted (a non-room tab, or no digest staged).
+    pub unread: Option<u32>,
     /// The activity purpose the room-purpose seam resolved ("chat", "foundry",
     /// …). Empty = unresolved — honest unknown.
     pub purpose: String,
@@ -124,14 +124,13 @@ pub fn project_nav(user: Uuid, snap: NavSnapshot) -> NavViewState {
                 // the same record (instance · assignee name resolved by the
                 // renderer's roster); the raw room id keeps its identity job
                 // in `id` and retreats from the reading line.
-                let (lineage_parent, display_label) = activity_lineage(&a.id, &a.title);
+                let lineage = activity_lineage(&a.id, &a.title);
                 // The bench solve→run lineage first (it also names the tab); else the
                 // binding's own parent — a run room nests under the room it was
                 // dispatched from, a pipeline under its project, generically.
-                let parent_ref = if lineage_parent.is_empty() {
-                    a.parent.clone().unwrap_or_default()  // unwrap_or: no parent = a top-level activity
-                } else {
-                    lineage_parent
+                let (parent_ref, display_label) = match lineage {
+                    Some(Lineage { parent, label }) => (Some(parent), Some(label)),
+                    None => (a.parent, None),
                 };
                 NavTab {
                     id: a.id,
@@ -204,17 +203,10 @@ impl NavFocus {
     /// The citizen's open non-room activities (persona homes today), in the
     /// order they were opened. Every entry renders as its own tab.
     pub fn open_activities(&self, user: Uuid) -> Vec<(String, NavTargetKind)> {
-        self.inner
-            .lock()
-            .get(&user)
-            .map(|n| {
-                n.open
-                    .iter()
-                    .filter(|(_, kind)| *kind != NavTargetKind::Room)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        let inner = self.inner.lock();
+        // a user with no nav state has opened nothing
+        let Some(nav) = inner.get(&user) else { return Vec::new() };
+        nav.open.iter().filter(|(_, kind)| *kind != NavTargetKind::Room).cloned().collect()
     }
 
     /// Whether the citizen has `target` open (selected and not since closed),
@@ -261,7 +253,7 @@ impl NavFocus {
 /// The shared process-global [`NavFocus`] — same singleton pattern as
 /// `global_channel_bookmarks()`: one focus row per citizen, read by the nav
 /// reader and written by `nav/select`.
-/// The room a session with NO stored focus opens on. The academy base when the node has
+/// The room a session with NO stored focus opens on. The residents' home when the node has
 /// one, else the first room. Before this the fallback was `rooms.keys().next()` — the
 /// first key of a map keyed by room id, i.e. an arbitrary room: the desktop opened on a
 /// paused ten-hour-old `bench-…-mini` run (observed through the eye-node, 2026-09-03 and
@@ -270,7 +262,7 @@ impl NavFocus {
 fn landing_room(rooms: &RoomSet) -> Option<String> {
     rooms
         .iter()
-        .find(|(_, title)| title.as_str() == crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM)
+        .find(|(_, title)| title.as_str() == crate::persona::airc_runtime::RESIDENT_HOME_ROOM)
         .map(|(room, _)| room.to_string())
         .or_else(|| rooms.keys().next().map(|r| r.to_string()))
 }
@@ -521,20 +513,11 @@ impl NavReader for ChannelBookmarksNavReader {
         let activities = rooms
             .iter()
             .map(|(room, title)| {
-                // REAL cursor — the split point of the digest this citizen was
-                // last built. No staged digest → 0 (nothing known yet), the same
-                // honest "no info" the unread branch below reports.
-                let last = digests
-                    .peek(&(user, *room))
-                    .map(|d| d.bookmark)
-                    .unwrap_or(0);
-                // REAL unread from the pre-staged digest when one is staged for
-                // this (citizen, room); no staged digest → no unread info yet (an
-                // honestly-absent badge, never a fabricated "all read").
-                let unread = digests
-                    .peek(&(user, *room))
-                    .map(|d| d.unread().len() as u32)
-                    .unwrap_or(0);
+                // The digest staged for this citizen and room: its split point is her read cursor and its unread
+                // lines her badge. None staged yet is no cursor and no count, never a 0 standing for unknown.
+                let digest = digests.peek(&(user, *room));
+                let last_read = digest.as_ref().map(|d| d.bookmark as i64);
+                let unread = digest.as_ref().map(|d| d.unread().len() as u32);
                 // A room observed before presence named it gets an honest
                 // short-id label, never an invisible empty tab.
                 let title = if title.is_empty() {
@@ -551,7 +534,7 @@ impl NavReader for ChannelBookmarksNavReader {
                     // ONE purpose seam — the tab's description/facet line.
                     purpose: self.purpose.purpose_for(*room),
                     parent: self.purpose.parent_for(*room).map(|p| p.to_string()),
-                    last_read: Some(last as i64),
+                    last_read,
                     opened: current.as_deref() == Some(room.to_string().as_str())
                         || focus_store.is_open(user, &room.to_string()),
                 }
@@ -572,16 +555,17 @@ impl NavReader for ChannelBookmarksNavReader {
         // room per citizen) is the follow-up; these tabs ARE the nav truth
         // today, not a parallel router.
         for (target, kind) in focus_store.open_activities(user) {
-            let title = Uuid::parse_str(&target)
-                .ok()
-                .and_then(|id| self.members.borrow().get(&id).cloned())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| continuum_base::shown_text::shown_text(&target).to_string());
+            let named = Uuid::parse_str(&target).ok().and_then(|id| self.members.borrow().get(&id).cloned()).filter(|name| !name.is_empty());
+            // a target no member names is labelled by its own shown text
+            let title = match named {
+                Some(name) => name,
+                None => continuum_base::shown_text::shown_text(&target).to_string(),
+            };
             activities.push(NavActivity {
                 id: target,
                 title,
                 kind,
-                unread: 0,
+                unread: None,
                 purpose: "persona".to_string(),
                 last_read: None,
                 parent: None,
@@ -724,45 +708,46 @@ impl NavProjectorRegistry {
 }
 
 
+/// Where a tracked solve room sits in the tree, and its reading-line label (#2632 slice a).
+struct Lineage {
+    /// The round's run room it nests under.
+    parent: String,
+    /// `<instance> · <assignee>`, readable by an outsider.
+    label: String,
+}
+
 /// The activity's tree position + humanized reading-line label (#2632 slice a).
 ///
 /// Pure lookup over records the substrate already keeps: a room that hosts a
 /// tracked solve card nests under its round's run room, labeled
-/// `<instance> · <assignee-short>`. Anything untracked stays top-level with
-/// its own title — honest flat, never an invented hierarchy.
-fn activity_lineage(room_ref: &str, title: &str) -> (String, String) {
-    let Ok(room) = uuid::Uuid::parse_str(room_ref) else {
-        return (String::new(), String::new());
+/// `<instance> · <assignee-short>`. Anything untracked has no lineage and stays
+/// top-level with its own title — honest flat, never an invented hierarchy.
+fn activity_lineage(room_ref: &str, title: &str) -> Option<Lineage> {
+    let room = uuid::Uuid::parse_str(room_ref).ok()?;
+    let act = crate::cognition::bench_round::team_for_room(room)?;
+    let run_room = crate::cognition::bench_round::run_room_for_solve(room)?;
+    // `swe--<instance>--<card8>` → `<instance>`; a title outside that shape is
+    // its own instance (label stays honest, never lossy).
+    let instance = match title.strip_prefix("swe--").and_then(|rest| rest.rsplit_once("--")) {
+        Some((instance, _card)) => instance,
+        None => title,
     };
-    let Some(act) = crate::cognition::bench_round::team_for_room(room) else {
-        return (String::new(), String::new());
-    };
-    let Some(run_room) = crate::cognition::bench_round::run_room_for_solve(room) else {
-        return (String::new(), String::new());
-    };
-    // `swe--<instance>--<card8>` → `<instance>`; an unconventional name keeps
-    // its title (label stays honest, never lossy).
-    let instance = title
-        .strip_prefix("swe--")
-        .and_then(|rest| rest.rsplit_once("--").map(|(i, _)| i))
-        .unwrap_or(title);
     // Outsider-readable (Joel, 2026-08-31: "I don't really even comprehend
     // what those rooms are"): `repo__repo-1234` reads as its issue half
     // (`pylint-7114`), and the assignee is her NAME when the registry knows
     // her — a hex prefix labels nothing for a human.
-    let short_instance = instance.rsplit_once("__").map(|(_, tail)| tail).unwrap_or(instance);
-    let who = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
-        .map(|reg| reg.roster_snapshot())
-        .and_then(|snap| {
-            snap.into_iter()
-                .find(|(_, peer)| *peer == act.assignee)
-                .map(|(name, _)| name)
-        })
-        .unwrap_or_else(|| airc_core::shown_id::shown_form(act.assignee));
-    (
-        run_room.to_string(),
-        format!("{short_instance} · {who}"),
-    )
+    let short_instance = match instance.rsplit_once("__") {
+        Some((_repo, issue)) => issue,
+        None => instance,
+    };
+    let named = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
+        .and_then(|reg| reg.roster_snapshot().into_iter().find(|(_, peer)| *peer == act.assignee))
+        .map(|(name, _)| name);
+    let who = match named {
+        Some(name) => name,
+        None => airc_core::shown_id::shown_form(act.assignee),
+    };
+    Some(Lineage { parent: run_room.to_string(), label: format!("{short_instance} · {who}") })
 }
 
 #[cfg(test)]

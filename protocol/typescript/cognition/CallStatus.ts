@@ -3,4 +3,4 @@
 /**
  * How a captured call stands.
  */
-export type CallStatus = "submitted" | "completed" | "failed" | "cancelled" | "incomplete" | "legacy";
+export type CallStatus = "submitted" | "completed" | "failed" | "cancelled" | "incomplete";

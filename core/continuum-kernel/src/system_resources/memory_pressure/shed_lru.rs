@@ -215,14 +215,7 @@ impl<K: Clone + Eq + Hash + Send + Sync, V: ByteSized + Send + Sync> MemoryRepor
             return;
         };
         if share > 0 {
-            let freed = self.shed(share);
-            continuum_base::probe!(
-                class = "memory.shed_lru.shed",
-                cache = self.name,
-                share = share,
-                freed = freed,
-                "a rebuildable cache gave back its share of the host's memory deficit at its priority"
-            );
+            self.shed(share);
         }
     }
 }

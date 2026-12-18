@@ -186,7 +186,9 @@ impl LlamaServerControl for FakeServer {
 pub(super) fn fake_model(id: &str) -> Model {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     Model {
-        weights_bytes: None,
+        // A real row carries its weights (stamped where the GGUF resolves); without them it has no footprint and a
+        // launch refuses it, since its geometry sizes the prompt cache (19f465f98f deleted the fixed CACHE_RAM_MIB).
+        weights_bytes: Some(9 << 30),
         mmproj_bytes: None,
         id: id.to_string(),
         name: None,
@@ -544,6 +546,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
     }

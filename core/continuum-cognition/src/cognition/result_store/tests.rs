@@ -429,6 +429,23 @@
         assert!(level.contains("\"src/module_0/mod.rs\"") && level.contains("\"total\":400"), "{level}");
     }
 
+    // what this catches: a log nested inside a result's structure going on JSON-escaped in one line (a failed job's
+    // 293,722-char log in Aiko's `pr-checks` result, the M5, 2026-12-16), so every reader saw one line and its
+    // summary's tail was the next check's JSON, never cargo's failure section.
+    #[test]
+    fn a_nested_log_goes_on_as_its_own_lines() {
+        let log: String = (0..300).map(|i| format!("test case_{i} ... ok\n")).collect::<String>() + "test result: FAILED. 299 passed; 1 failed";
+        let result = serde_json::json!({ "number": 6405, "checks": [
+            { "name": "lib tests", "state": "failed", "failure": { "log": { "state": "read", "log": log } } },
+            { "name": "lint", "state": "passed", "failure": null },
+        ]});
+        let text = result_text(&result);
+        let (head, body) = text.split_once('\n').expect("a head line, then the log");
+        assert_eq!(body, log, "the log goes on raw, with its own newlines");
+        assert!(head.contains("\"<301 lines below>\"") && head.contains("\"lint\""), "the rest stays on one line, its place marked: {head}");
+        assert!(text.ends_with("test result: FAILED. 299 passed; 1 failed"), "her summary's tail is the failure");
+    }
+
     // what this catches: an id whose content changes after more acts (IntelMac 0051cdcf, 2026-11-14:
     // her thoughts quoted 59db1a33 as 14 lines, then 121, then 58). An id is its content's address
     // and its file is published once: later saves (her reads of it, receipts quoting it whole) are

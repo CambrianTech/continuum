@@ -7,11 +7,10 @@ pub(super) async fn serve_self_tick(
     ctx: &HostedPersona,
     conversation: &mut dyn CitizenConversation,
     opts: &ServeOptions,
-    last_burst_fp: &mut u64,
     wake_room: Option<uuid::Uuid>,
     pending_before_wake: crate::cognition::directed_pending::Observation,
     pending: &mut crate::persona::wake_backlog::PendingInput,
-) {
+) -> Momentum {
     // With `biased;` the inbox was polled first: her mind's wake winning means nothing
     // admissible was queued, so any pending directed flag is stale (raised for a line that
     // filtered at the door). Clear it, or every self-work lane wait yields forever.
@@ -30,7 +29,7 @@ pub(super) async fn serve_self_tick(
     // afford (card 7496ed9d) — the message path stays interactive.
     crate::cognition::audience::with(
         crate::inference::prefill_rate::Audience::Unattended,
-        run_self_cycle(ctx, conversation, opts, last_burst_fp, wake_room, pending),
+        run_self_cycle(SelfCycle { ctx, conversation, opts, wake_room, pending }),
     )
-    .await;
+    .await
 }

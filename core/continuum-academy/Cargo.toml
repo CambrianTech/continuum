@@ -17,6 +17,7 @@ continuum-cognition = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-hands = { workspace = true }
+continuum-host = { workspace = true } # cow_clone: the exam world cp spelling
 continuum-live = { workspace = true }
 continuum-memory = { workspace = true }
 continuum-perception = { workspace = true }
@@ -27,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # the exam help arm is a worker on the one feed
 continuum-context = { workspace = true }
 tool-working-set = { workspace = true }  # the learned tool head: pure policy, no core dependency

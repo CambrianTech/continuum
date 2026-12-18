@@ -235,7 +235,7 @@ impl InferenceLlmModule {
     /// shape (params → request, generate, complete + first-token)
     /// stays the same.
     async fn handle_request(&self, params: Value) -> Result<CommandResult, String> {
-        let request: InferenceRequest = serde_json::from_value(params)
+        let request: InferenceRequest = serde_json::from_value(params) // command wire: the module's JSON params decode once into the typed request
             .map_err(|e| format!("inference-llm: invalid InferenceRequest payload: {e}"))?;
 
         // PR-4: route through the real adapter when wired AND the
@@ -297,7 +297,9 @@ fn spawn_publish_inference_complete(hook: &BusHook, complete: InferenceComplete)
         let bus = hook.bus.clone();
         let registry = hook.registry.clone();
         handle.spawn(async move {
-            publish_inference_complete(&bus, &registry, &complete).await;
+            if let Err(error) = publish_inference_complete(&bus, &registry, &complete).await {
+                continuum_base::probe!(class = "inference.bus.complete_unpublished", %error, "an inference event did not serialize: its subscribers never heard it");
+            }
         });
     }
 }
@@ -309,7 +311,9 @@ fn spawn_publish_first_token_emitted(hook: &BusHook, event: FirstTokenEmitted) {
         let bus = hook.bus.clone();
         let registry = hook.registry.clone();
         handle.spawn(async move {
-            publish_first_token_emitted(&bus, &registry, &event).await;
+            if let Err(error) = publish_first_token_emitted(&bus, &registry, &event).await {
+                continuum_base::probe!(class = "inference.bus.first_token_unpublished", %error, "an inference event did not serialize: its subscribers never heard it");
+            }
         });
     }
 }
@@ -377,6 +381,7 @@ pub(super) async fn run_adapter_inference(
             role: "user".to_string(),
             content: MessageContent::Text(prompt_text.to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: None,
@@ -400,10 +405,11 @@ pub(super) async fn run_adapter_inference(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: Some(request.request_id.as_uuid().to_string()),
+        request_id: request.request_id,
         user_id: None,
         room_id: None,
         purpose: Some("inference-llm".to_string()),
@@ -472,6 +478,7 @@ fn translate_adapter_finish_reason(adapter_reason: &AdapterFinishReason) -> Fini
     match adapter_reason {
         AdapterFinishReason::Stop => FinishReason::Stop,
         AdapterFinishReason::Length => FinishReason::MaxTokens,
+        AdapterFinishReason::Repeated => FinishReason::Repeated,
         AdapterFinishReason::ToolUse => FinishReason::Error {
             reason: "adapter returned ToolUse; inference-llm does not handle tool-use \
                      turns directly (use a different command)"
@@ -492,14 +499,15 @@ mod tests {
     use super::*;
     use crate::inference::page_ref::ArtifactId;
     use crate::identity::PeerId;
+    use crate::ai::RequestId;
     use crate::inference::llm_module::{
-        CompositionPlan, GenerationBudget, InferenceRequestId, SamplingParams,
+        CompositionPlan, GenerationBudget, SamplingParams,
     };
     use uuid::Uuid;
 
     fn sample_request() -> InferenceRequest {
         InferenceRequest {
-            request_id: InferenceRequestId::new(Uuid::from_u128(42)),
+            request_id: RequestId::of(Uuid::from_u128(42)),
             persona: PeerId::from_uuid(Uuid::from_u128(1)),
             composition: CompositionPlan(ArtifactId::new(Uuid::from_u128(100))),
             prompt_tokens: vec![10, 11, 12],
@@ -879,7 +887,7 @@ mod tests {
                 estimated_cost: None,
             },
             response_time_ms: 250,
-            request_id: "stub-rid".to_string(),
+            request_id: crate::ai::RequestId::mint(),
             content: Some(vec![ContentPart::Text {
                 text: "stub adapter completion".to_string(),
             }]),
@@ -888,6 +896,7 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 

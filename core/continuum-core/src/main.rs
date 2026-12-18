@@ -19,7 +19,10 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[cfg(not(target_env = "msvc"))]
 #[allow(non_upper_case_globals)]
-#[unsafe(export_name = "malloc_conf")]
+// tikv-jemalloc-sys prefixes every jemalloc symbol with `_rjem_` (its unprefixed feature is off), so jemalloc reads
+// `_rjem_malloc_conf`: the unprefixed name was never read, and these settings never applied until 2026-12-12 (the M5's
+// binary carried no `malloc_conf` symbol at all, only jemalloc's own `__rjem_malloc_conf`).
+#[unsafe(export_name = "_rjem_malloc_conf")]
 pub static malloc_conf: &[u8] = b"dirty_decay_ms:1000,muzzy_decay_ms:2000\0";
 
 use continuum_core::live::transport::bridge_client::LiveKitAgentManager;
@@ -41,12 +44,12 @@ use continuum_core::routing::{install_probe_tracing, ProbeTracingConfig};
 use continuum_core::start_server;
 use std::env;
 use std::sync::Arc;
-use tracing::info;
 
 /// Install signal handlers that kill all sentinel process groups on shutdown.
 /// This prevents orphaned training processes from eating memory after npm stop.
 ///
-/// Exit semantics: we use `libc::_exit` (the syscall) instead of
+/// Exit semantics: every exit is `continuum_host::self_exit::end` (one line saying when and why,
+/// then the syscall) instead of
 /// `std::process::exit` (which runs C++ static destructors via
 /// `__cxa_finalize_ranges`). Reason: the process holds raw pointers to
 /// llama.cpp objects (Model, Context, LoraAdapter, MtmdContext) whose Rust
@@ -63,7 +66,6 @@ use tracing::info;
 /// The `Drop` impls remain correct for normal lifetime — model unload,
 /// context swap, etc. We're only short-circuiting the process-exit path.
 fn install_shutdown_handlers() {
-    // `libc::_exit` exists on windows-msvc too.
     // One stop for every OS edge (continuum_host::shutdown_signal names them): the CBAR stop
     // (2026-09-02), every module saving and joining in parallel under a bound, replacing a flat 2 s
     // sleep during which nothing saved. The Windows arm ran that flat sleep long after Unix was
@@ -74,9 +76,7 @@ fn install_shutdown_handlers() {
         match continuum_host::shutdown_signal::first_edge().await {
             Ok(edge) => {
                 eprintln!("[continuum-core] {} — save-and-join broadcast, then exit", edge.name());
-                continuum_core::runtime::run_signal_shutdown().await;
-                continuum_sentinel::shutdown_all_sentinels();
-                unsafe { libc::_exit(0) };
+                continuum_core::self_stop::save_then_end(continuum_host::self_exit::Cause::Stop(edge.name())).await;
             }
             Err(e) => eprintln!("[continuum-core] no shutdown edge could be installed, so only a kill stops this process: {e}"),
         }
@@ -108,19 +108,6 @@ fn register_bevy_reporter(
         ),
     );
     pressure_monitor.add_reporter(reporter);
-    tracing::info!("🧠 Bevy memory reporter registered via ready edge");
-}
-
-/// Short human-readable description of each `BootMode` — surfaces
-/// in the boot banner so the operator can see at a glance what the
-/// substrate is expected to support in this run.
-fn boot_mode_description(mode: continuum_core::runtime::BootMode) -> &'static str {
-    use continuum_core::runtime::BootMode;
-    match mode {
-        BootMode::FullCitizen => "hosts personas via AIRC; requires AIRC Healthy",
-        BootMode::InferenceOnly => "no persona hosting; allows degraded AIRC",
-        BootMode::FailFast => "strictest — refuses any degraded capability",
-    }
 }
 
 // ORT panic-filter intentionally NOT in A.2.1 per reviewer #2's
@@ -184,6 +171,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // means "edit the file, reboot" holds under launchd exactly as on the direct path.
     // Every saved value records the build that wrote it: provenance, never compared.
     continuum_saved_state::record_build(env!("CONTINUUM_BUILD_GIT_SHA"));
+    // The in-process engine's warnings and errors become capped probes, never uncapped stderr.
+    continuum_core::inference::native_log_sink::install();
     let applied = continuum_base::config_env::apply_to_process();
     if applied > 0 {
         eprintln!("continuum-core: applied {applied} assignment(s) from config.env");
@@ -271,6 +260,13 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
                 "backtrace of the panic at {loc}"
             );
         }));
+    }
+
+    // launchd opens this file for our stderr and nothing else bounds it. Said, never fatal: a log is not worth a boot.
+    if let Ok(home) = continuum_core::paths::continuum_home() {
+        if let Err(error) = continuum_host::durable::keep_newest_beside(&home.join("logs/service.err.log"), continuum_core::routing::capped_appender::MAX_LOG_BYTES) {
+            eprintln!("[continuum-core-server] service.err.log could not be trimmed: {error}");
+        }
     }
 
     let probe_install = install_probe_tracing(
@@ -395,22 +391,11 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         None => continuum_core::ipc::endpoint_paths::core_socket_path(),
     };
 
-    info!("🦀 Continuum Core Server starting...");
-    info!("   IPC Socket: {socket_path}");
-    info!(
-        "   Boot mode:  {} ({})",
-        boot_mode.label(),
-        boot_mode_description(boot_mode)
-    );
 
     // Create LiveKit agent manager — routes audio/video through LiveKit WebRTC SFU.
     // Handles speak-in-call, inject-audio, ambient, and video track publishing.
     // URL resolved from config.env secrets (LIVEKIT_URL) with dev fallback.
     let livekit_manager = Arc::new(LiveKitAgentManager::new());
-    info!(
-        "🔊 LiveKit agent manager ready (URL: {})",
-        livekit_manager.url()
-    );
 
     // Initialize Hippocampus memory subsystem (task #40). Embedding is async +
     // adapter-routed (never an in-process ONNX model). The GLOBAL manager here
@@ -426,10 +411,6 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // lexical word-overlap floor they were silently stuck on. (This is the
     // "separate addressing follow-up" the old comment promised.) The per-persona
     // recall path still resolves its own neural embedder on spawn.
-    info!(
-        "🧠 Initializing Hippocampus (lazy neural recall embedder; resolves \
-         in-process Qwen3-Embedding on first recall) — no gateway probe on the boot path"
-    );
     let embedding_provider: Arc<dyn continuum_core::memory::EmbeddingProvider> =
         Arc::new(continuum_core::ai::embedding::LazyRecallEmbedder::new());
     let memory_manager = Arc::new(PersonaMemoryManager::new(embedding_provider));
@@ -481,6 +462,15 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // SAME TrackedDir instances to build eviction pools over (one
     // measurement per cache class, shared by reporter + pool).
     let tracked_dirs = continuum_core::system_resources::install_tracked_dirs(tracked_dirs).await?;
+    // A class whose root moved has its files moved once, before any writer of it starts (the engine, the
+    // trainer and the engine-train cleaner all start below): engine-train left cache/ on 2026-12-08.
+    for (class, relocated) in continuum_core::system_resources::disk_reporters::relocate_classes(&home) {
+        match relocated {
+            Ok(relocated) => continuum_base::probe!(class = "disk.class.relocated", class_name = class, ?relocated, "a moved class's files are in its root"),
+            Err(refused) => continuum_base::probe!(class = "disk.class.relocate_refused", class_name = class, %refused,
+                "a moved class's files stay partly at its old root: nothing is overwritten, the next boot tries again"),
+        }
+    }
     let configured_root = std::env::current_dir().map_err(|error| error.to_string())
         .and_then(|cwd| continuum_core::paths::cargo::target_dir(&cwd))
         ;
@@ -490,24 +480,9 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         },
         Err(error) => eprintln!("Configured Cargo root could not be registered: {error}"),
     }
-    // Build trees agents named for themselves under the cache (`CARGO_TARGET_DIR` per session):
-    // found by what cargo wrote, never by name, and registered with the same owner so pressure
-    // can evict them (the M5, 2026-10-26: ~110 GB of unnamed build caches, KV page saves refused).
-    // The listing reads the filesystem: off the async runtime (Cormac on #5439).
-    let cache = home.join("cache");
-    // A panicked or cancelled listing discovers nothing; the named classes stand.
-    let discovered = match tokio::task::spawn_blocking(move || continuum_core::system_resources::cargo_discovery::cargo_targets_under(&cache)).await {
-        Ok(found) => found,
-        Err(error) => {
-            eprintln!("Cargo build-tree discovery did not finish: {error}");
-            Vec::new()
-        }
-    };
-    for target in discovered {
-        if let Err(error) = continuum_core::system_resources::disk_reporters::register_cargo_target(&target).await {
-            eprintln!("Discovered Cargo root {} could not be registered: {error}", target.display());
-        }
-    }
+    // Build trees agents named for themselves under the caches: the registry's one adopter, also run
+    // on every scanner tick so a tree made after boot is owned too.
+    continuum_core::system_resources::disk_reporters::adopt_discovered_cargo_trees().await;
     let _disk_usage_scanner =
         continuum_core::system_resources::DiskUsageScanner::start(tracked_dirs.clone());
     let disk_pressure_monitor = continuum_core::system_resources::DiskPressureMonitor::start(
@@ -518,8 +493,14 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     );
     // The node's parts: started here at boot, held for the core's life, stopped when it exits
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
-    let mut node_parts = continuum_sage::component::Owner::of_node(continuum_sage::dataflow::OwnerId(uuid::Uuid::nil()), 0);
+    let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
     continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
+    // every followed room's work board, folded from the one feed and said as state
+    continuum_core::persona::work_board::boards::start_on(&mut node_parts);
+    // what this process holds of the files it maps, walked at a cadence its own cost sets (ONE-FRAME step 1a)
+    continuum_core::resources::mapped::start_on(&mut node_parts);
+    // the run's account: it hears the engine's typed topics from boot, so every window of this process is covered
+    node_parts.start(continuum_core::cognition::account::Account::start(env!("CONTINUUM_BUILD_GIT_SHA")));
 
     // Start IPC server in background thread FIRST (creates socket immediately).
     // The thread publishes `ipc::subscribe_ready()`'s watch once the Unix
@@ -562,7 +543,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
             // operator's repair is in the error message. Exit non-zero
             // so init systems / orchestrators see the failure instead
             // of an idle-but-alive process.
-            unsafe { libc::_exit(1) };
+            continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Boot(&format!("the IPC server refused to start: {e}")));
         }
     });
 
@@ -596,15 +577,9 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         loop {
             if ipc_ready_rx.changed().await.is_err() {
                 // Sender dropped pre-bind → the IPC thread is going down; its own
-                // _exit(1) may be in flight. Exit non-zero too — never fall through
+                // exit may be in flight. Exit non-zero too — never fall through
                 // alive (the old `return Ok(())` here masked a boot failure).
-                // eprintln! too: libc::_exit(1) does NOT flush the async tracing
-                // appender, so the raw unbuffered stderr write is what the operator
-                // actually sees.
-                let m = "❌ IPC ready watch closed before bind — IPC thread died; exiting 1";
-                tracing::error!("{m}");
-                eprintln!("{m}");
-                unsafe { libc::_exit(1) };
+                continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Boot("the IPC ready watch closed before the bind: the IPC thread died"));
             }
             if *ipc_ready_rx.borrow_and_update() {
                 break;
@@ -615,17 +590,13 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         .await
         .is_err()
     {
-        // eprintln! alongside tracing: libc::_exit(1) skips the async appender
-        // flush, so the raw stderr write is what the operator/service log sees.
         let m = format!(
-            "❌ core did not bind its IPC socket within {}s — boot is wedged before the bind \
+            "the IPC socket was not bound within {}s: boot is wedged before the bind \
              (a pre-bind panic, a hung module constructor or registry load, or the bind itself; \
-             module initialize runs after the bind). Exiting non-zero so the service restarts.",
+             module initialize runs after the bind)",
             boot_deadline.as_secs()
         );
-        tracing::error!("{m}");
-        eprintln!("{m}");
-        unsafe { libc::_exit(1) };
+        continuum_host::self_exit::end("continuum-core", continuum_host::self_exit::Cause::Boot(&m));
     }
 
     // The node's learning parts: the trainer (handed over by start_server) and the engine-train
@@ -705,9 +676,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
             // Initialize STT registry and adapters
             continuum_core::live::audio::stt::init_registry();
             match continuum_core::live::audio::stt::initialize().await {
-                Ok(_) => {
-                    info!("✅ STT adapter initialized successfully");
-                }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(
                         "⚠️  STT adapter not available: {}. STT will return errors until model is loaded.",
@@ -725,9 +694,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
             // Initialize TTS registry and adapters
             continuum_core::live::audio::tts::init_registry();
             match continuum_core::live::audio::tts::initialize().await {
-                Ok(_) => {
-                    info!("✅ TTS adapter initialized successfully");
-                }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(
                         "⚠️  TTS adapter not available: {}. TTS will use fallback (silence).",
@@ -759,7 +726,6 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     install_shutdown_handlers();
 
     // Server is ready — wait for IPC thread (runs until process exits)
-    info!("✅ Continuum Core Server fully started");
     let _ = ipc_handle.join();
 
     Ok(())

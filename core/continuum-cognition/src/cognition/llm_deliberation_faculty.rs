@@ -13,7 +13,7 @@
 //! PERSONA-BRAIN-ARCHITECTURE.md, this faculty does not decide *whether the
 //! persona is allowed* to think. It thinks, and its thought's *result* is the
 //! Decision. Silence (`Pass`) is the model choosing the silence affordance
-//! (`PASS` token, reusing `prompt_assembly::SILENCE_AFFORDANCE_BLOCK` +
+//! (`PASS` token, reusing `prompt_assembly::PRESENCE_BLOCK` +
 //! `looks_like_silence_token` — one silence contract, not a second one) — the
 //! persona's own judgment, never an `@`-trigger or a caste rule.
 //!
@@ -38,10 +38,11 @@ use super::deliberation_budget::turn_message_line_addressed;
 use continuum_base::token_estimate::{estimate_guard_tokens, GUARD_CHARS_PER_TOKEN};
 use super::deliberation_parse::decision_from_response;
 use super::deliberation_prompt;
+use super::genome_slot::{empty_genome, GenomeHandle};
 use super::persona_tools;
 use super::workspace::{Contribution, Decision, Faculty, FacultyId, TurnAttention, TurnVoice, Workspace};
 use crate::ai::adapter::AIProviderAdapter;
-use crate::ai::types::{ActiveAdapterRequest, ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
+use crate::ai::types::{ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
 
 /// Ambient deliberation yields to measured foreground work. Human opportunity
 /// keeps its existing turn class even when the message did not name the persona.
@@ -54,18 +55,6 @@ fn deliberation_slot_class(
         SlotClass::Turn if !attention.requires_priority() => SlotClass::Background,
         class => class,
     }
-}
-
-/// The persona's paged-in genome: the LoRA layers active for this faculty's next
-/// generation. Shared (the [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle)
-/// holds the same handle and pages skills in/out); read wait-free on every
-/// generation via [`ArcSwap`] — virtual memory for skill, the page-in wire the
-/// genome loop trains against. Empty (the default) → base model, no gene.
-pub type GenomeHandle = Arc<ArcSwap<Vec<ActiveAdapterRequest>>>;
-
-/// A fresh, empty genome handle (base model, no gene paged in).
-pub fn empty_genome() -> GenomeHandle {
-    Arc::new(ArcSwap::from_pointee(Vec::new()))
 }
 
 /// A shared, wait-free override of the deliberation sampling temperature. `None`
@@ -102,6 +91,7 @@ mod read_receipt;
 pub use read_receipt::ReadReceipt;
 use self::reply_claim::*;
 mod verdict;
+mod generated_turn;
 mod tool_surface;
 use super::tool_surface::{SelectedSurface, ToolSurface};
 
@@ -225,18 +215,22 @@ pub struct LlmDeliberationFaculty {
     /// the ceiling; deliberately NOT a process global, because that value feeds a
     /// decision and a global read inside a decision makes tests order-dependent.
     pub working_set: Option<super::working_set::WorkingSetRegistry>,
-    /// Her context view across acts (`prompt/epoch.rs`): one epoch that only appends, turned
-    /// over when it outgrows her history's grant.
-    context_view: parking_lot::Mutex<
-        Option<continuum_context::view::View<crate::cognition::context_streams::ContextMessage>>,
-    >,
+    /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
+    /// that only appends, turned over when it outgrows her history's grant.
+    views: prompt::Views,
     /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
+    /// The text that head was sent with, changed only where her head is (`prompt/tools_epoch.rs`).
+    sent_head: parking_lot::Mutex<Option<crate::cognition::working_memory::held_tools::SentHead>>,
+    /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
+    tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
-    /// A measurement fork's (`fork_eval_cycle`): its turns warm their own page, never hers.
-    forked: bool,
+    /// Whose page her turns warm: hers, or a measurement fork's (`fork_eval_cycle`), which never warms hers.
+    page_owner: PageOwner,
+    /// What her hippocampus surfaced, newest frame per room (`context_streams::recall`).
+    recalled: Option<continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>>,
 }
 
 impl LlmDeliberationFaculty {
@@ -266,11 +260,14 @@ impl LlmDeliberationFaculty {
             genome: empty_genome(),
             decoding: relaxed_decoding(),
             working_set: None,
-            context_view: parking_lot::Mutex::new(None),
+            views: prompt::Views::default(),
             tools_epoch: parking_lot::Mutex::new(None),
+            sent_head: parking_lot::Mutex::new(None),
+            tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
-            forked: false,
+            page_owner: PageOwner::Mind,
+            recalled: None,
         }
     }
 
@@ -442,7 +439,7 @@ impl LlmDeliberationFaculty {
     /// after that would be measured against a stale floor. Deriving it means the requirement
     /// tracks reality for free. (#124 — de-hardcode the dynamic system.)
     pub fn framing_floor_tokens(&self) -> u32 {
-        let bare = self.compose_system(&std::collections::BTreeSet::new(), false, false, None);
+        let bare = self.compose_system(&std::collections::BTreeSet::new(), None);
         estimate_guard_tokens(&bare) as u32
     }
 
@@ -696,13 +693,14 @@ pub mod test_support {
             provider: "scripted".to_string(),
             usage: UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "scripted".to_string(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls,
             reasoning: None,
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 

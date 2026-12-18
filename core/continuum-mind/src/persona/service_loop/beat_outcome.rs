@@ -39,7 +39,7 @@ pub(super) const PERCEIVE_SETTLE: std::time::Duration = std::time::Duration::fro
 /// What calls her next, from her senses' published state; pending forever until her senses
 /// start (or after they stop).
 pub(super) async fn next_calling(
-    calling: &mut Option<continuum_sage::dataflow::Reader<crate::persona::senses::Calling>>,
+    calling: &mut Option<continuum_flow::dataflow::Reader<crate::persona::senses::Calling>>,
 ) -> Option<crate::cognition::conversation::Wake> {
     match calling {
         Some(reader) => match reader.changed().await {
@@ -58,6 +58,25 @@ pub(super) async fn her_senses_took(me: uuid::Uuid, wake: crate::cognition::conv
     };
     if !told {
         continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "she took a wake her senses can no longer hear about");
+    }
+}
+
+/// A turn of hers began, whatever woke her: her senses stop offering her own time until her
+/// world moves again.
+pub(super) async fn her_turn_began(me: uuid::Uuid) {
+    if let Some(senses) = crate::persona::senses::of(me) {
+        if !senses.tell(crate::persona::senses::Sensed::Turned).await {
+            continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "a turn began that her senses can no longer hear about");
+        }
+    }
+}
+
+/// Her turn ended, as she ended it: her senses know whether she is runnable again at once or slept.
+pub(super) async fn her_turn_ended(me: uuid::Uuid, end: crate::persona::perception_region::TurnEnd) {
+    if let Some(senses) = crate::persona::senses::of(me) {
+        if !senses.tell(crate::persona::senses::Sensed::TurnEnded(end)).await {
+            continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "a turn ended that her senses can no longer hear about");
+        }
     }
 }
 

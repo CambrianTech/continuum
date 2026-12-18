@@ -328,8 +328,8 @@ impl Domain for Memory {
     type Place = Tier;
     type Quantity = Bytes;
     const NAME: &'static str = "test-placer";
-    const ASKS: crate::dataflow::TopicName = crate::dataflow::TopicName("test/place/asks");
-    const SHORT: crate::dataflow::TopicName = crate::dataflow::TopicName("test/place/short");
+    const ASKS: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("test/place/asks");
+    const SHORT: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("test/place/short");
 }
 
 // what this catches: a placer answering by a promise or an event a lagging consumer can lose (a lost
@@ -340,7 +340,7 @@ impl Domain for Memory {
 async fn an_owner_reads_its_asks_as_state_waiting_then_granted_then_never_here() {
     let bus: &'static crate::component::Bus = Box::leak(Box::new(crate::component::Bus::new()));
     let placer = Placer::<Memory>::new(bus).expect("test: the topics are free"); // expect: the test's own precondition
-    let running = crate::component::start(placer, bus, crate::dataflow::OwnerId(uuid::Uuid::from_u128(7)), 1);
+    let running = crate::component::start(placer, bus, continuum_flow::dataflow::OwnerId(uuid::Uuid::from_u128(7)), 1);
     let mut asks = bus.reader::<Asks<Tier, Bytes>>(Memory::ASKS, key_of(TRAINER));
     let seat = AskId { owner: TRAINER, seq: 1 };
     assert!(running.tell(Act::Room { place: Tier::Vram, capacity: Bytes(32 * GB), budget: Bytes(5 * MB) }).await);
@@ -496,8 +496,8 @@ mod room_by_priority {
         hold(&mut ledger, CORE, 17_402 * MB);
         let kv = hold(&mut ledger, CORE, 8_704 * MB);
         let workspace = hold(&mut ledger, CORE, 3_124 * MB);
-        assert_eq!(ledger.elastic(kv, Tier::Vram, Bytes(2_048 * MB), 8), Ok(()));
-        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(1_024 * MB), 6), Ok(()));
+        assert_eq!(ledger.elastic(kv, Tier::Vram, Bytes(2_048 * MB), Bytes(2_048 * MB), 8), Ok(()));
+        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(1_024 * MB), Bytes(1_024 * MB), 6), Ok(()));
         (ledger, kv, workspace)
     }
 
@@ -540,6 +540,32 @@ mod room_by_priority {
         assert_eq!(granted_now.iter().map(Claim::id).collect::<Vec<_>>(), vec![id], "then the seat is granted");
     }
 
+    // what this catches (Joel, 2026-12-07: "Systems that only reduce usually trend to smallest"): a law that only
+    // ever shrinks. Room no wait needs is offered to the holdings below their want, the higher priority first,
+    // charged to each before it is offered (never more than is free); a wait on the place stops every offer; a
+    // grown holding is still asked back when a higher wait comes.
+    #[test]
+    fn room_no_wait_needs_grows_holdings_toward_their_want_and_a_wait_takes_it_back() {
+        let (mut ledger, kv, workspace) = the_5090();
+        let free = 400 * 1024;
+        assert_eq!(ledger.elastic(kv, Tier::Vram, Bytes(2_048 * MB), Bytes(8_704 * MB + free), 8), Ok(()));
+        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(1_024 * MB), Bytes(3_124 * MB + free), 6), Ok(()));
+        let mut grows = Vec::new();
+        ledger.grows(&mut grows);
+        assert_eq!(grows, vec![GrowTo { id: kv, place: Tier::Vram, to: Bytes(8_704 * MB + free) }], "the higher holding takes all the room");
+        assert_eq!(ledger.free(Tier::Vram), Some(Bytes(0)), "charged before it is offered");
+        ledger.grows(&mut grows);
+        assert!(grows.is_empty(), "nothing left to offer");
+        assert_eq!(ledger.shrink(kv, Tier::Vram, Bytes(free)), Ok(Bytes(8_704 * MB)), "it took none: the room goes back");
+        let Answer::Waiting { id, .. } = ledger.prepare(TRAINER, FIRST, &[Need { place: Tier::Vram, amount: Bytes(SEAT) }]) else { panic!("test: the seat waits") };
+        ledger.grows(&mut grows);
+        assert!(grows.is_empty(), "a wait on the place comes first: no room is offered past it");
+        assert_eq!(ledger.prioritize(id, 9), Ok(()));
+        let mut shrinks = Vec::new();
+        ledger.shrinks(&mut shrinks);
+        assert!(shrinks.iter().any(|shrink| shrink.id == workspace), "the wait outranks both: it asks back what it lacks");
+    }
+
     // what this catches: shrinking for a wait that could not fit even with every elastic holding at its
     // floor, giving up room for nothing.
     #[test]
@@ -561,7 +587,7 @@ mod room_by_priority {
 async fn a_holder_reads_its_shrink_and_the_seat_its_grant_after_the_fenced_release() {
     let bus: &'static crate::component::Bus = Box::leak(Box::new(crate::component::Bus::new()));
     let placer = Placer::<Memory>::new(bus).expect("test: the topics are free"); // expect: the test's own precondition
-    let running = crate::component::start(placer, bus, crate::dataflow::OwnerId(uuid::Uuid::from_u128(8)), 1);
+    let running = crate::component::start(placer, bus, continuum_flow::dataflow::OwnerId(uuid::Uuid::from_u128(8)), 1);
     let mut core = bus.reader::<Asks<Tier, Bytes>>(Memory::ASKS, key_of(SERVING));
     let mut seat = bus.reader::<Asks<Tier, Bytes>>(Memory::ASKS, key_of(TRAINER));
     assert!(running.tell(Act::Room { place: Tier::Vram, capacity: Bytes(32 * GB), budget: Bytes(4 * GB) }).await);
@@ -571,14 +597,14 @@ async fn a_holder_reads_its_shrink_and_the_seat_its_grant_after_the_fenced_relea
     let [(1, Status::Granted(claim))] = held.value.0.as_slice() else { panic!("test: granted, got {:?}", held.value) };
     assert!(claim.consume(Tier::Vram, Bytes(4 * GB)));
     assert!(running.tell(Act::Commit(workspace)).await);
-    assert!(running.tell(Act::Elastic { ask: workspace, place: Tier::Vram, floor: Bytes(GB), priority: 6 }).await);
+    assert!(running.tell(Act::Elastic { ask: workspace, place: Tier::Vram, floor: Bytes(GB), want: Bytes(GB), priority: 6 }).await);
 
     let lesson = AskId { owner: TRAINER, seq: 1 };
     assert!(running.tell(Act::Prepare { ask: lesson, generation: FIRST, needs: vec![Need { place: Tier::Vram, amount: Bytes(12 * MB) }] }).await);
     assert!(running.tell(Act::Prioritize { ask: lesson, priority: 7 }).await);
     let asked = loop {
         let now = core.changed().await.expect("test: the placer runs"); // expect: the test's own precondition
-        if let [(1, Status::Shrink { place: Tier::Vram, to })] = now.value.0.as_slice() {
+        if let [(1, Status::Resize { place: Tier::Vram, to })] = now.value.0.as_slice() {
             break *to;
         }
     };
@@ -609,18 +635,18 @@ mod residents {
         }
     }
 
-    fn facts(held: u64, qos: crate::Qos) -> Facts<Tier, Bytes> {
+    fn facts(held: u64, qos: continuum_flow::Qos) -> Facts<Tier, Bytes> {
         Facts { place: Tier::Vram, held: Bytes(held), qos, waited: Duration::ZERO }
     }
 
     /// A holding nothing can shrink: no code of its own.
-    fn fixed(held: u64, qos: crate::Qos, why: &'static str) -> Box<dyn Resident<Tier, Bytes> + Send> {
+    fn fixed(held: u64, qos: continuum_flow::Qos, why: &'static str) -> Box<dyn Resident<Tier, Bytes> + Send> {
         Box::new(Fixed { facts: facts(held, qos), why })
     }
 
     /// A holding that resizes from `floor` up to what it holds now.
-    fn resizing(held: u64, floor: u64, qos: crate::Qos) -> Box<dyn Resident<Tier, Bytes> + Send> {
-        Box::new(Resizing { facts: facts(held, qos), floor: Bytes(floor), want: Bytes(held), cost: Cost::default(), leaf: Allocation })
+    fn resizing(held: u64, floor: u64, qos: continuum_flow::Qos) -> Box<dyn Resident<Tier, Bytes> + Send> {
+        Box::new(Resizing { facts: facts(held, qos), floor: Bytes(floor), want: Bytes(held), cost: Cost::UNDONE, leaf: Allocation })
     }
     /// The law's priority in these tests: the class alone (the system's point of view).
     fn by_class(row: &Row<Tier, Bytes>) -> u8 {
@@ -643,15 +669,15 @@ mod residents {
     #[test]
     fn a_composite_shares_a_shrink_lowest_class_first_and_never_asks_the_fixed() {
         let mut core = core(vec![
-                fixed(17_402 * MB, crate::Qos::Interactive, "the base model serves live minds"),
-                resizing(8_704 * MB, 2_048 * MB, crate::Qos::Interactive),
-                resizing(3_124 * MB, 1_024 * MB, crate::Qos::Background),
+                fixed(17_402 * MB, continuum_flow::Qos::Interactive, "the base model serves live minds"),
+                resizing(8_704 * MB, 2_048 * MB, continuum_flow::Qos::Interactive),
+                resizing(3_124 * MB, 1_024 * MB, continuum_flow::Qos::Background),
         ]);
         let mut report = Report::default();
         core.report(&mut report);
         assert_eq!(report.rows().len(), 3, "the parent's report is its children's, folded");
         let total: u64 = report.rows().iter().map(|row| row.held.0).sum();
-        let given = core.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(total - 512 * MB), for_qos: crate::Qos::Utility });
+        let given = core.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(total - 512 * MB), for_qos: continuum_flow::Qos::Utility });
         assert_eq!(given, Given::Done { way: Way::Resize, amount: Bytes(512 * MB), took: Duration::ZERO });
         report.clear();
         core.report(&mut report);
@@ -668,8 +694,8 @@ mod residents {
 
     impl Resident<Tier, Bytes> for Call {
         fn report(&self, into: &mut Report<Tier, Bytes>) {
-            let ways = Ways { resize: None, cache_out: None, collapse: Some(Cost::default()) };
-            let row = into.row(Row { place: Tier::Vram, held: Bytes(self.held), want: Bytes(self.held), varies: Varies::Elastic { floor: Bytes(64 * MB), ways }, qos: crate::Qos::Interactive, waited: Duration::ZERO });
+            let ways = Ways { resize: None, cache_out: None, collapse: Some(Cost::UNDONE) };
+            let row = into.row(Row { place: Tier::Vram, held: Bytes(self.held), want: Bytes(self.held), varies: Varies::Elastic { floor: Bytes(64 * MB), ways }, qos: continuum_flow::Qos::Interactive, waited: Duration::ZERO });
             into.requires(row, Tier::Vram, Bytes(self.encoder), "the encoder its level streams through");
         }
         fn shrink(&mut self, ask: ShrinkAsk<Tier, Bytes>) -> Given<Bytes> {
@@ -691,11 +717,11 @@ mod residents {
     fn a_shrink_keeps_what_a_held_row_requires_and_lowers_a_level_instead_of_dropping() {
         let mut core = core(vec![
             Box::new(Call { held: 4 * GB, encoder: 512 * MB }),
-            resizing(2 * GB, 512 * MB, crate::Qos::Background),
+            resizing(2 * GB, 512 * MB, continuum_flow::Qos::Background),
         ]);
         // what the card holds of them: their rows and the encoder the call requires
         let card = 4 * GB + 2 * GB + 512 * MB;
-        let given = core.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(card - 3 * GB), for_qos: crate::Qos::Interactive });
+        let given = core.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(card - 3 * GB), for_qos: continuum_flow::Qos::Interactive });
         assert!(matches!(given, Given::Done { amount: Bytes(moved), .. } if moved == 3 * GB), "3 GiB moved in all: {given:?}"); // each part's own way is its own receipt
         let mut report = Report::default();
         core.report(&mut report);
@@ -712,8 +738,8 @@ mod residents {
 
     impl Resident<Tier, Bytes> for Paging {
         fn report(&self, into: &mut Report<Tier, Bytes>) {
-            let ways = Ways { resize: None, cache_out: Some((Tier::Pinned, Cost::default())), collapse: None };
-            into.row(Row { place: Tier::Vram, held: Bytes(self.held), want: Bytes(self.want), varies: Varies::Elastic { floor: Bytes(0), ways }, qos: crate::Qos::Utility, waited: Duration::ZERO });
+            let ways = Ways { resize: None, cache_out: Some((Tier::Pinned, Cost::UNDONE)), collapse: None };
+            into.row(Row { place: Tier::Vram, held: Bytes(self.held), want: Bytes(self.want), varies: Varies::Elastic { floor: Bytes(0), ways }, qos: continuum_flow::Qos::Utility, waited: Duration::ZERO });
         }
         fn shrink(&mut self, ask: ShrinkAsk<Tier, Bytes>) -> Given<Bytes> {
             self.held = ask.to.0; // the copy is started; its bytes are released when its fence lands
@@ -735,8 +761,8 @@ mod residents {
         let mut holding = Holding::new(Paging { held: GB, want: GB });
         assert_eq!(holding.report().1, 1, "its first report is read at once");
         assert!(!holding.refresh(), "nothing changed: nothing to publish");
-        let first = holding.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(512 * MB), for_qos: crate::Qos::Interactive });
-        let second = holding.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(256 * MB), for_qos: crate::Qos::Interactive });
+        let first = holding.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(512 * MB), for_qos: continuum_flow::Qos::Interactive });
+        let second = holding.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(256 * MB), for_qos: continuum_flow::Qos::Interactive });
         assert_eq!((first.given, second.given), (Given::Pending { way: Way::CacheOut }, Given::Pending { way: Way::CacheOut }));
         assert_ne!(first.ticket, second.ticket, "two asks on one place, two tickets");
         assert_eq!(holding.report().1, 3, "each shrink changed its report");
@@ -759,9 +785,9 @@ mod residents {
     #[test]
     fn a_composite_grows_its_parts_toward_their_wants_highest_class_first() {
         let mut core = core(vec![
-            fixed(2 * GB, crate::Qos::Interactive, "weights"),
+            fixed(2 * GB, continuum_flow::Qos::Interactive, "weights"),
             Box::new(Paging { held: GB, want: 3 * GB }),
-            resizing(GB, GB, crate::Qos::Background),
+            resizing(GB, GB, continuum_flow::Qos::Background),
         ]);
         let given = core.grow(GrowGrant { place: Tier::Vram, to: Bytes(2 * GB + GB + GB + 2 * GB) });
         assert!(matches!(given, Given::Done { amount: Bytes(a), .. } if a == 2 * GB), "{given:?}");
@@ -785,15 +811,15 @@ mod residents {
     // the floor, a grant past the want stops at the want, and the leaf sees only from and to.
     #[test]
     fn the_resizing_level_keeps_floor_and_want_and_its_leaf_writes_one_method() {
-        let mut workspace = Resizing { facts: facts(3 * GB, crate::Qos::Background), floor: Bytes(GB), want: Bytes(4 * GB), cost: Cost::default(), leaf: Allocation };
-        let given = workspace.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(0), for_qos: crate::Qos::Interactive });
+        let mut workspace = Resizing { facts: facts(3 * GB, continuum_flow::Qos::Background), floor: Bytes(GB), want: Bytes(4 * GB), cost: Cost::UNDONE, leaf: Allocation };
+        let given = workspace.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(0), for_qos: continuum_flow::Qos::Interactive });
         assert_eq!(given, Given::Done { way: Way::Resize, amount: Bytes(2 * GB), took: Duration::ZERO }, "down to its floor, never below");
         assert_eq!(workspace.facts.held, Bytes(GB));
         let given = workspace.grow(GrowGrant { place: Tier::Vram, to: Bytes(10 * GB) });
         assert_eq!(given, Given::Done { way: Way::Resize, amount: Bytes(3 * GB), took: Duration::ZERO }, "up to its want, never past");
-        assert!(matches!(workspace.shrink(ShrinkAsk { place: Tier::Pinned, to: Bytes(0), for_qos: crate::Qos::Interactive }), Given::Refused { .. }), "not its place");
-        let mut busy = Resizing { facts: facts(3 * GB, crate::Qos::Background), floor: Bytes(GB), want: Bytes(3 * GB), cost: Cost::default(), leaf: Busy };
-        assert_eq!(busy.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(GB), for_qos: crate::Qos::Interactive }), Given::Refused { why: "a graph is in flight" });
+        assert!(matches!(workspace.shrink(ShrinkAsk { place: Tier::Pinned, to: Bytes(0), for_qos: continuum_flow::Qos::Interactive }), Given::Refused { .. }), "not its place");
+        let mut busy = Resizing { facts: facts(3 * GB, continuum_flow::Qos::Background), floor: Bytes(GB), want: Bytes(3 * GB), cost: Cost::UNDONE, leaf: Busy };
+        assert_eq!(busy.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(GB), for_qos: continuum_flow::Qos::Interactive }), Given::Refused { why: "a graph is in flight" });
         assert_eq!(busy.facts.held, Bytes(3 * GB), "a refused resize holds what it held");
     }
 }
@@ -841,7 +867,7 @@ fn a_field_recording_replays_into_the_same_tables_anywhere() {
     assert!(claim.consume(Tier::Vram, Bytes(4 * GB)));
     for act in [
         Act::Commit(workspace),
-        Act::Elastic { ask: workspace, place: Tier::Vram, floor: Bytes(GB), priority: 6 },
+        Act::Elastic { ask: workspace, place: Tier::Vram, floor: Bytes(GB), want: Bytes(GB), priority: 6 },
         Act::Prepare { ask: seat, generation: FIRST, needs: vec![Need { place: Tier::Vram, amount: Bytes(12 * MB) }] },
         Act::Prioritize { ask: seat, priority: 7 },
     ] {
@@ -852,7 +878,7 @@ fn a_field_recording_replays_into_the_same_tables_anywhere() {
     let mut tables = Vec::new();
     simulated.changed(&mut tables);
     assert_eq!(tables.len(), 2, "both owners' tables, rebuilt whole by the replay");
-    assert!(tables.iter().any(|(owner, Asks(rows))| *owner == SERVING && matches!(rows.as_slice(), [(1, Status::Shrink { to: Bytes(t), .. })] if *t == 4 * GB - 12 * MB)), "the field's shrink ask, simulated: {tables:?}");
+    assert!(tables.iter().any(|(owner, Asks(rows))| *owner == SERVING && matches!(rows.as_slice(), [(1, Status::Resize { to: Bytes(t), .. })] if *t == 4 * GB - 12 * MB)), "the field's shrink ask, simulated: {tables:?}");
     assert!(tables.iter().any(|(owner, Asks(rows))| *owner == TRAINER && matches!(rows.as_slice(), [(1, Status::Waiting { .. })])), "the seat waits, as in the field");
     assert_eq!(field.shortfall(), simulated.shortfall(), "the same shortfall");
     let mut short = PlacerCore::<Memory>::recording(2);
@@ -870,7 +896,7 @@ fn a_holding_declared_elastic_again_is_asked_again_at_the_same_target() {
     let mut core = PlacerCore::<Memory>::recording(64);
     let workspace = AskId { owner: SERVING, seq: 1 };
     let seat = AskId { owner: TRAINER, seq: 1 };
-    let elastic = Act::Elastic { ask: workspace, place: Tier::Vram, floor: Bytes(GB), priority: 6 };
+    let elastic = Act::Elastic { ask: workspace, place: Tier::Vram, floor: Bytes(GB), want: Bytes(GB), priority: 6 };
     for act in [
         Act::Room { place: Tier::Vram, capacity: Bytes(32 * GB), budget: Bytes(4 * GB) },
         Act::Prepare { ask: workspace, generation: FIRST, needs: vec![Need { place: Tier::Vram, amount: Bytes(4 * GB) }] },
@@ -895,7 +921,7 @@ fn a_holding_declared_elastic_again_is_asked_again_at_the_same_target() {
     let shrink_said = |core: &mut PlacerCore<Memory>| {
         let mut changed = Vec::new();
         core.changed(&mut changed);
-        changed.iter().any(|(owner, Asks(rows))| *owner == SERVING && matches!(rows.as_slice(), [(1, Status::Shrink { to: Bytes(t), .. })] if *t == 4 * GB - 12 * MB))
+        changed.iter().any(|(owner, Asks(rows))| *owner == SERVING && matches!(rows.as_slice(), [(1, Status::Resize { to: Bytes(t), .. })] if *t == 4 * GB - 12 * MB))
     };
     assert!(shrink_said(&mut core), "the workspace is asked to make room for the seat");
     core.settle();

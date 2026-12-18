@@ -33,7 +33,7 @@ pub enum WireLeg {
     /// (the relay peer authors it; the sender rides `continuum.source_id`).
     Envelope,
     /// The caller speaks the line through the sender's own airc runtime
-    /// (`publish_text_in_room`) — authored by the real peer, and the ONLY row.
+    /// (`publish_line_in_room`) — authored by the real peer, and the ONLY row.
     CallerSpeaks,
 }
 

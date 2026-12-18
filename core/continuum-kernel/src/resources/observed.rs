@@ -33,9 +33,29 @@ impl Observed {
     }
 }
 
-/// A source's physical use and when the observation behind it began.
+/// A source's physical use, what THIS process holds of it from the same observation, and when that
+/// observation began (one sample epoch per place: Codex on step 1 part 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysicalSample {
     pub used: u64,
+    /// This process's own bytes on the place, measured in the same probe tick as `used`.
+    pub ours: Reading,
     pub observed: Observed,
+}
+
+/// A measurement that may not have been taken: never a number standing in for "unknown" (step 1 part 3,
+/// card c964c4c3). A probe that could not read a term says so, and the account reports it as such.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Measured(u64),
+    Unavailable,
+}
+
+impl From<Option<u64>> for Reading {
+    fn from(bytes: Option<u64>) -> Self {
+        match bytes {
+            Some(bytes) => Self::Measured(bytes),
+            None => Self::Unavailable,
+        }
+    }
 }

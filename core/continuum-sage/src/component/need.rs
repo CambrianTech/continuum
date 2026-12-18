@@ -7,10 +7,10 @@
 //! waiting age, then switch cost). A component's `QOS` is its class floor; `Need` is the live signal.
 
 use super::Key;
-use crate::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 
 /// How much it wants to act, in its own judgment. Ordered: `Content < Want < Urgent`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum Urgency {
     /// Nothing new: happy to rest.
     #[default]

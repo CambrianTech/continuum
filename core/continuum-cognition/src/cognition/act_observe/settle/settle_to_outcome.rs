@@ -46,12 +46,10 @@ pub(super) async fn settle_to_outcome<'c>(
     // deliberations and no single one is canonical (card 0d51573a).
     let mut generation_receipts: Vec<crate::ai::provenance::GenerationReceipt> = Vec::new();
 
-    // Admission uses the caller's budget and lifecycle deadlines, and nothing else ends her
-    // turn. An identical call with identical result TEXT does not prove no progress (a
-    // mutating command can return the same success text each time it changes state; Codex
-    // on #5700), so the substrate never ends a turn on it: she perceives the repetition as a
-    // fact and decides, and the turn's one step budget bounds the work (2026-11-02; the
-    // termination at three repeats, STUCK_LIMIT, is deleted).
+    // Admission uses the caller's budget and lifecycle deadlines. One more thing ends her turn:
+    // a fixed point, an act that cannot change state making the same calls with the same results
+    // as the act before (see the Acted arm). A mutating command can return the same success text
+    // each time it changes state (Codex on #5700), so a write, a shell or a code run never counts as one.
     let mut prior_evidence = None;
     // A workspace-deliverable turn re-perceives on a zero-deliverable Speak (see the Spoke
     // arm). This used to be ONE-SHOT, and the glass box showed what that costs: on
@@ -152,33 +150,9 @@ pub(super) async fn settle_to_outcome<'c>(
                 turn_acts: turn_acts.clone(),
             };
         }
-        // THE ACT'S DEADLINE IS SIZED FROM THE TURN IT MUST HOLD (card ebce2ba0).
-        // `TICK_DEADLINE` was a flat 25 minutes, and on the M5 2026-09-20 it reaped five
-        // generations MID-FLIGHT at 1,207,290 / 1,228,814 / 1,491,253 / 1,492,283 /
-        // 1,492,456 ms of elapsed generation — the deadline expiring, less however far
-        // into the act the model call had started. Each of those left a `cancelled`
-        // capture reading "request future dropped before a terminal response": the
-        // substrate reaping its own healthy work, then reading the silence as a lazy
-        // citizen. A turn whose own stated bound (the `turn_bound` the request carries,
-        // #4277) exceeds the act's cannot finish inside the act.
-        //
-        // So the constant becomes a FLOOR under her measured expectation, never a
-        // ceiling over it — the same rule every waiting seam below already follows.
-        // `act_bound_with_source` covers TWO turn bounds because an act is a lane wait
-        // PLUS the generation after it, and the serving gate's own wait is one.
-        let (act_bound, act_bound_source) = crate::inference::turn_bound::act_bound_with_source(
-            TICK_DEADLINE,
-            cycle.acting().and_then(|body| {
-                crate::cognition::llm_deliberation_faculty::expected_occupancy_for(body.persona_id)
-            }),
-        );
-        let tick_deadline = tokio::time::Instant::now() + act_bound;
         if !first_step {
             if let (Some(input), Some(body)) = (conversation.as_deref_mut(), cycle.acting()) {
-                let received = match tokio::time::timeout_at(tick_deadline, input.perceive_ready()).await {
-                    Ok(received) => received,
-                    Err(_elapsed) => Err("tick deadline exceeded during room input admission; input remains owned by the conversation".into()),
-                };
+                let received = input.perceive_ready().await;
                 let admitted = received.and_then(|messages| {
                     let recipient = crate::cognition::conversation::persona_identity::PersonaIdentity::new(
                         body.persona_id, body.persona_name.clone(),
@@ -187,9 +161,7 @@ pub(super) async fn settle_to_outcome<'c>(
                         if message.peer_id == body.persona_id
                             || crate::cognition::conversation::seen_ids::is_stale(
                                 message,
-                                seen_inputs.get_or_insert_with(|| crate::cognition::conversation::seen_ids::SeenIds::new(
-                                    crate::cognition::conversation::INBOX_CAPACITY,
-                                )),
+                                seen_inputs.get_or_insert_with(crate::cognition::conversation::seen_ids::SeenIds::all),
                                 input_watermark,
                             )
                         {
@@ -285,20 +257,6 @@ pub(super) async fn settle_to_outcome<'c>(
         // [[no-hardcoded-heuristics-to-steer-cognition]]
         if framing.workspace_deliverable && budget_fact_at != Some(acts) {
             if let Some(body) = cycle.acting() {
-                // The probe is the RECEIPT that the fact reached her working
-                // memory — record_fact leaves no structured trace, and "the
-                // stopwatch is visible to her" was unprovable from the live
-                // stream the day it shipped ([[observability-as-substrate]]).
-                let probe_budget_fact = |milestone: &str| {
-                    continuum_base::probe!(
-                        class = "persona.act_budget.fact",
-                        persona = body.persona_name.as_str(),
-                        milestone = milestone,
-                        acts = acts,
-                        budget = ?budget,
-                        "act-budget proprioception fact recorded in working memory"
-                    );
-                };
                 // PRE-GATE WARNING (2026-08-23, measured twice on bib2json):
                 // at a 32-act budget the midpoint fact and the discovery-
                 // saturation gate BOTH land at act 16 — her first pacing
@@ -313,14 +271,12 @@ pub(super) async fn settle_to_outcome<'c>(
                     && discovery_budget.is_some_and(|steps| steps >= 4 && acts == steps - 4);
                 if gate_approaching {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("pre_gate");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] {acts} acts spent, none has changed a file yet.                          This turn's contract withholds further acts after                          {} total unless the workspace has been                          written to — the deliverable is the workspace change, and                          unwritten work is not part of it.",
                         discovery_budget.unwrap_or(acts) // set: gate_approaching requires a bounded budget
                     ));
                 } else if acts == 0 {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("turn_start");
                     body.working_memory.record_fact(&if let TurnBudget::Steps(max_acts) = budget {
                         format!(
                             "[act-budget] This turn grants me {max_acts} act→observe \
@@ -336,13 +292,11 @@ pub(super) async fn settle_to_outcome<'c>(
                     });
                 } else if let Some(max_acts) = budget.remaining(0).filter(|steps| acts == steps / 2) {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("midpoint");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] I have spent {acts} of my {max_acts} acts this turn."
                     ));
                 } else if let Some(max_acts) = budget.remaining(0).filter(|steps| steps.saturating_sub(acts) == 2) {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("two_remaining");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] {acts} of {max_acts} acts spent — 2 remain before I \
                          must settle."
@@ -394,9 +348,7 @@ pub(super) async fn settle_to_outcome<'c>(
         // enrico 2026-10-26, Eitan's generation ran on slot 1 for 75 min, was extended twice,
         // and the act read `lane_starved` because the drop left zero receipts).
         let mut dropped_in_flight = false;
-        let (step, step_metrics, step_receipts) = match until_act_stalls(
-            tick_deadline,
-            act_bound,
+        let (step, step_metrics, step_receipts) = match until_step_ends(
             acting_persona.map(|persona| crate::cognition::admission_clock::ActAt {
                 persona,
                 turn: burst.turn,
@@ -411,39 +363,19 @@ pub(super) async fn settle_to_outcome<'c>(
         .await
         {
             Ok(r) => r,
+            // Her engine was condemned mid-act (an event, never a clock): the turn ends as infra and resumes on the
+            // engine that replaces it.
             Err(abandoned) => {
                 dropped_in_flight = abandoned.dispatched;
-                continuum_base::probe!(
-                    class = "settle.tick.deadline",
-                    room = %room_id,
-                    acts_so_far = acts as u64,
-                    dropped_in_flight = dropped_in_flight,
-                    // WHICH await held, and for how long (card 5e79e1c1): the M5's 25-minute
-                    // parks were anonymous until this, and a stall is fixed by its name.
-                    stage = abandoned.stage.map_or("unnamed", |(name, _)| name),
-                    stage_s = abandoned.stage.map_or(0, |(_, held)| held.as_secs()),
-                    deadline_s = act_bound.as_secs(),
-                    // Which sized it: `turn_bound` = her measured turn raised the floor,
-                    // `floor` = she has no measured turn yet and the constant governed.
-                    // A `floor` row on a slow box is the next thing to fix.
-                    bound_source = act_bound_source.as_str(),
-                    floor_s = TICK_DEADLINE.as_secs(),
-                    "tick exceeded its deadline — ending the turn LOUDLY as infra (never a capability verdict); the hold releases with the drive. Any generation in flight is dropped and says so on persona.generation.dropped"
-                );
                 (
                     SettleStep::InferenceFailed {
                         error: format!(
-                            "tick exceeded {}s deadline ({}) at act {} in stage {} — an in-tick await parked                              (infra), turn ended loudly so the measured hold releases",
-                            act_bound.as_secs(),
-                            act_bound_source.as_str(),
+                            "her engine was condemned at act {} in stage {}: the turn resumes on its replacement",
                             acts,
                             abandoned.stage.map_or("unnamed", |(name, _)| name)
                         ),
                     },
                     None,
-                    // The tick was killed by the watchdog before the Workspace returned, so
-                    // there is no receipt to carry; a generation dropped in flight is
-                    // counted by `dropped_in_flight`, not here.
                     Vec::new(),
                 )
             }
@@ -667,21 +599,45 @@ pub(super) async fn settle_to_outcome<'c>(
                     batch_evidence(&calls, &body.working_memory.recent_acts())
                 });
                 let repeated = evidence.is_some() && evidence == prior_evidence;
+                // Only a batch that cannot change state is a fixed point: a disk write, a shell or
+                // run of code repeated with the same text may have changed the world (Codex on #5700).
+                let stateless = calls.iter().all(|call| {
+                    let verb = crate::cognition::act_observe::observation::ToolVerb::classify(&call.name);
+                    !verb.mutates()
+                        && !matches!(verb, crate::cognition::act_observe::observation::ToolVerb::Shell | crate::cognition::act_observe::observation::ToolVerb::Run)
+                });
                 prior_evidence = evidence;
-                if repeated {
-                    // Sense, not steer: the fact is hers to weigh; the turn goes on.
+                if repeated && stateless {
+                    // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
+                    // progress). The same calls with the same results as the act before: the next
+                    // generation sees the same input and, decoding greedily, makes the same act
+                    // again. The M5, 2026-12-01 07:10-07:18Z: Aiko reasoned "I'll just pass" and
+                    // emitted her previous work/note again, 8 times in one turn, 2-3 min each.
+                    // Recording a fact did not move her (it was a fixed point). A different call, the
+                    // same call with a different result, or any batch that can change state (a write,
+                    // a shell, code run: Codex on #5700) is not a fixed point and goes on. Not
+                    // her pass, so no reason; her next wake is free to continue, like a stop.
                     continuum_base::probe!(
-                        class = "persona.settle.repetition_observed",
+                        class = "persona.settle.ended_on_cycle",
                         room_id = %room_id,
                         acts = acts,
-                        "the same calls returned the same results as the previous act; recorded as a fact, the turn continues"
+                        "the same calls returned the same results as the previous act: the turn ends here"
                     );
-                    if let Some(body) = cycle.acting() {
-                        body.working_memory.record_fact(
-                            "[repetition] My last act made the same calls and got the same results \
-                             as the one before it."
-                        );
-                    }
+                    return SettleOutcome {
+                        room: room_id,
+                        decision: Decision::pass(),
+                        spoken: None,
+                        acts,
+                        world_state: burst.rendered.clone(),
+                        room_updates: Arc::clone(&burst.room_updates),
+                        metrics,
+                        generation_receipts: generation_receipts.clone(),
+                        inference_error: None,
+                        deferred_before_dispatch: false,
+                        capacity_refusal: None,
+                        touched_paths: touched,
+                        turn_acts: turn_acts.clone(),
+                    };
                 }
                 // The observation re-enters perception through MEMORY + the volatile
                 // working-memory recency channel — `apply_act` admitted it and
@@ -715,10 +671,10 @@ pub(super) async fn settle_to_outcome<'c>(
                     turn_acts: turn_acts.clone(),
                 };
             }
-            SettleStep::Passed { reason } => {
+            SettleStep::Passed { reason, by } => {
                 return SettleOutcome {
                     room: room_id,
-                    decision: Decision::Pass { reason },
+                    decision: Decision::Pass { reason, by },
                     spoken: None,
                     acts,
                     world_state: burst.rendered.clone(),
@@ -813,11 +769,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 // turn; it must never HIDE the fault). Only a SUSTAINED fault
                 // (budget spent) surrenders the turn with inference_error, exactly
                 // as before.
-                // A generation the act deadline dropped in flight is no transient fault: its
-                // retry waits out another whole bound on the same engine (up to three, so one
-                // turn held four). It surrenders now, a failed act: demand and a failure for
-                // the resident ledger, never a completion (Fable on #5498).
-                if budget.allows(acts + non_act_steps + 1) && !dropped_in_flight {
+                // A generation her condemned engine dropped is retried the same way, on the engine
+                // that replaces it: giving the turn up would throw away her thought for nothing
+                // (Joel, 2026-12-13: "aborts are just wasted compute").
+                if budget.allows(acts + non_act_steps + 1) {
                     delib_retries += 1;
                     non_act_steps += 1;
                     continuum_base::probe!(

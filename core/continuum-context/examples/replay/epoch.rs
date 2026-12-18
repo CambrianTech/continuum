@@ -139,6 +139,7 @@ mod tests {
             history: Span { floor: 0, min: 0, want: 0 },
             reply: claim(id::REPLY, 100, 100, true),
             view: vec![ViewClaim::from(claim("view/chat", 100, view, false))],
+            view_held: 100, // started at its floor
             price: ContextPrice::Unmeasured,
             trained: TrainedContext::Unreported,
         }

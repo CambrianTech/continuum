@@ -19,20 +19,21 @@ async fn a_transport_without_a_wire_emits_the_whole_answer_as_one_trailing_chunk
                 provider: "stub".into(),
                 usage: Default::default(),
                 response_time_ms: 0,
-                request_id: "stub".into(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: None,
                 reasoning: None,
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         })
     });
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let req = RemoteInferenceRequest::new(crate::ai::types::TextGenerationRequest {
         messages: Vec::new(),
-        ..Default::default()
+        ..crate::ai::types::TextGenerationRequest::mint(Vec::new())
     });
     let out = stub
         .send_request_streaming(req, tx)
@@ -86,6 +87,7 @@ fn req(text: &str) -> RemoteInferenceRequest {
             role: "user".to_string(),
             content: MessageContent::Text(text.to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: None,
@@ -101,15 +103,16 @@ fn req(text: &str) -> RemoteInferenceRequest {
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     })
 }
 
@@ -121,13 +124,14 @@ fn canned_text_response(text: &str) -> TextGenerationResponse {
         provider: "stub".to_string(),
         usage: UsageMetrics::default(),
         response_time_ms: 0,
-        request_id: "stub".to_string(),
+        request_id: crate::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         reasoning: None,
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     }
 }
 

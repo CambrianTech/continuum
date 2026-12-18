@@ -2,7 +2,7 @@
 //! It claims its topic on a bus under its own name and numbers what it says, so whoever hears it
 //! reads one writer's sequence and nobody hand-builds a run id to say it.
 
-use crate::dataflow::{OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation, TopicName};
+use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation, TopicName};
 
 use super::{Bus, Key, Taken};
 
@@ -19,11 +19,21 @@ impl<T: Send + Sync + 'static> Source<T> {
         Ok(Self { publisher: bus.publisher::<T>(topic, key)?, stage: StageId::named(name), said: 0 })
     }
 
+    /// A reader of what this writer says.
+    pub fn reader(&self) -> continuum_flow::dataflow::Reader<T> {
+        self.publisher.reader()
+    }
+
     /// Say `value`, the newest of this writer's sequence.
     pub fn say(&mut self, value: T) {
+        self.say_shared(std::sync::Arc::new(value));
+    }
+
+    /// [`Self::say`] a value the writer also holds, by handle.
+    pub fn say_shared(&mut self, value: std::sync::Arc<T>) {
         self.said += 1;
         let by = RunId { incarnation: StageIncarnation { stage: self.stage, owner: OwnerId(uuid::Uuid::nil()), epoch: 0 }, seq: self.said };
-        self.publisher.publish(value, Provenance { by, from: Vec::new() });
+        self.publisher.publish_shared(value, Provenance { by, from: Vec::new() });
     }
 }
 

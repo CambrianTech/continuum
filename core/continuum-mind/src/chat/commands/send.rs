@@ -147,14 +147,6 @@ crate::action_command! {
                         crate::persona::airc_citizen::room_name_by_id(p.room_id).await
                     {
                         if rt.airc().subscribe_room(&name).await.is_ok() {
-                            continuum_base::probe!(
-                                class = "chat.send.join_on_send",
-                                room = %p.room_id,
-                                room_name = %name,
-                                sender = %sender_id,
-                                "self-peer subscribed on send — its scope had no membership \
-                                 for a room it deliberately addressed; retrying the say",
-                            );
                             publish_err = publish_as_sender(rt.airc(), result.message_id, &params)
                             .await
                             .err();
@@ -206,32 +198,34 @@ async fn publish_as_sender(
     message_id: Uuid,
     params: &ChatSendParams,
 ) -> Result<(), String> {
-    let line = params.transcript_line();
     if params.media.is_empty() {
-        return crate::persona::airc_citizen::publish_text_in_room(
-            airc, params.room_id, &params.text, Some(message_id),
-        ).await.map(|_| ()).map_err(|e| e.to_string());
+        // The operator's own row id rides the wire as HEADER_CONTINUUM_EVENT_ID so inbound
+        // attach reuses it on loopback and ChatStore::persist dedupes to ONE stored row
+        // (card c0c5538e). A spoken line stamps no headers of its own, hence this one
+        // direct publish instead of publish_line_in_room.
+        let mut headers = airc_core::Headers::new();
+        headers.insert(
+            continuum_kernel::routing::airc_realtime_wire::HEADER_CONTINUUM_EVENT_ID.to_string(),
+            message_id.to_string(),
+        );
+        return airc
+            .publish(
+                crate::persona::airc_citizen::publish_target_for(params.room_id),
+                airc_protocol::FrameKind::Message,
+                airc_core::Body::text(&params.text),
+                headers,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string());
     }
-    let inline_json = serde_json::json!({
-        "messageId": message_id.to_string(),
-        "text": line.text,
-        "media": line.media,
-        "senderId": line.sender_id.to_string(),
-        "replyToId": line.reply_to_id.map(|u| u.to_string()),
-    });
-    let payload = crate::routing::airc_realtime::AircRealtimePayload::ExistingSchema {
-        payload: crate::routing::airc_realtime::AircRealtimePayloadRef::inline(
-            crate::routing::airc_realtime::AircRealtimeSchema::ChatTranscript,
-            inline_json,
+    let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value( // airc wire boundary: the shared chat envelope is the JSON wire shape, decoded here to the typed publish codec
+        crate::cognition::conversation::room_event::chat_transcript_envelope(
+            message_id,
+            &params.transcript_line(),
+            EpochMs::now().millis(),
         ),
-    };
-    let envelope = crate::routing::airc_realtime::AircRealtimeEnvelope::new(
-        message_id,
-        params.room_id,
-        airc_core::PeerId::from_uuid(line.sender_id),
-        EpochMs::now().millis(),
-        payload,
-    );
+    ).map_err(|e| format!("chat transcript envelope invalid: {e}"))?;
     airc.publish(
         crate::persona::airc_citizen::publish_target_for(params.room_id),
         airc_protocol::FrameKind::Message,

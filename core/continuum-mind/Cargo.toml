@@ -13,6 +13,7 @@ build = "../continuum-core/build.rs"
 continuum-process = { workspace = true }
 continuum-academy = { workspace = true }
 continuum-kernel = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # her senses are a worker on the dataflow substrate
 continuum-engine = { workspace = true }
 continuum-hands = { workspace = true }
@@ -51,6 +52,8 @@ airc-protocol.workspace = true
 airc-lib.workspace = true
 airc-ipc.workspace = true
 airc-work.workspace = true
+airc-identity.workspace = true # MindStore: her seal, handed to cognition as a saved-state Seal
+continuum-saved-state.workspace = true # the Seal trait her mind store implements
 async-trait.workspace = true
 chrono.workspace = true
 parking_lot.workspace = true

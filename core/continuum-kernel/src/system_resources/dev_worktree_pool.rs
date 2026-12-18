@@ -9,21 +9,19 @@
 //! - clean: no uncommitted change (`git status --porcelain`);
 //! - recreatable: its HEAD is on a remote branch (`git for-each-ref --contains HEAD refs/remotes`);
 //! - not borrowed from: no other object store's alternates name a store inside its git dir;
-//! - idle: not touched within [`IDLE`].
+//! - idle: not touched within [`super::checkout_output::IDLE`].
 //!
-//! Least recently touched first; removal goes through `git worktree remove`, so git's own records stay
+//! Before any removal, idle worktrees give back the build output their project declares
+//! ([`super::checkout_output`]). Least recently touched first; removal goes through `git worktree remove`, so git's own records stay
 //! consistent. A worktree that fails a fact is skipped and named, never forced.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
+use super::checkout_output::{checkouts_by_touch, git, idle, shed_idle_output};
 use super::disk_reporters::TrackedDir;
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
-
-/// How long a worktree must sit untouched before it is a candidate. An agent at work touches its
-/// checkout (builds, edits, git) many times a day; a day untouched is a branch it has left.
-const IDLE: Duration = Duration::from_secs(24 * 3600);
 
 pub struct DevWorktreePool {
     tracked: Arc<TrackedDir>,
@@ -47,35 +45,6 @@ pub enum Kept {
     BorrowedFrom(PathBuf),
     /// git worktree remove refused the removal
     RemoveRefused,
-}
-
-/// The worktrees under `root`, least recently touched first. Their bytes are measured only for one
-/// actually removed: walking every checkout's tree to size it was most of a 20 s relief pass that
-/// removed nothing (the M5, 2026-11-23).
-fn candidates(root: &Path) -> Vec<(PathBuf, SystemTime)> {
-    let mut out: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| {
-            let path = entry.path();
-            let touched = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH); // unwrap_or: an unreadable time sorts first, and the idle check below still guards it
-            (path, touched)
-        })
-        .collect();
-    out.sort_by_key(|(_, touched)| *touched);
-    out
-}
-
-// derived-or-floor: a local git status or rev-parse on one worktree; the bound keeps a wedged git from stalling relief
-const GIT_BOUND: Duration = Duration::from_secs(10);
-
-pub(super) fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let dir = dir.to_str()?; // a non-UTF-8 path is never judged safe to remove
-    let mut all = vec!["-C", dir];
-    all.extend_from_slice(args);
-    super::bounded_command::probe("git", &all, GIT_BOUND).stdout_if_ok().map(|out| out.trim().to_owned())
 }
 
 /// Every alternates file in the repository whose git dir is `common`: the main repo's submodule stores
@@ -108,7 +77,7 @@ type Lenders = std::collections::HashMap<PathBuf, Vec<PathBuf>>;
 
 /// Whether removing `worktree` is safe now, by git's facts; `Ok(admin dir)` when it is.
 fn removable(worktree: &Path, now: SystemTime, touched: SystemTime, lenders: &mut Lenders) -> Result<PathBuf, Kept> {
-    if now.duration_since(touched).unwrap_or_default() < IDLE { // unwrap_or_default: a time in the future is recent
+    if !idle(now, touched) {
         return Err(Kept::Recent);
     }
     let admin = git(worktree, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).ok_or(Kept::NotAWorktree)?;
@@ -168,9 +137,11 @@ impl ResourcePool for DevWorktreePool {
 
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
         let now = SystemTime::now();
-        let mut freed = 0u64;
+        let found = checkouts_by_touch(self.tracked.path());
+        // The first rung: idle worktrees give back the output their project declares, and stay.
+        let mut freed = shed_idle_output(&found, now, want_bytes);
         let mut lenders = Lenders::new();
-        for (worktree, touched) in candidates(self.tracked.path()) {
+        for (worktree, touched) in found {
             if freed >= want_bytes {
                 break;
             }
@@ -200,6 +171,8 @@ impl ResourcePool for DevWorktreePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::checkout_output::IDLE;
+    use std::time::Duration;
 
     fn run(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs").status.success(); // expect: the test needs git

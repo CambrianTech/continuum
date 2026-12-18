@@ -31,6 +31,10 @@ fn ran(name: &str, scale: f64) -> ActiveAdapterRequest {
     ActiveAdapterRequest { scale, ..gene(name) }
 }
 
+fn held(previous: &[ActiveAdapterRequest]) -> Held {
+    previous.iter().map(|gene| (gene.path.clone().into(), gene.scale)).collect()
+}
+
 fn pick_k<'a>(
     need: [f32; 3],
     genes: &[(&str, Option<&'a GeneSignature>)],
@@ -40,7 +44,7 @@ fn pick_k<'a>(
     let vector = unit(need);
     let need = Need { embedder_id: SPACE, vector: &vector, unrelated_null: None };
     let candidates: Vec<Candidate<'a>> = genes.iter().map(|(n, s)| Candidate { gene: gene(n), signature: *s }).collect();
-    select(Some(&need), &candidates, capacity, previous)
+    select(Some(&need), &candidates, capacity, &held(previous))
 }
 
 fn pick<'a>(need: [f32; 3], genes: &[(&str, Option<&'a GeneSignature>)], previous: &[ActiveAdapterRequest]) -> Selection {
@@ -49,6 +53,24 @@ fn pick<'a>(need: [f32; 3], genes: &[(&str, Option<&'a GeneSignature>)], previou
 
 fn scale(sel: &Selection, name: &str) -> f64 {
     sel.phenotype.scale_of(&format!("/genes/{name}.gguf"))
+}
+
+// what this catches (the M5, 2026-11-29 17:39:05, Cormac's ask): the embedder failed (its VRAM
+// lease refused) and returned an empty vector; read as a perception, every gene ran unrouted at
+// 1.0, a new signature, and her whole context re-prefilled. An empty embedding is no perception:
+// she keeps her held genes bit-identical, changed=false.
+#[test]
+fn a_failed_embedding_keeps_her_held_genes_bit_identical() {
+    let near = signature([1.0, 0.0, 0.0], Some(0.5));
+    let far = signature([0.0, 1.0, 0.0], Some(0.5));
+    let previous = [ran("near", 0.73), ran("far", 0.27)];
+    let need = perceived(Uuid::nil(), SPACE, &[], None);
+    assert!(need.is_none(), "an empty embedding is no perception");
+    let candidates: Vec<Candidate<'_>> =
+        [("near", Some(&near)), ("far", Some(&far))].iter().map(|(n, s)| Candidate { gene: gene(n), signature: *s }).collect();
+    let sel = select(need.as_ref(), &candidates, candidates.len(), &held(&previous));
+    assert!(!sel.changed, "her gene set is unchanged");
+    assert_eq!((scale(&sel, "near"), scale(&sel, "far")), (0.73, 0.27), "her held scales, bit-identical");
 }
 
 // what this catches: the one-gene `max_by` (rung 0) and the every-gene-at-1.0 composer the
@@ -131,9 +153,9 @@ fn the_measured_null_lifts_a_diffuse_genes_floor() {
     let vector = unit([0.6, 0.8, 0.0]); // similarity 0.6
     let candidates = [Candidate { gene: gene("diffuse"), signature: Some(&diffuse) }];
     let null = Need { embedder_id: SPACE, vector: &vector, unrelated_null: Some((0.5, 0.1)) };
-    assert!(select(Some(&null), &candidates, 1, &[]).phenotype.genes.is_empty(), "inside its region, outside the null");
+    assert!(select(Some(&null), &candidates, 1, &Held::default()).phenotype.genes.is_empty(), "inside its region, outside the null");
     let without = Need { unrelated_null: None, ..null };
-    assert_eq!(select(Some(&without), &candidates, 1, &[]).phenotype.genes.len(), 1, "its own region alone admits it");
+    assert_eq!(select(Some(&without), &candidates, 1, &Held::default()).phenotype.genes.len(), 1, "its own region alone admits it");
 }
 
 // what this catches: routing pretending to know. A gene with no signature, one signed in another
@@ -151,7 +173,7 @@ fn unroutable_genes_run_at_their_trained_scale_and_no_perception_keeps_the_genom
     let parse = signature([1.0, 0.0, 0.0], Some(0.8));
     let candidates = [Candidate { gene: gene("parse"), signature: Some(&parse) }];
     let before = ran("parse", 0.625);
-    let kept = select(None, &candidates, 1, std::slice::from_ref(&before));
+    let kept = select(None, &candidates, 1, &held(std::slice::from_ref(&before)));
     assert_eq!(kept.phenotype.genes, vec![before]);
     assert!(!kept.changed);
 }
@@ -165,4 +187,29 @@ fn without_one_gene_leaves_every_other_scale_unchanged() {
     assert_eq!(less.genes, vec![ran("lex", 0.4)]);
     assert_eq!(less.scale_of("/genes/parse.gguf"), 0.0);
     assert_eq!(p.without("/genes/absent.gguf"), p);
+}
+
+// what this catches (card 81af5ae5; the M5 on 940c244280, 2026-11-29 06:04:29Z): her scales recomputed after a
+// restart although her set and every held token matched, a 95,486-token re-prefill. The composer holds what the
+// engine says her blocks were computed under, f32 as the engine applies it, so the same set runs bit for bit.
+#[test]
+fn a_restart_keeps_the_scales_her_blocks_hold() {
+    let parse = signature([1.0, 0.0, 0.0], Some(0.8));
+    let lex = signature([0.8, 0.6, 0.0], Some(0.8));
+    let genes = [("parse", Some(&parse)), ("lex", Some(&lex))];
+    let first = pick([1.0, 0.3, 0.0], &genes, &[]);
+    let persona = Uuid::new_v4();
+    assert_eq!(Held::of(persona), Held::default(), "a mind the engine never said holds nothing");
+    let applied = first.phenotype.genes.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone().into(), scale: gene.scale as f32 });
+    crate::inference::applied_basis::say(persona, crate::inference::applied_basis::AppliedBasis { genes: applied.collect() });
+    let after = select(
+        Some(&Need { embedder_id: SPACE, vector: &unit([1.0, 0.45, 0.0]), unrelated_null: None }),
+        &genes.iter().map(|(n, s)| Candidate { gene: gene(n), signature: *s }).collect::<Vec<_>>(),
+        genes.len(),
+        &Held::of(persona),
+    );
+    for gene in &after.phenotype.genes {
+        assert_eq!(gene.scale as f32, first.phenotype.scale_of(&gene.path) as f32, "{} runs at the scale her blocks hold", gene.name);
+    }
+    assert!(!after.changed, "the same set at the held scales is no change");
 }

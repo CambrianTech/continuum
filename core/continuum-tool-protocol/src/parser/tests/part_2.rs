@@ -465,7 +465,7 @@ use super::*;
             "registered alias + slash-token both lift: {calls:?}"
         );
         assert_eq!(calls[0].name, "file_tree");
-        assert_eq!(calls[0].input["max_depth"], 2);
+        assert_eq!(calls[0].input["max_depth"], "2", "offered no tool, her value is the text she wrote");
         assert_eq!(calls[1].name, "code/list");
         assert!(calls[1].input.as_object().unwrap().is_empty());
 

@@ -72,7 +72,7 @@ async fn an_admitted_turn_survives_restarts_and_each_restart_reports_it_once() {
     let (name, persona, room) = ("obligation-restart", Uuid::new_v4(), Uuid::new_v4());
 
     let before_stop = super::training_credit::data_runtime();
-    let loop_one = Obligations::new(&before_stop, persona, name);
+    let loop_one = Obligations::new(&before_stop, crate::persona::obligation::test_resident(persona), name);
     let report = loop_one.report_interrupted(1).await.map(|found| found.report);
     assert_eq!(report, Some(InterruptedReport { open: 0, newly_interrupted: 0 }), "a fresh store owes nothing");
     let Admission::Confirmed(turn) = loop_one.admit(room, &trigger(room, "cut by the stop"), None, 2, None).await else {
@@ -82,7 +82,7 @@ async fn an_admitted_turn_survives_restarts_and_each_restart_reports_it_once() {
     drop(before_stop);
 
     let first_restart = super::training_credit::data_runtime();
-    let loop_two = Obligations::new(&first_restart, persona, name);
+    let loop_two = Obligations::new(&first_restart, crate::persona::obligation::test_resident(persona), name);
     assert_eq!(
         loop_two.report_interrupted(10).await.map(|found| found.report),
         Some(InterruptedReport { open: 1, newly_interrupted: 1 }),
@@ -92,7 +92,7 @@ async fn an_admitted_turn_survives_restarts_and_each_restart_reports_it_once() {
     drop(first_restart);
 
     let second_restart = super::training_credit::data_runtime();
-    let loop_three = Obligations::new(&second_restart, persona, name);
+    let loop_three = Obligations::new(&second_restart, crate::persona::obligation::test_resident(persona), name);
     assert_eq!(
         loop_three.report_interrupted(20).await.map(|found| found.report),
         Some(InterruptedReport { open: 1, newly_interrupted: 0 }),
@@ -167,7 +167,7 @@ async fn effects_are_recorded_in_order_and_a_mark_without_a_row_is_refused() {
     crate::persona::register_substrate_orm_entities(crate::orm::OrmEntityRegistry::global()).unwrap(); // unwrap: test fixture
     let executor = super::training_credit::data_runtime();
     let (name, persona, room) = ("obligation-effects", Uuid::new_v4(), Uuid::new_v4());
-    let obligations = Obligations::new(&executor, persona, name);
+    let obligations = Obligations::new(&executor, crate::persona::obligation::test_resident(persona), name);
     assert!(obligations.report_interrupted(0).await.is_some(), "the store is readable");
     let Admission::Confirmed(turn) = obligations.admit(room, &trigger(room, "act then speak"), None, 1, None).await else {
         panic!("a healthy store confirms admission");
@@ -211,7 +211,7 @@ async fn a_retry_reconciles_the_same_candidate_and_never_mints_a_second_row() {
     };
     assert_eq!(candidate, row.id, "the attempt names its candidate");
 
-    let obligations = Obligations::new(&executor, persona, name);
+    let obligations = Obligations::new(&executor, crate::persona::obligation::test_resident(persona), name);
     assert_eq!(
         obligations.admit(room, &trigger(room, "committed unseen"), None, 2, Some(candidate)).await,
         Admission::Confirmed(candidate),

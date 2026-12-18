@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::{Delivered, Key, Component};
-use crate::dataflow::{Emitter, InputRevision, Provenance, Publisher, RunId, TopicName};
-use crate::StageInput;
+use continuum_flow::dataflow::{Emitter, InputRevision, Provenance, Publisher, RunId, TopicName};
+use continuum_flow::StageInput;
 
 /// The component's own input, filled once its worker exists (before any input is handled).
 pub(super) struct InputSlot<I>(Arc<OnceLock<StageInput<Delivered<I>>>>);
@@ -20,6 +20,28 @@ impl<I> Default for InputSlot<I> {
 impl<I> Clone for InputSlot<I> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
+    }
+}
+
+/// Work run with [`Ctx::run`] panicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Panicked;
+
+/// A component's own input, held by work it started so that work can say what it has as it goes.
+pub struct Inbox<I> {
+    input: StageInput<Delivered<I>>,
+}
+
+impl<I> Clone for Inbox<I> {
+    fn clone(&self) -> Self {
+        Self { input: self.input.clone() }
+    }
+}
+
+impl<I> Inbox<I> {
+    /// Hand `input` to the component; false once it has stopped.
+    pub async fn send(&self, input: I) -> bool {
+        self.input.send(Delivered::act(input)).await.is_ok()
     }
 }
 
@@ -37,7 +59,7 @@ pub struct Ctx<P: Component> {
     from: Option<InputRevision>,
     myself: InputSlot<P::Input>,
     /// Its pending deadlines on the node's clock; dropping one cancels it.
-    timers: HashMap<Key, crate::clock::Alarm>,
+    timers: HashMap<Key, continuum_flow::clock::Alarm>,
     /// How much it wants to act, in its own judgment; published by the engine after each input.
     urgency: super::Urgency,
     /// Its subscription windows by topic, to resize live.
@@ -98,7 +120,7 @@ impl<P: Component> Ctx<P> {
     pub fn after(&mut self, key: Key, after: Duration, input: P::Input) {
         self.cancel(key);
         let Some(myself) = self.myself.0.get().cloned() else { return };
-        let alarm = crate::clock::at(tokio::time::Instant::now() + after, move || {
+        let alarm = continuum_flow::clock::at(tokio::time::Instant::now() + after, move || {
             tokio::spawn(async move {
                 if myself.send(Delivered::act(input)).await.is_err() {
                     continuum_base::probe!(class = "sage.component.timer_after_stop", component = P::NAME, "a component stopped before its timer fell due");
@@ -124,6 +146,24 @@ impl<P: Component> Ctx<P> {
                 Err(join) => continuum_base::probe!(class = "sage.component.off_failed", component = P::NAME, why = %join, "a component's off-worker work did not finish"),
             }
         });
+    }
+
+    /// Run `work`, a future (a command, a network read), off this component's worker, and hand what it ends with to
+    /// this component as an input through `into`: [`Ctx::off`] for async work. A panic inside it reads as
+    /// [`Panicked`], never a silence, so whatever waits on it hears that it ended (MIND-PARTS §8b, Hands).
+    pub fn run<R: Send + 'static>(&self, work: impl std::future::Future<Output = R> + Send + 'static, into: impl FnOnce(Result<R, Panicked>) -> P::Input + Send + 'static) {
+        let Some(myself) = self.myself.0.get().cloned() else { return };
+        tokio::spawn(async move {
+            let ended = tokio::spawn(work).await.map_err(|_| Panicked);
+            if myself.send(Delivered::act(into(ended))).await.is_err() {
+                continuum_base::probe!(class = "sage.component.run_after_stop", component = P::NAME, "a component stopped before the work it ran ended");
+            }
+        });
+    }
+
+    /// Where work this component started (with [`Ctx::run`]) says what it has so far, as this component's own input.
+    pub fn inbox(&self) -> Option<Inbox<P::Input>> {
+        self.myself.0.get().cloned().map(|input| Inbox { input })
     }
 
     /// Drop the timer under `key`, if any.

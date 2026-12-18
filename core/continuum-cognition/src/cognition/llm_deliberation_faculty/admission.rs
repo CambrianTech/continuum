@@ -126,13 +126,12 @@ impl LlmDeliberationFaculty {
         };
         // One acquisition future owns the queue entry for this turn. An estimate
         // expiring reports contention but never drops or recreates that future.
-        let (wait, acquire) = crate::inference::resource_admission::serving_lane_request(
+        let acquire = crate::inference::resource_admission::serving_lane_request(
             Some(self.persona_id),
             priority,
             expected,
         );
-        let admission = crate::cognition::admission_clock::stage("deliberation.lane", crate::cognition::admission_clock::waiting(
-            wait,
+        let admission = crate::cognition::admission_clock::stage("deliberation.lane",
             observe_wait(acquire, tokio::time::sleep(lane_bound), || {
                 continuum_base::probe!(
                     class = "delib.gate.wait_estimate_exceeded",
@@ -144,7 +143,7 @@ impl LlmDeliberationFaculty {
                     "lane wait exceeded its estimate; retaining the same admission request and queue position"
                 );
             }),
-        ));
+        );
         let _lane = if ws.attention.requires_priority() {
             admission.await
         } else {

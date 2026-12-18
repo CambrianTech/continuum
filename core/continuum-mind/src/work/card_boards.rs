@@ -10,7 +10,7 @@ use continuum_hands::commands::code::github::card_verdict::{BoardsUnread, CardBo
 use continuum_hands::commands::code::github::pr_merge::CodeGithubPrMerge;
 
 use crate::persona::operator_peer::persona_runtime;
-use crate::persona::work_board::board_index::boards;
+use crate::persona::work_board::her_boards::boards;
 use crate::persona::PersonaAircRuntimeRegistry;
 use crate::sdk_codegen::{ActionCommand, Ctx};
 

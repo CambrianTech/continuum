@@ -8,6 +8,24 @@ resolution) and the doctrine memories [[design-the-persona-as-a-being]],
 [[persona-is-a-base-plus-genome-costumes-tried-on-per-activity]],
 [[model-fit-is-the-priority-single-machine-first]], [[misfit-grid-is-a-distributed-moe]].
 
+## Where the nursery stands (read in code, 2026-12-10)
+
+This chapter owns how a mind is born. It is indexed from [docs/README.md](../README.md#runtime-architecture); the
+model she runs on is [DYNAMIC-PERSONA-AND-MODEL.md](DYNAMIC-PERSONA-AND-MODEL.md).
+
+| Part of this design | In code today |
+|---|---|
+| A durable, coherent card (name, gender, pronouns, avatar, voice seed) persisted with her seed | built: `continuum-mind/src/persona/card.rs` `PersonaCard::genesis`, `PersonaSeedFile::V2` |
+| Coherence gap 1, avatar ignores gender | fixed: `continuum-live/src/live/avatar/selection.rs:82` filters by her gender |
+| Birth as a command | built: `persona/spawn` (`continuum-mind/src/commands/persona/spawn.rs`), same birth core as boot |
+| The roster as data | partly: boot reads the default experience's `citizens`; `plan_for_roles` still drops every role after the first with an error (`spawner_module.rs`) |
+| Gender drawn once from her id | not yet: `genesis` reads gender from her NAME first and her id only when the name is unisex |
+| The chain of continuous traits (stature, mass, voice, face, age), pinned edits, generator version | not built; `project_persona` was removed with no caller |
+| Voice seeded from her identity | not checked today (`continuum-live/src/live/audio/tts/mod.rs:358` hashes the `voice` argument; what callers pass was not read) |
+| Component catalogs as data (avatars, voices, names, archetypes) | not built: `AVATAR_CATALOG` and the name pools are Rust tables |
+
+File paths in "Current seams" below are from before the crate cuts; the table above has today's.
+
 ## The vision
 
 Every user meets a persona **no one else has** — and it has to *impress*. Think
@@ -56,6 +74,23 @@ A pure function: `genesis(seed) -> PersonaIdentity`.
 
   Because avatar/voice/name are each drawn from a `gender`-filtered pool, a
   feminine avatar with a masculine voice is **unrepresentable**. That's the shine.
+
+- **The draw is a chain of continuous traits, not a set of lists** (Joel, 2026-12-09: "things chained. So
+  gender, voice and appearance tied together for example, even mass too"). Each trait is a node in a small
+  dependency graph. It draws from a distribution conditioned on its parents, seeded by
+  `hash(seed, trait, generator_version)`, the way Minecraft derives terrain from one world seed:
+  - gender → stature and mass → build and proportions;
+  - gender + stature + mass → vocal tract length and fold mass → pitch and formants → a voice embedding;
+  - gender + build + mass → face and body shape parameters (VRM blendshapes, proportions);
+  - age → voice texture, skin, gait.
+
+  Coherence is physical correlation, not a filtered pool: a heavier, taller mind has a lower voice the way a
+  person does. Because the values are continuous, the trait space is effectively unlimited, so uniqueness
+  comes from the space itself.
+- **Edits pin a node; the children she did not pin follow it.** Her own edits and her user's edits are
+  attributed overrides on the generated base. Change her mass, and her voice re-derives from it unless she
+  pinned the voice herself. Regeneration never wipes an override. A mind records the generator version that
+  made her, so a better generator never silently changes who she is.
 
 - **Fail loud, never fabricate.** If a filtered pool is empty (e.g. no feminine
   voices installed), fail loud naming the missing pool — never silently substitute

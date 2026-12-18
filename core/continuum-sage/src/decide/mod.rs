@@ -5,7 +5,7 @@
 //! and its constraints (outcomes no policy may trade). A policy chooses inside the envelope by index;
 //! the resource's owner executes the choice and reports what happened, which closes the record and is
 //! what the policy learns from at that moment. Records name the revisions a decision read (SAGE's
-//! [`crate::dataflow::InputRevision`]), never copies of owner payloads, so another policy can be
+//! [`continuum_flow::dataflow::InputRevision`]), never copies of owner payloads, so another policy can be
 //! replayed on exactly what was known, in the order it became known.
 //!
 //! It decides at every lane step, so a decision allocates nothing once its buffers reach their high-water mark: actions are `Copy`
@@ -19,20 +19,34 @@
 
 mod algorithms;
 mod capacity;
+mod chunk_curve;
+pub mod calibration;
+pub mod capture;
+pub mod packed;
 pub mod cases;
 mod linear_ucb;
+mod selection;
+mod slack;
 mod measured;
+mod open;
 mod policy;
 mod record;
 mod replay;
 mod ridge;
+mod surprise;
 mod use_case;
 
+pub use calibration::{Amount, Fits, Linear, Rising};
 pub use capacity::{Capacity, Lease, Price, Rate};
-pub use measured::{Ewma, Fraction, LineFit, Measured, Window};
+pub use chunk_curve::ChunkCurve;
+pub use open::Open;
+pub use measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
-pub use linear_ucb::{Featured, LinearUcb};
+pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
+pub use selection::{Alias, Selected, Selection, NAME as SELECTION};
 pub use ridge::{Predicted, Ridge};
+pub use slack::Slack;
+pub use surprise::Surprise;
 pub use policy::{Baseline, Choice, Param, Policy, PolicyId, Refused};
 pub use record::{DecisionId, Decided, Decider, Record, Verdict};
 pub use replay::{replay, Replayed};

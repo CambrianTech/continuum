@@ -24,7 +24,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::capacity::gossip::{global_ledger, CapacityOffer, PUBLISH_INTERVAL_MS};
+use crate::capacity::gossip::{CapacityOffer, PUBLISH_INTERVAL_MS};
 use crate::resources::{ResourceDaemon, ResourceKind};
 use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModulePriority, ServiceModule};
 use airc_core::RoomId;
@@ -130,18 +130,6 @@ impl ServiceModule for GridCapacityModule {
             .execute_json("airc/realtime-publish", json!({ "envelope": envelope }))
             .await
             .map_err(|e| format!("grid-capacity offer publish failed: {e}"))?;
-
-        // Glass box: speak on change (rounded GB), silent on a steady offer.
-        let free_gb = offer.gpu_free_bytes_live / 1_000_000_000;
-        if self.last_probed_free_gb.swap(free_gb, Ordering::AcqRel) != free_gb {
-            continuum_base::probe!(
-                class = "grid.capacity.offer",
-                free_gb = free_gb,
-                total_gb = (offer.gpu_total_bytes / 1_000_000_000),
-                heard_peers = global_ledger().heard_count(),
-                "capacity offer published to the grid",
-            );
-        }
         Ok(())
     }
 

@@ -52,6 +52,46 @@ impl Shape for HotPathCopies {
     }
 }
 
+/// The directories every act or every engine step runs through. A file here is judged whether or not it carries the
+/// header: 518 copies stood in them unseen, one of which copied a mind's whole conversation once per turn she had
+/// written (2026-12-17), because the zero rule reads only files that declare themselves.
+const HOT: &[&str] = &[
+    "core/continuum-engine/src/inference/backends/",
+    "core/continuum-engine/src/inference/llamacpp_adapter/",
+    "core/continuum-cognition/src/cognition/llm_deliberation_faculty/",
+    "core/continuum-cognition/src/cognition/workspace_cycle/",
+    "core/continuum-cognition/src/cognition/persona_workspace/",
+    "core/continuum-context/src/",
+    "core/continuum-persona-engine/src/",
+    "core/continuum-persona-llama/src/",
+];
+
+/// `copies_where_minds_run`: a copy in a [`HOT`] directory. The count only falls.
+pub struct CopiesWhereMindsRun;
+
+impl Shape for CopiesWhereMindsRun {
+    fn name(&self) -> &'static str {
+        "copies_where_minds_run"
+    }
+
+    fn advice(&self) -> &'static str {
+        "In this order: `&T` or a slice read in place (an Arc handle across threads); `&mut T`, or a move; rarely a copy, and \
+         only of the part needed (DEVELOPMENT-DOCTRINE.md, \"How data is passed\"). \
+         A copy that truly runs off the hot path says why on its own line with `// cold: <why>`."
+    }
+
+    fn sites(&self, unit: &Unit) -> Vec<Site> {
+        if unit.text.target != Target::Library || !HOT.iter().any(|dir| unit.text.repo.starts_with(dir)) {
+            return Vec::new();
+        }
+        let cold = |line: usize| unit.lines.get(line.wrapping_sub(1)).is_some_and(|text| text.contains(COLD));
+        (0..unit.code.len())
+            .filter(|&at| site(&unit.code, at) == Some(COPY) && !cold(unit.code[at].line))
+            .map(|at| Site { line: unit.code[at].line, what: COPY })
+            .collect()
+    }
+}
+
 /// The site that starts at `at`, if one does.
 fn site(code: &[crate::lexer::tokens::Token], at: usize) -> Option<&'static str> {
     let token = &code[at];
@@ -88,6 +128,20 @@ mod tests {
         let hot = "//! hot-path: every step\nfn f(a: &[i32]) {\n    let b = a.to_vec();\n    let s = format!(\"{a:?}\");\n    let v = Vec::new();\n    let h = std::sync::Arc::clone(&x);\n    let w = Vec::with_capacity(8); // cold: once at start\n}\n";
         assert_eq!(found(hot), [COPY, TEXT, ALLOCATION], "to_vec, format!, Vec::new; Arc::clone is a handle; the cold line is justified");
         assert!(found("fn f(a: &[i32]) { let b = a.to_vec(); }").is_empty(), "a file that is not hot is not judged");
+    }
+
+    // what this catches: a copy where minds run, in a file that never declared itself hot; a handle, a cold line and a
+    // directory minds do not run through stay quiet. The tree's count only falls.
+    #[test]
+    fn copies_where_minds_run_only_fall() {
+        let sites = |repo: &str| {
+            let src = "fn f(a: &A) {\n    let b = a.clone();\n    let h = Arc::clone(&x);\n    let c = a.clone(); // cold: once at start\n}\n";
+            let text = Text { repo: repo.into(), krate: CrateDir("x".into()), half: Half::Production, target: Target::Library, text: src.into() };
+            CopiesWhereMindsRun.sites(&Unit::of(&text)).len()
+        };
+        assert_eq!(sites("core/continuum-engine/src/inference/llamacpp_adapter/spliced.rs"), 1);
+        assert_eq!(sites("core/continuum-grid/src/grid/audit.rs"), 0);
+        crate::shapes::hold(CopiesWhereMindsRun);
     }
 
     // what this catches: any unjustified copy, text or allocation in a file marked hot.

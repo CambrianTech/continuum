@@ -5,8 +5,8 @@ use super::delivered::{Delivered, What};
 use super::observe::Meter;
 use super::wiring::Wiring;
 use super::{ctx, presence_key, Bus, Component, Ctx, Need, Observe, Presence, Running, Telemetry, Urgency, NEED, OBSERVE, PRESENCE, TELEMETRY};
-use crate::dataflow::{OwnerId, Publisher, Reader, RunId, StageId, StageIncarnation, TopicName};
-use crate::{spawn_stage, Capacity, Qos, Stage};
+use continuum_flow::dataflow::{OwnerId, Publisher, Reader, RunId, StageId, StageIncarnation, TopicName};
+use continuum_flow::{spawn_stage, Capacity, Qos, Stage};
 
 struct Worker<P: Component> {
     component: P,
@@ -93,7 +93,7 @@ impl<P: Component> Stage for Worker<P> {
     /// Acting while it has work and Ready when the batch is done, its need and its numbers once
     /// (measured 2026-11-23, M5: three publishes per input were ~500 ns of the base's cost).
     async fn handle_all(&mut self, inputs: &mut std::collections::VecDeque<Delivered<P::Input>>) {
-        let watched = self.observe.latest().is_some_and(|switch| *switch.value == Observe::Timing);
+        let watched = self.observe.latest().is_some_and(|switch| switch.value.timing());
         let mut handled = false;
         while let Some(delivered) = inputs.pop_front() {
             handled |= self.take(delivered, inputs.len(), watched).await;

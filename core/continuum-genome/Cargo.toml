@@ -11,6 +11,7 @@ repository = "https://github.com/CambrianTech/continuum"
 # re-exports `genome` under its old path.
 
 [dependencies]
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }
 continuum-process = { workspace = true }
 continuum-kernel = { workspace = true }  # the ORM derive names it (recall decisions)

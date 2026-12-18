@@ -26,10 +26,31 @@ impl std::fmt::Display for PromptCapacityError {
 /// never retried unchanged.
 pub use continuum_context::allocation::IrreducibleShortfall;
 
-impl From<IrreducibleShortfall> for PromptCapacityError {
+impl From<&IrreducibleShortfall> for PromptCapacityError {
     /// As a capacity refusal: the window her turn needs against the window she has.
-    fn from(short: IrreducibleShortfall) -> Self {
+    fn from(short: &IrreducibleShortfall) -> Self {
         Self { required_tokens: short.needed as usize, budget_tokens: short.window as usize }
+    }
+}
+
+/// Why her act was refused before it was sent: each cause names what she waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapacityCause {
+    /// Her complete prompt input does not fit the window she has.
+    Window(PromptCapacityError),
+    /// Her required floors and measured output need do not fit her window.
+    OutputRoom(IrreducibleShortfall),
+    /// The node's board had no room for `bytes` of her prompt's forms (a region's `NoRoom`): she waits for room,
+    /// her window is not the cause.
+    NoPlace { bytes: u64 },
+}
+impl std::fmt::Display for CapacityCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Window(error) => std::fmt::Display::fmt(error, f),
+            Self::OutputRoom(short) => std::fmt::Display::fmt(&PromptCapacityError::from(short), f),
+            Self::NoPlace { bytes } => write!(f, "the board has no room for {bytes} bytes of her prompt's forms"),
+        }
     }
 }
 
@@ -40,25 +61,27 @@ impl From<IrreducibleShortfall> for PromptCapacityError {
 pub struct CapacityRefusal {
     pub id: uuid::Uuid,
     receipt_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
-    pub error: PromptCapacityError,
+    pub cause: CapacityCause,
     pub readiness: Option<std::sync::Arc<CapacityReadiness>>,
-    /// The typed cause when it was an act's output room, never re-read from the numbers.
-    pub output_room: Option<IrreducibleShortfall>,
 }
-impl From<PromptCapacityError> for CapacityRefusal {
-    fn from(error: PromptCapacityError) -> Self {
+impl From<CapacityCause> for CapacityRefusal {
+    fn from(cause: CapacityCause) -> Self {
         Self {
             id: uuid::Uuid::new_v4(),
             receipt_state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
-            error,
+            cause,
             readiness: None,
-            output_room: None,
         }
+    }
+}
+impl From<PromptCapacityError> for CapacityRefusal {
+    fn from(error: PromptCapacityError) -> Self {
+        Self::from(CapacityCause::Window(error))
     }
 }
 impl From<IrreducibleShortfall> for CapacityRefusal {
     fn from(short: IrreducibleShortfall) -> Self {
-        Self { output_room: Some(short.clone()), ..Self::from(PromptCapacityError::from(short)) }
+        Self::from(CapacityCause::OutputRoom(short))
     }
 }
 /// One park and one disposition per refusal, shared across settlement projections.
@@ -73,25 +96,19 @@ impl CapacityRefusal {
         continuum_base::probe!(class = "persona.capacity.transition",
             persona = ?persona, room = %room, refusal = %self.id,
             phase = phase, reason = reason,
-            required_tokens = self.error.required_tokens, budget_tokens = self.error.budget_tokens,
+            cause = %self.cause,
             "prompt capacity custody changed");
         true
     }
 }
 impl std::fmt::Debug for CapacityRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&self.error, f)
+        std::fmt::Debug::fmt(&self.cause, f)
     }
 }
 impl std::fmt::Display for CapacityRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.error, f)
-    }
-}
-impl std::ops::Deref for CapacityRefusal {
-    type Target = PromptCapacityError;
-    fn deref(&self) -> &Self::Target {
-        &self.error
+        std::fmt::Display::fmt(&self.cause, f)
     }
 }
 
@@ -104,6 +121,17 @@ pub struct CapacityReadiness {
     window: u32,
     dynamic_window: bool,
     fitted_window: Option<u32>,
+    /// What the board refused her turn (`InferenceError::NoPlace`): room for it there is a change her turn waits on.
+    room: Option<Room>,
+}
+
+/// Room a refused turn waits for: `bytes` for `consumer` on `tier`, read where the refusal was (Codex on #6420 at
+/// c21e8e3aae: a gene refused device memory read the flash tier, so free disk woke it into the same refusal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    pub bytes: u64,
+    pub tier: crate::ai::inference_error::TierKind,
+    pub consumer: &'static str,
 }
 impl CapacityReadiness {
     /// The readiness of `persona`'s turn at `window`, the window [`mind_window`] decided for her
@@ -133,6 +161,20 @@ impl CapacityReadiness {
             window,
             dynamic_window,
             fitted_window: None,
+            room: None,
+        }
+    }
+
+    /// Also ready when the board has the room it refused (`NoPlace`).
+    pub fn with_room(mut self, room: Room) -> Self {
+        self.room = Some(room);
+        self
+    }
+
+    fn room_freed(&self) -> bool {
+        match (self.room, continuum_kernel::resources::ResourceDaemon::global()) {
+            (Some(room), Some(daemon)) => continuum_kernel::resources::topology::room_for(&daemon, room.consumer, room.tier, room.bytes),
+            (Some(_), None) | (None, _) => false, // nothing waited on, or no board to free room on
         }
     }
     pub fn observed_window(&self) -> u32 {
@@ -153,6 +195,9 @@ impl CapacityReadiness {
         self.change_reason().is_some()
     }
     pub fn change_reason(&self) -> Option<&'static str> {
+        if self.room_freed() {
+            return Some("room");
+        }
         let current = self.handle.load();
         if !std::sync::Arc::ptr_eq(&self.observed.adapter, &current.adapter)
             || self.observed.requested_model() != current.requested_model() {
@@ -198,6 +243,21 @@ impl CapacityReadiness {
                 }
                 std::future::pending::<()>().await
             };
+            // The board is subscribed and marked seen before the check below, so a release between the
+            // check and the wait still wakes it; with no room waited on, or no board, the arm never fires.
+            let board = self.room.and(continuum_kernel::resources::ResourceDaemon::global()).map(|daemon| {
+                let mut board = daemon.subscribe();
+                board.borrow_and_update();
+                board
+            });
+            let board_change = async move {
+                if let Some(mut board) = board {
+                    if board.changed().await.is_ok() {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await
+            };
             if self.changed() {
                 return;
             }
@@ -209,6 +269,7 @@ impl CapacityReadiness {
                 }
                 _ = adapter_change => {}
                 _ = grants_change => {}
+                _ = board_change => {}
             }
         }
     }
@@ -244,7 +305,7 @@ mod tests {
         assert!(projection.note_transition(None, room, "resumed", "placement"));
         assert!(!refusal.note_transition(None, room, "resumed", "input"));
         assert!(!refusal.note_transition(None, room, "stopped", "stop"));
-        let next = CapacityRefusal::from(refusal.error);
+        let next = CapacityRefusal::from(refusal.cause);
         assert_ne!(next.id, refusal.id);
         assert!(next.note_transition(None, room, "parked", "capacity"));
         assert!(next.note_transition(None, room, "stopped", "stop"));

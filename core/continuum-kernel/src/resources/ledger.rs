@@ -24,7 +24,7 @@ use ts_rs::TS;
 use continuum_sage::place::{Act, AskId, Bytes, Need, PlacerCore, TakeAsk};
 
 pub use asks::{Asked, CarveError};
-pub use shrinks::{Elastic, ShrinkDue};
+pub use shrinks::{Completed, Elastic, GrowDue, ShrinkDue};
 
 use super::arbiter::{ArbiterContext, LeaseArbiter};
 use super::consumer::ConsumerFootprint;
@@ -155,7 +155,7 @@ pub struct ResourceLeaseLedger {
     /// WHO. It does not itself drive `available` (the monitor's `physical_used`
     /// does — see below); a consumer's self-declared bytes reach `available` only
     /// insofar as the hardware monitor also sees them resident.
-    measured: BTreeMap<String, Vec<ConsumerFootprint>>,
+    measured: BTreeMap<String, FootprintRead>,
     /// Bytes of each kind physically resident RIGHT NOW across *everyone* —
     /// `total − free` as the hardware monitor reports it, fed by the daemon every
     /// tick from [`CapacitySource::used_bytes`](super::capacity::CapacitySource).
@@ -168,6 +168,12 @@ pub struct ResourceLeaseLedger {
     /// When the accepted physical reading of each kind was observed (its probe's start, Codex on #6124): an
     /// older observation arriving late never overwrites a newer one.
     sampled: BTreeMap<ResourceKind, super::observed::Observed>,
+    /// What THIS process held of each kind in the accepted reading's own probe tick (card c964c4c3): the
+    /// `ours` the step 1 account nets against what the core places.
+    ours: BTreeMap<ResourceKind, super::observed::Reading>,
+    /// What this process holds of the files it maps, from its own walk (`resources/mapped`) with its own
+    /// instant; host memory's, so it is netted on [`ResourceKind::Ram`]'s account. `None` before the first.
+    mapped: Option<super::mapped::MappedReading>,
     /// Kinds that draw on another kind's physical bytes ([`CapacitySource::backed_by`]): on unified
     /// memory, VRAM on RAM. Absent: the kind has its own physical backing (a discrete device).
     ///
@@ -209,11 +215,33 @@ impl LeaseView {
 impl Held {
     /// This lease's bytes still owed on top of physical use, given the oldest of the accepted observations that
     /// must show it (its kind's, and its backing pool's on unified memory).
-    fn pending(&self, accepted: Option<super::observed::Observed>) -> u64 {
+    fn pending(&self, accepted: Option<super::observed::Observed>, bytes: u64) -> u64 {
         match (self.landed_from, accepted) {
             (Some(from), Some(sample)) if sample >= from => 0,
-            _ => self.lease.bytes,
+            _ => bytes,
         }
+    }
+}
+
+impl ResourceLeaseLedger {
+    /// What the core holds for `held` now: its one record of the lease's size. A lease the core holds
+    /// nothing for holds nothing (the core is the record, so this is its answer, not a substitute).
+    fn held_bytes(&self, held: &Held) -> u64 {
+        match self.core.holding(held.ask(), held.meta.kind) {
+            Some(Bytes(bytes)) => bytes,
+            None => 0,
+        }
+    }
+
+    /// `held` as a caller sees it: its terms at the size the core holds now (zero when the core holds
+    /// nothing for it, so a lease whose claim is gone still expires and is reclaimed; Fable on #6308).
+    fn snapshot(&self, held: &Held) -> ResourceLease {
+        held.meta.with_bytes(self.held_bytes(held))
+    }
+
+    /// Every held lease, as callers see them, in lease-id order: the same set `lease_count` counts.
+    fn snapshots(&self) -> impl Iterator<Item = ResourceLease> + '_ {
+        self.leases.values().map(|held| self.snapshot(held))
     }
 }
 
@@ -241,9 +269,8 @@ impl ResourceLeaseLedger {
     pub fn granted(&self, kind: ResourceKind) -> u64 {
         self.leases
             .values()
-            .map(|held| &held.lease)
-            .filter(|l| l.kind == kind)
-            .map(|l| l.bytes)
+            .filter(|held| held.meta.kind == kind)
+            .map(|held| self.held_bytes(held))
             .fold(0u64, |acc, b| acc.saturating_add(b))
     }
 
@@ -262,8 +289,29 @@ impl ResourceLeaseLedger {
         }
         self.sampled.insert(kind, sample.observed);
         self.physical_used.insert(kind, sample.used);
+        self.ours.insert(kind, sample.ours);
         self.tell();
         true
+    }
+
+    /// Take the latest walk of this process's mapped files if it began after the one held.
+    pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
+        if self.mapped.is_some_and(|held| held.observed >= reading.observed) {
+            return;
+        }
+        self.mapped = Some(reading);
+        self.tell();
+    }
+
+    /// The latest walk of this process's mapped files, or `None` before the first.
+    pub fn mapped(&self) -> Option<super::mapped::MappedReading> {
+        self.mapped
+    }
+
+    /// What this process held of `kind` in the accepted reading's own probe tick; Unavailable when no
+    /// accepted reading measured it.
+    pub fn ours(&self, kind: ResourceKind) -> super::observed::Reading {
+        self.ours.get(&kind).copied().unwrap_or(super::observed::Reading::Unavailable) // unwrap_or: no accepted reading of this kind is the unmeasured case itself, named
     }
 
     /// Bytes of this kind physically resident across everyone, as last scanned.
@@ -350,9 +398,8 @@ impl ResourceLeaseLedger {
     pub fn granted_to(&self, consumer_id: &str, kind: ResourceKind) -> u64 {
         self.leases
             .values()
-            .map(|held| &held.lease)
-            .filter(|l| l.kind == kind && l.consumer_id == consumer_id)
-            .map(|l| l.bytes)
+            .filter(|held| held.meta.kind == kind && held.meta.consumer_id == consumer_id)
+            .map(|held| self.held_bytes(held))
             .fold(0u64, |acc, b| acc.saturating_add(b))
     }
 
@@ -400,7 +447,7 @@ impl ResourceLeaseLedger {
             return self.capacity(kind).saturating_sub(self.fixed(kind)).min(self.ceiling(pool));
         }
         let on_pool = |of: fn(&Self, ResourceKind) -> u64| {
-            ResourceKind::ALL.into_iter().filter(|at| *at == kind || self.backing.get(at) == Some(&kind)).map(|at| of(self, at)).fold(0, u64::saturating_add)
+            self.kinds().into_iter().filter(|at| *at == kind || self.backing.get(at) == Some(&kind)).map(|at| of(self, at)).fold(0, u64::saturating_add)
         };
         let external = self.physical_used(kind).saturating_sub(on_pool(Self::measured));
         self.capacity(kind).saturating_sub(on_pool(Self::fixed).saturating_add(external))
@@ -417,17 +464,26 @@ impl ResourceLeaseLedger {
 
     /// Record a consumer's freshly-polled footprint, replacing its prior one
     /// wholesale — each poll is a complete restatement of what it holds, not an
-    /// accumulation. An empty footprint clears the consumer (it holds nothing
-    /// measurable now). The daemon calls this every tick from its background poll
-    /// of [`ResourceConsumer::footprint`]. Pure bookkeeping — no I/O, no clock;
-    /// the daemon owns the polling, the ledger only stores the latest truth.
-    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>) {
-        if footprints.is_empty() {
-            self.measured.remove(consumer_id);
-        } else {
-            self.measured.insert(consumer_id.to_string(), footprints);
+    /// accumulation. An empty footprint is a measured zero (it holds nothing
+    /// measurable now), kept with its instant. The daemon calls this every tick from its background poll
+    /// of [`ResourceConsumer::footprint`], with the instant that successful read began. Pure bookkeeping —
+    /// no I/O, no clock; the daemon owns the polling, the ledger stores the latest truth and when it was read.
+    /// Returns whether it was accepted: a read that began before the one this holder holds is stale (a daemon
+    /// poll read outside the lock, landing after a `ResidencyGuard` published under it; Codex on #6322) and
+    /// changes nothing. A read at the same instant replaces it.
+    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) -> bool {
+        if self.measured.get(consumer_id).is_some_and(|held| held.read_at > read_at) {
+            return false;
         }
+        // an empty read is a measured zero, read now: it keeps its entry and instant like any other
+        self.measured.insert(consumer_id.to_string(), FootprintRead { footprints, read_at });
         self.tell();
+        true
+    }
+
+    /// When `consumer_id`'s footprint was last successfully read; `None` when it never has been.
+    pub fn measured_at(&self, consumer_id: &str) -> Option<super::observed::Observed> {
+        self.measured.get(consumer_id).map(|read| read.read_at)
     }
 
     /// Total self-declared residency of a kind across every measured consumer —
@@ -438,7 +494,7 @@ impl ResourceLeaseLedger {
     pub fn measured(&self, kind: ResourceKind) -> u64 {
         self.measured
             .values()
-            .flatten()
+            .flat_map(|read| read.footprints.iter())
             .filter(|f| f.kind == kind)
             .map(|f| f.bytes)
             .fold(0u64, |acc, b| acc.saturating_add(b))
@@ -450,7 +506,7 @@ impl ResourceLeaseLedger {
         self.measured
             .get(consumer_id)
             .into_iter()
-            .flatten()
+            .flat_map(|read| read.footprints.iter())
             .filter(|f| f.kind == kind)
             .map(|f| f.bytes)
             .fold(0u64, |acc, b| acc.saturating_add(b))
@@ -525,8 +581,8 @@ impl ResourceLeaseLedger {
             .keys()
             .filter(|(k, _)| *k == kind)
             .map(|(_, c)| c.as_str())
-            .chain(self.leases.values().map(|held| &held.lease).filter(|l| l.kind == kind).map(|l| l.consumer_id.as_str()))
-            .chain(self.measured.iter().filter(|(_, fs)| fs.iter().any(|f| f.kind == kind)).map(|(c, _)| c.as_str()))
+            .chain(self.leases.values().map(|held| &held.meta).filter(|l| l.kind == kind).map(|l| l.consumer_id.as_str()))
+            .chain(self.measured.iter().filter(|(_, read)| read.footprints.iter().any(|f| f.kind == kind)).map(|(c, _)| c.as_str()))
             .filter(|c| *c != consumer_id)
             .collect();
         others.sort_unstable();
@@ -617,7 +673,7 @@ impl ResourceLeaseLedger {
             .ok_or_else(|| LeaseError::MissingLease {
                 lease_id: lease_id.to_string(),
             })?;
-        let lease = &mut held.lease;
+        let lease = &mut held.meta;
         if lease.is_expired(now_ms) {
             return Err(LeaseError::ExpiredLease {
                 lease_id: lease_id.to_string(),
@@ -634,7 +690,9 @@ impl ResourceLeaseLedger {
     pub fn release(&mut self, lease_id: &str) -> Result<ResourceLease, LeaseError> {
         let held = self.leases.remove(lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: lease_id.to_string() })?;
         let ask = held.ask();
-        if let Some(view) = held.view { view.bytes.store(0, Ordering::Release); }
+        // what it held, read from the core before the release frees it
+        let released = held.meta.with_bytes(self.held_bytes(&held));
+        if let Some(view) = &held.view { view.bytes.store(0, Ordering::Release); }
         self.core.apply(&Act::Release(ask));
         if self.core.status(ask).is_some() {
             // still in the table: the core refused the release (its claim already gone); it leaves anyway
@@ -642,7 +700,7 @@ impl ResourceLeaseLedger {
             self.core.drop_ask(ask);
         }
         self.tell();
-        Ok(held.lease)
+        Ok(released)
     }
 
     /// Reduce a lease's footprint by `freed_bytes` without ending it — the
@@ -654,27 +712,29 @@ impl ResourceLeaseLedger {
     /// lease is fail-loud (a stale id is a real bug). Returns the bytes still
     /// held by the lease (0 if it was removed).
     pub fn shrink(&mut self, lease_id: &str, freed_bytes: u64) -> Result<u64, LeaseError> {
-        let held = self
-            .leases
-            .get_mut(lease_id)
-            .ok_or_else(|| LeaseError::MissingLease {
-                lease_id: lease_id.to_string(),
-            })?;
-        let lease = &mut held.lease;
+        let held = self.leases.get(lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: lease_id.to_string() })?;
+        let (kind, ask, had) = (held.meta.kind, held.ask(), self.held_bytes(held));
         // never more than the lease held: a holder that over-reports must not tell the core it freed more
         // than the lease was (Fable on #6287)
-        let freed_bytes = freed_bytes.min(lease.bytes);
-        lease.bytes -= freed_bytes;
-        if let Some(view) = &held.view { view.bytes.store(lease.bytes, Ordering::Release); }
-        let (remaining, kind, ask) = (lease.bytes, lease.kind, held.ask());
-        if remaining == 0 {
-            self.leases.remove(lease_id);
+        let freed_bytes = freed_bytes.min(had);
+        if let Some(held) = self.leases.get_mut(lease_id) {
+            held.shrink_issued += 1; // given back: a shrink asked before is answered, settled or superseded
         }
         if freed_bytes > 0 {
             self.core.apply(&Act::Shrunk { ask, place: kind, by: Bytes(freed_bytes) });
         }
+        // the core moved the bytes; what remains is its record, never a subtraction kept here
+        let remaining = match self.core.holding(ask, kind) {
+            Some(Bytes(left)) => left,
+            None => 0,
+        };
+        if let Some(view) = self.leases.get(lease_id).and_then(|held| held.view.as_ref()) {
+            view.bytes.store(remaining, Ordering::Release);
+        }
         if remaining == 0 {
-            self.core.drop_ask(ask); // shrunk to nothing: its claim is gone, and so is its entry
+            // shrunk to nothing: its claim is gone, and so are its lease and its entry
+            self.leases.remove(lease_id);
+            self.core.drop_ask(ask);
         }
         self.tell();
         Ok(remaining)
@@ -684,12 +744,7 @@ impl ResourceLeaseLedger {
     /// uses this list to drive reclaim callbacks; the bytes free only when the
     /// holder confirms via `release`. Returned in stable id order.
     pub fn expire(&self, now_ms: u64) -> Vec<ResourceLease> {
-        self.leases
-            .values()
-            .map(|held| &held.lease)
-            .filter(|l| l.is_expired(now_ms))
-            .cloned()
-            .collect()
+        self.snapshots().filter(|l| l.is_expired(now_ms)).collect()
     }
 
     /// Pick leases to reclaim to free at least `target_bytes` of `kind`,
@@ -727,10 +782,8 @@ impl ResourceLeaseLedger {
             return Some(Vec::new());
         }
         let ctx = ArbiterContext { now_ms, pressure };
-        let mut candidates: Vec<&ResourceLease> = self
-            .leases
-            .values()
-            .map(|held| &held.lease)
+        let mut candidates: Vec<ResourceLease> = self
+            .snapshots()
             .filter(|l| l.kind == kind && l.reclaim_rank(now_ms).is_some())
             .filter(|l| {
                 // Dwell protection — expired bytes are always fair game; a
@@ -750,7 +803,7 @@ impl ResourceLeaseLedger {
         let mut remaining_per_consumer: BTreeMap<&str, u64> = BTreeMap::new();
         let mut freed = 0u64;
         let mut chosen = Vec::new();
-        for lease in candidates {
+        for lease in &candidates {
             if freed >= target_bytes {
                 break;
             }
@@ -774,16 +827,19 @@ impl ResourceLeaseLedger {
     }
 
     pub(super) fn lease_view(&mut self, id: &str) -> Option<LeaseView> {
+        let bytes = self.held_bytes(self.leases.get(id)?);
         let held = self.leases.get_mut(id)?;
         let coverage = held.view.get_or_insert_with(|| Arc::new(LeaseCoverage {
-            bytes: AtomicU64::new(held.lease.bytes),
-            expires_at_ms: AtomicU64::new(held.lease.expires_at_ms),
+            bytes: AtomicU64::new(bytes),
+            expires_at_ms: AtomicU64::new(held.meta.expires_at_ms),
         }));
-        Some(LeaseView { coverage: Arc::downgrade(coverage), kind: held.lease.kind })
+        Some(LeaseView { coverage: Arc::downgrade(coverage), kind: held.meta.kind })
     }
 
-    pub fn lease(&self, lease_id: &str) -> Option<&ResourceLease> {
-        self.leases.get(lease_id).map(|held| &held.lease)
+    /// `lease_id` as it stands: its terms at the size the core holds now. A snapshot, never a reference
+    /// into a second record.
+    pub fn lease(&self, lease_id: &str) -> Option<ResourceLease> {
+        self.leases.get(lease_id).map(|held| self.snapshot(held))
     }
 
     /// The published board. Omits a kind only when it is uncapacitied AND
@@ -793,9 +849,9 @@ impl ResourceLeaseLedger {
     /// but `available` stays `capacity − granted`, unchanged by measurement.
     pub fn board(&self) -> LeaseBoard {
         let mut kinds = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.kinds() {
             let capacity_bytes = self.capacity(kind);
-            let lease_count = self.leases.values().map(|held| &held.lease).filter(|l| l.kind == kind).count() as u32;
+            let lease_count = self.leases.values().filter(|held| held.meta.kind == kind).count() as u32;
             let measured_bytes = self.measured(kind);
             let physical_used_bytes = self.physical_used(kind);
             if capacity_bytes == 0
@@ -821,15 +877,15 @@ impl ResourceLeaseLedger {
                 lease_count,
             });
         }
-        let mut leases: Vec<ResourceLease> = self.leases.values().map(|held| held.lease.clone()).collect();
+        let mut leases: Vec<ResourceLease> = self.snapshots().collect();
         leases.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
 
         // Flatten every consumer's latest footprint into stable-ordered
         // attributions (by consumer, then kind) — deterministic for tests + a
         // stable grid-gossip wire order.
         let mut attributions = Vec::new();
-        for (consumer_id, footprints) in &self.measured {
-            for f in footprints {
+        for (consumer_id, read) in &self.measured {
+            for f in &read.footprints {
                 attributions.push(ConsumerAttribution {
                     consumer_id: consumer_id.clone(),
                     kind: f.kind,
@@ -841,7 +897,7 @@ impl ResourceLeaseLedger {
         attributions.sort_by(|a, b| {
             a.consumer_id
                 .cmp(&b.consumer_id)
-                .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+                .then_with(|| a.kind.cmp(&b.kind))
         });
 
         LeaseBoard {
@@ -861,8 +917,20 @@ fn bytes_of(answer: Option<Bytes>) -> u64 {
     }
 }
 
+/// A consumer's last successful footprint read and the instant it began. Kept across polls that miss the
+/// consumer (a quarantined consumer, a panicking footprint), so its age advances and is never re-dated; a
+/// consumer never read has no entry, so "never sampled" is not a measured zero (Codex on #6322 at d44d4ccb9).
+#[derive(Debug, Clone)]
+struct FootprintRead {
+    footprints: Vec<ConsumerFootprint>,
+    read_at: super::observed::Observed,
+}
+
+mod account;
+pub use account::{AccountShape, External, HolderAccount, HolderReading, PlaceAccount};
 mod asks;
 mod held;
+mod kinds;
 use held::Held;
 mod shrinks;
 mod told;

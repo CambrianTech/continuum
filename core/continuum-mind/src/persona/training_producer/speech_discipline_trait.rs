@@ -25,10 +25,6 @@ pub fn produce_speech_discipline(
     marker: &'static str,
 ) {
     let Some(executor) = EXECUTOR.cloned() else {
-        tracing::debug!(
-            persona = %persona_id,
-            "training_producer: executor not installed yet — skipping speech-discipline capture"
-        );
         return;
     };
     continuum_base::probe!(
@@ -447,30 +443,19 @@ pub(super) fn served_provenance(
     receipts: &[crate::ai::provenance::GenerationReceipt],
 ) -> Option<ServedProvenance> {
     use crate::ai::provenance::GenerationOutcome;
-    let mut first: Option<(&str, &str, &str)> = None;
+    let mut first: Option<(&str, &str, crate::ai::RequestId)> = None;
     for receipt in receipts {
-        if let GenerationOutcome::Served {
-            model,
-            provider,
-            provider_request_id,
-        } = &receipt.outcome
-        {
+        if let GenerationOutcome::Served { model, provider } = &receipt.outcome {
             if first.is_some_and(|(m, p, _)| m != model || p != provider) {
                 return None;
             }
-            first.get_or_insert((
-                model,
-                provider,
-                provider_request_id
-                    .as_deref()
-                    .unwrap_or(&receipt.submitted_request_id), // Equal provider/submitted IDs are stored once in the receipt.
-            ));
+            first.get_or_insert((model, provider, receipt.submitted_request_id));
         }
     }
     first.map(|(model, provider, request_id)| ServedProvenance {
         model: model.to_owned(),
         provider: provider.to_owned(),
-        request_id: request_id.to_owned(),
+        request_id,
     })
 }
 

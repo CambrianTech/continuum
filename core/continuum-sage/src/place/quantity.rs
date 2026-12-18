@@ -13,8 +13,15 @@ pub trait Quantity: Copy + Ord + Debug + Send + Sync + 'static {
 }
 
 /// Bytes, on a tier of memory or a volume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct Bytes(pub u64);
+
+/// Bytes are a cost's amount (`decide::Linear`): a copy's setup plus its time, a need in memory.
+impl crate::decide::Amount for Bytes {
+    fn amount(self) -> f64 {
+        self.0 as f64
+    }
+}
 
 /// Slots of something held whole: a mind awake, a model hot, a participant rendered full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

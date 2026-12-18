@@ -12,7 +12,7 @@ use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 use crate::component::Need;
-use crate::dataflow::{Provenance, Publisher, Reader, Snapshot};
+use continuum_flow::dataflow::{Provenance, Publisher, Reader, Snapshot};
 
 use super::{Next, Slicer};
 
@@ -40,7 +40,7 @@ pub struct Lane<K> {
     turn: Publisher<Turn<K>>,
     said: Option<K>,
     /// The run its turns are published as.
-    by: crate::dataflow::RunId,
+    by: continuum_flow::dataflow::RunId,
 }
 
 /// The newest value, if it moved since `seen`.
@@ -114,7 +114,7 @@ mod tests {
     use super::*;
     use crate::slice::tests::fixture::ENGINE;
     use crate::component::Urgency;
-    use crate::dataflow::{state, OwnerId, RunId, StageId, StageIncarnation, TopicName};
+    use continuum_flow::dataflow::{state, OwnerId, RunId, StageId, StageIncarnation, TopicName};
     use crate::Policy;
 
     fn by() -> Provenance {

@@ -7,6 +7,12 @@ use serde_json::json;
 use tokio::time::{timeout, Duration};
 use uuid::Uuid;
 
+// All these fixtures publish to the same node feed, even with distinct MessageBus instances.
+// A new resident holds one unread arrival until she observes lag. Another fixture's room can
+// displace her first line before her thread runs. Only the fixture observing that feed needs
+// exclusive access. Projection tests can publish concurrently.
+static NODE_FEED: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 // what this catches: #295 — the first-ever attach (no persisted watermark)
 // used bare FromTranscriptStart, streaming a long-lived room's ENTIRE
 // history into live perception (BigMama's fresh Windows node pegged 24
@@ -114,6 +120,7 @@ fn event_bridge_envelope() -> AircRealtimeEnvelope {
 
 #[tokio::test]
 async fn valid_continuum_event_reaches_message_bus() {
+    let _feed = NODE_FEED.read().await;
     let bus = MessageBus::new();
     let mut receiver = bus.receiver();
     let envelope = event_bridge_envelope();
@@ -137,6 +144,7 @@ async fn valid_continuum_event_reaches_message_bus() {
 /// whose inline carries the human message + its logical `senderId`.
 #[tokio::test]
 async fn chat_transcript_envelope_projects_chat_posted() {
+    let _feed = NODE_FEED.read().await;
     // what this catches: the Case-A completeness fix (task #84). A human
     // `chat/send` publishes a `chat_transcript` envelope (Body::Json,
     // as_text()==None) — NOT the plain-text shape a persona `say` uses.
@@ -185,6 +193,7 @@ async fn chat_transcript_envelope_projects_chat_posted() {
 
 #[tokio::test]
 async fn non_continuum_body_is_ignored() {
+    let _feed = NODE_FEED.read().await;
     let bus = MessageBus::new();
     let mut receiver = bus.receiver();
     let event = transcript_event(
@@ -201,6 +210,7 @@ async fn non_continuum_body_is_ignored() {
 
 #[tokio::test]
 async fn plain_chat_message_projects_thin_chat_posted() {
+    let _feed = NODE_FEED.read().await;
     // what this catches: the thin emitter arm (task #84). A plain
     // airc chat message (Message kind + text body, NO continuum
     // envelope header) must project to a `chat:posted` bus event
@@ -240,6 +250,7 @@ async fn plain_chat_message_projects_thin_chat_posted() {
 
 #[tokio::test]
 async fn non_message_kind_does_not_project_chat() {
+    let _feed = NODE_FEED.read().await;
     // what this catches: classification, not fallback. A non-Message
     // transcript event (here a Receipt) with no continuum envelope
     // must be dropped silently — it must NEVER fabricate a
@@ -258,6 +269,7 @@ async fn non_message_kind_does_not_project_chat() {
 
 #[tokio::test]
 async fn wall_post_event_projects_thin_wall_changed_signal() {
+    let _feed = NODE_FEED.read().await;
     // what this catches: the wall classification arm (task #89 Unit 2).
     // A `WallPostPublished` transcript event (no continuum envelope)
     // must project a `wall:changed` bus signal carrying ONLY the
@@ -286,6 +298,7 @@ async fn wall_post_event_projects_thin_wall_changed_signal() {
 
 #[tokio::test]
 async fn work_board_event_projects_thin_kanban_changed_signal() {
+    let _feed = NODE_FEED.read().await;
     // what this catches: the kanban classification arm (task #117 Unit
     // 3b-ii). A work-board change rides the transcript as a
     // `TranscriptKind::System` event carrying airc-work's body-hint
@@ -329,6 +342,7 @@ async fn work_board_event_projects_thin_kanban_changed_signal() {
 
 #[tokio::test]
 async fn malformed_continuum_body_is_ignored() {
+    let _feed = NODE_FEED.read().await;
     let envelope = event_bridge_envelope();
     let bus = MessageBus::new();
     let mut receiver = bus.receiver();
@@ -352,17 +366,13 @@ async fn malformed_continuum_body_is_ignored() {
 // same resident, still wakes her.
 #[tokio::test]
 async fn a_peer_command_in_a_room_never_reaches_a_mind_and_room_speech_still_does() {
+    let _feed = NODE_FEED.write().await;
     const ROOM: Uuid = Uuid::from_u128(0x2026_1030_0028);
     let persona = Uuid::from_u128(0x2026_1030_0029);
     let dir = tempfile::tempdir().expect("her mind dir");
-    let (mut region, _awareness) = crate::persona::perception_region::PerceptionRegion::boot(
-        PeerId::from_uuid(persona),
-        dir.path(),
-        1_000,
-        0,
-    );
+    let mut region = crate::persona::perception_region::PerceptionRegion::boot(PeerId::from_uuid(persona), dir.path(), 1_000);
     region.join(ROOM, "general");
-    region.set_dial(crate::cognition::attention::AttentionDial::default(), 0);
+    region.set_dial(crate::cognition::attention::AttentionDial::default());
     let resident = crate::persona::senses::start(persona, "Aiko", region, None).expect("a fresh mind's calling topic is unclaimed");
     let mut calling = resident.handle().calling();
     let bus = MessageBus::new();
@@ -408,6 +418,7 @@ async fn a_peer_command_in_a_room_never_reaches_a_mind_and_room_speech_still_doe
 // the seam imports each line once, typed, with its addressee, before anything else consumes it.
 #[tokio::test]
 async fn a_room_line_is_imported_with_its_header_before_it_is_projected() {
+    let _feed = NODE_FEED.read().await;
     let bus = MessageBus::new();
     let lines = continuum_mind::chat::line_store::RecordingImporter::default();
     let mut event = transcript_event(
@@ -427,6 +438,26 @@ async fn a_room_line_is_imported_with_its_header_before_it_is_projected() {
         "the addressee rides the header"
     );
     assert_eq!(imported[0].text, "@Aiko the build is green");
+}
+
+// what this catches: a line the store refused being acknowledged anyway. The seam must return an
+// error, which ends the attach before the watermark passes the line, so the re-attach replays it.
+#[tokio::test]
+async fn a_refused_import_ends_the_attach_so_the_line_replays() {
+    let _feed = NODE_FEED.read().await;
+    let bus = MessageBus::new();
+    let event = transcript_event(Some(Body::text("hello")), airc_core::Headers::new());
+    let err = publish_transcript_event(
+        &Arc::new(event),
+        &bus,
+        &continuum_mind::chat::line_store::RefusingImporter,
+    )
+    .await
+    .expect_err("a refused line is an error at the seam");
+    assert!(
+        err.contains("re-attaching to replay it"),
+        "the error says what happens next: {err}"
+    );
 }
 
 // what this catches: the attach watermark living anywhere but the store that holds the lines it
@@ -507,6 +538,7 @@ fn obligation_for(relay: PeerId, text: &str, message: Uuid, room: RoomId, sender
 // exact publication is delegated, imported under Joel, and retires its obligation.
 #[tokio::test]
 async fn a_claim_to_speak_for_someone_needs_its_exact_publication() {
+    let _feed = NODE_FEED.read().await;
     let bus = MessageBus::new();
     let (relay, joel, room) = (PeerId::from_u128(0x4e), Uuid::from_u128(0x10e1), RoomId::from_u128(2));
 
@@ -557,6 +589,7 @@ async fn a_claim_to_speak_for_someone_needs_its_exact_publication() {
 // projected again.
 #[tokio::test]
 async fn a_replayed_line_is_attributed_once_and_never_projected_twice() {
+    let _feed = NODE_FEED.read().await;
     let bus = MessageBus::new();
     let mut receiver = bus.receiver();
     let (relay, joel, room, message) = (PeerId::from_u128(0x4e), Uuid::from_u128(0x10e1), RoomId::from_u128(2), Uuid::from_u128(0xa1));

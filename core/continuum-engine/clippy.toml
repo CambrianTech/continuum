@@ -1,0 +1,16 @@
+# A value that exists is never replaced by a guess: absence is a type its reader matches (Joel 12-09, "make them
+# impossible forced by compiler"). Denied where a module declares `#![deny(clippy::disallowed_methods)]`.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+disallowed-methods = [
+    { path = "core::option::Option::unwrap_or", reason = "a default substituted for an absent value: match both cases" },
+    { path = "core::option::Option::unwrap_or_else", reason = "a default substituted for an absent value: match both cases" },
+    { path = "core::option::Option::unwrap_or_default", reason = "a default substituted for an absent value: match both cases" },
+    { path = "core::option::Option::map_or", reason = "a default substituted for an absent value: match both cases" },
+    { path = "core::option::Option::map_or_else", reason = "a default substituted for an absent value: match both cases" },
+    { path = "core::result::Result::unwrap_or", reason = "a failure replaced by a default: propagate or match it" },
+    { path = "core::result::Result::unwrap_or_else", reason = "a failure replaced by a default: propagate or match it" },
+    { path = "core::result::Result::unwrap_or_default", reason = "a failure replaced by a default: propagate or match it" },
+    { path = "core::result::Result::map_or", reason = "a failure replaced by a default: propagate or match it" },
+    { path = "core::result::Result::map_or_else", reason = "a failure replaced by a default: propagate or match it" },
+]

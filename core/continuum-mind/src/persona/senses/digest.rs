@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use continuum_sage::component::{Component, Ctx, Known, LastSeen, Urgency, Wiring};
-use continuum_sage::dataflow::Snapshot;
-use continuum_sage::Qos;
+use continuum_flow::dataflow::Snapshot;
+use continuum_flow::Qos;
 use uuid::Uuid;
 
 use crate::cognition::channel_digest::{ChannelDigestBuilder, DEFAULT_GROUNDING};
@@ -30,7 +30,7 @@ impl From<Snapshot<AwarenessSnapshot>> for Strip {
 }
 
 /// The moment of her room the digest was built from: the room, its newest timed moment, its unread.
-type Built = (Uuid, u64, u32);
+type Built = (Uuid, Option<u64>, u32);
 
 pub(super) struct Digest {
     pub(super) persona: Uuid,
@@ -60,7 +60,7 @@ impl Component for Digest {
         // appears on her strip.
         let moment = match moment {
             Some(moment) => moment,
-            None => (room, 0, 0),
+            None => (room, None, 0),
         };
         if self.built.novelty(&moment) == continuum_sage::component::Novelty::KNOWN {
             ctx.need(Urgency::Content);
@@ -86,6 +86,13 @@ impl Component for Digest {
     }
 }
 
+/// Her channel digest is a Sense. It says nothing on her bus yet: it writes the shared digest buffer grounding,
+/// nav and vitals read, until that buffer is her `mind/digest` topic (MIND-PARTS.md, step 4).
+impl continuum_sage::mind::MindPart for Digest {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] = &[];
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -94,7 +101,7 @@ mod tests {
     use airc_lib::AircError;
     use async_trait::async_trait;
     use continuum_sage::component::{presence_key, start, Bus, Key, Presence, PRESENCE};
-    use continuum_sage::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
+    use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
 
     use super::*;
     use crate::cognition::attention::AttentionDial;
@@ -157,7 +164,7 @@ mod tests {
             name: "general".into(),
             unread,
             salience: Salience::QUIET,
-            last_activity_ms,
+            last_activity_ms: Some(last_activity_ms),
             surprise: Default::default(),
             waiting_on_me: Vec::new(),
         }
@@ -184,7 +191,7 @@ mod tests {
     /// Wait until the digest has handled `count` strips in all. Each handled input publishes two
     /// presence frames (Acting, then Ready) after the Ready it starts with, so the frame number says
     /// how many were handled even when the reader coalesced past one of them.
-    async fn handled(presence: &mut continuum_sage::dataflow::Reader<Presence>, count: u64) {
+    async fn handled(presence: &mut continuum_flow::dataflow::Reader<Presence>, count: u64) {
         loop {
             let through = match presence.latest() {
                 Some(frame) => frame.revision.through,
