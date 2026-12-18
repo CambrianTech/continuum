@@ -520,3 +520,8 @@ What exists today (Codex, 07:13Z): the K3 fixture and the fork's lived-routing t
 new: gate-weighted expert vector norms and each expert's projection on the summed output, keeping signed
 cancellation, with router probability kept as a separate number. Adoption is gated on unpinned end-to-end quality
 and on actual bytes, including the packing and the transition peak.
+Baseline to beat (Codex, 07:17Z, K3 id-only replay, 24 slots, at most 4 changes per layer per step, 1,680 changes
+each): a co-firing ("paired") rule held 3,353 of 6,864 against plain frequency's 3,347; per-cycle differences -1,
++5, +4, -4, +2. A tie: frequency stays the baseline and no speed is claimed. The new trace keeps the raw numbers,
+never only a normalized share: dot(weighted expert, sum), the squared norm of each and of the sum, and a flag for a
+near-zero sum, because large opposing terms otherwise vanish or give unstable shares.
