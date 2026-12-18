@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 mod fits;
+mod gate;
 mod world;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
@@ -137,6 +138,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("session {:016x}: {} windows over {} s", session.id, windows.len(), span.as_secs());
         let Some(costs) = fits::switch_cost(&windows) else { return Ok(()) };
         world::replay(&windows, costs, span);
+        return Ok(());
+    }
+    if std::env::args().any(|arg| arg == "--gate") {
+        let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
+        let windows: Vec<&Window> = recording.sessions.iter().flat_map(|session| session.windows.iter()).collect();
+        gate::run(&windows);
         return Ok(());
     }
     if std::env::args().any(|arg| arg == "--fits") {
