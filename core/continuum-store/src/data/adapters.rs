@@ -20,7 +20,16 @@ impl DataState {
         &self,
         handle: &str,
     ) -> Result<(String, Arc<dyn StorageAdapter>), String> {
-        let connection_string = self.resolve_handle(handle)?;
+        // An opened store keeps its file (card e29b2b80): once a handle has resolved, this state reuses that binding. `resolve_handle` reads process env (`HOME` for `"main"`), and tests pin those vars mid-run — re-reading per call would land the ensure on one database and the next batch on an empty other ("no such table: chat_arrivals"). A FAILED resolution is not pinned: it retries next time.
+        let connection_string = match self.handle_bindings.get(handle) {
+            Some(pinned) => pinned.value().clone(),
+            None => {
+                let resolved = self.resolve_handle(handle)?;
+                let binding = resolved.clone(); // stored copy: insert takes ownership and this call keeps `resolved` for the adapter
+                self.handle_bindings.insert(handle.to_string(), binding);
+                resolved
+            }
+        };
         let adapter = self.adapter_for_backend(handle, connection_string.clone()).await?;
         Ok((connection_string, adapter))
     }
