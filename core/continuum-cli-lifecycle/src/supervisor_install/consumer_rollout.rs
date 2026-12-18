@@ -182,7 +182,7 @@ pub fn retry_task_matches(report: &super::TaskReport, envelope: &crate::installe
 #[cfg(windows)]
 pub async fn verify_registered_consumer(
     root: &Path,
-    payload_root: impl FnOnce() -> Result<PathBuf, RolloutRefusal>,
+    payload_root: impl Fn() -> Result<PathBuf, RolloutRefusal>,
 ) -> Result<Option<crate::installed_release::ValidatedRelease>, RolloutRefusal> {
     use crate::installed_release;
     use super::{caller_sid, task_report, CORE_TASK, DEPLOY_TASK};
@@ -225,7 +225,7 @@ pub async fn verify_registered_consumer(
 #[cfg(not(windows))]
 pub async fn verify_registered_consumer(
     _root: &Path,
-    _payload_root: impl FnOnce() -> Result<PathBuf, RolloutRefusal>,
+    _payload_root: impl Fn() -> Result<PathBuf, RolloutRefusal>,
 ) -> Result<Option<crate::installed_release::ValidatedRelease>, RolloutRefusal> {
     Ok(None)
 }
