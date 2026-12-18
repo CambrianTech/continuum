@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use crate::component::Need;
 
-use super::device::{Device, Prefill};
+use crate::frame::device::{Device, Prefill};
+use continuum_flow::dataflow::Emitter;
+use crate::frame::device::Composed;
+use crate::frame::{DecodeRow, Entry, Grant, Kind, PrefillChunk, Receipt, Rows, Units};
 use super::room::Room;
 use crate::decide::cases::prefetch::Prefetch;
 use crate::decide::Decider;
@@ -49,6 +52,9 @@ pub struct Workload<K> {
     pub switch: Duration,
     /// Fresh tokens a prefill step takes: the lane steps a prompt chunk by chunk.
     pub chunk: std::num::NonZeroU64,
+    /// The streams the engine binds: the most minds one decode dispatch composes. One is a frame of one, the step
+    /// it replaced.
+    pub width: std::num::NonZeroU32,
 }
 
 /// What a run measured.
@@ -66,6 +72,10 @@ pub struct Report<K> {
     /// The device the run was priced on.
     pub device: &'static str,
     pub switches: u64,
+    /// Frames whose lead had nothing that fit (under the whole grant, none should), and leaves that broke the Units
+    /// contract: both end the run, each counted, until the lane grants frames by budget and defers an entry instead.
+    pub deferred: u64,
+    pub broken: Vec<crate::frame::Broken>,
     /// Steps per second of lane time (stepping and switching; idle excluded).
     pub throughput: f64,
     /// Each mind's longest wait: from her turn arriving, or her last step, to her next step.
@@ -108,12 +118,15 @@ pub struct On<'a, K> {
     pub device: &'a dyn Device,
     pub room: &'a mut Room<K>,
     pub prefetch: &'a mut Decider<Prefetch>,
+    /// Where the frames' receipts go, in order (`frame::FRAMES`); `None`: the run publishes none.
+    pub receipts: Option<&'a mut Emitter<Receipt<K>>>,
 }
 
 /// Drive `slicer` through `load` for `length` of simulated time: each turn prefills its prompt chunk by chunk at the
 /// device's rate, then decodes; a switch costs the lane's own plus waiting for her KV, if the room had parked her.
-pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>, on: On<'_, K>, length: Duration) -> (Report<K>, Trace<K>) {
-    let On { device, room, prefetch } = on;
+pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slicer<K>, load: &Workload<K>, on: On<'_, K>, length: Duration) -> (Report<K>, Trace<K>) {
+    let On { device, room, prefetch, mut receipts } = on;
+    let mut frame = 0u64;
     let start = Instant::now();
     let mut trace = Trace { control: slicer.control(), events: Vec::new() };
     let mut states: Vec<State> =
@@ -128,6 +141,8 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
         switching: Duration::ZERO,
         device: device.name(),
         switches: 0,
+        deferred: 0,
+        broken: Vec::new(),
         throughput: 0.0,
         worst_wait: HashMap::new(),
         share: HashMap::new(),
@@ -193,37 +208,74 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
             }
         };
         let Some(i) = load.minds.iter().position(|m| m.mind == held) else { break };
-        let (m, s) = (&load.minds[i], &mut states[i]);
-        if let Some(since) = s.waiting_since {
+        if let Some(since) = states[i].waiting_since {
             let worst = report.worst_wait.entry(held).or_default();
             *worst = (*worst).max(now.saturating_sub(since));
         }
-        // a prefill chunk of her prompt first, at the device's rate; then her decode steps
-        let took = if s.fresh > 0 {
-            let tokens = s.fresh.min(load.chunk.get());
-            s.fresh -= tokens;
+        // The frame (cutover step 3): the lead's entry first, a chunk of her prompt or her decode row; her decode row
+        // composed with the other ready minds' rows, the longest waiting first, up to the streams the engine binds.
+        // Each entry's unit is the parent's choice within the frame's grant (the whole one, until the lane grants by
+        // budget), so a frame of one stream is the step it replaced.
+        frame += 1;
+        let (took, entries) = if states[i].fresh > 0 {
+            let mut chunk = PrefillChunk { fresh: states[i].fresh, most: load.chunk.get(), device };
+            let did = match chunk.run(&[], Grant::WHOLE) {
+                Ok(Some((_, did))) => did,
+                Ok(None) => { report.deferred += 1; break }
+                Err(broken) => { report.broken.push(broken); break }
+            };
+            let tokens = did.did.0;
+            states[i].fresh = chunk.fresh;
             report.prefilled += tokens;
             let took = device.prefill(Prefill { tokens });
             report.prefilling += took;
-            took
+            (took, vec![Entry { mind: held, kind: Kind::Prefill, unit: tokens }])
         } else {
-            s.left = s.left.saturating_sub(1);
-            report.decoded += 1;
-            report.decoding += m.step;
-            m.step
+            let mut mates: Vec<usize> = (0..load.minds.len())
+                .filter(|&j| j != i && states[j].left > 0 && states[j].fresh == 0 && states[j].resume <= now && states[j].waiting_since.is_some())
+                .collect();
+            mates.sort_by_key(|&j| states[j].waiting_since);
+            let order: Vec<usize> = std::iter::once(i).chain(mates).collect();
+            let mut rows = Rows { rows: order.iter().map(|&j| DecodeRow { step: load.minds[j].step }).collect(), width: u64::from(load.width.get()), device };
+            let did = match rows.run(&[], Grant::WHOLE) {
+                Ok(Some((_, did))) => did,
+                Ok(None) => { report.deferred += 1; break }
+                Err(broken) => { report.broken.push(broken); break }
+            };
+            let taken = &order[..usize::try_from(did.did.0).map_or(order.len(), |n| n.min(order.len()))]; // map_or: rows past usize are every row
+            let took = device.decode(Composed::of(rows.rows[..taken.len()].iter().map(|row| row.step)));
+            report.decoded += taken.len() as u64;
+            report.decoding += took;
+            (took, taken.iter().map(|&j| Entry { mind: load.minds[j].mind, kind: Kind::Decode, unit: 1 }).collect())
         };
+        publish(&mut receipts, Receipt::Built { frame, entries: entries.clone() });
         now += took;
         busy += took;
         report.steps += 1;
-        *stepped.entry(held).or_default() += took;
-        feed(slicer, &mut trace, start, Event::Stepped(held, took));
-        if s.left == 0 {
-            s.waiting_since = None;
-            s.resume = now + m.rest;
-            room.left(held, now);
-            feed(slicer, &mut trace, start, Event::Done(held));
-        } else {
-            s.waiting_since = Some(now);
+        publish(&mut receipts, Receipt::Landed { frame, took });
+        for entry in &entries {
+            let Some(j) = load.minds.iter().position(|m| m.mind == entry.mind) else { continue };
+            let s = &mut states[j];
+            if entry.kind == Kind::Decode {
+                if j != i {
+                    if let Some(since) = s.waiting_since {
+                        let worst = report.worst_wait.entry(entry.mind).or_default();
+                        *worst = (*worst).max(now.saturating_sub(took).saturating_sub(since));
+                    }
+                }
+                s.left = s.left.saturating_sub(1);
+            }
+            *stepped.entry(entry.mind).or_default() += took;
+            publish(&mut receipts, Receipt::Gave { frame, mind: entry.mind, kind: entry.kind, did: entry.unit });
+            feed(slicer, &mut trace, start, Event::Stepped(entry.mind, took));
+            if s.left == 0 {
+                s.waiting_since = None;
+                s.resume = now + load.minds[j].rest;
+                room.left(entry.mind, now);
+                feed(slicer, &mut trace, start, Event::Done(entry.mind));
+            } else {
+                s.waiting_since = Some(now);
+            }
         }
     }
     report.throughput = if busy.is_zero() { 0.0 } else { report.steps as f64 / busy.as_secs_f64() };
@@ -317,14 +369,15 @@ impl<K: Copy + Eq + Hash + Ord> Workload<K> {
                 })
             })
             .collect();
-        Workload { minds, switch: mean(switch), chunk: std::num::NonZeroU64::MIN } // no prompt to chunk
+        Workload { minds, switch: mean(switch), chunk: std::num::NonZeroU64::MIN, width: std::num::NonZeroU32::MIN } // no prompt to chunk; one stream, as the trace ran
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod frames; // the frame in the simulator (slice/sim/tests/frames.rs)
     use super::*;
-    use crate::slice::device::{Dedicated, Unified};
+    use crate::frame::device::{Dedicated, Unified};
     /// The lane's own tests decode only (their minds' prompts are 0), on the M5's measured prefill.
     const M5: Unified = Unified::M5_AT_64K;
     const CHUNK: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
@@ -355,6 +408,7 @@ mod tests {
             minds: vec![mind('a', Urgency::Want, 400, 3_000), mind('b', Urgency::Want, 250, 1_500), mind('c', Urgency::Urgent, 600, 5_000)],
             switch: Duration::from_millis(26),
             chunk: CHUNK,
+            width: std::num::NonZeroU32::MIN,
         }
     }
 
@@ -408,7 +462,7 @@ mod tests {
     fn the_5090s_day_switches_by_pointer_when_her_room_holds_both_and_copies_when_it_does_not() {
         let load = day(&[('k', 175_195), ('s', 68_583)]);
         let five_090 = Dedicated::rtx_5090(25.0e9);
-        let unified = Unified { prefill: five_090.prefill };
+        let unified = Unified { prefill: five_090.prefill, batch: five_090.batch };
         let (shared, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &unified, capacity: NonZeroU64::MAX, algorithm: "baseline", length: DAY });
         let (both, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm: "baseline", length: DAY });
         let (one, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(KV), algorithm: "baseline", length: DAY });
@@ -456,7 +510,7 @@ fn day(minds: &[(char, u64)]) -> Workload<char> {
         prompt,
         kv: KV,
     };
-    Workload { minds: minds.iter().map(mind).collect(), switch: Duration::from_millis(26), chunk: std::num::NonZeroU64::new(2_048).unwrap_or(std::num::NonZeroU64::MIN) } // unwrap_or: 2,048 is not zero
+    Workload { minds: minds.iter().map(mind).collect(), switch: Duration::from_millis(26), chunk: std::num::NonZeroU64::new(2_048).unwrap_or(std::num::NonZeroU64::MIN), width: std::num::NonZeroU32::MIN } // unwrap_or: 2,048 is not zero
 }
 
 #[cfg(test)]
@@ -487,5 +541,12 @@ pub(crate) fn simulate(slicer: &mut Slicer<char>, load: &Workload<char>, day: Da
     let mut room = load.room(capacity, bound);
     let policy = crate::decide::cases::prefetch::algorithms().and_then(|a| a.create(algorithm)).expect("test: a registered prefetch algorithm"); // expect: the test's own names
     let mut prefetch = Decider::new(policy, crate::decide::cases::prefetch::DECISIONS);
-    run(slicer, load, On { device, room: &mut room, prefetch: &mut prefetch }, length)
+    run(slicer, load, On { device, room: &mut room, prefetch: &mut prefetch, receipts: None }, length)
+}
+
+/// One receipt onto the run's stream, when it has one.
+fn publish<K: Send + Sync + 'static>(receipts: &mut Option<&mut Emitter<Receipt<K>>>, receipt: Receipt<K>) {
+    if let Some(emitter) = receipts.as_mut() {
+        emitter.emit(receipt);
+    }
 }

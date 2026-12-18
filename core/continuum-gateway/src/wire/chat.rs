@@ -38,7 +38,7 @@ impl Wire for Chat {
             tools: decode::tools(&body, tool)?,
             tool_choice: tool_choice(&body)?,
             purpose: Some(continuum_engine::inference::slots::DRIVER_PURPOSE.into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         decode::sampling(&body, &mut request)?;
         Ok(Call { request, stream: decode::streamed(&body)? })
@@ -162,7 +162,7 @@ fn conversation(messages: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                         input: serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_owned())), // unwrap_or_else: arguments that are not JSON pass through as written
                     });
                 }
-                out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(parts), name: None });
+                out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(parts), name: None, generated: None  });
             }
             "tool" => out.push(ChatMessage {
                 role: "tool".into(),
@@ -172,8 +172,9 @@ fn conversation(messages: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                     is_error: None,
                 }]),
                 name: None,
+                generated: None,
             }),
-            _ => out.push(ChatMessage { role: role.to_owned(), content: user_content(content), name: None }),
+            _ => out.push(ChatMessage { role: role.to_owned(), content: user_content(content), name: None, generated: None  }),
         }
     }
     Ok(out)

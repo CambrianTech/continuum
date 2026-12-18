@@ -22,17 +22,18 @@
 
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use crate::sdk_codegen::DynCommand;
+use crate::routing::capped_appender::{CappedAppender, MAX_LOG_BYTES};
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use ts_rs::TS;
@@ -42,8 +43,17 @@ use ts_rs::TS;
 // ============================================================================
 
 /// Global sender for clog_* macros. Set by LoggerModule::new().
-/// Uses SyncSender with try_send() for GUARANTEED non-blocking.
-static GLOBAL_LOG_SENDER: OnceLock<mpsc::SyncSender<WriteLogPayload>> = OnceLock::new();
+/// A send never blocks: the queue is bounded in bytes where an entry is admitted.
+static GLOBAL_LOG_SENDER: OnceLock<mpsc::Sender<WriteLogPayload>> = OnceLock::new();
+
+/// Bytes of log text queued and not yet written. The queue holds at most one log file's worth
+/// ([`MAX_LOG_BYTES`], the kernel's one decided log bound): past it a line from [`enqueue_log`] is dropped, never
+/// waited for.
+static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+fn text_bytes(payload: &WriteLogPayload) -> u64 {
+    (payload.category.len() + payload.component.len() + payload.message.len()) as u64
+}
 
 /// The log queue's admission gate: is the queue accepting, and how many entries are in
 /// it, in ONE word.
@@ -77,7 +87,8 @@ pub fn queued_log_entries() -> u64 {
 /// Paired with the `forget` in the enqueue path — the producer hands the count to the
 /// writer, and the writer gives it back only after the write, so an entry being written
 /// is still in flight and a drain waiting on zero cannot race the write it is waiting for.
-fn release_queued_entry() {
+fn release_queued_entry(payload: &WriteLogPayload) {
+    QUEUED_BYTES.fetch_sub(text_bytes(payload), Ordering::Relaxed);
     // Constructing a permit to drop it would be clearer, but `Permit` borrows the gate and
     // exists only to be RAII; the writer's release is a plain decrement of the same word.
     QUEUE.release_one();
@@ -91,7 +102,7 @@ fn release_queued_entry() {
 /// still queued behind it. Anything that can enqueue must come through here, or the
 /// counter is decoration.
 pub fn enqueue_log_blocking(
-    sender: &mpsc::SyncSender<WriteLogPayload>,
+    sender: &mpsc::Sender<WriteLogPayload>,
     payload: WriteLogPayload,
 ) -> Result<(), mpsc::SendError<WriteLogPayload>> {
     // The BLOCKING form, for `log/write`, whose caller is waiting on a result and must
@@ -110,7 +121,10 @@ pub fn enqueue_log_blocking(
     let Some(permit) = QUEUE.admit() else {
         return Err(mpsc::SendError(payload));
     };
+    let bytes = text_bytes(&payload);
+    QUEUED_BYTES.fetch_add(bytes, Ordering::Relaxed);
     if let Err(e) = sender.send(payload) {
+        QUEUED_BYTES.fetch_sub(bytes, Ordering::Relaxed);
         return Err(e); // permit drops here: the entry was never queued, so release it
     }
     // The entry is now the WRITER's to release, not ours — it stays counted until the
@@ -120,23 +134,26 @@ pub fn enqueue_log_blocking(
     Ok(())
 }
 
-pub fn enqueue_log(sender: &mpsc::SyncSender<WriteLogPayload>, payload: WriteLogPayload) -> bool {
+pub fn enqueue_log(sender: &mpsc::Sender<WriteLogPayload>, payload: WriteLogPayload) -> bool {
     // Counted only on a SUCCESSFUL send: a dropped entry was never queued, and counting
     // it leaves a depth that never returns to zero and a drain that can never complete.
     // Same single-step admission+reservation as the blocking form, for the same reason.
     let Some(permit) = QUEUE.admit() else {
         return false;
     };
-    if sender.try_send(payload).is_ok() {
+    let bytes = text_bytes(&payload);
+    if QUEUED_BYTES.load(Ordering::Relaxed).saturating_add(bytes) > MAX_LOG_BYTES {
+        return false; // permit drops: the queue is full, so it was never queued
+    }
+    QUEUED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    if sender.send(payload).is_ok() {
         std::mem::forget(permit); // handed to the writer; see the blocking form
         true
     } else {
-        false // permit drops: refused by the channel, so it was never queued
+        QUEUED_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        false // permit drops: the writer ended, so it was never queued
     }
 }
-
-/// Channel capacity - if full, new messages dropped (NEVER blocks)
-const CLOG_CHANNEL_CAPACITY: usize = 4096;
 
 /// Is the in-process file-log sink up? `logging::clog_layer` consults this BEFORE
 /// formatting a clog_*/log_* event's message, so lines fired before the LoggerModule
@@ -147,7 +164,7 @@ pub fn log_sink_ready() -> bool {
 }
 
 /// Queue a log entry for async writing (called by `logging::clog_layer` for the clog_*/log_* macros).
-/// GUARANTEED NON-BLOCKING: Uses try_send(), drops if channel full.
+/// Never blocks: an entry past the queue's byte bound is dropped.
 /// If LoggerModule not yet initialized, message is dropped.
 #[inline]
 pub fn queue_log(category: &str, level: LogLevel, component: &str, message: &str) {
@@ -159,7 +176,6 @@ pub fn queue_log(category: &str, level: LogLevel, component: &str, message: &str
             message: message.to_string(),
             args: None,
         };
-        // GUARANTEED NON-BLOCKING: try_send returns immediately
         // If channel full, message dropped - NEVER blocks caller
         let _ = enqueue_log(sender, payload);
     }
@@ -297,9 +313,14 @@ impl RateLimiter {
 // File Manager (from legacy file_manager.rs)
 // ============================================================================
 
-type LockedFile = Arc<Mutex<File>>;
+/// One category's open log: where it is, and the writer that bounds it.
+pub struct OpenLog {
+    path: PathBuf,
+    file: Mutex<CappedAppender>,
+}
+
+type LockedFile = Arc<OpenLog>;
 type FileCache = Arc<Mutex<HashMap<String, LockedFile>>>;
-type HeaderTracker = Arc<Mutex<HashSet<String>>>;
 
 /// Resolve category to proper log path based on concern hierarchy.
 ///
@@ -345,173 +366,55 @@ fn resolve_log_path(category: &str, log_dir: &str, continuum_root: &Path) -> Pat
     }
 }
 
-/// Max log file size before rotation (10 MB). Prevents unbounded growth during long sessions.
-const MAX_LOG_FILE_SIZE: u64 = 10 * 1024 * 1024;
+/// The open logs of this process's logger, for the disk pool that evicts the rest.
+static OPEN_LOGS: OnceLock<FileCache> = OnceLock::new();
 
-fn ensure_file_handle(
-    category: &str,
-    log_file_path: &PathBuf,
-    file_cache: &FileCache,
-    headers_written: &HeaderTracker,
-) -> std::io::Result<()> {
-    let mut cache = file_cache.lock().unwrap_or_else(|e| e.into_inner());
-
-    // Check if cached file was deleted or exceeded size limit
-    if let Some(existing) = cache.get(category) {
-        let needs_reopen = {
-            let file = existing.lock().unwrap_or_else(|e| e.into_inner());
-            match file.metadata() {
-                Err(_) => true,                             // File deleted
-                Ok(meta) => meta.len() > MAX_LOG_FILE_SIZE, // File too large
-            }
-        };
-        if needs_reopen {
-            cache.remove(category);
-            headers_written
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(category);
-            // Truncate the oversized file
-            if log_file_path.exists() {
-                let _ = fs::write(log_file_path, b"");
-            }
-        }
+/// Delete a module log unless the logger has it open: checked and deleted under the logger's own lock, so no
+/// log is opened between the two.
+pub fn evict_unless_open(path: &Path) -> crate::paging::filesystem_tier_pool::Removal {
+    use crate::paging::filesystem_tier_pool::Removal;
+    let Some(open) = OPEN_LOGS.get() else {
+        return Removal::Protected; // no logger yet: whether a log is in use is not known
+    };
+    let open = open.lock();
+    if open.values().any(|log| log.path == path) {
+        return Removal::Protected;
     }
-
-    if !cache.contains_key(category) {
-        if let Some(parent) = log_file_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_file_path)?;
-        cache.insert(category.to_string(), Arc::new(Mutex::new(file)));
-    }
-
-    Ok(())
+    std::fs::remove_file(path).into()
 }
 
-fn write_log_message(
-    payload: &WriteLogPayload,
-    log_dir: &str,
-    continuum_root: &Path,
-    file_cache: &FileCache,
-    headers_written: &HeaderTracker,
-) -> std::io::Result<usize> {
-    let log_file_path = resolve_log_path(&payload.category, log_dir, continuum_root);
+/// The category's open file, opened with its header the first time this process writes it. The kernel's
+/// [`CappedAppender`] owns the bound, counting bytes as they are written: no stat per line.
+fn open_log(payload: &WriteLogPayload, path: &Path, timestamp: &str, file_cache: &FileCache) -> std::io::Result<LockedFile> {
+    let mut cache = file_cache.lock();
+    if let Some(open) = cache.get(&payload.category) {
+        return Ok(Arc::clone(open));
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no log file", path.display())));
+    };
+    let mut file = CappedAppender::new(dir, name)?;
+    file.write_all(header(payload, timestamp).as_bytes())?;
+    let open = Arc::new(OpenLog { path: path.to_path_buf(), file: Mutex::new(file) });
+    cache.insert(payload.category.clone(), Arc::clone(&open));
+    Ok(open)
+}
+
+fn write_log_message(payload: &WriteLogPayload, log_dir: &str, continuum_root: &Path, file_cache: &FileCache) -> std::io::Result<()> {
+    let path = resolve_log_path(&payload.category, log_dir, continuum_root);
     let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-
-    ensure_file_handle(
-        &payload.category,
-        &log_file_path,
-        file_cache,
-        headers_written,
-    )?;
-
-    let mut total_bytes = 0;
-    let needs_header = !headers_written
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&payload.category);
-
-    if needs_header {
-        total_bytes += write_header(
-            &payload.component,
-            &payload.category,
-            &timestamp,
-            file_cache,
-            headers_written,
-        )?;
-    }
-
-    let log_entry = format_log_entry(payload, &timestamp);
-    total_bytes += write_entry(&payload.category, &log_entry, file_cache)?;
-
-    Ok(total_bytes)
+    let open = open_log(payload, &path, &timestamp, file_cache)?;
+    let mut file = open.file.lock();
+    file.write_all(format_log_entry(payload, &timestamp).as_bytes())
 }
 
-fn write_header(
-    component: &str,
-    category: &str,
-    timestamp: &str,
-    file_cache: &FileCache,
-    headers_written: &HeaderTracker,
-) -> std::io::Result<usize> {
-    let header = format!(
-        "================================================================================\n\
-         COMPONENT: {}\n\
-         CATEGORY: {}\n\
-         SESSION: session-{}\n\
-         STARTED: {}\n\
-         PID: {}\n\
-         ================================================================================\n\
-         \n\
-         LOG FORMAT:\n\
-           [RUST] [timestamp] [LEVEL] Component: message [args]\n\
-         \n\
-         LOG LEVELS:\n\
-           DEBUG - Detailed diagnostic information\n\
-           INFO  - General informational messages\n\
-           WARN  - Warning messages\n\
-           ERROR - Error messages\n\
-         \n\
-         LOG ENTRIES BEGIN BELOW:\n\
-         ================================================================================\n\
-         \n",
-        component,
-        category,
-        continuum_base::time::EpochMs::now().millis(),
-        timestamp,
+fn header(payload: &WriteLogPayload, timestamp: &str) -> String {
+    format!(
+        "=== {} ({}) pid {} started {timestamp}; lines are: [RUST] [timestamp] [LEVEL] component: message [args]\n",
+        payload.component,
+        payload.category,
         std::process::id()
-    );
-    let bytes = header.len();
-
-    let locked_file = {
-        let cache = file_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .get(category)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("No file handle for {category}"),
-                )
-            })?
-            .clone()
-    };
-
-    {
-        let mut file = locked_file.lock().unwrap_or_else(|e| e.into_inner());
-        file.write_all(header.as_bytes())?;
-    }
-
-    headers_written
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(category.to_string());
-    Ok(bytes)
-}
-
-fn write_entry(category: &str, log_entry: &str, file_cache: &FileCache) -> std::io::Result<usize> {
-    let locked_file = {
-        let cache = file_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .get(category)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("No file handle for {category}"),
-                )
-            })?
-            .clone()
-    };
-
-    {
-        let mut file = locked_file.lock().unwrap_or_else(|e| e.into_inner());
-        file.write_all(log_entry.as_bytes())?;
-    }
-
-    Ok(log_entry.len())
+    )
 }
 
 fn format_log_entry(payload: &WriteLogPayload, timestamp: &str) -> String {
@@ -562,14 +465,17 @@ fn write_and_latch(
     log_dir: &str,
     continuum_root: &Path,
     file_cache: &FileCache,
-    headers_written: &HeaderTracker,
     failures: &WriteFailures,
 ) -> bool {
-    match write_log_message(payload, log_dir, continuum_root, file_cache, headers_written) {
+    match write_log_message(payload, log_dir, continuum_root, file_cache) {
         Ok(_) => true,
         Err(e) => {
-            failures.fetch_add(1, Ordering::Relaxed);
-            eprintln!("❌ LoggerModule write error: {e}");
+            let failed = failures.fetch_add(1, Ordering::Relaxed) + 1;
+            // Said at the 1st, 2nd, 4th, 8th... failure: a full disk wrote 206,581 of these lines to the disk that
+            // was full (the M5, 2026-12-17).
+            if failed.is_power_of_two() {
+                eprintln!("❌ LoggerModule write error ({failed} so far): {e}");
+            }
             false
         }
     }
@@ -586,12 +492,12 @@ fn stop_outcome(failures: u64) -> Result<(), String> {
 
 fn flush_all(file_cache: &FileCache, failures: &WriteFailures) {
     let handles: Vec<LockedFile> = {
-        let cache = file_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = file_cache.lock();
         cache.values().cloned().collect()
     };
 
     for locked_file in handles {
-        let mut file = locked_file.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = locked_file.file.lock();
         // A flush that failed at shutdown is the whole reason `shutdown` exists for this
         // module. Swallowing it here and returning Ok() above made the receipt claim
         // durability for content still sitting in a buffer that never reached disk.
@@ -619,7 +525,7 @@ pub struct LoggerModule {
 /// Built once in [`LoggerModule::new`] and handed to each command via
 /// [`crate::commands::log::command_objects`].
 pub struct LoggerCommandState {
-    pub log_tx: mpsc::SyncSender<WriteLogPayload>,
+    pub log_tx: mpsc::Sender<WriteLogPayload>,
     pub file_cache: FileCache,
     pub started_at: Instant,
     pub requests_processed: AtomicU64,
@@ -635,7 +541,7 @@ impl LoggerCommandState {
     /// command-level tests. Returns the receiver so the test can assert what was
     /// enqueued (and keeps it alive so `send` succeeds).
     pub(crate) fn new_for_test() -> (Arc<Self>, mpsc::Receiver<WriteLogPayload>) {
-        let (log_tx, rx) = mpsc::sync_channel::<WriteLogPayload>(64);
+        let (log_tx, rx) = mpsc::channel::<WriteLogPayload>();
         let state = Arc::new(Self {
             log_tx,
             file_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -664,39 +570,30 @@ impl LoggerModule {
     pub fn new() -> Self {
         let continuum_root = crate::paths::continuum_root();
 
-        let log_dir = std::env::var("JTAG_LOG_DIR").unwrap_or_else(|_| {
-            continuum_root
-                .join("jtag")
-                .join("logs")
-                .join("system")
-                .to_string_lossy()
-                .to_string()
-        });
+        let log_dir = match std::env::var("JTAG_LOG_DIR") {
+            Ok(dir) => dir,
+            Err(_) => continuum_root.join("jtag").join("logs").join("system").to_string_lossy().to_string(),
+        };
 
-        let file_cache = Arc::new(Mutex::new(HashMap::new()));
-        let headers_written = Arc::new(Mutex::new(HashSet::new()));
+        let file_cache: FileCache = Arc::new(Mutex::new(HashMap::new()));
+        let _ = OPEN_LOGS.set(Arc::clone(&file_cache)); // a second logger (a test's) leaves the first in place
         let pending_writes = Arc::new(AtomicU64::new(0));
         let write_failures: WriteFailures = Arc::new(AtomicU64::new(0));
 
-        // Create BOUNDED sync_channel for GUARANTEED non-blocking
-        // try_send() returns immediately - if full, message dropped (NEVER blocks)
-        let (log_tx, log_rx) = mpsc::sync_channel::<WriteLogPayload>(CLOG_CHANNEL_CAPACITY);
+        // The queue never blocks a producer: it is bounded in bytes where an entry is admitted ([`enqueue_log`]).
+        let (log_tx, log_rx) = mpsc::channel::<WriteLogPayload>();
 
         // Set global sender for clog_* macros (if not already set)
         let _ = GLOBAL_LOG_SENDER.set(log_tx.clone());
 
         // Spawn dedicated writer thread (same architecture as legacy worker)
         let writer_file_cache = file_cache.clone();
-        let writer_headers = headers_written.clone();
         let writer_log_dir = log_dir.clone();
         let writer_continuum_root = continuum_root.clone();
         let writer_pending = pending_writes.clone();
         let writer_failures = write_failures.clone();
 
         thread::spawn(move || {
-            const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
-            const MAX_BATCH_BEFORE_FLUSH: usize = 200;
-
             let mut pending: usize = 0;
             let mut limiter = RateLimiter::new(100);
 
@@ -709,7 +606,6 @@ impl LoggerModule {
                                 &writer_log_dir,
                                 &writer_continuum_root,
                                 &writer_file_cache,
-                                &writer_headers,
                                 &writer_failures,
                             );
                             *pending += 1;
@@ -735,7 +631,6 @@ impl LoggerModule {
                                 &writer_log_dir,
                                 &writer_continuum_root,
                                 &writer_file_cache,
-                                &writer_headers,
                                 &writer_failures,
                             );
                             write_and_latch(
@@ -743,7 +638,6 @@ impl LoggerModule {
                                 &writer_log_dir,
                                 &writer_continuum_root,
                                 &writer_file_cache,
-                                &writer_headers,
                                 &writer_failures,
                             );
                             *pending += 2;
@@ -751,49 +645,20 @@ impl LoggerModule {
                     }
                 };
 
-            loop {
-                match log_rx.recv_timeout(FLUSH_INTERVAL) {
-                    Ok(payload) => {
-                        // Decremented AFTER the write, not on receipt: an entry popped
-                        // off the channel and still being written is in flight, and a
-                        // drain that stopped waiting at the pop would race the write it
-                        // was waiting for.
-                        process_payload(&payload, &mut limiter, &mut pending);
-                        release_queued_entry();
-
-                        // Drain remaining messages non-blocking
-                        while pending < MAX_BATCH_BEFORE_FLUSH {
-                            match log_rx.try_recv() {
-                                Ok(payload) => {
-                                    process_payload(&payload, &mut limiter, &mut pending);
-                                    release_queued_entry();
-                                }
-                                Err(_) => break,
-                            }
-                        }
-
-                        if pending >= MAX_BATCH_BEFORE_FLUSH {
-                            flush_all(&writer_file_cache, &writer_failures);
-                            writer_pending.store(0, Ordering::Relaxed);
-                            pending = 0;
-                        } else {
-                            writer_pending.store(pending as u64, Ordering::Relaxed);
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if pending > 0 {
-                            flush_all(&writer_file_cache, &writer_failures);
-                            writer_pending.store(0, Ordering::Relaxed);
-                            pending = 0;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        if pending > 0 {
-                            flush_all(&writer_file_cache, &writer_failures);
-                        }
-                        break;
-                    }
+            // Each burst is written as it arrives and flushed when the queue empties: no timer, no batch size.
+            while let Ok(payload) = log_rx.recv() {
+                // Released AFTER the write, not on receipt: an entry popped off the channel and still being
+                // written is in flight, and a drain that stopped waiting at the pop would race the write.
+                process_payload(&payload, &mut limiter, &mut pending);
+                release_queued_entry(&payload);
+                while let Ok(payload) = log_rx.try_recv() {
+                    process_payload(&payload, &mut limiter, &mut pending);
+                    release_queued_entry(&payload);
+                    writer_pending.store(pending as u64, Ordering::Relaxed);
                 }
+                flush_all(&writer_file_cache, &writer_failures);
+                writer_pending.store(0, Ordering::Relaxed);
+                pending = 0;
             }
         });
 
@@ -832,7 +697,7 @@ impl ServiceModule for LoggerModule {
 
     async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
         // Ensure log directory exists
-        fs::create_dir_all(&self.log_dir).map_err(|e| format!("Failed to create log dir: {e}"))?;
+        std::fs::create_dir_all(&self.log_dir).map_err(|e| format!("Failed to create log dir: {e}"))?;
         Ok(())
     }
 
@@ -858,8 +723,7 @@ impl ServiceModule for LoggerModule {
     /// lines explaining why it was stopping.
     ///
     /// Polls rather than signals: the writer is a plain `std::thread` on a blocking
-    /// `recv_timeout`, so there is no async completion to await, and its own flush
-    /// interval is 250ms. Returning the residual count rather than an error is what lets
+    /// `recv`, so there is no async completion to await. Returning the residual count rather than an error is what lets
     /// the receipt say how many lines were lost instead of only that some were.
     async fn drain(&self) -> Result<u32, String> {
         // CLOSE ADMISSION FIRST. Waiting for the depth to reach zero while producers are

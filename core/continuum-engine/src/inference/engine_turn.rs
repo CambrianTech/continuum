@@ -1,0 +1,226 @@
+//! `engine/turn` and `engine/diverged`: a finished turn and a prompt that diverged inside what she held, said on the
+//! node's bus as typed values (MIND-PARTS §7, as `engine/swap`; OBSERVABILITY-AS-SUBSTRATE.md, "A run's account").
+//! Each was a probe line only, so a window of turns (the plan's rule 3: exact 15-minute windows before and after a
+//! change) could be read only by parsing probe text by hand (Joel, 2026-11-30: "the hand calculation is the issue").
+//! The value is the topic; the probe stays as narration.
+
+pub use llama::EncodeCounts;
+use std::sync::OnceLock;
+
+use continuum_flow::dataflow::{Emitter, TopicName};
+use continuum_sage::component::{node, Taken};
+use parking_lot::Mutex;
+use uuid::Uuid;
+
+use super::backends::persona_scheduler::RequestId;
+
+/// The node topic every engine's finished turns are said on.
+pub const ENGINE_TURN: TopicName = TopicName("engine/turn");
+
+/// The node topic every prompt that diverged inside what its mind held is said on.
+pub const ENGINE_DIVERGED: TopicName = TopicName("engine/diverged");
+
+/// Every fact here is said with its moment: the one envelope, below every producer.
+pub use continuum_base::time::Stamped;
+
+/// Why nothing she held could be reused: each is a named cause, never a silent re-prefill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Miss {
+    /// She holds nothing and has no checkpoint (a first turn, or a restart dropped her).
+    Cold,
+    /// The prompt diverges from her before her checkpoint's end (her view changed: a new epoch).
+    Diverged,
+    /// Her checkpoint was taken under other genes.
+    Basis,
+    /// No checkpoint is kept for her.
+    NoCheckpoint,
+}
+
+/// How her prefill started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Start {
+    /// Her prompt extends what she holds: only the new tail is prefilled.
+    Append,
+    /// Rewound to her checkpoint, then the rest prefilled.
+    Rewind,
+    /// The rewind to her checkpoint failed natively: everything prefilled.
+    RewindRefused,
+    /// Nothing she held was reused, for this cause.
+    Restart(Miss),
+}
+
+/// One finished turn: the request it served, so its completion joins its transitions by identity, and what serving
+/// it cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineTurn {
+    pub request: RequestId,
+    pub served: Served,
+}
+
+/// What serving one turn cost: where her seconds went, from the engine's own counters. A record of it is kept under its
+/// own key (vitals), so it carries no identity of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub persona: Uuid,
+    /// A one-off turn (a probe, a measure) rather than a resident's act.
+    pub one_off: bool,
+    pub prompt_tokens: u64,
+    pub reused_tokens: u64,
+    pub shared_prefix_tokens: u64,
+    /// How her prefill started; `None` when the turn ended before her bind decided it.
+    pub start: Option<Start>,
+    pub boundary: Option<u64>,
+    pub learned_boundary: Option<u64>,
+    pub checkpoint_ms: u64,
+    /// From submission to her first step; `None` when she never stepped.
+    pub wait_ms: Option<u64>,
+    pub longest_service_gap_ms: u64,
+    pub switches: u64,
+    pub switch_ms: u64,
+    pub prefill_ms: u64,
+    pub decode_ms: u64,
+    pub forward_ms: u64,
+    pub graphs_reused: u64,
+    /// How the device encoded her decoded tokens' command buffers; `None` where it has no encoder replay.
+    pub encodes: Option<EncodeCounts>,
+    pub gpu_ms: u64,
+    pub sample_ms: u64,
+    pub generated: u64,
+    pub total_ms: u64,
+}
+
+impl Served {
+    /// Prompt tokens she prefilled fresh this turn.
+    pub fn fresh_tokens(&self) -> u64 {
+        self.prompt_tokens.saturating_sub(self.reused_tokens)
+    }
+}
+
+/// Her new prompt left what she held at `shared`: everything after it is prefilled again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineDiverged {
+    pub persona: Uuid,
+    pub held_tokens: u64,
+    pub prompt_tokens: u64,
+    pub shared_tokens: u64,
+}
+
+impl EngineDiverged {
+    /// What she held past the divergence: prefilled again.
+    pub fn rewritten_tokens(&self) -> u64 {
+        self.held_tokens.saturating_sub(self.shared_tokens)
+    }
+}
+
+/// The node's one emitter of a topic: every driver this process starts says on it, so a driver that starts again keeps
+/// the same stream.
+fn emitter<T: Send + Sync + 'static>(slot: &'static OnceLock<Result<Mutex<Emitter<T>>, Taken>>, topic: TopicName) -> &'static Result<Mutex<Emitter<T>>, Taken> {
+    slot.get_or_init(|| node().emitter::<T>(topic).map(Mutex::new))
+}
+
+fn emit<T: Send + Sync + 'static>(slot: &'static OnceLock<Result<Mutex<Emitter<T>>, Taken>>, topic: TopicName, value: T) {
+    match emitter(slot, topic) {
+        Ok(emitter) => {
+            emitter.lock().emit(value);
+        }
+        Err(taken) => continuum_base::probe!(
+            class = "engine.topic.unsaid",
+            topic = taken.0 .0,
+            "another writer holds this topic on the node's bus: the value is in the probe line only"
+        ),
+    }
+}
+
+/// Say a finished `turn` on the node's bus, with its probe.
+pub fn say_turn(turn: EngineTurn) {
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineTurn>>>, Taken>> = OnceLock::new();
+    let served = &turn.served;
+    continuum_base::probe!(
+        class = "persona.engine.turn",
+        request = %turn.request,
+        persona = %served.persona,
+        one_off = served.one_off,
+        prompt_tokens = served.prompt_tokens,
+        reused_tokens = served.reused_tokens,
+        shared_prefix_tokens = served.shared_prefix_tokens,
+        start = ?served.start,
+        boundary = ?served.boundary,
+        learned_boundary = ?served.learned_boundary,
+        checkpoint_ms = served.checkpoint_ms,
+        wait_ms = ?served.wait_ms,
+        longest_service_gap_ms = served.longest_service_gap_ms,
+        switches = served.switches,
+        switch_ms = served.switch_ms,
+        prefill_ms = served.prefill_ms,
+        decode_ms = served.decode_ms,
+        forward_ms = served.forward_ms,
+        graphs_reused = served.graphs_reused,
+        encodes_replayed = ?served.encodes.map(|e| e.replayed),
+        encodes_unrecorded = ?served.encodes.map(|e| e.unrecorded),
+        encodes_other_graph = ?served.encodes.map(|e| e.other_graph),
+        encodes_buffers_freed = ?served.encodes.map(|e| e.buffers_freed),
+        buffer_frees = ?served.encodes.map(|e| e.frees),
+        gpu_ms = served.gpu_ms,
+        sample_ms = served.sample_ms,
+        generated = served.generated,
+        total_ms = served.total_ms,
+        "persona engine turn"
+    );
+    emit(&NODE, ENGINE_TURN, Stamped::now(turn));
+}
+
+/// The node topic a turn's admission to the engine is said on: her demand begins.
+pub const ENGINE_TURN_BEGAN: TopicName = TopicName("engine/turn/began");
+
+/// The node topic a turn that ended without an answer (refused, failed, or her caller hung up) is said on. Every admitted
+/// turn ends on this or on `engine/turn`.
+pub const ENGINE_TURN_UNANSWERED: TopicName = TopicName("engine/turn/unanswered");
+
+/// Which turn, whose: what joins a turn's admission to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineBegan {
+    pub request: RequestId,
+    pub persona: Uuid,
+    pub one_off: bool,
+}
+
+/// Say a turn's admission on the node's bus (its probe is the transition's own).
+pub fn say_began(began: EngineBegan) {
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineBegan>>>, Taken>> = OnceLock::new();
+    emit(&NODE, ENGINE_TURN_BEGAN, Stamped::now(began));
+}
+
+/// A turn that ended without an answer: its own type, so a listener of both topics tells them apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineUnanswered(pub EngineBegan);
+
+/// Say a turn's end without an answer on the node's bus (its probe is the transition's own).
+pub fn say_unanswered(ended: EngineBegan) {
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineUnanswered>>>, Taken>> = OnceLock::new();
+    emit(&NODE, ENGINE_TURN_UNANSWERED, Stamped::now(EngineUnanswered(ended)));
+}
+
+/// Say a divergence on the node's bus; `around` is the narration (the words on each side), for the probe only.
+pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineDiverged>>>, Taken>> = OnceLock::new();
+    continuum_base::probe!(
+        class = "persona.engine.diverged",
+        persona = %diverged.persona,
+        held_tokens = diverged.held_tokens,
+        prompt_tokens = diverged.prompt_tokens,
+        shared_tokens = diverged.shared_tokens,
+        rewritten_tokens = diverged.rewritten_tokens(),
+        before = ?around.before,
+        held_after = ?around.held_after,
+        prompt_after = ?around.prompt_after,
+        "her prompt diverged inside what she holds: everything after this point is prefilled again"
+    );
+    emit(&NODE, ENGINE_DIVERGED, Stamped::now(diverged));
+}
+
+/// The words on each side of a divergence, for a person reading the probe.
+pub struct Around<'w> {
+    pub before: &'w str,
+    pub held_after: &'w str,
+    pub prompt_after: &'w str,
+}

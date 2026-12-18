@@ -16,45 +16,6 @@ pub(super) enum Polled {
 /// Event ids remembered per room to tell "seen" from "dropped" (bounded).
 pub(super) const SEEN_RING: usize = 128;
 
-/// Her perception: booted from her durable state, then owned by her senses worker on the core's
-/// one feed once her name is known (object model 5.7). Dropping it takes her off the feed.
-pub(super) struct MindFeed {
-    /// Her region, until her senses take it.
-    booted: Option<crate::persona::perception_region::PerceptionRegion>,
-    pub(super) senses: Option<crate::persona::senses::Resident>,
-}
-
-impl MindFeed {
-    pub(super) fn boot(persona: Uuid) -> Option<Self> {
-        let Some(dir) = crate::persona::senses::mind_dir(persona) else {
-            continuum_base::probe!(
-                class = "mind.feed.unbooted",
-                persona = %persona,
-                "no persistent home: her perception region cannot load her durable state"
-            );
-            return None;
-        };
-        // Turn budget 0: the awareness strip's context share is unread until the
-        // loop's Wake consumer composes it, so it reports 0 rather than a guess.
-        let now = EpochMs::now().millis();
-        let (mut region, _strip) = crate::persona::perception_region::PerceptionRegion::boot(
-            airc_core::PeerId::from_uuid(persona),
-            &dir,
-            0,
-            now,
-        );
-        // Her private continuation is never in mind-state.json; it is sealed in her mind
-        // store (PRIVACY-OF-THOUGHT.md sink 10). Restore it when no open one was saved.
-        if region.continuation().is_none() {
-            if let Some(private) = crate::persona::mind_store::sealed_continuation(persona) {
-                region.restore_private_continuation(private, now);
-            }
-        }
-        Some(Self { booted: Some(region), senses: None })
-    }
-}
-
-
 /// Per room: a bounded ring of the EVENT IDS forwarded, so an event the rejoin replay and
 /// the feed both carry is admitted once. Neither lamport nor "max seen" can stand in for
 /// this: a lamport is the publisher's logical clock, so a quiet human's line carries a
@@ -187,7 +148,7 @@ pub struct AircPersonaConversation {
     /// nobody polled for minutes, the daemon's queue filled, the subscriber was
     /// marked lagged and never recovered — the live plane looked dead).
     pub(super) inbox: Option<
-        tokio::sync::mpsc::Receiver<Result<AttentionEvent, airc_lib::LiveLag>>,
+        tokio::sync::mpsc::UnboundedReceiver<Result<AttentionEvent, airc_lib::LiveLag>>,
     >,
     /// The drain task behind `inbox`; aborted and replaced on every re-open.
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
@@ -215,10 +176,10 @@ pub struct AircPersonaConversation {
     /// Room-turns recovered by the rejoin replay, yielded ahead of the live
     /// stream. See the epoch-reopen branch in `next_message`.
     pub(super) rejoin_backlog: std::collections::VecDeque<IncomingMessage>,
-    /// Her perception region on the core's ONE feed (EVENT-MIND.md §1b), booted at
-    /// the first membership read. `None` until then, or when her durable dir cannot
-    /// be resolved (probe `mind.feed.unbooted` says so).
-    pub(super) mind: Option<MindFeed>,
+    /// Her parts on the core's ONE feed (EVENT-MIND.md §1b), started once by her host
+    /// (`spawn_persona_service`) and handed here; `None` for a conversation no host gave
+    /// her parts, which hears nothing of her rooms (probe `mind.feed.unbooted`).
+    pub(super) mind: Option<crate::persona::senses::Resident>,
 }
 
 /// What core's membership test reads of a conversation: its subscription snapshot, and
@@ -239,6 +200,12 @@ impl AircPersonaConversation {
 impl AircPersonaConversation {
     /// Construct without contacting the daemon. The subscribe stream
     /// is built on first `next_message`; until then this is free.
+    /// Her conversation, hearing her rooms through `mind`, her running parts (`senses::boot`).
+    pub fn with_mind(mut self, mind: crate::persona::senses::Resident) -> Self {
+        self.mind = Some(mind);
+        self
+    }
+
     pub fn new(runtime: Arc<dyn AircCitizen>) -> Self {
         let own_peer_id = runtime.peer_id();
         let membership_epoch = runtime.membership_epoch();
@@ -270,30 +237,12 @@ impl AircPersonaConversation {
         impl futures::Stream<Item = Result<Arc<TranscriptEvent>, airc_lib::LiveLag>> + Send + 'static,
     > {
         use futures::StreamExt as _;
-        let persona = self.own_peer_id;
-        if self.mind.is_none() {
-            self.mind = MindFeed::boot(persona);
-        }
-        let mind = self.mind.as_mut()?;
-        // Her name, from her own runtime: the region detects "addressed to me" through
-        // `PersonaIdentity::mentions`. Never a process-wide registry lookup (a runtime held in
-        // another registry, a test's, read as nameless and her feed never started).
-        let agent_name = self.runtime.agent_name().to_string();
-        if mind.senses.is_none() {
-            if let Some(region) = mind.booted.take() {
-                // Her thread of a room reads its history through her own runtime.
-                let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = Arc::clone(&self.runtime) as _;
-                match crate::persona::senses::start(persona, &agent_name, region, Some(reader)) {
-                    Ok(senses) => mind.senses = Some(senses),
-                    Err(taken) => {
-                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = taken.0.0, "her mind's calling topic already has a writer; her senses did not start");
-                        return None;
-                    }
-                }
-            }
-        }
-        let senses = mind.senses.as_ref()?.handle().clone();
-        let (tx, rx) = tokio::sync::mpsc::channel(INBOX_CAPACITY);
+        let Some(mind) = self.mind.as_ref() else {
+            continuum_base::probe!(class = "mind.feed.unbooted", persona = %self.own_peer_id, "no host gave this conversation her parts; it hears nothing of her rooms");
+            return None;
+        };
+        let senses = mind.handle().clone();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         if !senses.tell(crate::persona::senses::Sensed::Admit(tx)).await {
             return None;
         }
@@ -307,7 +256,15 @@ impl AircPersonaConversation {
         if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
             return None;
         }
-        Some(tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok))
+        // Her standing board: her cards, so a verdict, a move or a review on one is perceived as
+        // about her work, and the reviews that opened while she was away. Read BESIDE her join, never
+        // before it: a board read per room must not hold her stream back (Joel 2026-12-01: "routing
+        // is to be done quickly"). It is state, so her senses read it off their worker and take it in
+        // whenever it lands.
+        if !senses.tell(crate::persona::senses::Sensed::ReadStanding(std::sync::Arc::clone(&self.runtime))).await {
+            return None;
+        }
+        Some(tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(Ok))
     }
 
     /// Borrow the underlying citizen — useful for the supervisor's
@@ -401,7 +358,7 @@ impl AircPersonaConversation {
             Result<Arc<TranscriptEvent>, airc_lib::LiveLag>,
         > = Box::pin(stream);
         self.stop_stream();
-        let (tx, rx) = tokio::sync::mpsc::channel(INBOX_CAPACITY);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let persona = self.own_peer_id;
         let seen = std::sync::Arc::clone(&self.seen);
         self.pump = Some(tokio::spawn(async move {
@@ -427,7 +384,7 @@ impl AircPersonaConversation {
                     drop(s);
                 }
                 let delivered = item.as_ref().ok().cloned();
-                if tx.send(item).await.is_err() {
+                if tx.send(item).is_err() {
                     return; // the conversation dropped its inbox — the pump is done
                 }
                 if let Some(event) = delivered {

@@ -96,7 +96,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
             messages: vec![ChatMessage::text("user", "a reusable observation")],
             // A distillation answers in the lesson's shape: the canned reply is one.
             response_format: Some(super::super::lesson::DistilledLesson::format(0).expect("the lesson schema serializes")),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         }, crate::ai::adapter::Dispatched::fixture())
         .await
         .unwrap();

@@ -101,6 +101,11 @@ impl ResourceGovernor {
     /// SystemResourceMonitor / DiskPressureMonitor). Capacity can *shrink* under
     /// live grants when something outside a lease grabs memory — that overage is
     /// exactly what `reconcile` then has to claw back.
+    /// Every axis the ledger accounts ([`ResourceLeaseLedger::kinds`]).
+    pub fn kinds(&self) -> Vec<ResourceKind> {
+        self.ledger.kinds()
+    }
+
     pub fn set_capacity(&mut self, kind: ResourceKind, bytes: u64) {
         self.ledger.set_capacity(kind, bytes);
     }
@@ -126,9 +131,19 @@ impl ResourceGovernor {
         self.ledger.set_physical_sample(kind, sample)
     }
 
+    /// Take the latest walk of this process's mapped files (`resources/mapped`).
+    pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
+        self.ledger.set_mapped(reading);
+    }
+
     /// The holder of `lease_id` declares its bytes resident.
     pub fn landed(&mut self, lease_id: &str, from: super::observed::Observed) -> Result<(), LeaseError> {
         self.ledger.landed(lease_id, from)
+    }
+
+    /// The kind whose physical bytes `kind` draws on (see [`ResourceLeaseLedger::pool_of`]).
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+        self.ledger.pool_of(kind)
     }
 
     /// Daemon feeds which kind a kind draws on (unified memory: VRAM on RAM), each tick.
@@ -203,7 +218,7 @@ impl ResourceGovernor {
 
     pub(super) fn adjust_residency(&mut self, consumer: &str, pools: &[super::daemon::ResidentFloor], change: fn(u64, u64) -> u64, at: super::observed::Observed) {
         let mut footprints = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.ledger.kinds() {
             let mut resident = self.ledger.measured_by(consumer, kind);
             let mut floor = self.ledger.reservation(consumer, kind);
             let mut fixed = self.ledger.fixed_by(consumer, kind);
@@ -291,7 +306,7 @@ impl ResourceGovernor {
         demand: impl Fn(ResourceKind) -> u64,
     ) -> Vec<PlannedReclaim> {
         let mut plans = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.ledger.kinds() {
             let capacity = self.ledger.capacity(kind);
             // Oversubscription against the FIXED ceiling: the larger of what we
             // granted and what is physically resident (external grabs + our
@@ -367,6 +382,11 @@ impl ResourceGovernor {
         self.ledger.make_elastic(lease_id, elastic)
     }
 
+    /// A holder completed a deferred shrink (the ledger's `complete_shrink`).
+    pub fn complete_shrink(&mut self, due: &super::ledger::ShrinkDue, resident: u64) -> Result<super::ledger::Completed, LeaseError> {
+        self.ledger.complete_shrink(due, resident)
+    }
+
     /// A holder refused to give back (the ledger's `refused`).
     pub fn refused(&mut self, lease_id: &str) -> Result<(), LeaseError> {
         self.ledger.refused(lease_id)
@@ -386,9 +406,9 @@ impl ResourceGovernor {
         self.ledger.prioritize(ask, priority);
     }
 
-    /// The law's shrink asks due for this authority's leases (the ledger's `shrinks_due`).
-    pub fn shrinks_due(&mut self, out: &mut Vec<super::ledger::ShrinkDue>) {
-        self.ledger.shrinks_due(out);
+    /// The law's resizes due for this authority's leases, shrinks and offers of room (the ledger's `resizes_due`).
+    pub fn resizes_due(&mut self, shrinks: &mut Vec<super::ledger::ShrinkDue>, grows: &mut Vec<super::ledger::GrowDue>) {
+        self.ledger.resizes_due(shrinks, grows);
     }
 
     /// The live lease by id, from the ledger the board is built from (card 26df).

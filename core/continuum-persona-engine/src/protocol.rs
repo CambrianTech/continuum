@@ -17,8 +17,12 @@ use std::sync::Arc;
 
 use crate::persona::{Epoch, PersonaId};
 
-/// One stream of a mind's thinking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// One stream of a mind's thinking: an undertaking she works on (a card, a conversation, a
+/// review, her own reflection), the same object a person's tab is in Positron (THE-WHOLE-MIND.md §7,
+/// "Focus"). The one activity identity: the engine keys her streams by it, her views and memory
+/// record it, and the tool head reads her history by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct ActivityId(pub uuid::Uuid);
 
 /// An activity, with the mind and the epoch of her state it belongs to.

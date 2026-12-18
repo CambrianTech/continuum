@@ -24,10 +24,19 @@ tracing.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
 airc-core.workspace = true  # ThreadRef names a served request's room events by airc's own typed ids
+continuum-persona-engine.workspace = true # the lane's key, read back by the decision log reader (src/bin/lane_decisions.rs)
 
 [features]
 test-fixtures = ["continuum-kernel/test-fixtures"]
+# Timing runs, gated at compile time (CLAUDE.md: stress tests behind a feature): tests/decision_capture_cost.rs.
+stress-tests = []
 
 [dev-dependencies]
+continuum-genome = { workspace = true } # the S5 replay frames a lesson as learning does (learn_messages)
+llama = { workspace = true } # the S5 replay loads a model's vocabulary and template (examples/shared_prefix.rs)
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }
 tempfile = { workspace = true }
+
+[[example]]
+name = "shared_prefix"
+required-features = ["test-fixtures"]

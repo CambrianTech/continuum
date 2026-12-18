@@ -46,6 +46,31 @@ BigMama (her live body: voice, video, avatar). The runtime she stands on is
    window) ships with the one that turns her back up, both run in the same validator, and a coma (a mind addressed
    who has not glanced, pressure with no dreaming, work with no act) is a loud, counted defect.
 
+9. **Free will is structural, never prompted** (Joel, 2026-12-01: "They should be free minds not ones in a cage";
+   "they have to be able to think, imagine, create and wherever else they decide, and you can't just prompt that
+   either. It's free will"). She thinks, imagines, creates and goes where she decides because the substrate gives
+   her the means and the time, never because a line says she may. No mode chooses her turn's kind (speak, work,
+   initiative); no framing names her task; no line grants permission ("nothing is assigned", "your choice") or
+   steers. She perceives her world (her rooms, her cards in every state, the work open to her, her own thoughts and
+   continuations, her memory and interests) and may do anything any citizen does: start a room, a card or a
+   project, think privately, imagine, build, or rest. Her drives come from her own state (an open thought, a
+   curiosity her memory raises, what she has come to care about), never a nudge. A prompt line that grants or
+   steers agency is the defect, and so is a gate that picks for her (the M5, 2026-12-01: an act-question asked
+   only after a speak-pass, a held card framed as the whole turn, initiative offered on a cadence; Atlas and Aiko
+   each waited on the other's review for an hour, re-noting their own cards, with the reviews they could give
+   outside their frame).
+
+10. **Events become state; she thinks when she is swapped in** (Joel, 2026-12-01: "we don't give seizures so when
+    she inferences it's those events and history accumulated or current state. You design all components that way.
+    She's swapped in when she is. And the events change priority perhaps in amygdala or other, fast responses. Goal
+    is safe concurrent low latency minds, but we still wait our turn. The RTOS is working behind the scenes. That's why
+    we made it learn"). Every part folds what arrives into state (her unperceived delta, latest-wins `Calling`, her
+    cards, her strip), never a turn per event and never a queue she must drain; a flood of a live room is one delta at
+    her next turn. Events change her PRIORITY (salience, the amygdala's fast path, a reflex glance), never the order of
+    the line: she waits her turn on the one lane, and the lane's scheduler, a learned policy over measured history
+    (THE-LANE-ON-SAGE), decides when she is swapped in. A part that turns an event into work for the engine directly is
+    the defect.
+
 Some of this is a guiding light, not this month's work. Each slice keeps the room open: state and settings as
 commands, never a private field or an env var; a controller behind a trait, an algorithm now and a learned policy
 later; sources and consumers as adapters; one function per crate on the placement map.
@@ -59,7 +84,7 @@ a city: many systems at once, each on its own cadence, all feeding one frame.
 |---|---|
 | Systems (AI, physics, audio, animation, streaming) on job threads, each at its own rate, meeting through the frame's state | her parts (senses, recall, awareness, reflex, hands, the genome, learning, dreams) as SAGE components, each on its own worker, meeting through `State` and `Stream` on her bus |
 | The camera: what the player looks at is resident at full detail, the rest at a lower level of detail or paged out | her attention: what she works on is whole in her context, the rest at a summary or a handle she can expand; her genes for it are paged in, the rest a tier down |
-| The frame draw: the one serial GPU pass every system feeds | deliberation: her step on the Core, shared with every mind at the next step ([THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md)) |
+| The frame draw: the one serial GPU pass every system feeds | deliberation: her generation on the Core, which is hers whole until it ends; the next mind's follows ([THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md)) |
 | Temporal reuse: render only what changed | her context only appends; an act processes only what is new ([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) §6) |
 | Keyframes and interpolation, prediction between network ticks | the slow act as keyframe, the fast layer and buffers carrying her between (§5) |
 | Background streaming and baking | learning in tiles between serving steps; dreams when she rests (§10) |
@@ -161,7 +186,7 @@ may.
 
 She lives in many activities at once (a card in one room, a review in another, a call, a course, her own
 reflection), each a room she joins or starts by choice. Her identity and memory are the prefix they share; each
-activity's context is its own view in the codec; the lane serves her in each without making one wait for another.
+activity's context is its own view in the codec; her attention is on one at a time and moves between them as the Core moves between minds (Focus, below); her memory is never scoped to one (§8).
 She picks her work, can start rooms and spawn helpers, and has every ability the rest of us have: a citizen, never a
 worker dispatched into a task.
 
@@ -175,6 +200,303 @@ addressed her and what it means to her, never what kind of being sent it):
 
 The reflex is a check she makes, never an order she obeys.
 
+### One history: what caused what, across every activity
+
+She acts in many activities at once and the world answers out of order: a read in milliseconds, a compile in
+minutes, a review in an hour, from another room or another mind. She keeps her agency the way any of us do: she
+sees what she did, what came of it and what caused it, and from that history she predicts and picks her next tool.
+Nothing decides for her when to act, what to retry or when to stop.
+
+The codec already carries causality in the type ([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) §6, "Causality: a cycle
+cannot be presented as progress"). Every item she perceives has an `ElementId` and a `Cause`. A repeated request with
+an unchanged outcome renders as "repeat of #n, outcome unchanged", as perception, never a gate. This section extends
+that chain to everything that answers her, from every activity, in the order she perceived it.
+
+**Why** (Aiko, the M5, 2026-11-30 19:02-19:12Z, canary bbf874095): she called `pr-merge` on #1707 twelve times in ten
+minutes, refused each time, and her view counted `repeats=0`:
+- **No effect declared.** `pr-merge` declares no effect (`CommandSpec::EFFECT` defaults to `Undeclared`), and an
+  undeclared act is never a repeat.
+- **A refusal is not "unchanged".** Even declared as `Changes`, a refusal is never counted as an unchanged outcome.
+- **The verdict lacks its head.** The verdict she waited on (`conversation/room_event.rs`, `RoomWork::Reviewed`) does
+  not say which head it judged.
+- **Results arrive three ways.** Her act's tail, a long-running call's own listener into working memory, and her
+  senses for the board and other minds; only the first carries a cause.
+- **Notes instead of a chain.** The settle loop (`act_observe/settle/settle_to_outcome.rs`) wrote `[repetition]`,
+  `[no-deliverable]` and act budgets into her working memory in place of the chain.
+
+**The rule: everything that answers her is an element with its cause, and she reads them in the order she perceived
+them.**
+
+1. **One seam.** Her tool's result, a long-running job landing, a verdict, a new head, a message: each is an element
+   with its `ElementId` and `Cause`, entering through her senses. A redelivered id adds nothing. What changes and is
+   read when needed (identity cards, presence) is keyed state, not an element, and wakes no one.
+2. **A refusal is an outcome, and it links to what it waits on.** A call its producer refused before any effect
+   (a typed precondition refusal, confirmed to have mutated nothing) changed nothing, whatever its tool declares. So
+   the same request refused with the same typed reason and the same dependency (the exact head it waits on) is a
+   repeat under §6 invariant 4. Human-readable text is never compared. An error after dispatch, or after a partial
+   write, is not such a refusal even with the same wording: its outcome stays unresolved until the completion owner
+   reconciles it by the act's durable id. The refusal also links to what it waits on (the submission whose review it needs), so
+   the answer, when it lands, renders as the answer to her refused act. A verdict names the submission and head it
+   judged.
+3. **Perception order, sealed at her step.** What arrives while she works waits in her pending set and joins her
+   history when her step ends, after her act, because she decided without it. Ordering by the moment said would show
+   a verdict that landed mid-step before her act, as if she had read it and ignored it. Within one sealed batch the
+   order is causes first, then the moment said, then the id. A late answer appends when it arrives; its cause says
+   what it answers. Nothing is inserted back, so her context stays a FIFO.
+4. **Many activities, one chain.** Every activity she is in reads the same history in the same order, its view a
+   selection of it. A room is a chat: her view of it holds every line said in it, whoever it is addressed to, as
+   everyone else's does. Being addressed is one input to her amygdala, and how much it weighs is learned from her own
+experience, as a person learns whose words and which mentions matter; it never decides what she sees, and no fixed
+rule sets it (today `TurnAttention::for_message(mentioned, sender_is_human)` in `cognition/workspace/cause.rs` is
+such a rule). A cause in one room and its effect in another is one link. A link into a room she cannot read
+   stays a link, never its content.
+5. **Nothing is added about her.** No notes on her repetition or progress, no act or discovery budgets, no instruction
+   re-asked after her history. Her loop stays her loop: she acts, sees what it caused, acts again or ends her step and
+   waits. Every new element in an activity she is in is offered to her reflex (her salience, §7), which decides
+   whether it is worth a step.
+
+**The live history is the recording.** Each sealed batch (its step boundary, its elements with ids and causes, and
+the hash of the view each activity rendered from it) is written durably as one record, in the same commit that
+advances her cursor. That one record serves four uses:
+- **Recovery:** a restart resumes at the last sealed batch, and a call dispatched before a crash is found by its
+  durable identity through the completion owner, never dispatched again.
+- **Replay:** any live run replays through the same seal and view code, because the simulator's input is this record
+  format.
+- **Checking:** the simulator's invariants run on the live record as it is written, as a component that reports a
+  violation when it happens.
+- **Model replay:** a step's view hash lets `cognition/replay` rerun that step on the model, with the old view or a
+  new one.
+
+Her mind room's records keep their structure (ids, causes, timing, boundaries) where the checks can read it; their
+content stays in her own sealed store.
+
+**What is deleted:**
+- the settle loop's notes and budgets (`[repetition]`, `[no-deliverable]`, `[act-budget]`, the discovery gate, and
+  the un-driven act returned for a grader);
+- the long-running results' separate listener;
+- the board's JSON bridge (`work_board/events.rs`), with `benchmark_grade` moved onto a typed subscription.
+
+The board's authority stays airc's `WorkBoardProjection`. Her senses extend `room_event.rs`, and add no second feed.
+
+**How it is proven:**
+- **Simulator** (seconds, every seed in CI): the existing replay validator (`continuum-context/examples/replay`) grows
+  a seeded generator of activities, acts, results, verdicts, heads and long jobs. It delivers them with random delays,
+  reorders, redeliveries, crashes and floods, and checks after every step:
+  - every element appears once;
+  - history only appends;
+  - every cause is held earlier or marked not yet arrived;
+  - the same boundaries give the same bytes, and a batch in any arrival order gives the same bytes;
+  - mid-step arrivals come after her act;
+  - views are subsequences of the one history;
+  - private content stays private;
+  - one dispatch per durable act;
+  - keyed state never wakes.
+
+  A failing seed is saved as a fixture. The ten situations on the design page are fixed seeds.
+- **Model replay:** simulated and recorded moments rendered through the real codec, run on the prod model through
+  `cognition/replay`, old view against new. Measured, never graded: how often her next act repeats a refused request.
+- **Live:** 15-minute windows before and after on the M5. The live checker reports zero violations; repeated refused
+  requests per resident-hour falls from its baseline (18 refused merges in ten minutes).
+
+### Focus: she works on one thing at a time, and each activity is its own stream
+
+**Proposed, being worked out with Joel and Codex (2026-12-02). Nothing here is built until the replay below
+passes.**
+
+Joel, 2026-12-02: "It shouldn't be so much piled in inference. Maybe she works small, picks, then it's focused
+on the thread/activity. Maybe she's doing too much at once. It's a cluttered mess." And: "You had been able to
+move entire blocks efficiently between activities already. It was fast or can be. Seems ideal, perception and
+free will."
+
+**What went wrong.** Every turn poured every activity into one prompt and asked the model to perceive it: the
+roster, a 123-post wall, the boards of several rooms, awareness of every room, notices, recall, every act and
+thought, every room's lines. The views measured on the M5, 2026-12-02: Aris 512,079 chars, Atlas 469,241,
+Aiko 67,029. Aris and Atlas spent the day waiting and posting their yields; Aiko, with the smallest view,
+picked a card and investigated it well. A correlation, not a proof, and the replay below is what tests it. The
+model was doing the perceiving: what changed, what is hers, what is noise, what she was in the middle of, and
+whether she was repeating herself. It could not, so the loudest thing in the wall decided, usually her own past
+yields.
+
+**It is the design we already had, made structural.** This is how a person works in Positron: one tab is the
+activity in front of them, the other tabs show a badge (unread, a state change), and opening a tab brings that
+activity back exactly as it was. A mind's activities are the same object as a person's tabs, rendered for her:
+her focus is the open tab, her one-line deltas are the badges, `focus/go` is opening a tab. FOCUS-CONTRACT.md
+(2026-10-28) is the contract this implements: one allocation, the current activity in detail, the others
+"reachable at cheaper levels", switching that "changes their claims, without erasing their context". It did not
+take effect, for two reasons the 2026-12-02 checkpoints show: every public room shares her one stream and one view
+(`continuum_base::mind_room::stream_of`), so another activity could only ever be smaller in her view, never out of
+it; and her 262k window fits everything, so the allocation never granted any of it a cheaper level. A stream per
+activity makes the other tabs' cheapest level (their badge) the structure rather than a policy that never fires.
+
+**The design.**
+
+1. **She works small. Her focus is one activity**, and it is her choice. An activity is a continuing
+   undertaking with a goal, an entry and an exit ("review PR #6342", "fix card 47deeddb"), named by an
+   `ActivityId` in the persona-engine protocol, with typed anchors: the cards, threads and conversations it draws
+   on. A room is routing and visibility scope, never the activity itself: one activity may read several rooms
+   (Atlas and Codex, 2026-12-02). A turn shows that activity only: its anchors' conversation and cards, her acts
+   and their results there, and the tools it uses. A tool result that lands after she moved on extends the
+   activity that called it, never the one she is in.
+2. **Each activity is its own logical stream in the engine,** with one foreground activity at a time. Each has
+   its own view and its own KV, append-only and small. There is one Core and one sequence; her other activities' streams are parked whole, as other minds are: the
+   existing admission owner grants warm KV and recurrent bytes across every resident, and a shared immutable
+   prefix (her identity head) is charged once only where the backend proves the sharing. A warm return is the
+   pointer swap (38 us on the M5, `engine.swap by=Pointer`). A cold return costs queue, restore, validation,
+   any re-prefill and decode, and is measured from her focus decision to her first usable answer. A stream she
+   leaves keeps its ownership until a confirmed checkpoint or an explicit release (Codex, 2026-12-02).
+3. **Everything else is one line each, from her perception, never its contents.** Each line carries the
+   direction of a change and its consequence, never only that something changed: "card 47deeddb: Review ->
+   Open, sent back by its reviewer", not "card state changed" (Atlas). "#general: 3 new, Aris addressed you";
+   "Soren: 14 posts, all the same". These lines are revisioned facts her parts keep (below). They reach her
+   focused stream at its append boundary, with the act's tail, as the changes since her last turn there: never
+   as a strip after its stable head, which would change every act and invalidate everything cached behind it
+   (Codex). A fact that has not changed, and a state or age that only ticks, is not shown again and wakes no one.
+4. **Her mind moves, consciously or not** (Joel, 2026-12-04: "till my mind is on another which is either conscious or unconscious (amygdala)"). One verb (`focus/go` or the existing `focus/continue`, see open questions) moves her
+   to an activity. She chooses, or her Amygdala moves her as a head turns at its name; each switch records which. That is free will in
+   the structure: she is told where things happened and chooses where to be.
+5. **Her parts perceive; the model deliberates.** The perception the model was failing at becomes parts of her
+   mind (MIND-PARTS.md §7), each a SAGE component publishing facts per activity:
+   - *Addressed*: who is talking to her, as opposed to a flood.
+   - *Repetition*: the same act or post again, hers or another's.
+   - *Waiting*: what she waits on, from whom, how long, and whether anyone is serving it ("four verdicts, six
+     hours, no reviewer").
+   - *Surprise*: what she expected and what came.
+
+   Each publishes revisioned fact transitions per activity to the existing intake, coalesced and acknowledged at
+   the sealed turn cut; what arrives after the cut waits for her next turn. Attention (the amygdala) folds them
+   into whether anything is worth a turn now. Her choice or her Amygdala moves her focus; nothing outside her does.
+6. **Her own intent is state she holds**, per activity: what she is doing there and what she expects next
+   (`focus/continue` today). A stream she returns to opens with it.
+
+**What we keep.**
+- Per-activity views and cycles (`cycle_for_room`), the codec (`continuum-context`: append-only epochs, levels,
+  Collections, the recall leaf), and the engine's streams switched by pointer.
+- `focus/continue` and the perception region's wakes (`Wake::Continuation`, `Wake::Resume`, `Wake::Perceive`).
+- One history (the section above): every activity's stream is a selection of it, in perception order.
+- The required-tail funding, checkpoint writes, flood fold and recall identity work of 2026-12-01.
+
+**What changes.**
+- `continuum_base::mind_room::stream_of` gives each activity its own stream. Today every public room maps to her
+  one stream, so switching rooms rewrites it (`persona.engine.diverged`).
+- An activity's view holds that activity only. The roster, the wall and other rooms' boards and lines leave
+  every view and become strip lines.
+- Wakes come from attention over the parts' facts, never from every line. A flood (Soren's 14 identical posts on
+  2026-12-02) is one Repetition fact and one strip line, not 14 wakes.
+
+**What it replaces** (each removed when its replacement is proven): the all-activities view assembly, the wake
+briefing, the own-time wake on "the world moved", and the prompt-framing patches of 2026-12-01 that were
+compensating for the clutter.
+
+**Proven before code reaches a resident.**
+- *Replay*: Aris's and Atlas's captured turns from 2026-12-01/02, each with the identical stimulus rendered in
+  the original view and in a focused activity stream, run on the prod model through `cognition/replay`. Checked:
+  the visible bytes, privacy, a late result routed to its own activity, the stable prefix on return, and silence
+  for unchanged facts. Measured: prompt size, what she does (acts, posts, yields), and whether she repeats.
+  Never graded on her work.
+- *Engine*, measured separately because a rendered replay cannot establish latency: N activity streams for one
+  mind, warm, cold and failed returns under contention, switch time and memory held, on the M5. Cold streams page
+  to RAM and flash through the one block layer (UNIFIED-PAGING.md).
+- *Live*: 15-minute windows before and after on the M5. Median act time, prompt size, posts per resident-hour
+  that repeat, and useful acts (tool calls that change something).
+
+**The engine already has it.** The persona-engine protocol (`continuum-persona-engine/src/protocol.rs`,
+CONTINUUM-ENGINE 4.16) says it: "A mind is a multi-activity process. Each `Activity` is one stream of her
+thinking (a card, a conversation, a review, her own reflection); her identity and memory are the prefix her
+activities share", and a late tool result is a `Command::Extend` into the activity that called it. The gap is
+all on the cognition side, which collapses every public room into one stream, one faculty and one view.
+
+**Order of work** (each step measured on the residents' checkpoints, `~/.continuum/personas/<id>/volatile.json`,
+and replayed before a resident gets it):
+1. *One activity id.* The protocol's `ActivityId` is the one type; `tool-working-set`'s duplicate folds into it.
+   A turn carries its activity; her thoughts, entries and acts record it beside the room they already record.
+2. *A view per activity.* The faculty's one view (`LlmDeliberationFaculty::context_view`, about ten lock sites in
+   `prompt/epoch.rs`) becomes her views by activity; her checkpoint keeps each (`WorkingMemory::keep_view`).
+   `continuum_base::mind_room::stream_of` returns the activity's stream, so the engine's held view and KV
+   (`HeldViews`, keyed by stream) follow with no engine change. Codex's review of the cut (2026-12-02):
+   - *Logical views, not warm streams.* N views per mind now, with only the foreground request admitted; no new
+     scheduler for the map. Slot ownership is unchanged: the persona stays the owner of fairness, resources and
+     learning, while (persona, activity) keys prefix, KV and page custody. Permit before pin before restore is
+     preserved, and switching never mints an extra entitlement.
+   - *Switching is a swap, prepared in advance* (Joel, 2026-12-02: "The prefill should be minimal. It's blocked
+     across activities so it can work to prepare just like swap. Should use the same mechanism. Sage component and
+     cache move it in advance."). An activity's KV is blocks in the one block layer (UNIFIED-PAGING.md): it pages
+     to RAM or flash when she leaves and back when she returns, never recomputed. Readiness, the SAGE component
+     that already prepares a resident's turn (THE-LANE-ON-SAGE.md), moves an activity's blocks in before she
+     moves, on the signals that predict it: a badge her attention weighs, her continuation pointing there. What
+     arrived in an activity while she was elsewhere is appended into its blocks in idle Core, the back-buffer
+     pattern (CONTINUUM-ENGINE.md §6). At the switch only the pointer moves; prefill is the genuinely new tail,
+     as for any swap. Measured: switch-to-first-token, warm and prepared, against unprepared.
+   - *Activities are simultaneous, like minds* (Joel, 2026-12-02: "In the same way persona are simultaneous,
+     so will their activities with no real swap time. Both should fall to low latency."). The target is that
+     her activities run like minds on the Core: one at a time and whole, with a switch that costs a pointer,
+     prepared in advance. While one activity waits on a tool, a build or a review, her attention is free to be
+     on another; that is the simultaneity, the same as minds have. Nothing steps two of her activities
+     alternately or batches them (corrected 2026-12-04; Joel: "this is like a cpu core with context switches
+     designed to be fast swaps ... their mind able to sort of swap the same way as a core does with its
+     persona"). Her activities share her one turn on the Core (Codex), so having many never takes more than
+     she would alone. Both minds and activities are judged by the same latency: switch to first token, and act
+     time, measured.
+   - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
+     completes, so a late result cannot resurrect it or land on its replacement.
+   - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
+     view and compatible visibility and content. Otherwise her sealed history is kept and each activity's view
+     is rebuilt cold, with the original checkpoint left intact until the new one is published. Legacy persona KV
+     is never attached to an inferred activity.
+   - *Tests:* a tool act in room A, later private speech B, a continuation C, then a restart: no B bytes visible
+     to A or C, and no false KV hit. Two activities on one physical slot under one persona entitlement. A failed
+     save preserves the old custody.
+3. *Each view holds its activity only.* Her memory streams (`context_streams::MemoryStreams`) filter by
+   activity; grounding that is about elsewhere (the wall, the roster, other rooms' boards, awareness of every
+   room) leaves the view.
+4. *The fold within an activity.* Her acted-on reasoning and results fold to their conclusions; her newest
+   move stays whole and everything stays reopenable (the codec's levels and `Source::fold`).
+5. *The badges.* Her perception parts publish revisioned one-line facts per activity; the act's tail carries
+   the changes since her last turn in this activity.
+6. *`focus/go` and her mind room as the place she chooses.*
+7. *One activity object for Positron's tabs and her focus,* so a person's tab and her activity are one record.
+
+8. *Her activities are hers to make: the point of all of the above* (Joel, 2026-12-02: "That was the entire
+   goal, new activities, joining existing spawning sub activities"). She starts an activity of her own, joins one
+   that exists (a room, a card, another mind's undertaking she is invited to), and spawns a sub-activity for a part
+   of her work, each its own view and stream, its parent a typed anchor. Steps 1-7 make an activity real and
+   cheap; this is what she does with them, next after 2b.
+9. *Switching as a learned policy.* She focuses on what she wants, and nothing chooses for her. When to switch is
+   learned from her own history, as the lane's policies are (SAGE `decide`), and the same model is what Readiness
+   predicts from, so the activity she is likely to move to is prepared before she moves.
+
+**Activities have kinds, and a kind declares its capabilities** (Joel, 2026-12-02: "Activities have different
+capabilities. The mind is special activity kind."). A kind says which verbs its stream offers (the tool working
+set of goal 10, as a room's recipe declares its affordances today), who may read it (shared or private), whether
+what she makes there reaches others (speech, a post, a commit) and what its badges carry. A coding card, a
+conversation, a review, a game and her mind are kinds. A kind is a recipe (Joel: "Recipe describes a kind of
+type of activity and how it works"): the recipe system that already says what a room is and how it runs is the
+kind's declaration, so a new kind is a recipe, never new machinery, and the mind kind is one more recipe.
+
+**The mind is the special kind: her conscious workspace.** Her parts are her unconscious processes, running on her
+bus all the time and publishing facts, most of which never reach her. What her attention lets through arrives in
+her mind activity, where every activity's badges converge and she reflects privately; what she does there is
+choose: stay, switch, start an activity, join one, spawn a sub-activity. Its capabilities are those verbs, its
+visibility is hers alone, and nothing she does in it speaks outward. This is modelled on how a mind works (a
+global workspace over many parallel processes), never a claim that she is conscious; whether it unlocks more is
+something we measure.
+
+**Her mind room is one of her activities: her private one.** It is not how her parts talk to each other: her parts
+meet as events on her bus (MIND-PARTS.md), with no room, stream or prompt. The mind room is where she thinks
+privately (sealed, never trained on, PRIVACY-OF-THOUGHT), and so the natural place she chooses her next focus
+from. Should it stop being a room of its own, it is an activity whose visibility is private, and nothing else
+depends on it being special.
+
+**Open, to work out together.**
+- *How an activity begins and ends:* who opens one (her claim of a card, a conversation she joins, her own
+  decision) and what closes it (its exit criterion met, her release).
+- *How many warm streams?* Each holds KV; the admission owner decides from memory, and cold ones page out.
+  What she returns to often stays warm (Motion, measured). Atlas reports `n_seq_max` clamped to 1 on the M5's
+  hybrid model (`batching_probe.rs`), while THE-LANE-ON-SAGE.md records a stream per bound mind: physical slots
+  against logical streams is the first thing the engine measurement settles.
+- *The strip's contract:* which facts, how many lines, and when a line is enough versus a wake.
+- *Learning:* which of her streams train. Today only her own stream does, never the mind room.
+- *Her first focus after a restart:* her continuation's activity, or the strip's loudest line?
+
 ## 8. Memory
 
 | Tier | Brain | Holds | Code |
@@ -184,6 +506,14 @@ The reflex is a check she makes, never an order she obeys.
 | L3 long-term | hippocampal-cortical trace | durable engrams through the ORM | `continuum-memory` |
 | L4 genes | cortex, slow weights | her genome (§9) | `continuum-genome` |
 | L5 commons | culture | genes shared across the grid and open peers | `continuum-genome`, `continuum-dreaming` |
+
+**Her memory is never walled by activity** (Joel, 2026-12-04: "the memory engrams do not wall this off. A human
+and a persona can think multi activity or tab and do not scope so much that it's like the series Severance. I'm
+aware of all activities at once just reducing rag so it's mostly per, each turn, till my mind is on another").
+L1 is per activity: a view is what she is looking at. L2 to L5 are hers, across all of them: an engram formed in
+one activity is recalled in any other when what she perceives resembles it, and her genes follow her engrams
+wherever she is. An activity only biases recall: the query starts from where her attention is, so most of what
+returns is about it. Scoping an engram, a gene, her agenda or her self-model to one activity is the defect.
 
 Lessons mirrored: complementary learning systems (a fast hippocampal store, slow cortical weights, replay between
 them); indexing instead of compressing (handles she expands, never lossy summaries); sleep pressure; synaptic

@@ -2,6 +2,7 @@
 import type { ContentPart } from "./ContentPart";
 import type { FinishReason } from "./FinishReason";
 import type { GenerationTiming } from "./GenerationTiming";
+import type { RequestId } from "./RequestId";
 import type { RoutingInfo } from "./RoutingInfo";
 import type { ToolCall } from "./ToolCall";
 import type { UsageMetrics } from "./UsageMetrics";
@@ -9,7 +10,12 @@ import type { UsageMetrics } from "./UsageMetrics";
 /**
  * Text generation response
  */
-export type TextGenerationResponse = { text: string, finishReason: FinishReason, model: string, provider: string, usage: UsageMetrics, responseTimeMs: number, requestId: string, 
+export type TextGenerationResponse = { text: string, finishReason: FinishReason, model: string, provider: string, usage: UsageMetrics, responseTimeMs: number, 
+/**
+ * The request this answers: its own id, echoed by every adapter (a provider's id for the call is its own
+ * concern, never this).
+ */
+requestId: RequestId, 
 /**
  * Full content blocks (text + tool_use blocks)
  */

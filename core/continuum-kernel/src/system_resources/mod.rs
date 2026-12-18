@@ -12,6 +12,7 @@
 //! Uses the `sysinfo` crate for cross-platform (macOS/Linux/Windows) monitoring.
 
 pub mod absence_watch;
+pub mod build_output;
 pub mod citizen_workspace_pool;
 pub mod eye_reaper;
 pub mod harness_archive;
@@ -24,6 +25,7 @@ pub mod disk_eviction;
 pub mod disk_pressure;
 pub mod disk_relief;
 pub mod airc_worktree_pool;
+mod checkout_output;
 pub mod dev_worktree_pool;
 pub mod fd_gauge;
 pub mod power_assertion;
@@ -31,6 +33,7 @@ pub mod fd_pressure;
 pub mod hardware_profile;
 pub mod disk_reporters;
 pub mod drives;
+pub mod volume;
 pub mod hands_lease;
 pub mod confinement;
 pub mod memory_pressure;

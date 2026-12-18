@@ -29,13 +29,14 @@ async fn teacher_rows_preserve_actual_receipts_and_refuse_faulted_output() {
         provider: "actual-provider".into(),
         usage: UsageMetrics::default(),
         response_time_ms: 1,
-        request_id: "provider-request".into(),
+        request_id: crate::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         reasoning: Some("synthetic-private-reasoning-sentinel".into()),
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     };
     let mut fault = response.clone();
     fault.finish_reason = FinishReason::Error;
@@ -55,17 +56,13 @@ async fn teacher_rows_preserve_actual_receipts_and_refuse_faulted_output() {
     )
     .await
     .expect("served response");
-    let submitted = requests.lock().unwrap()[0]
-        .request_id
-        .clone()
-        .expect("assigned at dispatch");
+    let submitted = requests.lock().unwrap()[0].request_id;
     assert_eq!(generated.receipt.submitted_request_id, submitted);
     assert_eq!(
         generated.receipt.outcome,
         GenerationOutcome::Served {
             model: "actual-teacher".into(),
             provider: "actual-provider".into(),
-            provider_request_id: Some("provider-request".into()),
         }
     );
     let row = build_sharegpt(

@@ -67,6 +67,8 @@ pub struct ContextParams {
     /// prompts >1k tokens fail `llama_decode` with rc=1 ("no KV slot").
     /// Single-persona chat only uses sequence 0, so default to 1.
     pub n_seq_max: u32,
+    /// How the sequences hold their K/V: a stream each, or one pool they all draw cells from.
+    pub kv: KvLayout,
     /// Flash attention setting. Default `Auto` — runtime picks per-backend.
     pub flash_attn: FlashAttn,
     /// KV cache element type for K. Default `F16` (lossless).
@@ -119,6 +121,24 @@ impl ContextParams {
     }
 }
 
+/// How a context's sequences hold their K/V (`llama_context_params.kv_unified`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvLayout {
+    /// A stream per sequence, each `n_ctx / n_seq_max` cells: a sequence's window is reserved whether she uses it or
+    /// not.
+    Streams,
+    /// One pool of `n_ctx` cells every sequence draws from, each attending to her own cells through her row list (the
+    /// fork's `llama-kv-cache-pool.cpp`): a sequence holds the cells her context touches, and sequences in it share
+    /// cells by reference (`PersonaCheckpoint::share`).
+    Pool {
+        /// The minds one step carries, said at creation so the context's first compute reserve is taken at that
+        /// width (`llama_context_params.n_seq_step`), never at every sequence: Qwen4 at a 1,048,576-cell pool of 20
+        /// sequences asked 78,803,302,016 bytes of Metal compute and was refused (the M5, 2026-12-11 21:23:29Z);
+        /// at one mind a step it plans 7,974 MiB.
+        step: std::num::NonZeroU32,
+    },
+}
+
 impl Default for ContextParams {
     fn default() -> Self {
         Self {
@@ -126,6 +146,7 @@ impl Default for ContextParams {
             n_batch: 512,
             n_ubatch: 512,
             n_seq_max: 1,
+            kv: KvLayout::Streams,
             flash_attn: FlashAttn::Auto,
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
@@ -254,7 +275,7 @@ impl<'m> Context<'m> {
         if n_embd <= 0 {
             return Err(format!("embed: invalid n_embd {n_embd}"));
         }
-        let batch = Batch::for_tokens(tokens.to_vec());
+        let batch = Batch::for_embedding(tokens.to_vec());
         self.decode(&batch)?;
         let ptr = unsafe { sys::llama_get_embeddings_seq(self.ptr.as_ptr(), 0) };
         if ptr.is_null() {
@@ -392,6 +413,7 @@ impl<'m> Context<'m> {
         };
         super::Pos::from_native(native)
     }
+
 }
 
 impl<'m> Drop for Context<'m> {
@@ -419,7 +441,9 @@ pub(super) enum BatchStorage {
     /// Owns the token Vec that `inner.token` points into. The Vec is never
     /// read directly from Rust — llama.cpp dereferences the raw pointer
     /// during decode — but it MUST outlive the batch, so we pin it here.
-    OneSequence(#[allow(dead_code)] Vec<i32>),
+    /// `outputs`, when not empty, is the per-token output flags `inner.logits` points into (an
+    /// embedding batch marks every token); empty leaves llama's default, the last token only.
+    OneSequence { _tokens: Vec<i32>, _outputs: Vec<i8> },
     /// C-allocated via `llama_batch_init`; must `llama_batch_free` on drop.
     /// The seq_id[i] slots are llama-owned (pre-allocated with n_seq_max
     /// slots each); we write INTO them on push, never replace the pointers.
@@ -429,6 +453,17 @@ pub(super) enum BatchStorage {
 }
 
 unsafe impl Send for Batch {}
+
+/// One labelled row of a lesson: `token` at `pos` in sequence `seq`, whose next token should have been `label`,
+/// counting `weight` in the loss.
+#[derive(Clone, Copy)]
+pub struct LabelledRow {
+    pub token: i32,
+    pub pos: super::Pos,
+    pub seq: i32,
+    pub label: super::Label,
+    pub weight: f32,
+}
 
 impl Batch {
     /// Single-sequence batch of the given tokens. Positions auto-assigned by
@@ -440,7 +475,24 @@ impl Batch {
         let inner = unsafe { sys::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
         Self {
             inner,
-            storage: BatchStorage::OneSequence(tokens),
+            storage: BatchStorage::OneSequence { _tokens: tokens, _outputs: Vec::new() },
+        }
+    }
+
+    /// Single-sequence batch for a pooled embedding: positions auto-assigned as in
+    /// [`Self::for_tokens`], every token marked as an output, which pooling reads. Without the
+    /// marks llama overrode the batch on every embedding and said so ("embeddings required but
+    /// some input tokens were not marked as outputs -> overriding", the M5 2026-12-12).
+    pub fn for_embedding(mut tokens: Vec<i32>) -> Self {
+        backend_init();
+        let mut outputs = vec![1i8; tokens.len()];
+        // SAFETY: both Vecs are kept alive in `storage` for the batch's life and never resized;
+        // llama_batch_get_one points at the token slice, `logits` at the flags, neither owned.
+        let mut inner = unsafe { sys::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
+        inner.logits = outputs.as_mut_ptr();
+        Self {
+            inner,
+            storage: BatchStorage::OneSequence { _tokens: tokens, _outputs: outputs },
         }
     }
 
@@ -470,7 +522,7 @@ impl Batch {
                 n_seq_max,
                 capacity,
             } => (n_seq_max, capacity),
-            BatchStorage::OneSequence(_) => panic!("push() on single-sequence batch"),
+            BatchStorage::OneSequence { .. } => panic!("push() on single-sequence batch"),
         };
         assert!(
             self.inner.n_tokens < capacity,
@@ -500,8 +552,24 @@ impl Batch {
                 *seq_slot.add(i) = sid;
             }
             *self.inner.logits.add(idx) = i8::from(want_logits);
+            // an ordinary row trains nothing, whatever a labelled row left in this slot at an earlier step
+            *self.inner.label.add(idx) = -1;
         }
         self.inner.n_tokens += 1;
+    }
+
+    /// Append a labelled row (MIND-PARTS §8c, see [`LabelledRow`]): `token` at `pos` in `seq`, whose next token should have been
+    /// `label`, counting `weight` in the open lesson's loss (`Learner::open_lesson`).
+    pub fn push_labelled(&mut self, row: LabelledRow) {
+        let LabelledRow { token, pos, seq, label, weight } = row;
+        self.push(token, pos, &[seq], false);
+        let idx = (self.inner.n_tokens - 1) as usize; // the row just pushed
+        // SAFETY: llama_batch_init allocated label and label_weight for every slot (the fork's
+        // llama_batch_init_impl); push checked idx is within capacity.
+        unsafe {
+            *self.inner.label.add(idx) = label.native();
+            *self.inner.label_weight.add(idx) = weight;
+        }
     }
 
     /// Reset an `allocated` batch to empty.

@@ -51,8 +51,9 @@ pub(crate) enum File {
 
 /// The verdict last reached and the live contract it was judged under.
 pub(crate) struct Judged {
-    pub(crate) live: serde_json::Value,
-    /// `(Loaded<K::Value>, generation)`, typed by the kind that judged it.
+    /// The live contract's bytes the verdict was reached under.
+    pub(crate) live: Vec<u8>,
+    /// `(Loaded<Arc<K::Value>>, generation)`, typed by the kind that judged it: the body decoded once.
     pub(crate) verdict: Box<dyn Any + Send>,
 }
 

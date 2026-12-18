@@ -29,7 +29,7 @@ async fn a_ready_burst_reaches_the_consumer_one_chunk_per_poll() {
     let response = reqwest::Response::from(axum::http::Response::new(body));
     let (sink, mut received) = tokio::sync::mpsc::unbounded_channel();
     let adapter = test_adapter();
-    let request = crate::ai::types::TextGenerationRequest::default();
+    let request = crate::ai::types::TextGenerationRequest::mint(Vec::new());
     let mut generation = std::pin::pin!(crate::inference::sse_stream::consume_sse_stream(
         &adapter.config,
         &request,

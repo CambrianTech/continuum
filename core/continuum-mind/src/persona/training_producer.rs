@@ -82,17 +82,22 @@ pub(crate) mod tests;
 /// The receipt fixtures this module's tests and core's integration tests share.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_support {
-    pub fn receipt(id: &str) -> crate::ai::provenance::GenerationReceipt {
-        crate::ai::provenance::GenerationReceipt::faulted(id, "irrelevant to staging")
+    /// A fixture's generation by its label: the same label is the same id, so a test names the turns it stages and
+    /// finds them again by name.
+    pub fn id(label: &str) -> crate::ai::RequestId {
+        crate::ai::RequestId::of(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, label.as_bytes()))
     }
 
-    pub fn served_receipt(id: &str, model: &str) -> crate::ai::provenance::GenerationReceipt {
+    pub fn receipt(label: &str) -> crate::ai::provenance::GenerationReceipt {
+        crate::ai::provenance::GenerationReceipt::faulted(id(label), "irrelevant to staging")
+    }
+
+    pub fn served_receipt(label: &str, model: &str) -> crate::ai::provenance::GenerationReceipt {
         crate::ai::provenance::GenerationReceipt {
-            submitted_request_id: id.into(),
+            submitted_request_id: id(label),
             outcome: crate::ai::provenance::GenerationOutcome::Served {
                 model: model.into(),
                 provider: "fixture-provider".into(),
-                provider_request_id: None,
             },
             capture: None,
             genes: Vec::new(),
@@ -107,10 +112,10 @@ pub mod test_support {
         use crate::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
         crate::genome::fine_tuning::LivedCall {
             capture: receipt.capture.clone().unwrap_or_default(), // unwrap_or_default: a cursorless receipt reads back as no call
-            request: TextGenerationRequest {
-                messages: vec![ChatMessage::text("user", "card: verify the regression")],
-                ..Default::default()
-            },
+            request: TextGenerationRequest::new(
+                receipt.submitted_request_id,
+                vec![ChatMessage::text("user", "card: verify the regression")],
+            ),
             response: TextGenerationResponse {
                 text: format!("read the source before answering ({})", receipt.submitted_request_id),
                 finish_reason: crate::ai::FinishReason::ToolUse,
@@ -118,10 +123,10 @@ pub mod test_support {
                 provider: "fixture-provider".into(),
                 usage: crate::ai::UsageMetrics::default(),
                 response_time_ms: 0,
-                request_id: receipt.submitted_request_id.clone(),
+                request_id: receipt.submitted_request_id,
                 content: None,
                 tool_calls: Some(vec![crate::ai::ToolCall {
-                    id: receipt.submitted_request_id.clone(),
+                    id: receipt.submitted_request_id.to_string(),
                     name: "code/read".into(),
                     input: serde_json::json!({"path": format!("src/{}.rs", receipt.submitted_request_id)}),
                 }]),
@@ -129,6 +134,7 @@ pub mod test_support {
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         }
     }

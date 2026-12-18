@@ -6,9 +6,8 @@
 //! mechanics."
 //!
 //! Per memory [[persona-record-replay-is-a-product-requirement]]:
-//! capture live turns + replay; AR/CV source-video pattern; infra
-//! (LiveTurnReplayFixture) exists but unwired — this slice wires
-//! capture for the RAG layer specifically.
+//! capture live turns + replay; AR/CV source-video pattern; this
+//! slice wires capture for the RAG layer specifically.
 //!
 //! ### What this module provides (slice 11 — capture side)
 //!
@@ -200,7 +199,7 @@ pub(crate) fn turn_is_private(ctx: &RagContext) -> bool {
 
 impl RagCaptureSink for JsonlRagCaptureSink {
     fn record(&self, event: RagCaptureEvent) {
-        let mut line = match serde_json::to_string(&event) {
+        let mut line = match serde_json::to_string(&event) { // disk boundary: one JSONL capture line per RAG event
             Ok(s) => s,
             Err(err) => {
                 tracing::warn!(

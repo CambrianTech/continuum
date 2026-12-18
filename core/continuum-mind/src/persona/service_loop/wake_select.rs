@@ -12,7 +12,7 @@ pub(super) struct MindWakeState {
     /// such an input is retried at her next wake of any kind, never on a clock and never twice
     /// in a row.
     woke_since_retry: bool,
-    /// Her own momentum: her last cycle drove her work, or she just answered someone, so she
+    /// Her own momentum: her last turn moved her work (`Momentum::Continue`), so she
     /// continues at once (in this room, if one) unless a line is already waiting for her.
     pub(super) continuing: Option<Option<uuid::Uuid>>,
 }
@@ -53,6 +53,15 @@ pub(super) async fn await_wake(
             return (Wake::Retry(message), pending_before_wake);
         }
     }
+    // Her thread first: her last turn moved her work, so she keeps working it, in a row, the way a person does, unless a
+    // line addressed to her (or a human's) is waiting. Every other line is already state (her senses hold it, her strip
+    // shows it as one line of her dashboard), never an interruption: before this any peer's line won the next wake and
+    // pulled her off her thread (the M5, 2026-12-02: Aiko served every agent status line in #general).
+    if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced && !crate::cognition::directed_pending::is_pending(me) {
+        let room = mind.continuing.take().flatten();
+        mind.woke_since_retry = true;
+        return (Wake::Mind { why: "continuing", room }, pending_before_wake);
+    }
     let wake = tokio::select! {
         biased;
         ev = next_event(conversation, &mut *outcome) => match ev {
@@ -60,7 +69,7 @@ pub(super) async fn await_wake(
             None => Wake::Stop,
         },
         room = deferred_input.ready_self_room(), if !quiesced => Wake::Mind { why: "capacity", room: Some(room) },
-        // After an inbound line (biased first), her own momentum: continue what she was doing.
+        // Her momentum with a line addressed to her waiting: that line goes first (biased above), then her thread.
         _ = std::future::ready(()), if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced => {
             Wake::Mind { why: "continuing", room: mind.continuing.take().flatten() }
         },
@@ -76,6 +85,8 @@ pub(super) async fn await_wake(
                 her_senses_took(me, taken).await;
                 Wake::Mind { why, room: her_continuation_room(me, (opts.now_ms)()) }
             }
+            // Her own time: no room is implied; the turn starts from her whole view.
+            Some(Calls::Own) => Wake::Mind { why: "own", room: None },
             None => Wake::Idle,
         },
         _ = sleep_until_some(mind.perceive_recheck.map(|(at, _)| at)), if deferred_input.permits_self_tick() && !quiesced => {

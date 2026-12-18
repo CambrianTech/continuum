@@ -61,8 +61,7 @@ pub(super) fn read() -> Option<HostMemoryReading> {
     if kr != KERN_SUCCESS {
         return None;
     }
-    // SAFETY: sysconf reads a configuration value; it has no memory effects.
-    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok().filter(|p| *p > 0)?;
+    let page_size = u64::try_from(crate::page::size().ok()?).ok()?;
     Some(
         MachVmCounts {
             page_size,

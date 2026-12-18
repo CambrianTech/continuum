@@ -3,7 +3,7 @@
 
 use super::delivered::Delivered;
 use super::Component;
-use continuum_flow::{StageInput, StageWorker};
+use continuum_flow::{Outbox, StageInput, StageWorker};
 
 /// Tells a running part acts; holds no lifetime.
 pub struct Teller<P: Component> {
@@ -17,6 +17,11 @@ impl<P: Component> Clone for Teller<P> {
 }
 
 impl<P: Component> Teller<P> {
+    /// A sayer of its own for a thread that must never wait.
+    pub fn sayer(&self) -> Sayer<P> {
+        Sayer { out: Outbox::new(self.input.clone()) }
+    }
+
     /// Hand the part an act; false once it has stopped.
     pub async fn tell(&self, input: P::Input) -> bool {
         self.input.send(Delivered::act(input)).await.is_ok()
@@ -26,6 +31,33 @@ impl<P: Component> Teller<P> {
     /// holds, and its next input wakes it. False once it has stopped.
     pub async fn rest(&self) -> bool {
         self.input.send(Delivered::rest()).await.is_ok()
+    }
+}
+
+/// Says acts to a part from a thread that must never stop for it (the engine's step loop): what the part has no room
+/// for yet waits here in order, and who takes it, or when, is nothing to the sayer.
+pub struct Sayer<P: Component> {
+    out: Outbox<Delivered<P::Input>>,
+}
+
+impl<P: Component> Sayer<P> {
+    /// Say it and go on.
+    pub fn say(&mut self, input: P::Input) {
+        self.out.flush();
+        self.out.send(Delivered::act(input));
+    }
+
+    /// Say it unless something said before still waits: for news the next telling covers.
+    pub fn say_if_heard(&mut self, input: P::Input) {
+        self.out.flush();
+        if self.out.waiting() == 0 {
+            self.out.send(Delivered::act(input));
+        }
+    }
+
+    /// Hand over what still waits, as far as the part has room.
+    pub fn flush(&mut self) {
+        self.out.flush();
     }
 }
 

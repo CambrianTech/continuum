@@ -15,6 +15,12 @@
 //!
 //! Every priority here is an input the law sets from measurements (a mind's temperature, a wait's age:
 //! Cormac, 15:55Z), never a constant this file picks.
+//!
+//! Both ways (Joel, 2026-12-07: "Systems that only reduce usually trend to smallest"): an elastic holding also
+//! declares `want`, the most it can use. When no wait is short on a place, its free room is shared by the same
+//! flexbox among the elastic holdings below their want, in priority order, and each is offered its share: the
+//! offer is charged to it first, so nothing is ever used past its charge. A holder that takes less gives the rest
+//! back as any shrink does, and declares its want anew; a wait arriving later asks it back by the shrink law.
 
 use super::super::claim::ClaimId;
 use super::super::flex::{Flex, Flexbox, Landed, Share};
@@ -29,11 +35,29 @@ pub struct ShrinkTo<P, Q> {
     pub to: Q,
 }
 
+/// Offer a holding room on a place up to `to`: already charged to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrowTo<P, Q> {
+    pub id: ClaimId,
+    pub place: P,
+    pub to: Q,
+}
+
+/// One elastic holding as declared: it runs on `floor` up to `want` on `place`, at `priority`.
+#[derive(Debug, Clone, Copy)]
+struct Declared<P, Q> {
+    id: ClaimId,
+    place: P,
+    floor: Q,
+    want: Q,
+    priority: u8,
+}
+
 /// The law's inputs and its scratch, reused across passes.
 #[derive(Debug)]
 pub(super) struct Law<P, Q> {
-    /// Elastic holdings: (claim, place, floor, priority).
-    elastic: Vec<(ClaimId, P, Q, u8)>,
+    /// Elastic holdings, as declared.
+    elastic: Vec<Declared<P, Q>>,
     /// Waits' priorities.
     priorities: Vec<(ClaimId, u8)>,
     flexbox: Flexbox,
@@ -49,15 +73,16 @@ impl<P, Q> Default for Law<P, Q> {
 }
 
 impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
-    /// Mark committed claim `id` elastic on `place`: it can run on `floor` there, at `priority`. Refused for
-    /// a claim not committed or not on the place, or a floor above what it holds there.
-    pub fn elastic(&mut self, id: ClaimId, place: P, floor: Q, priority: u8) -> Result<(), Refusal> {
+    /// Mark committed claim `id` elastic on `place`: it can run on `floor` up to `want` there, at `priority`.
+    /// Refused for a claim not committed or not on the place, a floor above what it holds there, or a want
+    /// below its floor.
+    pub fn elastic(&mut self, id: ClaimId, place: P, floor: Q, want: Q, priority: u8) -> Result<(), Refusal> {
         let held = self.committed_on(id, place)?;
-        if floor > held {
+        if floor > held || want < floor {
             return Err(Refusal::NotOnPlace(id));
         }
-        self.law.elastic.retain(|(at, on, _, _)| (*at, *on) != (id, place));
-        self.law.elastic.push((id, place, floor, priority));
+        self.law.elastic.retain(|declared| (declared.id, declared.place) != (id, place));
+        self.law.elastic.push(Declared { id, place, floor, want, priority });
         Ok(())
     }
 
@@ -76,7 +101,7 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// (cleared first). A pass over every place told; a few holdings and a few waits each.
     pub fn shrinks(&mut self, out: &mut Vec<ShrinkTo<P, Q>>) {
         out.clear();
-        self.law.elastic.retain(|(id, _, _, _)| matches!(self.claims.get(id), Some(Stage::Committed { .. })));
+        self.law.elastic.retain(|declared| matches!(self.claims.get(&declared.id), Some(Stage::Committed { .. })));
         self.law.priorities.retain(|(id, _)| self.waiting.iter().any(|wait| wait.id == *id));
         for at in 0..self.places.len() {
             let (place, accounts) = self.places[at];
@@ -100,12 +125,11 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         law.claims.clear();
         law.holders.clear();
         let mut elastic_held = 0u64;
-        for &(id, on, floor, held_priority) in law.elastic.iter().filter(|(_, on, _, _)| *on == place) {
-            let Some(Stage::Committed { held, .. }) = self.claims.get(&id) else { continue };
-            let Some(holds) = held.iter().find(|need| need.place == on).map(|need| need.amount) else { continue };
+        for declared in law.elastic.iter().filter(|declared| declared.place == place) {
+            let Some(holds) = held_on(&self.claims, declared.id, place) else { continue };
             elastic_held = elastic_held.saturating_add(holds.units());
-            law.holders.push((id, holds));
-            law.claims.push(Flex { priority: held_priority, floor, min: holds, max: holds, required: true });
+            law.holders.push((declared.id, holds));
+            law.claims.push(Flex { priority: declared.priority, floor: declared.floor, min: holds, max: holds, required: true });
         }
         if law.holders.is_empty() {
             return; // nothing on this place can give anything back
@@ -128,6 +152,56 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         }
     }
 
+    /// The room each place's elastic holdings below their want are offered, where no wait is short on the
+    /// place: written to `out` (cleared first), each offer charged to its holding before it is written.
+    pub fn grows(&mut self, out: &mut Vec<GrowTo<P, Q>>) {
+        out.clear();
+        self.law.elastic.retain(|declared| matches!(self.claims.get(&declared.id), Some(Stage::Committed { .. })));
+        for at in 0..self.places.len() {
+            let (place, accounts) = self.places[at];
+            let free = accounts.free();
+            // a wait on the place comes first: room goes to holdings only when every wait there is granted
+            if free.units() == 0 || self.waiting.iter().any(|wait| wait.needs.iter().any(|need| need.place == place)) {
+                continue;
+            }
+            let law = &mut self.law;
+            law.claims.clear();
+            law.holders.clear();
+            let mut growing_held = 0u64;
+            for declared in law.elastic.iter().filter(|declared| declared.place == place) {
+                let Some(holds) = held_on(&self.claims, declared.id, place) else { continue };
+                if declared.want <= holds {
+                    continue;
+                }
+                growing_held = growing_held.saturating_add(holds.units());
+                law.holders.push((declared.id, holds));
+                law.claims.push(Flex { priority: declared.priority, floor: holds, min: declared.want, max: declared.want, required: true });
+            }
+            if law.holders.is_empty() {
+                continue;
+            }
+            law.flexbox.share(Q::of(growing_held.saturating_add(free.units())), &law.claims, |a, b| a.cmp(&b), &mut law.shares);
+            let from = out.len();
+            for (&(id, holds), share) in law.holders.iter().zip(&law.shares) {
+                if share.amount > holds {
+                    out.push(GrowTo { id, place, to: share.amount });
+                }
+            }
+            for offer in &out[from..] {
+                self.charge_grow(offer.id, place, offer.to);
+            }
+        }
+    }
+
+    /// Charge committed claim `id` on `place` up to `to`: the room offered is its before it is offered.
+    fn charge_grow(&mut self, id: ClaimId, place: P, to: Q) {
+        let Some(Stage::Committed { held, .. }) = self.claims.get_mut(&id) else { return };
+        let Some(on) = held.iter_mut().find(|need| need.place == place) else { return };
+        let by = to.units().saturating_sub(on.amount.units());
+        on.amount = to;
+        self.adjust(place, |accounts| accounts.held = Q::of(accounts.held.units().saturating_add(by)));
+    }
+
     fn committed_on(&self, id: ClaimId, place: P) -> Result<Q, Refusal> {
         match self.claims.get(&id) {
             Some(Stage::Committed { held, .. }) => held.iter().find(|need| need.place == place).map(|need| need.amount).ok_or(Refusal::NotOnPlace(id)),
@@ -135,4 +209,10 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             None => Err(Refusal::UnknownClaim(id)),
         }
     }
+}
+
+/// What committed claim `id` holds on `place`, if it holds there.
+fn held_on<P: PartialEq, Q: Copy>(claims: &std::collections::HashMap<ClaimId, Stage<P, Q>>, id: ClaimId, place: P) -> Option<Q> {
+    let Some(Stage::Committed { held, .. }) = claims.get(&id) else { return None };
+    held.iter().find(|need| need.place == place).map(|need| need.amount)
 }

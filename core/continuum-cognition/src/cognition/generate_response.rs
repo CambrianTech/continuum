@@ -75,14 +75,8 @@ const DEFAULT_GENERATE_PROVIDER: &str = crate::inference::llama_server::PROVIDER
 #[cfg(test)]
 const TEST_GENERATE_MODEL: &str = "continuum-ai/qwen3.5-4b-code-forged-GGUF";
 
-/// Default sampling temperature: moderate
-/// creativity for natural-language responses.
-const DEFAULT_GENERATE_TEMPERATURE: f32 = 0.7;
-
-/// Default timeout. Qwen local can be slow under load; this is the hard
-/// ceiling before `tokio::time::timeout` returns Err.
-const DEFAULT_GENERATE_TIMEOUT_MS: u64 = 180_000;
-
+/// Stands in the identity reminder when a clock reading cannot be rendered as a date.
+const UNKNOWN_TIME: &str = "unknown time";
 
 static GENERATE_RESPONSE_ADMISSION: LazyLock<ResourceAdmissionGate> =
     LazyLock::new(ResourceAdmissionGate::new);
@@ -111,20 +105,16 @@ pub struct GenerateResponseRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model: Option<String>,
-    /// Sampling temperature.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub temperature: Option<f32>,
+    /// Sampling temperature: REQUIRED, the host's choice for this turn (no default stands in).
+    pub temperature: f32,
     /// Max tokens to generate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub max_tokens: Option<u32>,
-    /// Hard cap on how long PR-2's async composer waits before
-    /// returning timeout.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[ts(optional, type = "number")]
-    pub timeout_ms: Option<u64>,
+    /// Hard cap on how long the generation waits before returning timeout: REQUIRED, the
+    /// host's bound for this turn (it knows the engine's load; no ceiling stands in).
+    #[ts(type = "number")]
+    pub timeout_ms: u64,
     /// Rust-owned admission policy for this generation: REQUIRED, the host's resource limits for
     /// it (no local default stands in for them: a sized constant here was a consumer sizing
     /// itself). Hosts pass them here; they never coordinate slots outside Rust.
@@ -251,7 +241,7 @@ pub async fn evaluate_response(
     request: GenerateResponseRequest,
 ) -> Result<GenerateResponseResult, GenerateResponseError> {
     let start_ms = continuum_base::time::EpochMs::now().millis();
-    let timeout_ms = request.timeout_ms.unwrap_or(DEFAULT_GENERATE_TIMEOUT_MS);
+    let timeout_ms = request.timeout_ms;
     let _lease = acquire_generate_response_lease(&request, start_ms)?;
 
     // Bind this turn to the persona's ESTABLISHED inference handle (reused across
@@ -382,7 +372,7 @@ pub fn build_response_generation_request(
         system_prompt: None,
         model: Some(model),
         provider: Some(DEFAULT_GENERATE_PROVIDER.to_string()),
-        temperature: Some(request.temperature.unwrap_or(DEFAULT_GENERATE_TEMPERATURE)),
+        temperature: Some(request.temperature),
         // Pass the caller's ceiling through verbatim — `None` (the default) means the
         // MODEL owns its length (the adapter forwards no cap). We never substitute a
         // const of our own: a hardcoded floor truncated reasoning models mid-thought.
@@ -396,18 +386,19 @@ pub fn build_response_generation_request(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         // Local Qwen takes plain text; no JSON-mode constraint here.
         response_format: Some(ResponseFormat::Text),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: Some(request.context.room_id.clone()),
         purpose: Some("cognition/generate-response".to_string()),
         persona_id: Some(request.context.persona_id.clone()),
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 /// Pure: compose the IPC response from the provider's text + timing.
 /// Trims the response text at the Rust boundary.
@@ -464,6 +455,7 @@ pub fn build_response_messages(
                 role: "system".to_string(),
                 content: MessageContent::Text(prompt.to_string()),
                 name: None,
+                generated: None,
             });
         }
     }
@@ -480,6 +472,7 @@ pub fn build_response_messages(
                         role: "system".to_string(),
                         content: MessageContent::Text(marker),
                         name: None,
+                        generated: None,
                     });
                 }
             }
@@ -498,18 +491,25 @@ pub fn build_response_messages(
             role: msg.role.clone(),
             content: MessageContent::Text(formatted_content),
             name: None,
+            generated: None,
         });
     }
 
     // 3. Identity reminder at end
-    let system_prompt_body = context.system_prompt.as_deref().unwrap_or("");
-    let members = extract_room_members(system_prompt_body);
-    let current_time = format_current_time(current_time_ms);
+    let members = match context.system_prompt.as_deref() {
+        Some(body) => extract_room_members(body),
+        None => UNKNOWN_MEMBERS,
+    };
+    let current_time = match format_current_time(current_time_ms) {
+        Some(time) => time,
+        None => UNKNOWN_TIME.to_string(),
+    };
     let reminder = build_identity_reminder(&context.persona_name, members, &current_time);
     messages.push(ChatMessage {
         role: "system".to_string(),
         content: MessageContent::Text(reminder),
         name: None,
+        generated: None,
     });
 
     messages
@@ -571,8 +571,11 @@ pub fn extract_room_members(system_prompt: &str) -> &str {
         return UNKNOWN_MEMBERS;
     };
     let after = &system_prompt[start + PREFIX.len()..];
-    let end = after.find('\n').unwrap_or(after.len());
-    let captured = after[..end].trim_end();
+    let line = match after.split_once('\n') {
+        Some((line, _)) => line,
+        None => after,
+    };
+    let captured = line.trim_end();
     if captured.is_empty() {
         UNKNOWN_MEMBERS
     } else {
@@ -580,10 +583,12 @@ pub fn extract_room_members(system_prompt: &str) -> &str {
     }
 }
 
-/// Format a unix-ms timestamp as UTC `MM/DD/YYYY HH:MM`.
-pub fn format_current_time(time_ms: u64) -> String {
-    let dt = DateTime::<Utc>::from_timestamp_millis(time_ms as i64).unwrap_or_else(Utc::now);
-    dt.format("%m/%d/%Y %H:%M").to_string()
+/// Format a unix-ms timestamp as UTC `MM/DD/YYYY HH:MM`; `None` when the reading is outside
+/// the range a calendar date can represent.
+pub fn format_current_time(time_ms: u64) -> Option<String> {
+    let millis = i64::try_from(time_ms).ok()?;
+    let dt = DateTime::<Utc>::from_timestamp_millis(millis)?;
+    Some(dt.format("%m/%d/%Y %H:%M").to_string())
 }
 
 /// Format a unix-ms timestamp as `[HH:MM] ` UTC for inline prefixing

@@ -132,6 +132,7 @@ pub(super) fn snapshot_from_outcome(
                 // gates on THIS, never on a row's declaration alone.
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
+                vision_sidecar_window: vision.as_ref().and_then(|v| v.sight.sidecar_window()).map(std::num::NonZeroU32::get),
                 vision_model: vision.map(|v| v.model_id),
             }
         }

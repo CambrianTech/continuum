@@ -102,41 +102,27 @@ pub fn slot_advanced(previous: Option<SlotWork>, now: Option<SlotWork>) -> bool 
 /// turns still prefilling at 1,500 s: Aiko at 07:32:56Z with 89k tokens done). Keyed by the
 /// generation's own request, so a turn's end clears only its own count and an act's deadline reads
 /// only its own generation, however many turns one mind has in flight (Codex, Cormac on #6289).
-static ENGINE_WORK: std::sync::LazyLock<dashmap::DashMap<GenerationKey, u64>> = std::sync::LazyLock::new(dashmap::DashMap::new);
-
-/// One generation's identity, from the request id the engine's transitions carry: the act that
-/// dispatched it and the engine that runs it derive the same key from the same id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GenerationKey(u64);
-
-impl GenerationKey {
-    pub fn of(request: &str) -> Self {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        request.hash(&mut hasher);
-        Self(hasher.finish())
-    }
-}
+static ENGINE_WORK: std::sync::LazyLock<dashmap::DashMap<crate::ai::RequestId, u64>> = std::sync::LazyLock::new(dashmap::DashMap::new);
 
 /// The engine admitted `generation`.
-pub(crate) fn engine_begin(generation: GenerationKey) {
+pub(crate) fn engine_begin(generation: crate::ai::RequestId) {
     ENGINE_WORK.insert(generation, 0);
 }
 
 /// One engine step of `generation` completed.
-pub(crate) fn engine_step(generation: GenerationKey) {
+pub(crate) fn engine_step(generation: crate::ai::RequestId) {
     if let Some(mut steps) = ENGINE_WORK.get_mut(&generation) {
         *steps += 1;
     }
 }
 
 /// `generation` left the engine.
-pub(crate) fn engine_ended(generation: GenerationKey) {
+pub(crate) fn engine_ended(generation: crate::ai::RequestId) {
     ENGINE_WORK.remove(&generation);
 }
 
 /// `generation` as the act deadline reads it: its completed steps, `None` once it left the engine.
-pub fn engine_work(generation: GenerationKey) -> Option<SlotWork> {
+pub fn engine_work(generation: crate::ai::RequestId) -> Option<SlotWork> {
     ENGINE_WORK.get(&generation).map(|steps| SlotWork { task: 0, processing: true, work: *steps })
 }
 
@@ -149,8 +135,8 @@ mod tests {
     // one mind crossing, one's end or steps read as the other's.
     #[test]
     fn a_generation_reads_as_advancing_while_it_steps_and_only_its_own_end_clears_it() {
-        let act = GenerationKey::of(&uuid::Uuid::new_v4().to_string());
-        let sibling = GenerationKey::of(&uuid::Uuid::new_v4().to_string());
+        let act = crate::ai::RequestId::mint();
+        let sibling = crate::ai::RequestId::mint();
         assert_eq!(engine_work(act), None, "nothing runs before it is admitted");
         engine_begin(act);
         engine_begin(sibling);

@@ -175,15 +175,27 @@ pub struct Cleaner {
     settled: Arc<BTreeSet<std::ffi::OsString>>,
     /// When this cleaner started: a shadow written before it belongs to no live seat.
     booted: std::time::SystemTime,
-    /// A sweep is running off the worker; disk frames meanwhile wait for the next.
-    sweeping: bool,
+    /// Where sweeping stands: a sweep can only find what a seat settling since the last one made sweepable (every
+    /// shadow written before boot is a candidate of the first), so after one, disk frames wait for a settlement.
+    sweep: SweepState,
+}
+
+/// Whether a disk frame at High may start a sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweepState {
+    /// Something may be sweepable: the first sweep since boot, or a seat settled since the last.
+    Due,
+    /// A sweep is running off the worker.
+    Running,
+    /// The last sweep took everything it could; nothing new is sweepable until a seat settles.
+    Spent,
 }
 
 impl Cleaner {
     /// The cleaner of `train_dir`. `booted` is when this process began, before anything in it could
     /// seat a learner: a shadow written before then belongs to no live seat.
     pub fn of(train_dir: PathBuf, booted: std::time::SystemTime) -> Self {
-        Self { train_dir, held: Arc::default(), settled: Arc::default(), booted, sweeping: false }
+        Self { train_dir, held: Arc::default(), settled: Arc::default(), booted, sweep: SweepState::Due }
     }
 }
 
@@ -209,6 +221,9 @@ impl Component for Cleaner {
                 // eligible for a sweep from now on, whatever comes of a release below: a release that fails
                 // (a transient error) leaves it for the next sweep to retry, never forgotten (Codex on #6240)
                 Arc::make_mut(&mut self.settled).insert(name.clone());
+                if self.sweep == SweepState::Spent {
+                    self.sweep = SweepState::Due;
+                }
                 if settled.learned == 0 && !settled.published {
                     let dir = self.train_dir.clone();
                     let held = Arc::clone(&self.held);
@@ -222,7 +237,7 @@ impl Component for Cleaner {
                 }
             }
             Wake::Disk(volumes) => {
-                if self.sweeping {
+                if self.sweep != SweepState::Due {
                     return;
                 }
                 let Some(drive) = drive_holding(&volumes.0, &self.train_dir) else { return };
@@ -235,13 +250,13 @@ impl Component for Cleaner {
                 let held = Arc::clone(&self.held);
                 let settled = Arc::clone(&self.settled);
                 let booted = self.booted;
-                self.sweeping = true;
+                self.sweep = SweepState::Running;
                 ctx.need(Urgency::Want);
                 ctx.off(move || sweep(&dir, &held, &Sweepable { booted, settled: &settled }, want), |swept| Wake::Done { what: "swept", freed: swept.freed, removed: swept.removed });
             }
             Wake::Done { what, freed, removed } => {
                 if what == "swept" {
-                    self.sweeping = false;
+                    self.sweep = SweepState::Spent;
                 }
                 // a removed shadow is gone: its name leaves the settled set, which so holds only what may
                 // still be on disk (Codex on #6240: it grew with every seat ever settled)
@@ -401,9 +416,22 @@ mod tests {
             std::fs::write(&third, b"shadow").expect("test: a regular shadow in its place");
             let mut disk = bus.publisher::<Volumes>(DISK, Key::ONE).expect("test: the disk topic");
             let full = DriveInfo { mount: dir.path().to_path_buf(), total_bytes: 100, available_bytes: 1, role: DriveRole::System, kind: DriveKind::Flash };
-            disk.publish(Volumes(vec![full]), by());
+            disk.publish(Volumes(vec![full.clone()]), by());
             handled(12).await; // the frame, and the sweep it handed off
             assert!(!third.exists(), "the next sweep retried the settled shadow and took it");
+
+            // what this catches too (the M5 2026-12-06: a volume held at High swept an empty train dir every disk
+            // frame, every 30 s, freeing nothing): after a sweep, a frame finds nothing new until a seat settles,
+            // so it starts none; a settlement makes the next frame sweep again.
+            disk.publish(Volumes(vec![full.clone()]), by());
+            handled(13).await; // the frame alone: no sweep handed off
+            let fourth = write(4);
+            settled.emit(Settled { shadow: fourth.clone(), learned: 1, published: false });
+            handled(14).await; // learned, so kept until a sweep
+            disk.publish(Volumes(vec![full]), by());
+            handled(16).await; // the frame, and the sweep it handed off
+            assert!(!fourth.exists(), "the settlement made the next frame sweep");
+            assert_eq!(telemetry.clone().latest().map(|t| t.value.handled), Some(16), "the spent frame started no sweep of its own");
         }
         drop(owner);
     }
