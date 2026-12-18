@@ -15,6 +15,7 @@ pub mod cow_clone;
 pub mod derived_dir;
 pub mod durable;
 pub mod file_identity;
+pub mod file_links;
 pub mod held_rename;
 pub mod host_kind;
 pub mod host_memory;

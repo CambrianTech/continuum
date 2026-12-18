@@ -274,4 +274,14 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "training-rate",
             "one file per node, one row per (base, chunk) ever trained; nothing to evict",
         ),
+        // The deploy consumer's detached worktree at `<home>/cache/deploy-checkout`: ONE fixed path,
+        // refreshed in place. A tip change removes the stale tree (`git worktree remove --force`)
+        // before recreating it at the new tip, so nothing accumulates to sweep; re-creatable by
+        // construction if pressure ever clears this class (the consumer rebuilds it on its next pass).
+        (
+            "deploy-checkout",
+            "31ac055d: one fixed worktree path refreshed in place — a tip change removes the stale \
+             tree before recreating it, so no accumulation exists and no sweep is owed; re-creatable \
+             by construction if pressure ever clears this class",
+        ),
 ];

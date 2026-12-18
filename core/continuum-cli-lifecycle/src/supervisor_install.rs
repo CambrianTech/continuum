@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub mod maintenance;
+pub mod consumer_rollout;
 
 // The scheduler boundary and the arm contracts live in continuum-host now (card 77ec829d,
 // Fable's review of #6381): this module keeps the pure judgment half — plan, spec, drift

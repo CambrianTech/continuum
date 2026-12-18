@@ -330,6 +330,23 @@ pub fn tracked_dir(name: &str) -> Option<Arc<TrackedDir>> {
     registry::writer_registry().ok()?.snapshot().into_iter().find(|d| d.name == name)
 }
 
+/// Resolve a standard class's writer in a process where boot has NOT installed the measurement
+/// registry — a CLI tool or scheduled consumer. The row is [`standard_tracked_dirs`]' own, so the
+/// root is exactly what boot resolves for the same class; this instance is write-only and never a
+/// second registry or scanner ("tools without the running substrate do not create a second
+/// registry", [`register_cargo_target`]) — the running core's own instance keeps measuring the
+/// class. Refused when no native home anchors the resolution: a class root is never guessed.
+pub fn tool_writer(class: &str) -> std::io::Result<ClassWriter> {
+    let continuum = crate::paths::continuum_home().map_err(std::io::Error::other)?;
+    let native = dirs::home_dir()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no native home to resolve the standard disk classes"))?;
+    standard_tracked_dirs(&native, &continuum)
+        .into_iter()
+        .find(|dir| dir.name == class)
+        .map(|dir| dir.writer())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("disk class {class} has no row in the standard layout")))
+}
+
 impl DiskReporter for TrackedDir {
     fn name(&self) -> &'static str {
         self.name

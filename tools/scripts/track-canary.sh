@@ -131,9 +131,10 @@ once() {
     *)     say "wait: tip ${tip:0:9} checks unknown (gh unreachable or no runs yet)"; return 0 ;;
   esac
   say "deploy: running ${run:0:9} → tip ${tip:0:9} (checks green)"
-  if ! git -C "$REPO_DIR" diff --quiet || ! git -C "$REPO_DIR" diff --cached --quiet; then
-    say "refuse: the deploy tree has uncommitted changes — the deploy tree is the deploy tree"; return 0
-  fi
+  # No dirty-tree refuse here anymore (card 61ba12dc): deploys build from their own recorded
+  # worktree (#6365), so this tree's uncommitted changes block nothing — and the old guard only
+  # stranded deploys behind a refusal nobody could act on. A pull that genuinely conflicts still
+  # fails honestly below.
   ( cd "$REPO_DIR" && git checkout -q "$BRANCH" && git pull -q --ff-only origin "$BRANCH" && git submodule update --init --recursive -q ) \
     || { say "refuse: checkout/pull of $BRANCH failed"; return 0; }
   local started; started="$(date +%s)"
