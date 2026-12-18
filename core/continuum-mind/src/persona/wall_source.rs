@@ -417,12 +417,6 @@ impl RagSource for WallSource {
         }
         let items = super::viewstate_rag::rag_items(posts.iter().map(Self::item).collect());
 
-        tracing::debug!(
-            persona_id = %self.persona_id,
-            posts = posts.len(),
-            "wall_posts: deliver"
-        );
-
         RagDelivery::of(WALL, items, false)
     }
 

@@ -155,12 +155,6 @@ fn on_card_state_changed(registry: &PersonaAircRuntimeRegistry, payload: &Value)
 
     let registry = registry.clone();
     tokio::spawn(async move {
-        continuum_base::probe!(
-            class = "benchmark_grade.start",
-            card_id = %card_id,
-            room_id = ?room_id,
-            "grade-on-done fired — reading the card's own room board"
-        );
         if let Err(e) = grade_card(&registry, &card_id, room_id).await {
             continuum_base::probe!(
                 class = "benchmark_grade.error",
@@ -272,13 +266,6 @@ async fn grade_card(
 
     // Post the verdict into the CARD'S room as a participant — the run room the
     // citizens are standing in, not the grading citizen's current room.
-    continuum_base::probe!(
-        class = "benchmark_grade.verdict",
-        card_id = %card_id,
-        room_id = %room_id,
-        resolved = verdict.resolved,
-        "SWE grade complete — posting verdict into the card's room"
-    );
     // The room line and the card move live beside `record_verdict` now
     // (`modules::verdict_board::follow`) so the sweep and the operator paths say the same
     // thing this path did; an errored verdict is an ABSENCE and posts nothing.
@@ -325,7 +312,6 @@ pub(crate) async fn grade_submission(
             return;
         }
     };
-    continuum_base::probe!(class = "benchmark.grade.submission", instance = %instance, room_id = %room_id, "grading a hand-in");
     match grade_swe(SweGradeParams {
         instance: instance.clone(),
         dataset: Some(dataset.to_string()),
@@ -539,17 +525,6 @@ async fn grade_gym_card(
             .map_err(|e| format!("record gym verdict for {task_id}: {e}"))?;
     }
 
-    continuum_base::probe!(
-        class = "benchmark_grade.verdict",
-        card_id = %task_id,
-        room_id = %room_id,
-        benchmark = %bench,
-        solver = %owner,
-        // TYPED, off the grade — never recovered from the message text.
-        resolved = matches!(outcome, Some((true, _))),
-        recorded = outcome.is_some(),
-        "gym grade complete — verdict recorded, posting into the card's room"
-    );
     crate::persona::airc_citizen::publish_line_in_room(airc, room_id, continuum_airc_protocol::LineKind::Spoken, &msg)
         .await
         .map_err(|e| format!("post verdict: {e}"))?;

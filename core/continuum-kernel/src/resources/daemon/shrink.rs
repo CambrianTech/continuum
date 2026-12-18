@@ -52,8 +52,6 @@ impl LeaseGuard {
             }
             completed
         };
-        continuum_base::probe!(class = "resources.shrink.completed", lease = %due.lease_id, kind = ?due.kind, held = due.held, to = due.to, resident, completed = ?completed,
-            "a holder completed a deferred shrink after its fence");
         if completed == Completed::Released {
             self.released = true;
         }
@@ -101,8 +99,6 @@ impl ResourceDaemon {
                 continue;
             };
             let answer = holder.shrink(&ask);
-            continuum_base::probe!(class = "resources.shrink.asked", lease = %ask.lease_id, kind = ?ask.kind, held = ask.held, to = ask.to, status = ?answer.status, freed = answer.freed_bytes,
-                "the law asked an elastic lease to give back, and its holder answered");
             let refused = matches!(answer.status, ReclaimStatus::Refused);
             if !refused && answer.freed_bytes == 0 {
                 continue; // deferred: its fence completes through the lease's own shrink or release

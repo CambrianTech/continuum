@@ -77,16 +77,12 @@ impl ServingPinStore {
             model_id: model_id.to_string(),
             set_at_ms: continuum_base::time::EpochMs::now().millis(), // pre-1970 reads 0: a clock before 1970 is impossible on a running host; 0 only labels the record
         };
-        if self.store.save(&Singleton, &(), &pin).is_ok() {
-            continuum_base::probe!(class = "serving.pin.stored", model_id = %model_id, "serving pin persisted — survives the next reboot");
-        }
+        let _ = self.store.save(&Singleton, &(), &pin); // a failed save is probed by the trunk
     }
 
     /// Remove the stored pin (unpin). Missing = fine; a failure is probed by the trunk.
     pub fn clear(&self) {
-        if self.store.remove(&Singleton).is_ok() {
-            continuum_base::probe!(class = "serving.pin.cleared", "stored serving pin removed");
-        }
+        let _ = self.store.remove(&Singleton); // a failed remove is probed by the trunk
     }
 }
 

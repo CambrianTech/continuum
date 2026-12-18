@@ -44,19 +44,11 @@ impl MemoryPressureMonitor {
             }),
         });
 
-        clog_info!(
-            "🧠 MemoryPressureMonitor started (interval={:?}, reporters={})",
-            POLL_INTERVAL,
-            monitor.reporters.read().len()
-        );
-
         // The shared runner owns the interval + per-tick catch_unwind. We don't
         // hold the returned handle — subscribers reach the channel through us.
         let _ = spawn_daemon(monitor.clone());
         // First start wins: one monitor per process (main.rs), and a second start is a test's own.
-        if PUBLISHED.set(monitor.subscribe()).is_err() {
-            clog_info!("🧠 a second MemoryPressureMonitor started; waiters outside the kernel follow the first");
-        }
+        let _ = PUBLISHED.set(monitor.subscribe());
         monitor
     }
 
@@ -202,17 +194,11 @@ impl MemoryPressureMonitor {
 
             // Drain new reporters (added via add_reporter()).
             while let Ok(new_reporter) = st.reporter_rx.try_recv() {
-                let name = new_reporter.name();
                 st.reporters.push(ReporterEntry {
                     reporter: new_reporter,
                     consecutive_panics: 0,
                     disabled: false,
                 });
-                clog_info!(
-                    "🧠 Memory reporter '{}' registered dynamically (total: {})",
-                    name,
-                    st.reporters.len()
-                );
             }
 
             // System memory.
@@ -503,7 +489,6 @@ impl MemoryPressureMonitor {
                 }
             } else if level < PressureLevel::Critical && is_memory_gate_closed() {
                 open_memory_gate();
-                clog_info!("🧠 Memory gate re-opened — pressure eased to {}", level);
             }
 
             // Decide whether to notify shedders this tick, and collect the live
@@ -548,37 +533,7 @@ impl MemoryPressureMonitor {
                 deficit_bytes: deficit,
             };
 
-            // Periodic logging — every 15 polls (30 s) at Normal, louder higher.
             st.log_counter += 1;
-            let should_log = match level {
-                PressureLevel::Normal => st.log_counter.is_multiple_of(15),
-                PressureLevel::Warning => st.log_counter.is_multiple_of(5),
-                PressureLevel::High | PressureLevel::Critical => true,
-            };
-            if should_log {
-                let rss_mb = rss / (1024 * 1024);
-                let avail_mb = available / (1024 * 1024);
-                let swap_mb = swap_used / (1024 * 1024);
-                let module_summary: String = snapshot
-                    .modules
-                    .iter()
-                    .map(|m| format!("{}={}MB", m.name, m.bytes / (1024 * 1024)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                clog_info!(
-                    "🧠 Memory: RSS={}MB avail={}MB swap={}MB pressure={:.1}% level={} [{}]",
-                    rss_mb,
-                    avail_mb,
-                    swap_mb,
-                    pressure * 100.0,
-                    level,
-                    if module_summary.is_empty() {
-                        "no reporters".to_string()
-                    } else {
-                        module_summary
-                    }
-                );
-            }
 
             (snapshot, shed_targets, take_again_targets)
         };

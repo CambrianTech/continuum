@@ -255,14 +255,6 @@ pub async fn advance_card_state_effective(
             } else {
                 CardState::InProgress
             };
-            continuum_base::probe!(
-                class = "work.review.verdict",
-                review = %short8(card_id.as_uuid()),
-                parent = %short8(parent),
-                passed,
-                "reviewer's verdict — a pass closes the parent (grade fires), a send-back \
-                 returns it to in_progress"
-            );
             // The verdict is terminal for THIS review card: it closed above (line 179), the
             // parent moves to its post-verdict state, and we return that effective state.
             // Falling through would re-write this very card from Closed into the requested
@@ -335,12 +327,6 @@ pub async fn advance_card_state_effective(
                     return Ok(CardState::Review);
                 }
                 ResidentFinish::StayMerged => {
-                    continuum_base::probe!(
-                        class = "work.state.already_merged",
-                        card = %short8(card_id.as_uuid()),
-                        asked = ?state,
-                        "a resident finished a card that is already merged; it keeps Merged"
-                    );
                     return Ok(CardState::Merged);
                 }
                 ResidentFinish::Proceed => {}
@@ -536,7 +522,7 @@ pub async fn raw_advance(
     if matches!(
         attempt,
         Err(airc_lib::AircError::WorkCardNotInCurrentRoom { .. })
-    ) && follow_card_room(airc, card_id, "work/state")
+    ) && follow_card_room(airc, card_id)
         .await
         .is_some()
     {

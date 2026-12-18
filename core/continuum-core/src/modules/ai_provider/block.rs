@@ -70,13 +70,6 @@ impl AIProviderModule {
                                             want.0
                                         ),
                                     );
-                                } else {
-                                    continuum_base::probe!(
-                                        class = "ai.gateway_resync",
-                                        base_url = want.0.as_str(),
-                                        model = short,
-                                        "gateway adapter re-synced to the live serving snapshot",
-                                    );
                                 }
                                 synced = Some(want);
                             }

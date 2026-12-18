@@ -727,13 +727,6 @@ impl RoomBoardSource {
         items.extend(submission);
 
         let delivery = RagDelivery::of(ROOM_BOARD, super::viewstate_rag::rag_items(items), false);
-        tracing::debug!(
-            persona_id = %self.persona_id,
-            cards = board.cards.len(),
-            delivered = delivery.items.len(),
-            tokens_used = delivery.tokens_used,
-            "room_board: deliver"
-        );
         delivery
     }
 }

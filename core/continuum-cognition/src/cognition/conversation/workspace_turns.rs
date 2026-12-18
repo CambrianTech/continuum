@@ -171,12 +171,6 @@ pub fn append_ring_anchor_if_starved(
     }
     let run = ring_echo_run(&said.own(), &said.room());
     if run >= PATTERN_FIRES_BEFORE_ANCHOR {
-        continuum_base::probe!(
-            class = "persona.pattern.ring_anchor",
-            ring_run = run,
-            "echo run counted from the durable rings (window evidence scrolled out) — \
-             anchor escalation fired via the #301 starvation fix"
-        );
         push_work_board_anchor(turns, deliveries);
     }
 }
@@ -193,11 +187,6 @@ pub fn push_work_board_anchor(
 ) {
     let anchor = work_board_anchor(deliveries);
     if anchor.is_empty() {
-        continuum_base::probe!(
-            class = "persona.pattern.anchor_silent",
-            "board source did not deliver this turn — anchor withheld rather than asserting \
-             an empty board she cannot verify (2026-08-06 six-turn loop)",
-        );
         return;
     }
     // `perception`, not `opaque` — hers supersedes the version I cherry-picked.

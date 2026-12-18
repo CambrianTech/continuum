@@ -215,15 +215,14 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
 
     /// Start the move of her first region still away, through its pair's link. A link that moves when it starts
     /// (paging, a retag) lands at once; a DMA is in flight until its fence.
-    async fn advance(&mut self, mind: K, work: Move) -> Advanced<Move, PageRefusal> {
+    async fn advance(&mut self, mind: K, _work: Move) -> Advanced<Move, PageRefusal> {
         let use_at = self.use_at;
         let Some(slab) = self.plan(mind).and_then(|plan| plan.away.front().cloned()) else { return Advanced::Done }; // let go or landed meanwhile
         let from = slab.placement();
         let Some(link) = self.links.between(from, use_at) else { return Advanced::Refused(PageRefusal::NoLink { from, to: use_at }) };
         let before = crate::block::placements();
         match slab.start(link, use_at) {
-            Ok(Started::Landed(moved)) => {
-                continuum_base::probe!(class = "blocks.page.landed", key = ?mind, link = link.name(), bytes = moved.bytes, left = work.bytes, "a mind's region moved to her consumer's tier as it started");
+            Ok(Started::Landed(_)) => {
                 self.landed(mind, &slab, before);
                 match self.left_for(mind) {
                     Needs::Nothing => Advanced::Done,
@@ -231,7 +230,6 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
                 }
             }
             Ok(Started::Flying(transfer)) => {
-                continuum_base::probe!(class = "blocks.page.started", key = ?mind, link = link.name(), bytes = transfer.bytes, left = work.bytes, "a mind's region began its move to her consumer's tier");
                 self.moving = Some(InFlight { transfer, key: mind, slab });
                 Advanced::Started
             }

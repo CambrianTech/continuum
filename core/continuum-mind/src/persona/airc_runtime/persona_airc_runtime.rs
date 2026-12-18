@@ -83,26 +83,7 @@ impl PersonaAircRuntime {
             _ => ("persona", "persona"),
         };
         let peer_id_uuid = airc.peer_id().as_uuid();
-        if persona_id != peer_id_uuid {
-            tracing::debug!(
-                input_persona_id = %persona_id,
-                peer_id = %peer_id_uuid,
-                agent_name = %agent_name,
-                "PersonaAircRuntime::bootstrap: supplied persona_id diverges from the \
-                 stored peer_id (a resumed home minted before Slice 1b) — keying by the \
-                 cryptographic peer_id per the persona_id == peer_id invariant."
-            );
-        }
         let persona_id = peer_id_uuid;
-
-        info!(
-            persona_id = %persona_id,
-            agent_name = %agent_name,
-            peer_id = %airc.peer_id(),
-            client_id = %airc.client_id(),
-            home = %home.display(),
-            "PersonaAircRuntime bootstrap: identity ready (persona_id == peer_id post-collapse)"
-        );
 
         // Resolve the persona's HOME room from her OWN durable
         // subscription state — never from the operator's focus.
@@ -131,15 +112,6 @@ impl PersonaAircRuntime {
                 agent_name: agent_name.clone(),
                 source,
             })?;
-
-        info!(
-            persona_id = %persona_id,
-            agent_name = %agent_name,
-            peer_id = %airc.peer_id(),
-            joined_room = %room.channel.as_uuid(),
-            room_name = %room.name,
-            "PersonaAircRuntime bootstrap: joined room"
-        );
 
         // Task #222: install the command inbound pump so this
         // persona becomes a real command-callable peer on the grid.
@@ -171,13 +143,6 @@ impl PersonaAircRuntime {
             source,
         })?;
 
-        info!(
-            persona_id = %persona_id,
-            agent_name = %agent_name,
-            "PersonaAircRuntime bootstrap: command inbound pump installed — \
-             persona is now addressable for cross-grid commands"
-        );
-
         // airc#1222 spawn contract: attach_as → join → subscribe →
         // publish_identity. Now that the persona is attached, joined, and
         // subscribed (the pump above), publish its identity card so it is
@@ -206,12 +171,7 @@ impl PersonaAircRuntime {
             Ok(seed) => {
                 let identity = persona_identity_card(&seed.card(), kind_label);
                 match airc_arc.set_local_identity_card(identity).await {
-                    Ok(()) => info!(
-                        persona_id = %persona_id,
-                        agent_name = %agent_name,
-                        "PersonaAircRuntime bootstrap: full identity card published \
-                         (name + role + bio + avatar) — named for every peer's roster"
-                    ),
+                    Ok(()) => {}
                     Err(source) => warn!(
                         persona_id = %persona_id,
                         agent_name = %agent_name,
@@ -756,13 +716,6 @@ impl PersonaAircRuntime {
                     }
                 }
             });
-            info!(
-                persona_id = %persona_id,
-                agent_name = %agent_name,
-                interval_s = DEFAULT_HEARTBEAT_INTERVAL.as_secs(),
-                "PersonaAircRuntime bootstrap: dynamic-availability heartbeat pump started — \
-                 presence tracks live serving state (away=warming, ready=able to respond)"
-            );
             Some(AbortOnDrop(handle))
         };
 
@@ -803,14 +756,7 @@ impl PersonaAircRuntime {
                         ttl_ms: resumed_availability_ttl_ms(&in_repo, continuum_base::time::EpochMs::now().millis()),
                     };
                     match airc_arc.report_agent_availability(report).await {
-                        Ok(()) => info!(
-                            persona_id = %persona_id,
-                            agent_name = %agent_name,
-                            repo = %repo,
-                            cards = held.len(),
-                            "PersonaAircRuntime bootstrap: resume availability published — \
-                             board shows this persona back on its claimed work"
-                        ),
+                        Ok(()) => {}
                         Err(source) => warn!(
                             persona_id = %persona_id,
                             agent_name = %agent_name,

@@ -359,13 +359,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         focus.wakes_on(ctx.identity.default_room, addressed, now_ms)
     };
     if !wakes {
-        continuum_base::probe!(
-            class = "persona.selftick.muted",
-            persona = %ctx.identity.agent_name,
-            room = %ctx.identity.default_room,
-            addressed,
-            "self-tick wake held by a self-set mute — back to sleep (interrupt floor honored)"
-        );
         return Momentum::Rest;
     }
     // The self-initiated framing (formerly an `[Self-initiated moment…]` text
@@ -536,15 +529,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
                 "never-stop heartbeat — persona pursued its own thread (no inbound message)"
             );
         }
-        crate::cognition::act_observe::SettleStep::Acted { calls, intent } => {
-            continuum_base::probe!(
-                class = "persona.selftick.acted",
-                persona = %ctx.identity.agent_name,
-                tools = calls.len(),
-                intent = %intent,
-                "self-thread act; result admitted as memory, re-perceives next tick"
-            );
-        }
+        crate::cognition::act_observe::SettleStep::Acted { .. } => {}
         crate::cognition::act_observe::SettleStep::InferenceFailed { error } => {
             // Even on the self-thread a failed model call is surfaced, never swallowed
             // by the `_ => {}` sleep ([[fallbacks-are-illegal-fail-loud]]): a broken

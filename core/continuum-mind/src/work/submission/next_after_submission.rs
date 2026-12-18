@@ -630,14 +630,6 @@ impl ActionCommand for WorkReview {
                 .as_uuid(),
             None => Uuid::new_v4(),
         };
-        continuum_base::probe!(
-            class = "work.review.shaped",
-            review_card = %short8(review_uuid),
-            card = %card_id,
-            submission = %submission.submission_id,
-            derived = p.submission_id == SubmissionHandle::Latest || p.artifact.is_none() || p.review_claim_id.is_none() || p.card_id.is_none(),
-            "the review as it goes to the board"
-        );
         let review = airc
             .review_work_submission_in(
                 &room,

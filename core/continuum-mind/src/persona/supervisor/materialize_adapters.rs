@@ -128,15 +128,6 @@ pub async fn materialize_adapters(
         if let Some(remote) = remote_window {
             match remote {
                 Some(window) => {
-                    continuum_base::probe!(
-                        class = "persona.upstart.window",
-                        persona = %profile.persona_name,
-                        persona_id = %profile.persona_id,
-                        planned = profile.context_length,
-                        served = window,
-                        source = "remote_override",
-                        "pinning persona context window to the RESPONDER's slot (her brain runs off-box)",
-                    );
                     profile.context_length = window;
                 }
                 None => {
@@ -147,16 +138,6 @@ pub async fn materialize_adapters(
                     // minimum every other bound derives from; never a number of our own.
                     let floor = crate::inference::planning::serving_plan::BOOTSTRAP_WORKING_SET
                         .min(profile.context_length);
-                    continuum_base::probe!(
-                        class = "persona.upstart.window",
-                        persona = %profile.persona_name,
-                        persona_id = %profile.persona_id,
-                        planned = profile.context_length,
-                        served = floor,
-                        source = "remote_floor",
-                        "off-box brain with no recorded responder window — sized to the floor; \
-                         pass --context_window to persona/reassign-model for her real slot",
-                    );
                     profile.context_length = floor;
                 }
             }
@@ -168,17 +149,6 @@ pub async fn materialize_adapters(
             // seat measured) keeps her provisional window; the re-home reconciler binds her to her
             // grant once she has one.
             if let Some(grant) = crate::capacity::window_grant::current_grant(profile.persona_id) {
-                if grant != profile.context_length {
-                    continuum_base::probe!(
-                        class = "persona.upstart.window",
-                        persona = %profile.persona_name,
-                        persona_id = %profile.persona_id,
-                        planned = profile.context_length,
-                        served = grant,
-                        source = "grant",
-                        "binding persona context window to her grant on the engine's pool",
-                    );
-                }
                 profile.context_length = grant;
             }
         }

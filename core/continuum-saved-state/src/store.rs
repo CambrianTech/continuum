@@ -211,7 +211,6 @@ impl<K: SavedState> Store<K> {
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 held.placed(File::Missing);
-                continuum_base::probe!(class = "state.removed", kind = K::KIND, path = %path.display(), "saved state removed");
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

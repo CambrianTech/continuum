@@ -147,14 +147,6 @@ crate::action_command! {
                         crate::persona::airc_citizen::room_name_by_id(p.room_id).await
                     {
                         if rt.airc().subscribe_room(&name).await.is_ok() {
-                            continuum_base::probe!(
-                                class = "chat.send.join_on_send",
-                                room = %p.room_id,
-                                room_name = %name,
-                                sender = %sender_id,
-                                "self-peer subscribed on send — its scope had no membership \
-                                 for a room it deliberately addressed; retrying the say",
-                            );
                             publish_err = publish_as_sender(rt.airc(), result.message_id, &params)
                             .await
                             .err();

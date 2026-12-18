@@ -139,7 +139,7 @@ impl ActionCommand for WorkRelease {
         if matches!(
             attempt,
             Err(airc_lib::AircError::WorkCardNotInCurrentRoom { .. })
-        ) && follow_card_room(&airc, card_id, "work/release")
+        ) && follow_card_room(&airc, card_id)
             .await
             .is_some()
         {
@@ -248,15 +248,9 @@ impl ActionCommand for WorkState {
             advance_card_state_effective(&airc, card_id, CardState::InProgress, "work-state-revise", actor)
                 .await
                 .map_err(CommandError::Internal)?;
-            let claim = WorkClaim { registry: self.registry.clone() }
+            WorkClaim { registry: self.registry.clone() }
                 .run(ctx, WorkClaimParams { origin: WorkClaimOrigin::Explicit, card_id: p.card_id.clone(), ttl_ms: None })
                 .await?;
-            continuum_base::probe!(
-                class = "work.state.revise_own_submission",
-                card_id = %card_id.as_uuid(),
-                claim_id = %claim.claim_id,
-                "her reviewed card reopened and held again, so she revises her own submission in its checkout"
-            );
             return Ok(WorkStateResult { card_id: p.card_id, state: state_str(&CardState::InProgress).to_string() });
         }
         if route == work_preconditions::StateRoute::ThroughClaim {

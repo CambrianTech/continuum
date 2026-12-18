@@ -152,12 +152,6 @@ pub(super) fn register_persona_registry_modules(
     runtime.register(Arc::new(crate::modules::persona_instance_manager::PersonaInstanceManagerService(
         instance_manager.clone(),
     )));
-    log_info!(
-        "ipc",
-        "server",
-        "PersonaInstanceManagerModule registered — citizens can be spawned via \
-             `persona/spawn`"
-    );
 
     // `grid/grant/issue`: the owner mints capability grants signed by a running
     // persona's airc identity (sharing the same runtime registry). Owner-gated
@@ -169,11 +163,6 @@ pub(super) fn register_persona_registry_modules(
             instance_manager.registry().clone(),
         ),
     ));
-    log_info!(
-        "ipc",
-        "server",
-        "GrantIssuanceModule registered — owner can mint grants via `grid/grant/issue`"
-    );
 
     // ── persona/rag-inspect — RAG introspection callable from any AI ──
     //
@@ -216,10 +205,5 @@ pub(super) fn register_persona_registry_modules(
         crate::modules::persona_rag_inspect::PersonaRagInspectModule::new(rag_inspect_resolver),
     );
     runtime.register(rag_inspect_module);
-    log_info!(
-        "ipc",
-        "server",
-        "PersonaRagInspectModule registered — `persona/rag-inspect` available"
-    );
     instance_manager
 }

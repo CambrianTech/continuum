@@ -288,9 +288,9 @@ impl CommandRequestHandler {
         // command immediately, and cancellation drops the drain instead of detaching it.
         let mut drain = std::pin::pin!(publisher.drain(rx));
         let mut command = std::pin::pin!(self.process_request(&streamed));
-        let (response, published) = tokio::select! {
+        let response = tokio::select! {
             drained = &mut drain => match drained {
-                Ok(published) => (command.await, published),
+                Ok(_) => command.await,
                 Err(error) => return AircCommandResponse::error(error),
             },
             response = &mut command => {
@@ -298,18 +298,11 @@ impl CommandRequestHandler {
                 // the final chunk before permitting the completed response to leave.
                 drop(guard);
                 match drain.await {
-                    Ok(published) => (response, published),
+                    Ok(_) => response,
                     Err(error) => return AircCommandResponse::error(error),
                 }
             }
         };
-        continuum_base::probe!(
-            class = "airc.command.streamed",
-            path = %parsed.request.path,
-            correlation = %stream_id,
-            chunks = published,
-            "stream published completely; the settled reply follows"
-        );
         response
     }
 
@@ -522,7 +515,7 @@ impl CommandRequestHandler {
 #[async_trait]
 impl AddressedHandler for CommandRequestHandler {
     async fn on_addressed(&self, frame: Arc<dyn AddressedFrame>) {
-        let (parsed, tier_seen) = match self.admit(&frame).await {
+        let (parsed, _) = match self.admit(&frame).await {
             Ok(admitted) => admitted,
             Err((path, tier, refusal)) => {
                 return self.refuse(frame.as_ref(), &path, tier, refusal).await
@@ -531,16 +524,6 @@ impl AddressedHandler for CommandRequestHandler {
         // THE ACCEPT PATH NAMES ITSELF: `correlation` is the join key, the same uuid the
         // CALLER awaits on, so both sides of a grid turn can be matched (2026-09-06: a
         // landed cross-grid `ai/generate` was unattributable for a day without it).
-        continuum_base::probe!(
-            class = "airc.command.accepted",
-            path = %parsed.request.path,
-            kind = %parsed.request.kind,
-            caller = %parsed.caller().0,
-            tier = %tier_seen,
-            me = %self.port.me().0,
-            correlation = %parsed.correlation(),
-            "peer command ACCEPTED by the ingress contract — this node answers it"
-        );
         // The requester abandoned a generation it asked for (card 83f774fb): abort it here
         // instead of finishing it for no one. A control command, answered inline before
         // any generation logic, so it never queues behind the work it cancels. Honored
@@ -607,13 +590,6 @@ impl AddressedHandler for CommandRequestHandler {
                             answerer.answer(parsed).await;
                         });
                         generations.attach(correlation, task.abort_handle());
-                        continuum_base::probe!(
-                            class = "airc.command.generation_dispatched",
-                            correlation = %correlation,
-                            outstanding = generations.outstanding() as u64,
-                            bound = bound as u64,
-                            "a served generation runs as its own task; the pump keeps reading"
-                        );
                         return;
                     }
                     Err(refusal) => {

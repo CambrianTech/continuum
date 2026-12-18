@@ -44,7 +44,6 @@ use continuum_core::routing::{install_probe_tracing, ProbeTracingConfig};
 use continuum_core::start_server;
 use std::env;
 use std::sync::Arc;
-use tracing::info;
 
 /// Install signal handlers that kill all sentinel process groups on shutdown.
 /// This prevents orphaned training processes from eating memory after npm stop.
@@ -109,19 +108,6 @@ fn register_bevy_reporter(
         ),
     );
     pressure_monitor.add_reporter(reporter);
-    tracing::info!("🧠 Bevy memory reporter registered via ready edge");
-}
-
-/// Short human-readable description of each `BootMode` — surfaces
-/// in the boot banner so the operator can see at a glance what the
-/// substrate is expected to support in this run.
-fn boot_mode_description(mode: continuum_core::runtime::BootMode) -> &'static str {
-    use continuum_core::runtime::BootMode;
-    match mode {
-        BootMode::FullCitizen => "hosts personas via AIRC; requires AIRC Healthy",
-        BootMode::InferenceOnly => "no persona hosting; allows degraded AIRC",
-        BootMode::FailFast => "strictest — refuses any degraded capability",
-    }
 }
 
 // ORT panic-filter intentionally NOT in A.2.1 per reviewer #2's
@@ -405,22 +391,11 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         None => continuum_core::ipc::endpoint_paths::core_socket_path(),
     };
 
-    info!("🦀 Continuum Core Server starting...");
-    info!("   IPC Socket: {socket_path}");
-    info!(
-        "   Boot mode:  {} ({})",
-        boot_mode.label(),
-        boot_mode_description(boot_mode)
-    );
 
     // Create LiveKit agent manager — routes audio/video through LiveKit WebRTC SFU.
     // Handles speak-in-call, inject-audio, ambient, and video track publishing.
     // URL resolved from config.env secrets (LIVEKIT_URL) with dev fallback.
     let livekit_manager = Arc::new(LiveKitAgentManager::new());
-    info!(
-        "🔊 LiveKit agent manager ready (URL: {})",
-        livekit_manager.url()
-    );
 
     // Initialize Hippocampus memory subsystem (task #40). Embedding is async +
     // adapter-routed (never an in-process ONNX model). The GLOBAL manager here
@@ -436,10 +411,6 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // lexical word-overlap floor they were silently stuck on. (This is the
     // "separate addressing follow-up" the old comment promised.) The per-persona
     // recall path still resolves its own neural embedder on spawn.
-    info!(
-        "🧠 Initializing Hippocampus (lazy neural recall embedder; resolves \
-         in-process Qwen3-Embedding on first recall) — no gateway probe on the boot path"
-    );
     let embedding_provider: Arc<dyn continuum_core::memory::EmbeddingProvider> =
         Arc::new(continuum_core::ai::embedding::LazyRecallEmbedder::new());
     let memory_manager = Arc::new(PersonaMemoryManager::new(embedding_provider));
@@ -705,9 +676,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
             // Initialize STT registry and adapters
             continuum_core::live::audio::stt::init_registry();
             match continuum_core::live::audio::stt::initialize().await {
-                Ok(_) => {
-                    info!("✅ STT adapter initialized successfully");
-                }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(
                         "⚠️  STT adapter not available: {}. STT will return errors until model is loaded.",
@@ -725,9 +694,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
             // Initialize TTS registry and adapters
             continuum_core::live::audio::tts::init_registry();
             match continuum_core::live::audio::tts::initialize().await {
-                Ok(_) => {
-                    info!("✅ TTS adapter initialized successfully");
-                }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(
                         "⚠️  TTS adapter not available: {}. TTS will use fallback (silence).",
@@ -759,7 +726,6 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     install_shutdown_handlers();
 
     // Server is ready — wait for IPC thread (runs until process exits)
-    info!("✅ Continuum Core Server fully started");
     let _ = ipc_handle.join();
 
     Ok(())

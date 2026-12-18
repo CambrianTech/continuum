@@ -70,13 +70,6 @@ pub fn observe_decode(model: &str, streams: u32, tps: f64, now_ms: u64) {
         rates.entry(model.to_string()).or_default().decode.observe(streams, tps, now_ms);
         rates.clone()
     };
-    continuum_base::probe!(
-        class = "serving.rates.clean_decode",
-        model = model,
-        streams = u64::from(streams),
-        tps,
-        "a clean decode interval: the same tasks decoding at both reads, none prefilling"
-    );
     // written outside the lock (Cormac on #4489); reads are serialized by the knee's
     // in-flight flag, so one writer at a time
     STORE.save_rebuildable(&Singleton, &(), &Positional(snapshot));

@@ -95,14 +95,6 @@ impl WorkingMemory {
         drop(archive);
         self.touch();
         self.publish_live_handles();
-        continuum_base::probe!(
-            class = "wm.history.released",
-            instance = self.instance,
-            edge = edge,
-            released = count,
-            resident = self.actions.lock().resident(),
-            "acts her view folded left RAM for her archive"
-        );
         count
     }
 

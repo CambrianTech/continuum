@@ -137,12 +137,6 @@ pub(super) fn register_pressure_broker(
                     live_file,
                 ))
                     as Arc<dyn crate::paging::pool::ResourcePool>);
-                log_info!(
-                    "ipc",
-                    "server",
-                    "RotationLogPool registered with PressureBroker (class={class}, \
-                     oldest-generation-first, live file never evicted)"
-                );
             }
         }
 
@@ -154,7 +148,6 @@ pub(super) fn register_pressure_broker(
         if let Some(dir) = crate::system_resources::tracked_dir("kv-pages") {
             broker.register(Arc::new(crate::inference::slots::KvPageStorePool::new(dir))
                 as Arc<dyn crate::paging::pool::ResourcePool>);
-            log_info!("ipc", "server", "KvPageStorePool registered with PressureBroker (class=kv-pages, value-ordered)");
         }
 
         // NVMe serving-tier eviction owner (#302): the genome-models class
@@ -182,12 +175,6 @@ pub(super) fn register_pressure_broker(
                     crate::system_resources::serving_active_artifacts(),
                 ))
                     as Arc<dyn crate::paging::pool::ResourcePool>);
-                log_info!(
-                    "ipc",
-                    "server",
-                    "NvmeServingTierPool registered with PressureBroker (derived capacity, cold_root={:?})",
-                    cold_root
-                );
             } else {
                 log_info!(
                     "ipc",
@@ -204,11 +191,6 @@ pub(super) fn register_pressure_broker(
         // claws them back from the lowest-priority leaseholder. One orchestrator
         // (the broker), not a parallel one. (#56)
         resource_daemon.register_with_broker(&broker);
-        log_info!(
-            "ipc",
-            "server",
-            "ResourceDaemon lease pools registered with PressureBroker (VRAM/RAM/disk leases)"
-        );
 
         // Every module's log, oldest first when the disk is tight. The probe ledger has its own owner
         // (`RotationLogPool`, above); this one has the same ceiling.
@@ -251,11 +233,6 @@ pub(super) fn register_pressure_broker(
                     )),
                 )
                     as Arc<dyn crate::paging::pool::ResourcePool>);
-                log_info!(
-                    "ipc",
-                    "server",
-                    "FilesystemTierPool 'tool-output-spill' registered with PressureBroker (soft cap 1 GB)"
-                );
             }
             Err(e) => {
                 log_error!(
@@ -266,11 +243,6 @@ pub(super) fn register_pressure_broker(
             }
         }
 
-        log_info!(
-            "ipc",
-            "server",
-            "Disk + Memory pressure monitors registered as ResourcePools ('disk-root', 'sys-memory') with PressureBroker"
-        );
 
         // Register the inference lane coordinator's pool so the broker's
         // tick drives lane eviction (expired → Hard → Graceful, never an
@@ -287,13 +259,7 @@ pub(super) fn register_pressure_broker(
                     .map(|cm| cm.register_with_broker(&broker))
             })
             .is_some();
-        if coordinator_pool_registered {
-            log_info!(
-                "ipc",
-                "server",
-                "InferenceCoordinator lanes registered as ResourcePool ('inference-lanes') with PressureBroker"
-            );
-        } else {
+        if !coordinator_pool_registered {
             // Mirrors the parent broker-fetch failure log: a load-bearing
             // registration that silently no-ops would hide the lane pool
             // from pressure relief. Unreachable today (the module is

@@ -683,14 +683,6 @@ Fix the workspace and finish —                              the grade reads th
                         .and_then(|_| std::fs::copy(&src, &dst));
                     if let Err(e) = copied {
                         tracing::warn!(task = %t.id, error = %e, "graded solution not preserved");
-                    } else {
-                        continuum_base::probe!(
-                            class = "eval.artifact.preserved",
-                            task = %t.id,
-                            path = %dst.display(),
-                            ok = ok,
-                            "graded solution copied to durable receipts — reviewable after the world sweeps"
-                        );
                     }
                 }
             }

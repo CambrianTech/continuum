@@ -427,16 +427,6 @@ impl OpenAICompatibleAdapter {
                 "final provider image payload; URL hashes correlate with retained source bytes without exposing content"
             );
         }
-        clog_info!(
-            "POST {} model={} body_bytes={} has_tools={} stream={}",
-            url,
-            model,
-            body_bytes.len(),
-            body.get("tools")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| !a.is_empty()),
-            body.get("stream").and_then(|v| v.as_bool()) == Some(true)
-        );
 
         // Concurrency permit. Turn admission above already took it (permit-FIRST,
         // before leasing) on the llamacpp/slot path. Any other provider has no slots

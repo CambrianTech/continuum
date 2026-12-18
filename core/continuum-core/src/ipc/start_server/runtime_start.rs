@@ -92,13 +92,6 @@ pub(super) fn settle_then_release(
         }
         // Tick loops run as tokio tasks; a handle dropped here detaches, never aborts.
         drop(runtime.start_tick_loops());
-        log_info!(
-            "ipc",
-            "server",
-            "Modular runtime settled with {} modules: {:?}",
-            runtime.registry().list_modules().len(),
-            runtime.registry().readiness().report()
-        );
         command_executor::release_executor_dependents(
             &handle,
             &executor,

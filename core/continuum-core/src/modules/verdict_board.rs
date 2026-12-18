@@ -135,17 +135,6 @@ pub async fn reconcile_verdicted() -> FollowTally {
         tally.review_closed += t.review_closed;
         tally.failed += t.failed;
     }
-    if tally != FollowTally::default() {
-        continuum_base::probe!(
-            class = "benchmark.verdict.reconciled",
-            closed = tally.closed,
-            review_closed = tally.review_closed,
-            returned = tally.returned,
-            failed = tally.failed,
-            instances = seen.len() as u64,
-            "verdicts on file settled the cards the board had left open"
-        );
-    }
     tally
 }
 
@@ -235,13 +224,6 @@ pub async fn follow_with(verdict: &SweVerdict, mode: FollowMode) -> FollowTally 
                     Ok(()) => {
                         tally.review_closed += 1;
                         tally.closed += 1;
-                        continuum_base::probe!(
-                            class = "benchmark.verdict.review_closed",
-                            instance = verdict.instance_id.as_str(),
-                            card = %card,
-                            review = %review,
-                            "the review card follows its resolved parent — closed as passed, parent closed through the gate"
-                        );
                         say_in_card_room(verdict, card, &airc, &BoardMove::Closed).await;
                         continue;
                     }
@@ -271,13 +253,6 @@ pub async fn follow_with(verdict: &SweVerdict, mode: FollowMode) -> FollowTally 
         .await
         {
             Ok(()) if verdict.resolved => {
-                continuum_base::probe!(
-                    class = "benchmark.verdict.board_closed",
-                    instance = verdict.instance_id.as_str(),
-                    card = %card,
-                    resolved = verdict.resolved,
-                    "the board card follows the verdict — closed"
-                );
                 BoardMove::Closed
             }
             Ok(()) => {

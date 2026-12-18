@@ -67,14 +67,6 @@ impl PersonaAircRuntime {
             // Expected for fresh mints — see equivalent doc in
             // `bootstrap` above. `debug!` not `warn!` to avoid log
             // spam at every boot.
-            tracing::debug!(
-                input_persona_id = %persona_id,
-                peer_id = %peer_id_uuid,
-                agent_name = %agent_name,
-                "PersonaAircRuntime::from_attached: persona_id parameter \
-                 ignored — runtime collapses persona_id := peer_id per Slice \
-                 1B of #142."
-            );
         }
         Self {
             persona_id: peer_id_uuid,

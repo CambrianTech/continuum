@@ -170,7 +170,6 @@ pub(super) fn list_unlisted_checkpoint(path: &std::path::Path) -> std::io::Resul
     let Some(old) = take_current(persona_id, path)? else { return Ok(()) }; // gone, or older and removed: it protects nothing
     let named = named_handles(&old);
     handles::write(path, &named)?;
-    continuum_base::probe!(class = "persona.volatile.handles_listed", checkpoint = %path.display(), handles = named.len(), "a checkpoint from before handle lists now has its list");
     Ok(())
 }
 

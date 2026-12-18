@@ -55,9 +55,6 @@ async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::He
     if remembered {
         call.request.persona_id = Some(session.to_string());
     }
-    continuum_base::probe!(class = "gateway.call", wire = W::NAME, model = %model, stream = call.stream, session = %session, remembered = remembered,
-        tools = call.request.tools.as_deref().map_or(0, <[_]>::len) as u64, messages = call.request.messages.len() as u64,
-        "an agent's call reached the engine through the gateway");
     // Recorded or refused: an agent's call is never served outside the one capture.
     let mut lease = match crate::session::record(session, W::NAME, &call.request) {
         Ok(lease) => lease,

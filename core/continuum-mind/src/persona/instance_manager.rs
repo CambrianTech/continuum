@@ -330,12 +330,6 @@ impl PersonaBirth {
                     // Re-register the card so the live registry reflects the freshly
                     // pinned face (the earlier registration saw avatar_vrm = None).
                     crate::persona::card::register(seed.card());
-                    tracing::info!(
-                        persona_id = %runtime.persona_id(),
-                        agent_name = %runtime.agent_name(),
-                        avatar_vrm = %vrm,
-                        "pinned persona avatar (sticky) — will not thrash across restarts"
-                    );
                 }
             }
             _ => {} // already pinned, or seed unreadable (ensure_seed above already warned)

@@ -8,8 +8,6 @@ use airc_lib::{Airc, ClaimId, WorkCardId};
 
 use crate::sdk_codegen::CommandError;
 
-use crate::cognition::card_facts::short8;
-
 /// The room whose board holds `card_id` — the ONE place that answers *which
 /// activity does this card belong to*.
 ///
@@ -233,7 +231,6 @@ pub async fn board_horizon_for_card(
 pub async fn follow_card_room(
     airc: &Arc<Airc>,
     card_id: WorkCardId,
-    verb: &'static str,
 ) -> Option<String> {
     // The card's room: the subscribed room whose board holds it. The round tracker's
     // node-wide fallback went with the detached runner (card c4f4b8cd step 2).
@@ -246,13 +243,5 @@ pub async fn follow_card_room(
     if airc.join(&room_name).await.is_err() {
         return None;
     }
-    continuum_base::probe!(
-        class = "work.followed_card_room",
-        verb = verb,
-        card_id = %short8(card_id.as_uuid()),
-        room = %room_name,
-        "a by-id mutation targeted a card outside the current room — switched to \
-         the card's room and retried (accept-or-redirect, never refuse-and-instruct)"
-    );
     Some(room_name)
 }

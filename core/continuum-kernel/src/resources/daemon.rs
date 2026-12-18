@@ -57,7 +57,7 @@ use tokio::sync::{mpsc, watch};
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 use crate::paging::PressureBroker;
 use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger, DEFAULT_QUARANTINE_LIMIT};
-use crate::{clog_info, clog_warn};
+use crate::clog_warn;
 
 use super::capacity::CapacitySource;
 use super::consumer::{ConsumerFootprint, ReclaimOutcome, ResourceConsumer};
@@ -445,7 +445,6 @@ impl ResourceDaemon {
         // default.
         self.quarantine.lock().clear(&id);
         self.consumers.write().push(consumer);
-        clog_info!("🧮 ResourceDaemon: consumer '{id}' registered");
     }
 
     /// Register a closure to run EVERY reconcile tick with the authoritative fresh

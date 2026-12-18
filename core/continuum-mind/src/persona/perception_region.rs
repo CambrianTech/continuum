@@ -504,7 +504,6 @@ impl PerceptionRegion {
 
     /// Her act: what she is working on and what she expects next.
     pub fn set_continuation(&mut self, continuation: Option<Continuation>) {
-        continuum_base::probe!(class = "mind.continuation.written", persona = %self.me, present = continuation.is_some(), "written by her act");
         self.state.continuation = continuation;
         self.mark_moved();
     }
@@ -521,7 +520,6 @@ impl PerceptionRegion {
 
     /// Her act: how wide the door is.
     pub fn set_dial(&mut self, dial: AttentionDial) {
-        continuum_base::probe!(class = "mind.dial.set", persona = %self.me, depth = ?dial.depth, pass = ?dial.pass, "set by her act");
         self.state.dial = dial;
         self.mark_moved();
     }

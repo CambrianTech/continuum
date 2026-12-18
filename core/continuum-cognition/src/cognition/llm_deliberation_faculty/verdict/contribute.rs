@@ -75,7 +75,7 @@ impl LlmDeliberationFaculty {
                     reason = %refused,
                     "no grants are published in this process: her window cannot be decided here"
                 );
-                return Some(Contribution::deliberation_fault(refused.to_string()));
+                return Some(Contribution::deliberation_fault(refused.to_string())); // cold: a deliberation fault ends the act
             }
         };
         let decided_window = decided.tokens();
@@ -205,10 +205,10 @@ impl LlmDeliberationFaculty {
             }
             // Her measured output need does not fit: never sent, parked on her window's readiness.
             if let Some(short) = view.output_shortfall {
-                return Some(self.output_room_refused(short, Arc::new(capacity_readiness.as_ref().clone().with_fit_window(fit_window))));
+                return Some(self.output_room_refused(short, Arc::new(capacity_readiness.as_ref().clone().with_fit_window(fit_window)))); // cold: a capacity refusal ends the act unsent
             }
             if let Some(error) = view.capacity_error {
-                return Some(self.capacity_short(error, capacity_readiness.clone()));
+                return Some(self.capacity_short(error, capacity_readiness.clone())); // cold: a capacity refusal ends the act unsent
             }
             // FAIL LOUD, never a blank mind (companion to the `delib.prompt.empty`
             // probe in the fitter): a view with NO conversation from a room that HAS
@@ -232,18 +232,6 @@ impl LlmDeliberationFaculty {
                 );
                 return None;
             }
-            // Introspection seam: emit EXACTLY what the model sees this tick. The RAG
-            // is the load-bearing input — never opaque. Enable the `cognition` log
-            // category for the persona to capture this per-turn (the existing
-            // record/replay harness — recorder + RagCaptureSink —
-            // is the durable path; this debug emit is the live tap).
-            tracing::debug!(
-                target: "cognition::deliberation",
-                persona = %self.persona_name,
-                system_prompt = %view.system,
-                burst = %view.user_text(),
-                "deliberation prompt — what the model sees this turn"
-            );
             // This view's cap ([`request_allowance`]): a pass's grant, an act's window room after
             // the prompt at its input's price: a refusal's count for the same input, fresh for a changed one.
             let measured = self.working_set.as_ref().and_then(|reg| reg.need_or_pooled(self.persona_id)).is_some();
@@ -257,7 +245,7 @@ impl LlmDeliberationFaculty {
                 Ok(allowance) => allowance,
                 // The room is below the reply's grant: never sent past a bound (`act_room.rs`).
                 Err(short) => {
-                    return Some(self.room_short_refused(short, capacity_readiness.as_ref().clone().with_fit_window(fit_window)))
+                    return Some(self.room_short_refused(short, capacity_readiness.as_ref().clone().with_fit_window(fit_window))) // cold: a capacity refusal ends the act unsent
                 }
             };
             // SINGLE SHOT: one accepted generation → one verdict. A strictly
@@ -490,12 +478,12 @@ impl LlmDeliberationFaculty {
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
                 Err(crate::ai::inference_error::InferenceError::GrantChanged { rendered, current }) => {
-                    return Some(self.grant_moved_refused(rendered, current, capacity_readiness.as_ref().clone().with_fit_window(fit_window)))
+                    return Some(self.grant_moved_refused(rendered, current, capacity_readiness.as_ref().clone().with_fit_window(fit_window))) // cold: a capacity refusal ends the act unsent
                 }
                 Err(crate::ai::inference_error::InferenceError::NoPlace { bytes, tier, consumer }) => {
                     continuum_base::probe!(class = "delib.act.no_place", persona = %self.persona_name, bytes = bytes, tier = ?tier,
                         "the board had no room for her prompt's forms: parked until it has, never resent into the refusal");
-                    let readiness = capacity_readiness.as_ref().clone().with_fit_window(fit_window).with_room(crate::cognition::workspace::Room { bytes: bytes as u64, tier, consumer });
+                    let readiness = capacity_readiness.as_ref().clone().with_fit_window(fit_window).with_room(crate::cognition::workspace::Room { bytes: bytes as u64, tier, consumer }); // cold: the board had no room, the act parks unsent
                     return Some(Contribution::no_place_refused(bytes as u64).with_capacity_readiness(Arc::new(readiness)));
                 }
                 Err(crate::ai::inference_error::InferenceError::AdmissionUncounted { model })
@@ -565,11 +553,6 @@ impl LlmDeliberationFaculty {
         // gen_await ≈ cognition-prep (recall/embeddings/context assembly BEFORE the
         // model); gen_await itself is lane-queue + prefill + decode. This is how we
         // find where the minutes actually go before optimizing anything.
-        tracing::info!(
-            persona = %self.persona_name,
-            gen_await_ms = gen_await_ms,
-            "delib.generate — model-call wall time (lane-queue + prefill + decode)"
-        );
 
         // MEASURE THE REPLY — the observation the reply's claim ([`reply_claim`]) is
         // sized from. The server's own count (reasoning included), recorded

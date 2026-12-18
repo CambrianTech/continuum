@@ -610,11 +610,6 @@ pub(super) fn provision_ephemeral_eval_root(tag: &str) -> Result<std::path::Path
         let _ = std::fs::remove_dir_all(&root); // never leave a half-clone
         return Err(format!("CoW clone {} -> {} failed: {refused}", base.display(), root.display()));
     }
-    continuum_base::probe!(
-        class = "eval.workspace.provisioned",
-        root = root.display().to_string().as_str(),
-        "exam world provisioned — CoW clone of the shared checkout, removed when the run ends"
-    );
     write_eval_run_marker(&root, tag);
     Ok(root)
 }

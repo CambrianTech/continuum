@@ -377,18 +377,7 @@ impl ServingDaemonModule {
                 MODEL_CHANGE_SUSTAINED_TICKS,
             );
             match verdict {
-                ModelChangeGate::Defer { streak } => {
-                    continuum_base::probe!(
-                        target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.model",
-                        decision = "deferred",
-                        live_model = live.active_model.as_deref().unwrap_or("<none>"), // probe field: no live model
-                        plan_model = desired.as_str(),
-                        streak = streak as u64,
-                        needs_streak = MODEL_CHANGE_SUSTAINED_TICKS as u64,
-                        "plan wants a DIFFERENT model on a ready lane — the swap must \
-                         persist across ticks before it re-homes minds (#438: a one-tick \
-                         bogus-sample fallback once served citizens a 0.5B)",
-                    );
+                ModelChangeGate::Defer { .. } => {
                     return None;
                 }
                 ModelChangeGate::Commit { streak } => {

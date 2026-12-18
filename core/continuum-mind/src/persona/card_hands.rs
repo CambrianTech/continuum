@@ -206,8 +206,7 @@ pub async fn bind_card(
     };
     let lease = match crate::identity::hands_gate::admit(context) {
         Ok(lease) => lease,
-        Err(why) => {
-            continuum_base::probe!(class = "persona.work.hands_closing", peer = %peer_id, card = %focus.card_id.as_uuid(), why = %why, "the claim's hands are closing; nothing acts on the card this turn");
+        Err(_) => {
             return HeldCardTurn::unrooted(credit, peer_id, focus.card_id.as_uuid());
         }
     };

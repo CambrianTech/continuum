@@ -25,10 +25,6 @@ pub fn produce_speech_discipline(
     marker: &'static str,
 ) {
     let Some(executor) = EXECUTOR.cloned() else {
-        tracing::debug!(
-            persona = %persona_id,
-            "training_producer: executor not installed yet — skipping speech-discipline capture"
-        );
         return;
     };
     continuum_base::probe!(

@@ -251,12 +251,6 @@ pub async fn apply_act(
                          on it — the result will appear in my working memory when it completes, and \
                          I can carry on meanwhile."
                     ));
-                    continuum_base::probe!(
-                        class = "persona.act.dispatched_background",
-                        persona = %body.persona_name,
-                        command = %cmd,
-                        "long-running command dispatched fire-and-poll; result streams back to working memory"
-                    );
                 } else {
                     fg.push(call.clone());
                 }

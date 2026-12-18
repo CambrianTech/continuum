@@ -256,15 +256,7 @@ pub(super) async fn run_turn_cycle(
             card_sync,
             })
         }
-        crate::cognition::act_observe::SettleStep::Acted { calls, intent } => {
-            continuum_base::probe!(
-                class = "persona.turn.acted",
-                persona = %ctx.identity.agent_name,
-                lamport = msg.lamport,
-                calls = calls.len(),
-                intent = %intent,
-                "acted; result admitted as memory, re-perceives next tick"
-            );
+        crate::cognition::act_observe::SettleStep::Acted { .. } => {
             outcome.turns_acted += 1;
             return CycleVerdict::Skip;
         }
@@ -293,10 +285,6 @@ pub(super) async fn run_turn_cycle(
             reason: pass_reason,
             by,
         } => {
-            tracing::info!(
-                lamport = msg.lamport,
-                "persona chose silence (workspace) — substrate honors decision"
-            );
             // SAY WHY (Cormac, 2026-09-28: every turn his 8 citizens finished
             // ended "workspace-pass", 0 spoke, and the probe could not tell her
             // CHOICE of silence from a GATE that converted her draft into a pass,

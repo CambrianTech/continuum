@@ -206,7 +206,6 @@ impl RagSource for AircRagSource {
             return RagDelivery::empty(AIRC);
         }
         let items = Self::thread_items(thread, crate::cognition::persona_workspace::acting_root_of(self.persona_id).is_some());
-        tracing::debug!(persona_id = %self.persona_id, room = %thread.room, revision = thread.revision, items = items.len(), "airc_rag: deliver (pinned thread, every unit whole)");
         RagDelivery::of(AIRC, items, false)
     }
 }

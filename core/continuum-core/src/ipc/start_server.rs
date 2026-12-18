@@ -211,15 +211,6 @@ pub fn start_server(
         // failed. Reaching here means `--mode=inference-only` — the
         // operator explicitly opted into degraded operation. Single
         // info-level line tells them what's missing without scaring.
-        tracing::info!(
-            mode = boot_mode.label(),
-            discovery_kind = discovery.kind(),
-            "PersonaInstanceManagerModule not registered (--mode=inference-only, AIRC \
-             discovery {}). Substrate continues for inference / embedding / forge / \
-             cargo / code. Resolve AIRC and re-launch in --mode=full-citizen to host \
-             personas.",
-            discovery.kind()
-        );
     }
 
     rehome_reconciler::spawn_rehome_reconciler(&rt_handle, &serving_daemon);
@@ -288,7 +279,6 @@ pub fn start_server(
         Arc::clone(&executor),
     ));
 
-    log_info!("ipc", "server", "IPC server ready");
 
     // A second, TCP ingress only where the primary endpoint is not already TCP.
     if !continuum_host::core_ipc::PRIMARY_IS_TCP {

@@ -352,16 +352,6 @@ impl SemanticDistiller {
                 Err(unreadable) => return Err(unreadable.into()),
             }
         };
-        if !prior_beliefs.is_empty() {
-            continuum_base::probe!(
-                class = "dream.review.verdict",
-                persona = ?persona_id,
-                reviewed = prior_beliefs.len(),
-                superseded = lesson.supersedes.len(),
-                unlisted = ?lesson.unlisted,
-                "belief-review verdict, as the lesson's typed field"
-            );
-        }
         if lesson.content.is_empty() {
             return Err(DistillError::EmptyDistillation);
         }

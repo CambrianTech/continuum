@@ -313,18 +313,6 @@ impl ServingDaemonModule {
         // looking healthy while thrashing silently.
         let retention_x100 =
             crate::capacity::host_cache_lease::retention_tokens_x100(budget_bytes, per_token_ws);
-        if retention_x100 < 100 {
-            continuum_base::probe!(
-                target: "continuum_core::modules::serving_daemon", class = "serving.moe_host_cache_retention",
-                model = active.as_str(),
-                budget_bytes,
-                per_token_ws_bytes = per_token_ws,
-                retention_tokens_x100 = retention_x100,
-                "lease retains LESS than one token's expert working set — the \
-                 cache thrashes (zero cross-token reuse); free host RAM or accept \
-                 streaming-only decode",
-            );
-        }
         match crate::capacity::plan_file::write_plan_file(&gb.plan, &doc) {
             Ok(()) => continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.moe_host_cache_lease",

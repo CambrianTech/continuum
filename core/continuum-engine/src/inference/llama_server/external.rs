@@ -101,11 +101,6 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
     // Reachability gate (see `external_health_ok` for why not a generation probe
     // against a deliberately-pinned, possibly-very-slow endpoint).
     if !external_health_ok(&root, &client).await {
-        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_probe",
-            endpoint = root.as_str(),
-            "pinned external serving endpoint is unreachable (/health) — \
-             not adopting; will retry on the next serving edge",
-        );
         return None;
     }
 
@@ -117,11 +112,6 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
     {
         Ok(w) if w > 0 => w,
         _ => {
-            continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_probe",
-                endpoint = root.as_str(),
-                "pinned external endpoint decodes but `/props` did not report an n_ctx window — \
-                 refusing to adopt with a guessed window",
-            );
             return None;
         }
     };
@@ -129,13 +119,6 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
     // an endpoint that names no model is adopted as one: the snapshot says so rather than inventing a name
     let active_model = external_active_model(&v1_url, &client).await;
 
-    continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_adopt",
-        endpoint = root.as_str(),
-        model = ?active_model,
-        window = served_context_window,
-        "external serving endpoint adopted as the persona lane — this node hosts personas \
-         without owning a local GPU lane (misfit / grid serving)",
-    );
 
     Some(ServingSnapshot {
         // A lane with a verified window is serving, not loading.

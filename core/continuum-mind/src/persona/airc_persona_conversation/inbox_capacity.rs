@@ -104,7 +104,7 @@ impl AircPersonaConversation {
                     _ = std::future::ready(()), if !wait => return Ok(None),
                 }
             };
-            let reason: &'static str = match polled {
+            match polled {
                 Polled::Event(ev) => {
                     match ev {
                         None => {
@@ -132,28 +132,13 @@ impl AircPersonaConversation {
                 }
                 Polled::Membership => {
                     self.refresh_pending = true;
-                    "room membership changed at runtime — refreshing the subscription snapshot"
                 }
-            };
+            }
             {
                 if !self.refresh_membership().await? {
                     self.refresh_pending = false;
                     continue;
                 }
-                // The attach set itself: which channels this persona's live stream now
-                // carries. Without it, "she never hears another peer in her project room"
-                // (Kimi, 2026-10-04: a durable chat in 700663d5 reached the core's chat
-                // projector live and never her raw_event) could not be split into "not in
-                // her set" vs "in her set, not delivered".
-                let attached = self.rooms.as_deref().unwrap_or_default(); // unwrap_or_default: refresh_membership just set it; none = an empty set, reported as 0
-                continuum_base::probe!(
-                    class = "persona.inbound.resubscribed",
-                    persona = %self.own_peer_id,
-                    reason = reason,
-                    attached_rooms = attached.len() as u64,
-                    attached = %attached.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(","),
-                    "re-opening the subscribe stream"
-                );
                 // REPLAY THE GAP (2026-08-21, the FOURTH deaf-kickoff variant). The
                 // reopened stream is live-tail: anything published between the
                 // membership change and this reopen was delivered to nobody — and
@@ -166,8 +151,6 @@ impl AircPersonaConversation {
                 // id; reviewed credit retains its durable destination identity.
                 match self.page_subscribed_rooms(32).await {
                     Ok(events) => {
-                        let scanned = events.len();
-                        let mut replayed = 0usize;
                         let mut events = events;
                         events.sort_by_key(|e| e.lamport);
                         for event in &events {
@@ -183,7 +166,6 @@ impl AircPersonaConversation {
                             .await;
                             if let Ok(message) = perceptual_from_event(event) {
                                 if message.peer_id != self.own_peer_id {
-                                    replayed += 1;
                                     self.rejoin_backlog.push_back(message);
                                 }
                             }
@@ -191,15 +173,6 @@ impl AircPersonaConversation {
                             // cancellation must not skip an unqueued receipt.
                             self.last_lamport = event.lamport;
                         }
-                        continuum_base::probe!(
-                            class = "persona.inbound.rejoin_replayed",
-                            persona = %self.own_peer_id,
-                            scanned,
-                            replayed,
-                            watermark = self.last_lamport,
-                            "membership refresh paged subscribed rooms and queued turns \
-                             admitted by the existing replay watermark"
-                        );
                     }
                     Err(e) => continuum_base::probe!(
                     class = "persona.inbound.rejoin_page_failed",

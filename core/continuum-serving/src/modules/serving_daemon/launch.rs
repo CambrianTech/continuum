@@ -728,15 +728,6 @@ impl ServingDaemonModule {
                                 );
                                 let free =
                                     sidecar_admissible_bytes(live_free, planned_headroom, physical);
-                                continuum_base::probe!(
-                                    target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_headroom",
-                                    live_free,
-                                    live_free_after_floor = live_free.saturating_sub(host_os_floor_bytes(physical)),
-                                    planned_headroom,
-                                    admissible = free,
-                                    need_bytes = cand.need_bytes,
-                                    "sidecar admission reads the tighter of the live free read (minus the OS floor) and the planned headroom"
-                                );
                                 match sidecar::plan_sidecar(false, Ok(cand), free) {
                                     sidecar::SidecarVerdict::Spawn => {
                                         let mut slot = sidecar_slot.lock().await;
@@ -745,12 +736,6 @@ impl ServingDaemonModule {
                                         } else {
                                             match sidecar::ensure_sidecar(&mut slot, cand).await {
                                                 Ok(lane) => {
-                                                    continuum_base::probe!(
-                                                        target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_up",
-                                                        model = lane.model_id.as_str(),
-                                                        base_url = lane.base_url.as_str(),
-                                                        "vision sidecar verified — personas can see",
-                                                    );
                                                     Some(lane)
                                                 }
                                                 Err(why) => {

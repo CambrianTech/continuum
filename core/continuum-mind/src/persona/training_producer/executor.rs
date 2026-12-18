@@ -613,10 +613,6 @@ pub fn produce_with_id(
         // Expected during tests / before boot installs the executor. Named, not
         // silent — but debug, because a turn before install is normal at startup
         // and this is a side channel, not the answer path.
-        tracing::debug!(
-            persona = %persona_id,
-            "training_producer: executor not installed yet — skipping training capture for this turn"
-        );
         return;
     };
 

@@ -121,10 +121,7 @@ impl<D: Domain> PlacerCore<D> {
             }
             &Act::Prioritize { ask, priority } => self.told(ask, |ledger, id| ledger.prioritize(id, priority)),
             &Act::Shrunk { ask, place, by } => {
-                let freed = by.units();
                 self.settle_ask(ask, |ledger, id| ledger.shrink(id, place, by).map(|_left| ()), Some(Status::Committed));
-                continuum_base::probe!(class = "place.shrunk", placer = D::NAME, owner = ask.owner.0, place = ?place, freed,
-                    "a holding gave back what the law asked, after its fence");
             }
         }
     }

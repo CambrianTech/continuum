@@ -79,13 +79,6 @@ pub(super) fn build_model_catalog_and_resource_daemon(
         );
         match detected_monitor {
             Some(monitor) => {
-                log_info!(
-                    "ipc",
-                    "server",
-                    "ResourceGovernor: live VRAM scan via {} ({}) — VRAM is governed",
-                    monitor.platform(),
-                    monitor.device_name()
-                );
                 // Feed the SAME detected monitor to the system-resource snapshot
                 // so the holistic SYS view (and the Positron SYS gauge) carries
                 // live GPU stats next to cpu+mem — one probe, reused, never a
@@ -149,28 +142,12 @@ pub(super) fn build_model_catalog_and_resource_daemon(
                     gpu_hint,
                 ));
                 let views = pool.views();
-                log_info!(
-                    "ipc",
-                    "server",
-                    "ResourceGovernor: UNIFIED memory — VRAM and RAM are ONE pool, \
-                     ceiling {} MB (GPU working-set hint {} MB); both axes report one \
-                     measured usage so neither can grant into the other's bytes",
-                    views.iter().map(|v| v.ceiling_bytes()).fold(0, u64::max) / (1024 * 1024),
-                    gpu_hint / (1024 * 1024)
-                );
                 capacity_sources.extend(views);
             }
             None => {
                 // Discrete (or no GPU): RAM is its own pool, VRAM registered above if present.
                 let host_ram = crate::resources::HostRamCapacitySource::new(
                     crate::resources::LiveHostMemory::new(),
-                );
-                log_info!(
-                    "ipc",
-                    "server",
-                    "ResourceGovernor: host RAM governed — ceiling {} MB \
-                     (measured physical RAM); VRAM is a separate pool",
-                    crate::resources::CapacitySource::ceiling_bytes(&host_ram) / (1024 * 1024)
                 );
                 capacity_sources.push(Arc::new(host_ram));
             }

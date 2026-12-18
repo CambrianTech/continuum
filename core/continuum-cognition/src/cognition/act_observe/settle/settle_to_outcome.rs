@@ -257,20 +257,6 @@ pub(super) async fn settle_to_outcome<'c>(
         // [[no-hardcoded-heuristics-to-steer-cognition]]
         if framing.workspace_deliverable && budget_fact_at != Some(acts) {
             if let Some(body) = cycle.acting() {
-                // The probe is the RECEIPT that the fact reached her working
-                // memory — record_fact leaves no structured trace, and "the
-                // stopwatch is visible to her" was unprovable from the live
-                // stream the day it shipped ([[observability-as-substrate]]).
-                let probe_budget_fact = |milestone: &str| {
-                    continuum_base::probe!(
-                        class = "persona.act_budget.fact",
-                        persona = body.persona_name.as_str(),
-                        milestone = milestone,
-                        acts = acts,
-                        budget = ?budget,
-                        "act-budget proprioception fact recorded in working memory"
-                    );
-                };
                 // PRE-GATE WARNING (2026-08-23, measured twice on bib2json):
                 // at a 32-act budget the midpoint fact and the discovery-
                 // saturation gate BOTH land at act 16 — her first pacing
@@ -285,14 +271,12 @@ pub(super) async fn settle_to_outcome<'c>(
                     && discovery_budget.is_some_and(|steps| steps >= 4 && acts == steps - 4);
                 if gate_approaching {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("pre_gate");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] {acts} acts spent, none has changed a file yet.                          This turn's contract withholds further acts after                          {} total unless the workspace has been                          written to — the deliverable is the workspace change, and                          unwritten work is not part of it.",
                         discovery_budget.unwrap_or(acts) // set: gate_approaching requires a bounded budget
                     ));
                 } else if acts == 0 {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("turn_start");
                     body.working_memory.record_fact(&if let TurnBudget::Steps(max_acts) = budget {
                         format!(
                             "[act-budget] This turn grants me {max_acts} act→observe \
@@ -308,13 +292,11 @@ pub(super) async fn settle_to_outcome<'c>(
                     });
                 } else if let Some(max_acts) = budget.remaining(0).filter(|steps| acts == steps / 2) {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("midpoint");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] I have spent {acts} of my {max_acts} acts this turn."
                     ));
                 } else if let Some(max_acts) = budget.remaining(0).filter(|steps| steps.saturating_sub(acts) == 2) {
                     budget_fact_at = Some(acts);
-                    probe_budget_fact("two_remaining");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] {acts} of {max_acts} acts spent — 2 remain before I \
                          must settle."

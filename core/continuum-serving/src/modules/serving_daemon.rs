@@ -495,12 +495,6 @@ impl ServingDaemonModule {
                     .get(&pin.model_id)
                     .is_some_and(|entry| entry.status.availability == Availability::Ready);
                 if servable {
-                    continuum_base::probe!(
-                        class = "serving.pin.restored",
-                        model_id = %pin.model_id,
-                        set_at_ms = pin.set_at_ms,
-                        "serving pin restored from the state dir before the first plan"
-                    );
                     Some(pin.model_id)
                 } else {
                     continuum_base::probe!(

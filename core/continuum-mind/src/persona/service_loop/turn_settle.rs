@@ -153,20 +153,6 @@ pub(super) async fn finish_spoken_turn(
             turn_generation_receipts,
         );
     }
-    tracing::info!(
-        lamport = msg.lamport,
-        turn_duration_ms = turn_duration_ms,
-        turns_replied = outcome.turns_replied,
-        mean_ms = ?outcome.turn_latency.mean_ms(),
-        min_ms = outcome.turn_latency.min_ms.unwrap_or(0), // unwrap_or: clock before the epoch = 0
-        max_ms = outcome.turn_latency.max_ms.unwrap_or(0), // unwrap_or: clock before the epoch = 0
-        recall_ms = phase_timings.recall_ms,
-        admit_ms = phase_timings.admit_ms,
-        compose_ms = phase_timings.compose_ms,
-        respond_ms = phase_timings.respond_ms,
-        say_ms = phase_timings.say_ms,
-        "turn complete — substrate's per-reply cost recorded with phase decomposition"
-    );
     SpeechMark::Done
 }
 
