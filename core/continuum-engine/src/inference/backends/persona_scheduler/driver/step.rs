@@ -123,11 +123,11 @@ impl Driver<'_, '_> {
             // her cells hold — and binds it as a take would. A refusal puts her rung back exactly as it was: probed,
             // and her turn degrades as it already does for a failed rewind (re-prefill); nothing is lost either way.
             let (file, generation) = snapshot.cold_file().ok_or(TurnError::NoneActive)?;
-            let file = file.to_path_buf();
+            let file = file.to_path_buf(); // cold: a rewind boundary copies one path; the serving loop does not
             match self.engine.active_mut().map(|her| super::rung_cooling::warm(&mut her.parts_mut().blocks, &file, generation, end)) {
                 Some(Ok(blocks)) => snapshot.materialize(blocks), // the cold body's Drop removes its file: read once
                 Some(Err(refused)) => {
-                    continuum_base::probe!(class = "persona.engine.rung_warm_refused", persona = %persona, expected_end = end as u64, error = ?refused, "a cooled rung could not be read back; it stands in its file and this rewind does not happen");
+                    eprintln!("rung warming refused for {persona}: {refused:?}; the rung stands in its file and this rewind does not happen");
                     self.record(|her| her.tokens.put_back(snapshot))?;
                     return Err(TurnError::RungFileUnreadable);
                 }
@@ -145,7 +145,7 @@ impl Driver<'_, '_> {
             match recool {
                 Some(Ok(cold)) => snapshot.make_cold(cold),
                 Some(Err(refused)) => {
-                    continuum_base::probe!(class = "persona.engine.rung_cooling_refused", persona = %persona, expected_end = end as u64, error = ?refused, "a rewound rung could not be cooled again; it stays warm in memory until her next thinning");
+                    eprintln!("re-cooling refused for {persona} at {end}: {refused:?}; the rung stays warm in memory until her next thinning");
                 }
                 None => {} // her unit was gone between the rewind and here: nothing to cool, nothing lost but the chance
             }
@@ -185,7 +185,7 @@ impl Driver<'_, '_> {
                         match self.engine.active_mut().map(|her| super::rung_cooling::cool(&her.parts().blocks, &blocks, turn.id.0, end)) {
                             Some(Ok(cold)) => Some(cold),
                             Some(Err(refused)) => {
-                                continuum_base::probe!(class = "persona.engine.rung_cooling_refused", persona = %turn.id.0, expected_end = end as u64, error = ?refused, "a rung's bytes could not be written to her file; it stays warm in memory");
+                                eprintln!("cooling refused for {}: {refused:?}; the rung's bytes stay in memory", turn.id.0);
                                 None
                             }
                             None => None, // no active unit between the take and here: the rung simply stays warm

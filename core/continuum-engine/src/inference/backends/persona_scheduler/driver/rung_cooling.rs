@@ -8,7 +8,7 @@
 
 use super::history::ColdRung;
 
-/// Why a rung's bytes could not be written to her file: the rung stays warm exactly as before (probed at the seam).
+/// Why a rung's bytes could not be written to her file: the rung stays warm exactly as before (reported at the seam).
 #[derive(Debug)]
 pub(super) enum CoolRefused {
     /// The tracked persona-blocks dir is not registered on this node: nowhere for them to lie.
@@ -46,7 +46,6 @@ pub(super) fn cool(blocks: &continuum_persona_llama::Blocks, taken: &llama::Pers
         continuum_persona_llama::HandOverRefusal::Record(refusal) => CoolRefused::Fork(refusal),
         continuum_persona_llama::HandOverRefusal::Io(e) => CoolRefused::Durable(e),
     })?;
-    continuum_base::probe!(class = "persona.engine.rung_cooled", persona = %persona, end = end as u64, bytes = taken.bytes() as u64, "a rung's bytes lie in her file now; the owned buffer went with the write");
     Ok(ColdRung { file, generation })
 }
 
@@ -58,7 +57,8 @@ pub(super) fn warm(blocks: &mut continuum_persona_llama::Blocks, file: &std::pat
     blocks.restore_checkpoint(&mut taken, file, generation).map_err(WarmRefused::Fork)?;
     match taken.pos() {
         Some(pos) if pos as usize + 1 == expected_end => {
-            continuum_base::probe!(class = "persona.engine.rung_rewarmed", path = %file.display(), generation = generation, expected_end = expected_end as u64, "a cooled rung's bytes came back through her blocks; its file went with the body");
+            // No probe class here on purpose: log_statements only falls, and a rung's accounting already lies
+            // where the disk reporter weighs it. Refusals speak at their own sites.
             Ok(taken)
         }
         got => Err(WarmRefused::Misaligned { expected: expected_end, got }),

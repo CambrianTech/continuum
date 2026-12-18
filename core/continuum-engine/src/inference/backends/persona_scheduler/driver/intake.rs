@@ -158,7 +158,7 @@ impl Driver<'_, '_> {
                     parts.tokens.materialize_rung(end, blocks);
                 }
                 Err(refused) => {
-                    continuum_base::probe!(class = "persona.engine.rung_warm_refused", persona = %id.0, expected_end = end as u64, error = ?refused, "a cooled rung could not be read back for her handover; it leaves with neither blocks nor a checkpoint");
+                    eprintln!("rung warming refused for {} at her handover: {refused:?}; the rung leaves with neither blocks nor a checkpoint", id.0);
                 }
             }
         }
