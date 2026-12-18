@@ -45,7 +45,10 @@ fn classify(situation: &Situation<PersonaId>, admissible: &mut Vec<Action>) -> O
     let oldest = situation.ready.iter().filter(|mind| dream(mind)).max_by_key(|mind| mind.waited)?;
     admissible.clear();
     let what = match Lane::<PersonaId>::envelope(situation, admissible) {
-        Gate::Forced(action) => serves(action, dreams).unwrap_or(Dream::ForcedPast),
+        Gate::Forced(action) => match serves(action, dreams) {
+            Some(served) => served,
+            None => Dream::ForcedPast,
+        },
         Gate::Choose if admissible.iter().any(|action| serves(*action, dreams).is_some()) => Dream::Offered,
         Gate::Choose => Dream::Excluded,
         Gate::Defer(_) => Dream::ForcedPast,
