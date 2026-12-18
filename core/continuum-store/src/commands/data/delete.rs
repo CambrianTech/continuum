@@ -36,7 +36,6 @@ crate::action_command! {
     pub struct DataDelete { state: Arc<DataState> }
     name: "data/delete",
     access: Privileged,
-    effect: Changes,
     params: DataDeleteParams,
     output: StorageResult<bool>,
     run(this, _ctx, p) => {

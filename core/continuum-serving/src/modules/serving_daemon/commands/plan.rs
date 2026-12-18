@@ -44,7 +44,6 @@ crate::action_command! {
     pub struct ServingPlanQuery { plan: watch::Receiver<Option<ServingPlan>> }
     name: "serving/plan",
     access: Privileged,
-    effect: Observes,
     params: ServingPlanParams,
     output: ServingPlanResult,
     run(this, _ctx, _p) => {

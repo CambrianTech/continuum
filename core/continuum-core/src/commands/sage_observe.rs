@@ -65,7 +65,6 @@ pub struct SageObserve;
 
 #[async_trait]
 impl ActionCommand for SageObserve {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "sage/observe";
     // An operator diagnostic over the node's parts, never her tool surface.
     const NATIVE: bool = false;

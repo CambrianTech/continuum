@@ -53,7 +53,6 @@ pub struct VerdictProbe;
 
 #[async_trait::async_trait]
 impl crate::sdk_codegen::ActionCommand for VerdictProbe {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "test/verdict-probe";
     const ALIASES: &'static [&'static str] = &["probe_alias"];
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
@@ -355,7 +354,6 @@ pub struct EffectProbe;
 
 #[async_trait::async_trait]
 impl crate::sdk_codegen::ActionCommand for EffectProbe {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "test/effect-probe";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str = "test-only: records that it ran.";

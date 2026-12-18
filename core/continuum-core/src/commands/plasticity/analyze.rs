@@ -44,7 +44,6 @@ crate::action_command! {
     pub struct PlasticityAnalyze;
     name: "plasticity/analyze",
     access: Privileged,
-    effect: Changes,
     params: AnalyzeParams,
     output: AnalysisResult,
     run(_this, _ctx, p) => {

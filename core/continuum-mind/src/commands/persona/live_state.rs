@@ -302,7 +302,6 @@ crate::action_command! {
     pub struct PersonaLiveStateCommand;
     name: "persona/live-state",
     access: Privileged,
-    effect: Observes,
     params: PersonaLiveStateParams,
     output: PersonaLiveState,
     run(_this, _ctx, p) => {

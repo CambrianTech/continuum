@@ -42,7 +42,6 @@ crate::action_command! {
     pub struct PlasticityCompress;
     name: "plasticity/compress",
     access: Privileged,
-    effect: Changes,
     params: CompressParams,
     output: CompressionPipelineResult,
     run(_this, _ctx, p) => {

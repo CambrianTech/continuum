@@ -64,7 +64,6 @@ crate::action_command! {
     pub struct AdmitInboxMessage { state: Arc<CognitionState> }
     name: "cognition/admit-inbox-message",
     access: Internal,
-    effect: Changes,
     params: AdmitInboxMessageParams,
     output: AdmitInboxMessageResult,
     run(this, _ctx, p) => {

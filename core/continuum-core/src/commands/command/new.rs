@@ -91,7 +91,6 @@ crate::action_command! {
     pub struct CommandNew;
     name: "command/new",
     access: Privileged,
-    effect: Changes,
     params: CommandNewParams,
     output: CommandNewResult,
     run(_this, _ctx, p) => {

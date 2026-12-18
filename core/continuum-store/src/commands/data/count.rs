@@ -36,7 +36,6 @@ crate::action_command! {
     pub struct DataCount { state: Arc<DataState> }
     name: "data/count",
     access: AiSafe,
-    effect: Observes,
     params: DataCountParams,
     output: StorageResult<usize>,
     run(this, _ctx, p) => {

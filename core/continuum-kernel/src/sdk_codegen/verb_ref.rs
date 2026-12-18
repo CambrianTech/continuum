@@ -38,7 +38,6 @@
 //!     access: AiSafe,
 //!     native: true,
 //!     aliases: &["reopen_output"],
-//!     effect: Observes,
 //!     disclosure: Always,
 //!     params: P,
 //!     output: R,
@@ -62,7 +61,6 @@
 //!     pub struct Reopen;
 //!     name: "doc/reopen",
 //!     access: AiSafe,
-//!     effect: Observes,
 //!     params: P,
 //!     output: R,
 //!     run(_this, _ctx, _p) => { Ok(R { success: true }) }
@@ -82,7 +80,6 @@
 //!     name: "doc/reopen",
 //!     access: AiSafe,
 //!     native: true,
-//!     effect: Observes,
 //!     disclosure: OnDemand,
 //!     params: P,
 //!     output: R,

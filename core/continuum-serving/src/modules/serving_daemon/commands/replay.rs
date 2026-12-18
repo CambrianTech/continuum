@@ -218,7 +218,6 @@ crate::action_command! {
     pub struct ServingReplay;
     name: "serving/replay",
     access: Privileged,
-    effect: Changes,
     params: ServingReplayParams,
     output: ServingReplayResult,
     run(_this, _ctx, p) => {

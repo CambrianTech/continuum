@@ -46,7 +46,6 @@ crate::action_command! {
     name: "code/github/pr-comment",
     access: AiSafe,
     native: true, // offered like Claude's (Joel, 2026-09-28); the 9/03 spam cause, must-use pressure, was fixed in #3684
-    effect: Changes,
     params: GithubPrCommentParams,
     output: GithubPrCommentResult,
     run(this, ctx, p) => {

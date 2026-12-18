@@ -63,7 +63,6 @@ crate::action_command! {
     access: AiSafe,
     native: true, // named by the merge gate's refusals when a PR is behind or conflicts; one help away (OnDemand)
     aliases: &["git_merge"],
-    effect: Changes,
     disclosure: OnDemand,
     params: GitMergeParams,
     output: GitMergeResult,

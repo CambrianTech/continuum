@@ -69,7 +69,6 @@ pub struct PingCommand;
 
 #[async_trait]
 impl ActionCommand for PingCommand {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "ping";
     const DESCRIPTION: &'static str =
         "Health check: confirm the substrate is alive and responding. Returns a pong.";

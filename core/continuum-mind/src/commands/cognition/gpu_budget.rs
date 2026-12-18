@@ -70,7 +70,6 @@ crate::action_command! {
     pub struct GpuBudget { state: Arc<CognitionState> }
     name: "cognition/gpu-budget",
     access: Internal,
-    effect: Observes,
     params: GpuBudgetParams,
     output: GpuBudgetInfo,
     run(this, _ctx, _p) => {

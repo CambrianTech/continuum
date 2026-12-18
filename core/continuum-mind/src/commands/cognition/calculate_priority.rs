@@ -34,7 +34,6 @@ crate::action_command! {
     pub struct CalculatePriority { state: Arc<CognitionState> }
     name: "cognition/calculate-priority",
     access: Internal,
-    effect: Changes,
     params: CalculatePriorityParams,
     output: PriorityScore,
     run(this, _ctx, p) => {

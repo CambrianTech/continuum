@@ -123,7 +123,6 @@ crate::action_command! {
     pub struct ChatHistory;
     name: "chat/history",
     access: AiSafe,
-    effect: Observes,
     params: ChatHistoryParams,
     output: ChatHistoryResult,
     run(_this, _ctx, p) => {

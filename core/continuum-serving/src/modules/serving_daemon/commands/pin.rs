@@ -111,7 +111,6 @@ crate::action_command! {
     }
     name: "serving/pin",
     access: Privileged,
-    effect: Changes,
     params: ServingPinParams,
     output: PinReport,
     run(this, _ctx, p) => {

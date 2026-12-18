@@ -31,7 +31,6 @@ crate::action_command! {
     pub struct DataTruncate { state: Arc<DataState> }
     name: "data/truncate",
     access: Privileged,
-    effect: Changes,
     params: DataTruncateParams,
     output: StorageResult<bool>,
     run(this, _ctx, p) => {

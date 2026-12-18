@@ -37,7 +37,6 @@ crate::action_command! {
     pub struct MemoryLoadCorpus { state: Arc<MemoryState> }
     name: "memory/load-corpus",
     access: Privileged,
-    effect: Changes,
     params: MemoryLoadCorpusParams,
     output: LoadCorpusResponse,
     run(this, _ctx, p) => {

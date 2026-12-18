@@ -37,7 +37,6 @@ crate::action_command! {
     pub struct GpuEvictionCandidates { manager: Arc<GpuMemoryManager> }
     name: "gpu/eviction-candidates",
     access: AiSafe,
-    effect: Observes,
     params: GpuEvictionCandidatesParams,
     output: EvictionCandidates,
     run(this, _ctx, _p) => {

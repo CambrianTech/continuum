@@ -17,7 +17,6 @@ mod reopen {
         access: AiSafe,
         native: true,
         aliases: &["reopen_fixture"],
-        effect: Changes,
         disclosure: Always,
         params: P,
         output: R,
@@ -102,7 +101,6 @@ fn a_refusal_crosses_a_seam_with_its_chain_and_next_call() {
 /// A command whose handler refuses with a next call: never registered, dispatched directly.
 struct RefusingSpec;
 impl crate::sdk_codegen::CommandSpec for RefusingSpec {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "fixture/refusal-refusing";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const WIRE: crate::sdk_codegen::WireShape = crate::sdk_codegen::WireShape::Bare;

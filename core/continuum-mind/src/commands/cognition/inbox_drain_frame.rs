@@ -74,7 +74,6 @@ crate::action_command! {
     pub struct InboxDrainFrame { state: Arc<CognitionState> }
     name: "inbox/drain-frame",
     access: Internal,
-    effect: Changes,
     params: InboxDrainFrameParams,
     output: InboxDrainFrameResult,
     run(this, _ctx, p) => {

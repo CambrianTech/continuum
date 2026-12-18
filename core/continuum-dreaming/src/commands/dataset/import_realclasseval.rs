@@ -14,7 +14,6 @@ crate::action_command! {
     pub struct DatasetImportRealClassEval { service: Arc<DatasetService> }
     name: "dataset/import-realclasseval",
     access: Privileged,
-    effect: Changes,
     params: ImportRealClassEvalParams,
     output: DatasetManifest,
     run(this, _ctx, p) => {

@@ -90,7 +90,6 @@ crate::action_command! {
     name: "vision/look",
     access: AiSafe,
     native: true,
-    effect: Changes,
     disclosure: OnDemand,
     params: VisionLookParams,
     output: VisionLookResult,

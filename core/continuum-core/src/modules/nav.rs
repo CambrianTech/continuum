@@ -185,7 +185,6 @@ struct MarkRead {
 
 #[async_trait]
 impl ActionCommand for MarkRead {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "nav/mark-read";
     const DESCRIPTION: &'static str =
         "Mark a room read up to a lamport for the calling citizen — advances the ONE shared \
@@ -333,7 +332,6 @@ struct Select {
 
 #[async_trait]
 impl ActionCommand for Select {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "nav/select";
     const DESCRIPTION: &'static str =
         "Switch the calling citizen's current tab to a room — writes the explicit focus, marks \
@@ -439,7 +437,6 @@ struct Close {
 
 #[async_trait]
 impl ActionCommand for Close {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "nav/close";
     const DESCRIPTION: &'static str =
         "Close one of the calling citizen's open activity tabs (persona home / content). The \

@@ -76,7 +76,6 @@ pub struct ToolConformance;
 
 #[async_trait]
 impl ActionCommand for ToolConformance {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "tool/conformance";
     const DESCRIPTION: &'static str =
         "Audit whether every tool a persona can reach is actually usable — nameable, described, \

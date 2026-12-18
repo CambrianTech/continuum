@@ -157,7 +157,6 @@ crate::action_command! {
     }
     name: "genome/training-trigger/rekey",
     access: Privileged,
-    effect: Changes,
     params: RekeyParams,
     output: RekeyOutcome,
     run(this, _ctx, p) => {

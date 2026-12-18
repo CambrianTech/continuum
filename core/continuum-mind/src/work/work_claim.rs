@@ -2,7 +2,6 @@ use super::*;
 
 #[async_trait]
 impl ActionCommand for WorkClaim {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/claim";
     const NATIVE: bool = true; // core room workflow — claiming shared-board work as yourself
                                // AiSafe since 2026-07-10: claiming/working a card AS YOURSELF is the

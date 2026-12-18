@@ -13,7 +13,6 @@ crate::action_command! {
     pub struct DatasetImportCsv { service: Arc<DatasetService> }
     name: "dataset/import-csv",
     access: Privileged,
-    effect: Changes,
     params: ImportCsvParams,
     output: DatasetManifest,
     run(this, _ctx, p) => {

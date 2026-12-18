@@ -253,7 +253,6 @@ crate::action_command! {
     }
     name: "models/pull",
     access: Privileged,
-    effect: Changes,
     params: ModelsPullParams,
     output: PullReport,
     run(this, _ctx, p) => {

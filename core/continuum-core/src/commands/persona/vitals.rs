@@ -41,7 +41,6 @@ crate::action_command! {
     pub struct PersonaVitals;
     name: "persona/vitals",
     access: AiSafe,
-    effect: Observes,
     params: PersonaVitalsParams,
     output: PersonaVitalsResult,
     run(_this, _ctx, p) => {

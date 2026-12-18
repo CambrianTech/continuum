@@ -14,7 +14,6 @@ crate::action_command! {
     pub struct MigrationStatusCmd { state: Arc<DataState> }
     name: "migration/status",
     access: Internal,
-    effect: Observes,
     params: MigrationControlParams,
     output: MigrationProgress,
     run(this, _ctx, _p) => {

@@ -17,7 +17,6 @@ crate::action_command! {
     pub struct AuthOauthStart { service: Arc<ExternalWebviewAuthService> }
     name: "auth/oauth/start",
     access: Privileged,
-    effect: Changes,
     params: AuthProviderRef,
     output: AuthFlowStarted,
     run(this, _ctx, p) => {

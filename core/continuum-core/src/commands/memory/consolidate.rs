@@ -216,7 +216,6 @@ crate::action_command! {
     pub struct MemoryConsolidate { state: Arc<MemoryState> }
     name: "memory/consolidate",
     access: AiSafe,
-    effect: Changes,
     params: MemoryConsolidateParams,
     output: ConsolidateResult,
     run(this, _ctx, p) => {

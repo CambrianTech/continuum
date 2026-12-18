@@ -106,7 +106,6 @@ pub struct PresenceDirectory {
 
 #[async_trait::async_trait]
 impl ActionCommand for PresenceDirectory {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "presence/directory";
     // No aliases: "who" is claimed by room/members (the duplicate-alias guard
     // wedged a boot proving it, 2026-08-31) — one wire name, no sugar.

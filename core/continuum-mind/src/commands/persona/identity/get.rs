@@ -33,7 +33,6 @@ crate::action_command! {
     pub struct PersonaIdentityGet;
     name: "persona/identity/get",
     access: AiSafe,
-    effect: Observes,
     params: PersonaIdentityGetParams,
     output: PersonaCardView,
     run(this, ctx, p) => {

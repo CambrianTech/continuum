@@ -35,7 +35,6 @@ crate::action_command! {
     pub struct MemoryAppendMemory { state: Arc<MemoryState> }
     name: "memory/append-memory",
     access: Privileged,
-    effect: Changes,
     params: MemoryAppendMemoryParams,
     output: AppendResult,
     run(this, _ctx, p) => {

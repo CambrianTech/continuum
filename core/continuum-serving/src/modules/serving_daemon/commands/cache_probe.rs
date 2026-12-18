@@ -64,7 +64,6 @@ crate::action_command! {
     pub struct ServingCacheProbe { serving: watch::Receiver<ServingSnapshot> }
     name: "serving/cache-probe",
     access: Privileged,
-    effect: Changes,
     params: ServingCacheProbeParams,
     output: ServingCacheProbeResult,
     run(this, _ctx, p) => {

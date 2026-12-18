@@ -93,7 +93,6 @@ crate::action_command! {
     }
     name: "models/remove",
     access: Privileged,
-    effect: Changes,
     params: ModelsRemoveParams,
     output: RemoveReport,
     run(this, _ctx, p) => {

@@ -41,7 +41,6 @@ crate::action_command! {
     pub struct MemoryConsciousnessContext { state: Arc<MemoryState> }
     name: "memory/consciousness-context",
     access: AiSafe,
-    effect: Changes,
     params: MemoryConsciousnessContextParams,
     output: ConsciousnessContextResponse,
     run(this, _ctx, p) => {

@@ -2,7 +2,6 @@ use super::*;
 
 #[async_trait]
 impl ActionCommand for WorkSubmit {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/submit";
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
@@ -497,7 +496,6 @@ impl From<&airc_work::WorkSubmissionReview> for WorkReviewResult {
 
 #[async_trait]
 impl ActionCommand for WorkReview {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/review";
     // In hand only on a review card she holds (`work_preconditions::in_hand`): never offered on
     // her own implementation card, where it can only be refused.

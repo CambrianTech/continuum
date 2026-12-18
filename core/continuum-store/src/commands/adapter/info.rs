@@ -29,7 +29,6 @@ crate::action_command! {
     pub struct AdapterInfoCommand { state: Arc<DataState> }
     name: "adapter/info",
     access: AiSafe,
-    effect: Observes,
     params: AdapterInfoParams,
     output: AdapterInfo,
     run(this, _ctx, p) => {

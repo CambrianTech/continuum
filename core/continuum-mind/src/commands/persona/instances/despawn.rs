@@ -100,7 +100,6 @@ crate::action_command! {
     }
     name: "persona/instances/despawn",
     access: Privileged,
-    effect: Changes,
     params: PersonaDespawnParams,
     output: DespawnReport,
     run(this, ctx, p) => {

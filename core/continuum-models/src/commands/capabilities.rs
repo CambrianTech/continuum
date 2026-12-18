@@ -46,7 +46,6 @@ crate::action_command! {
     pub struct ModelsCapabilities { catalog: Arc<ModelCatalog> }
     name: "models/capabilities",
     access: AiSafe,
-    effect: Observes,
     params: ModelsCapabilitiesParams,
     output: ModelCapabilities,
     run(this, _ctx, p) => {

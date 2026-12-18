@@ -40,7 +40,6 @@ crate::action_command! {
     access: AiSafe,
     native: true, // a capable citizen's working set (Joel, 2026-09-28: offered, like Claude's)
     aliases: &["git_add"],
-    effect: Changes,
     params: GitAddParams,
     output: GitAddResult,
     run(this, ctx, p) => {

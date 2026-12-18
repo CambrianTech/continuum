@@ -15,7 +15,6 @@ crate::action_command! {
     pub struct RagCompose { state: Arc<RagState> }
     name: "rag/compose",
     access: AiSafe,
-    effect: Changes,
     params: RagComposeRequest,
     output: RagComposeResult,
     run(this, _ctx, p) => {

@@ -230,7 +230,6 @@ pub struct WorkListResult {
 
 #[async_trait]
 impl ActionCommand for WorkList {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "work/list";
     const NATIVE: bool = true; // core room workflow — the read half of work/claim; without it the board is write-only
     const ACCESS: AccessLevel = AccessLevel::AiSafe;

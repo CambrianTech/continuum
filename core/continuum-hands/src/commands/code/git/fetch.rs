@@ -42,7 +42,6 @@ crate::action_command! {
     access: AiSafe,
     native: false, // found through help when her work needs it; the always-offered surface stays within its measured bound (goal 10)
     aliases: &["git_fetch"],
-    effect: Changes,
     disclosure: OnDemand,
     params: GitFetchParams,
     output: GitFetchResult,

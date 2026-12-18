@@ -39,7 +39,6 @@ crate::action_command! {
     pub struct PersonaAllocate { gpu_manager: Arc<GpuMemoryManager> }
     name: "persona/allocate",
     access: Privileged,
-    effect: Changes,
     params: PersonaAllocateParams,
     output: AllocationResult,
     run(this, _ctx, p) => {

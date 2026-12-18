@@ -52,7 +52,6 @@ pub struct GenomeTeachStatusResult {
 
 #[async_trait]
 impl ActionCommand for GenomeTeachStatus {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/teach-status";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

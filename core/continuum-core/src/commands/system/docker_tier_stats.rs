@@ -16,7 +16,6 @@ crate::action_command! {
     pub struct SystemDockerTierStats { service: Arc<SystemResourceService> }
     name: "system/docker-tier-stats",
     access: AiSafe,
-    effect: Observes,
     params: SystemQuery,
     output: DockerTierStats,
     run(this, _ctx, _p) => {

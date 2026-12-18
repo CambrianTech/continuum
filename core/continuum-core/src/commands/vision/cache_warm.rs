@@ -13,7 +13,6 @@ crate::action_command! {
     pub struct VisionCacheWarm { cache: Arc<VisionCache> }
     name: "vision/cache-warm",
     access: Privileged,
-    effect: Changes,
     params: VisionWarmParams,
     output: VisionWarmResult,
     run(this, _ctx, p) => {

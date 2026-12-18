@@ -23,7 +23,6 @@ crate::action_command! {
     pub struct ChatPoll { executor_slot: Arc<crate::chat::ChatSlot> }
     name: "chat/poll",
     access: AiSafe,
-    effect: Changes,
     params: ChatPollParams,
     output: ChatPollResult,
     run(this, _ctx, p) => {

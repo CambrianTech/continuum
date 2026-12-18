@@ -53,7 +53,6 @@ crate::action_command! {
     pub struct DreamNow { state: Arc<CognitionState> }
     name: "cognition/dream-now",
     access: Internal,
-    effect: Changes,
     params: DreamNowParams,
     output: DreamNowResult,
     run(this, _ctx, p) => {

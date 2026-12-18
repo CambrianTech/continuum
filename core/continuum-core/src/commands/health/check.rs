@@ -104,7 +104,6 @@ crate::action_command! {
     }
     name: "health-check",
     access: AiSafe,
-    effect: Changes,
     params: HealthCheckParams,
     output: HealthCheckReport,
     run(this, _ctx, _p) => {

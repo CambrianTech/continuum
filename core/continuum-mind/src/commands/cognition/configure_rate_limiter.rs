@@ -62,7 +62,6 @@ crate::action_command! {
     pub struct ConfigureRateLimiter { state: Arc<CognitionState> }
     name: "cognition/configure-rate-limiter",
     access: Internal,
-    effect: Changes,
     params: ConfigureRateLimiterParams,
     output: ConfigureRateLimiterResult,
     run(this, _ctx, p) => {

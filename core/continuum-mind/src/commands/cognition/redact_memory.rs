@@ -90,7 +90,6 @@ crate::action_command! {
     pub struct RedactMemory { state: Arc<CognitionState> }
     name: "cognition/redact-memory",
     access: Internal,
-    effect: Changes,
     params: RedactMemoryParams,
     output: RedactMemoryResult,
     run(this, _ctx, p) => {

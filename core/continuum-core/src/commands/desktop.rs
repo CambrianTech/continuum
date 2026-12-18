@@ -121,7 +121,6 @@ pub struct Desktop;
 
 #[async_trait]
 impl ActionCommand for Desktop {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "desktop";
     const DESCRIPTION: &'static str =
         "Open the Continuum UI in your natural default browser — a real window, your \

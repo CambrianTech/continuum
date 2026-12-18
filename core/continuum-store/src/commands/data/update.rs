@@ -39,7 +39,6 @@ crate::action_command! {
     pub struct DataUpdate { state: Arc<DataState> }
     name: "data/update",
     access: Privileged,
-    effect: Changes,
     params: DataUpdateParams,
     output: StorageResult<DataRecord>,
     run(this, _ctx, p) => {

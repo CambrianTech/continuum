@@ -14,7 +14,6 @@ crate::action_command! {
     pub struct MigrationVerifyCmd { state: Arc<DataState> }
     name: "migration/verify",
     access: Internal,
-    effect: Changes,
     params: MigrationControlParams,
     output: MigrationVerification,
     run(this, _ctx, _p) => {

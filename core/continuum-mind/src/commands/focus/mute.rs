@@ -83,7 +83,6 @@ pub struct FocusMute;
 
 #[async_trait]
 impl ActionCommand for FocusMute {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "focus/mute";
     const NATIVE: bool = true; // self-determination — her own attention: a self-mute, by her hand. NATIVE defaults to false, which is why the verb was registered, documented, and uncallable (Kimi, 2026-10-05).
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;

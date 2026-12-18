@@ -29,7 +29,6 @@ crate::action_command! {
     pub struct ValidateResponseDecisionCommand;
     name: "cognition/validate-response-decision",
     access: Internal,
-    effect: Changes,
     params: ValidateResponseRequest,
     output: ValidateResponseDecision,
     run(_this, _ctx, req) => {

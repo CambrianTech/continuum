@@ -86,7 +86,6 @@ pub struct AiInferenceStatus;
 
 #[async_trait]
 impl ActionCommand for AiInferenceStatus {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "ai/inference/status";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -137,7 +136,6 @@ pub struct AiInferenceModels;
 
 #[async_trait]
 impl ActionCommand for AiInferenceModels {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "ai/inference/models";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -183,7 +181,6 @@ pub struct AiInferenceLoad;
 
 #[async_trait]
 impl ActionCommand for AiInferenceLoad {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "ai/inference/load";
     // Privileged: a load swaps the single resident model that EVERY persona sees.
     const ACCESS: AccessLevel = AccessLevel::Privileged;
@@ -219,7 +216,6 @@ pub struct AiInferenceUnload;
 
 #[async_trait]
 impl ActionCommand for AiInferenceUnload {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "ai/inference/unload";
     // Privileged: unpinning changes the engine that every persona depends on.
     const ACCESS: AccessLevel = AccessLevel::Privileged;

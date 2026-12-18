@@ -592,7 +592,6 @@ pub struct GovernorStatusParams {}
 
 #[async_trait]
 impl ActionCommand for GovernorStatusCommand {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "governor/status";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

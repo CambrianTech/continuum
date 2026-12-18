@@ -41,7 +41,6 @@ crate::action_command! {
     pub struct GetEventClass;
     name: "events/get-class",
     access: AiSafe,
-    effect: Observes,
     params: GetEventClassParams,
     output: EventClassLookup,
     run(_this, _ctx, p) => {

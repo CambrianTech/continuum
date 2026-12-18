@@ -151,7 +151,6 @@ crate::action_command! {
     access: Privileged,
     native: true, // a capable citizen's working set (Joel, 2026-09-28: offered, like Claude's)
     aliases: &["git_push"],
-    effect: Changes,
     params: GitPushParams,
     output: GitPushResult,
     run(this, ctx, p) => {

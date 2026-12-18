@@ -16,7 +16,6 @@ crate::action_command! {
     pub struct AuthOauthRegister { service: Arc<ExternalWebviewAuthService> }
     name: "auth/oauth/register",
     access: Privileged,
-    effect: Changes,
     params: OAuthClientConfig,
     output: AuthRegistered,
     run(this, _ctx, p) => {

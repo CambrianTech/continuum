@@ -39,7 +39,6 @@ crate::action_command! {
     access: AiSafe,
     native: true,
     aliases: &["git_commit"],
-    effect: Changes,
     params: GitCommitParams,
     output: GitCommitResult,
     run(this, ctx, p) => {

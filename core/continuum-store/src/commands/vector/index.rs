@@ -35,7 +35,6 @@ crate::action_command! {
     pub struct VectorIndex { state: Arc<DataState> }
     name: "vector/index",
     access: Privileged,
-    effect: Changes,
     params: VectorIndexParams,
     output: StorageResult<DataRecord>,
     run(this, _ctx, p) => {

@@ -108,7 +108,6 @@ crate::action_command! {
     pub struct AiGenerate { registry: Arc<RwLock<AdapterRegistry>> }
     name: "ai/generate",
     access: Privileged,
-    effect: Changes,
     params: GenerateParams,
     output: AiGenerateResult,
     run(this, ctx, p) => {

@@ -48,7 +48,6 @@ crate::action_command! {
     pub struct SystemResources { service: Arc<SystemResourceService> }
     name: "system/resources",
     access: AiSafe,
-    effect: Observes,
     params: ResourcesParams,
     output: SystemResourceSnapshot,
     run(this, _ctx, p) => {

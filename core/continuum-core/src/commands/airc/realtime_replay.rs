@@ -18,7 +18,6 @@ crate::action_command! {
     pub struct AircRealtimeReplay { event_transport: Arc<dyn AircEventTransport> }
     name: "airc/realtime-replay",
     access: AiSafe,
-    effect: Observes,
     params: AircRealtimeReplayParams,
     output: AircRealtimeReplayResult,
     run(this, _ctx, p) => {

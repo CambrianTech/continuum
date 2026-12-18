@@ -24,7 +24,6 @@ pub struct WorkHeartbeatResult {
 
 #[async_trait]
 impl ActionCommand for WorkHeartbeat {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/heartbeat";
     // core room workflow — STAYING ON IT. Real work outruns the 30-min lease; without
     // this the card is reclaimed out from under a citizen who is still working it, which

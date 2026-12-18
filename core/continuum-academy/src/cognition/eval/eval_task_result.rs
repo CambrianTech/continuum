@@ -233,7 +233,6 @@ pub struct CognitionEval;
 
 #[async_trait]
 impl ActionCommand for CognitionEval {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/eval";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

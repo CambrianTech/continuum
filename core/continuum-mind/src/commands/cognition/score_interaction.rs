@@ -44,7 +44,6 @@ crate::action_command! {
     pub struct ScoreInteraction;
     name: "cognition/score-interaction",
     access: Internal,
-    effect: Changes,
     params: ScoreInteractionRequest,
     output: QualityScore,
     run(_this, _ctx, p) => {

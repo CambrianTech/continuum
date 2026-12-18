@@ -48,7 +48,6 @@ crate::action_command! {
     pub struct TrackResponse { state: Arc<CognitionState> }
     name: "cognition/track-response",
     access: Internal,
-    effect: Changes,
     params: TrackResponseParams,
     output: TrackResponseResult,
     run(this, _ctx, p) => {

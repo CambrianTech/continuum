@@ -26,7 +26,6 @@ crate::action_command! {
     pub struct PersonaRagInspect { resolver: Arc<dyn PersonaResolver> }
     name: "persona/rag-inspect",
     access: AiSafe,
-    effect: Changes,
     params: RagInspectParams,
     output: RagInspectResult,
     run(this, _ctx, p) => {

@@ -44,7 +44,6 @@ crate::action_command! {
     }
     name: "persona/instances/get",
     access: AiSafe,
-    effect: Observes,
     params: PersonaInstancesGetParams,
     output: PersonaInstanceInfo,
     run(this, _ctx, p) => {

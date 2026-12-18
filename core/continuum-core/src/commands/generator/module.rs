@@ -20,7 +20,6 @@ crate::action_command! {
     pub struct GenerateModule { engine: Arc<GeneratorEngine> }
     name: "generate/module",
     access: Privileged,
-    effect: Changes,
     params: GenerateModuleParams,
     output: GenerateModuleResult,
     run(this, _ctx, p) => {

@@ -15,7 +15,6 @@ crate::action_command! {
     pub struct SystemMemory { service: Arc<SystemResourceService> }
     name: "system/memory",
     access: AiSafe,
-    effect: Observes,
     params: SystemQuery,
     output: MemoryStats,
     run(this, _ctx, _p) => {

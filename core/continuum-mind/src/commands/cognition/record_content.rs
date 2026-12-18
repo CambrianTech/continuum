@@ -48,7 +48,6 @@ crate::action_command! {
     pub struct RecordContent { state: Arc<CognitionState> }
     name: "cognition/record-content",
     access: Internal,
-    effect: Changes,
     params: RecordContentParams,
     output: RecordContentResult,
     run(this, _ctx, p) => {

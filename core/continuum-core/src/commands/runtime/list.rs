@@ -41,7 +41,6 @@ crate::action_command! {
     pub struct RuntimeList { registry: RuntimeRegistryCell }
     name: "runtime/list",
     access: Privileged,
-    effect: Observes,
     params: super::RuntimeQueryParams,
     output: RuntimeListResult,
     run(this, _ctx, _p) => {

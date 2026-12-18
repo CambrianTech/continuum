@@ -288,7 +288,6 @@ impl RunObserveResult {
 
 #[async_trait]
 impl ActionCommand for CognitionObserve {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/observe";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

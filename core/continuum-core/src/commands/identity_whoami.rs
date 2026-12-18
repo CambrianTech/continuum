@@ -47,7 +47,6 @@ crate::action_command! {
     pub struct IdentityWhoami;
     name: "identity/whoami",
     access: AiSafe,
-    effect: Observes,
     params: WhoamiParams,
     output: WhoamiResult,
     run(_this, ctx, _p) => {

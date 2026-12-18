@@ -210,7 +210,6 @@ pub struct ProbeQueryResult {
 
 #[async_trait]
 impl ActionCommand for ProbeQuery {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "debug/probes/query";
     const ALIASES: &'static [&'static str] = &[
         "probes",

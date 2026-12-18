@@ -144,7 +144,6 @@ pub fn render_command_file(id: &CommandIdent, opts: &ScaffoldOpts) -> String {
     }
     out.push_str(&format!("    name: \"{}\",\n", id.name));
     out.push_str(&format!("    access: {},\n", opts.access.ident()));
-    out.push_str("    effect: Changes,\n");
     out.push_str(&format!("    params: {},\n", id.params_type));
     out.push_str(&format!("    output: {},\n", id.result_type));
     // The receiver/ctx bindings: stateless ignores both; dep-holding names them so

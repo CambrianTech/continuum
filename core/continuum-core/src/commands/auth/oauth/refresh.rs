@@ -14,7 +14,6 @@ crate::action_command! {
     pub struct AuthOauthRefresh { service: Arc<ExternalWebviewAuthService> }
     name: "auth/oauth/refresh",
     access: Privileged,
-    effect: Changes,
     params: AuthProviderRef,
     output: TokenRefreshed,
     run(this, _ctx, p) => {

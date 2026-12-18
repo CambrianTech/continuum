@@ -122,7 +122,6 @@ pub struct HotEditResult {
 pub struct HotEditCommand;
 
 impl crate::sdk_codegen::CommandSpec for HotEditCommand {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "perception/hot-edit";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const NATIVE: bool = true; // the TWEAK half of the design loop — offered beside perception/observe

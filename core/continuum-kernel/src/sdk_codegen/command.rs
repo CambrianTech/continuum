@@ -391,8 +391,9 @@ pub trait ActionCommand: Send + Sync + Sized + 'static {
     /// OFFERED is always [`super::wire_name`] of [`Self::NAME`], so an alias never renames one
     /// member of a family away from its siblings (card d2b6dbce).
     const ALIASES: &'static [&'static str] = &[];
-    /// What this command's calls do to the world. See [`CommandSpec::EFFECT`]; required.
-    const EFFECT: continuum_base::tool_effect::ToolEffect;
+    /// What this command's calls do to the world. See [`CommandSpec::EFFECT`]; defaults to
+    /// `Undeclared`.
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Undeclared;
     /// Where this verb sits in a mind's hands. See [`CommandSpec::DISCLOSURE`]; defaults to `Core`.
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Core;
     /// For a `Withheld` verb: why, and what to use instead. See [`CommandSpec::WITHHELD`].
@@ -469,7 +470,6 @@ mod tests {
     struct EchoAction;
     #[async_trait]
     impl ActionCommand for EchoAction {
-        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/echo-action";
         const DESCRIPTION: &'static str = "Echo the input text back.";
         type Params = EchoParams;
@@ -488,7 +488,6 @@ mod tests {
     }
     #[async_trait]
     impl ActionCommand for CountingAction {
-        const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
         const NAME: &'static str = "test/counting-action";
         // Tighten access — proves the policy const is per-command, not fixed.
         const ACCESS: AccessLevel = AccessLevel::Privileged;

@@ -37,7 +37,6 @@ crate::action_command! {
     pub struct ClassifyDomain { state: Arc<CognitionState> }
     name: "cognition/classify-domain",
     access: Internal,
-    effect: Changes,
     params: ClassifyDomainParams,
     output: DomainClassification,
     run(this, _ctx, p) => {

@@ -35,7 +35,6 @@ crate::action_command! {
     pub struct DataEnsureSchema { state: Arc<DataState> }
     name: "data/ensure-schema",
     access: Privileged,
-    effect: Changes,
     params: DataEnsureSchemaParams,
     output: StorageResult<bool>,
     run(this, _ctx, p) => {

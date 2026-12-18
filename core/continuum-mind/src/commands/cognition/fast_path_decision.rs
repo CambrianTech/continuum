@@ -27,7 +27,6 @@ crate::action_command! {
     pub struct FastPathDecision { state: Arc<CognitionState> }
     name: "cognition/fast-path-decision",
     access: Internal,
-    effect: Changes,
     params: FastPathDecisionParams,
     output: CognitionDecision,
     run(this, _ctx, p) => {

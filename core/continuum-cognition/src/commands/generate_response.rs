@@ -25,7 +25,6 @@ crate::action_command! {
     pub struct GenerateResponse;
     name: "cognition/generate-response",
     access: Internal,
-    effect: Changes,
     params: GenerateResponseRequest,
     output: GenerateResponseResult,
     run(_this, _ctx, req) => {

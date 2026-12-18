@@ -239,7 +239,6 @@ pub struct GymMine;
 
 #[async_trait::async_trait]
 impl ActionCommand for GymMine {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "gym/mine";
     const ACCESS: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::Privileged;
     const DESCRIPTION: &'static str =

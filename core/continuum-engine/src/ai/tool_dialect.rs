@@ -345,7 +345,6 @@ mod tests {
             access: AiSafe,
             native: true,
             aliases: &["fixture_reopen", "fixture/reopen-before"],
-            effect: Changes,
             disclosure: Always,
             params: P,
             output: R,

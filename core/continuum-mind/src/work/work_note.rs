@@ -94,7 +94,6 @@ pub enum WorkNoteResult {
 
 #[async_trait]
 impl ActionCommand for WorkNote {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/note";
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;

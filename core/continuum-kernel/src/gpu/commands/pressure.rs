@@ -36,7 +36,6 @@ crate::action_command! {
     pub struct GpuPressureCmd { manager: Arc<GpuMemoryManager> }
     name: "gpu/pressure",
     access: AiSafe,
-    effect: Observes,
     params: GpuPressureParams,
     output: GpuPressureResult,
     run(this, _ctx, _p) => {

@@ -46,7 +46,6 @@ crate::action_command! {
     pub struct RuntimeMetricsSlow { registry: RuntimeRegistryCell }
     name: "runtime/metrics/slow",
     access: Privileged,
-    effect: Observes,
     params: super::super::RuntimeQueryParams,
     output: RuntimeMetricsSlowResult,
     run(this, _ctx, _p) => {

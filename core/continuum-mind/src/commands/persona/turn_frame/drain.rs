@@ -91,7 +91,6 @@ crate::action_command! {
     pub struct DrainTurnFrame { state: Arc<CognitionState> }
     name: "persona/drain-turn-frame",
     access: Internal,
-    effect: Changes,
     params: DrainTurnFrameParams,
     output: DrainTurnFrameResult,
     run(this, _ctx, params) => {

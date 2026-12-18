@@ -110,7 +110,6 @@ crate::action_command! {
     name: "code/github/pr-merge",
     access: AiSafe,
     native: true, // her finishing verb, as Claude's; one help away (OnDemand)
-    effect: Changes,
     disclosure: OnDemand,
     params: GithubPrMergeParams,
     output: GithubPrMergeResult,

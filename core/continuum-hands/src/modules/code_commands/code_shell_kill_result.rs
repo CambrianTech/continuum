@@ -7,7 +7,6 @@ pub struct CodeShellKillResult {
 
 #[async_trait]
 impl ActionCommand for CodeShellKill {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/shell-kill";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -44,7 +43,6 @@ pub struct CodeDeleteParams {
 
 #[async_trait]
 impl ActionCommand for CodeDelete {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/delete";
     const DESCRIPTION: &'static str =
         "Delete a file from the workspace. Tracked in the change history (undoable via code/undo).";
@@ -75,7 +73,6 @@ pub struct CodeDiffParams {
 
 #[async_trait]
 impl ActionCommand for CodeDiff {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "code/diff";
     const DESCRIPTION: &'static str =
         "Preview the unified diff an edit would produce WITHOUT applying it — a dry run before code/edit.";
@@ -113,7 +110,6 @@ pub struct CodeUndoParams {
 
 #[async_trait]
 impl ActionCommand for CodeUndo {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/undo";
     const DESCRIPTION: &'static str =
         "Undo tracked workspace changes: a specific change by change_id, or the last N (default 1). \
@@ -168,7 +164,6 @@ pub struct CodeHistoryParams {
 
 #[async_trait]
 impl ActionCommand for CodeHistory {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "code/history";
     const DESCRIPTION: &'static str =
         "The change history (most recent first) for one file or the whole workspace — what changed, \
@@ -212,7 +207,6 @@ pub(crate) fn release_confirmed(unconfirmed: &[u32], errors: &[String]) -> bool 
 
 #[async_trait]
 impl ActionCommand for CodeReleaseHands {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/release-hands";
     // Privileged like create-workspace: it ends a context's sandbox. A persona never calls it
     // as a tool; her fork's own hands send it when the fork is dropped.
@@ -394,7 +388,6 @@ pub struct CreateWorkspaceResult {
 
 #[async_trait]
 impl ActionCommand for CodeCreateWorkspace {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/create-workspace";
     // Privileged: this DEFINES the filesystem sandbox boundary (an arbitrary root +
     // read-roots). Operations WITHIN an established sandbox (read/write/edit) are

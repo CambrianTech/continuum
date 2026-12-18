@@ -53,7 +53,6 @@ crate::action_command! {
     pub struct AiModelInfo { registry: Arc<RwLock<AdapterRegistry>> }
     name: "ai/model-info",
     access: Privileged,
-    effect: Observes,
     params: AiModelInfoParams,
     output: AiModelInfoResult,
     run(this, _ctx, p) => {

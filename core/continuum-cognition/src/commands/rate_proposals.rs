@@ -29,7 +29,6 @@ crate::action_command! {
     pub struct RateProposals;
     name: "cognition/rate-proposals",
     access: Internal,
-    effect: Changes,
     params: RateProposalsRequest,
     output: RateProposalsResponse,
     run(_this, _ctx, req) => {

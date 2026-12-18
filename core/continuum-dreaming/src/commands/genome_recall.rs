@@ -114,7 +114,6 @@ pub struct GenomeRecall {
 
 #[async_trait]
 impl ActionCommand for GenomeRecall {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/recall";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -300,7 +299,6 @@ pub struct GenomeRecallReplay {
 
 #[async_trait]
 impl ActionCommand for GenomeRecallReplay {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/recall/replay";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str = "Replay a retained genome recall decision without live catalog, embedding, or clock access. Optional policy changes evaluate a counterfactual against the same inputs; neither operation changes a persona or the original record. Example: continuum genome/recall/replay --traceId <UUID>. This replays ranking, not inference or weight acquisition.";

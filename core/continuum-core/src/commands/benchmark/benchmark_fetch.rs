@@ -2,7 +2,6 @@ use super::*;
 
 #[async_trait]
 impl ActionCommand for BenchmarkFetch {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "benchmark/fetch";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

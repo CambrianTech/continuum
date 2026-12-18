@@ -112,7 +112,6 @@ crate::action_command! {
     pub struct MemoryShare { state: Arc<MemoryState> }
     name: "memory/share",
     access: AiSafe,
-    effect: Changes,
     params: MemoryShareParams,
     output: AppendResult,
     run(this, _ctx, p) => {

@@ -124,7 +124,6 @@ crate::action_command! {
     pub struct TurnExecute { state: Arc<CognitionState> }
     name: "persona/turn-execute",
     access: Internal,
-    effect: Changes,
     params: TurnExecuteParams,
     output: TurnExecuteResult,
     run(this, _ctx, params) => {

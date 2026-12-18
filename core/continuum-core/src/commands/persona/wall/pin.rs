@@ -94,7 +94,6 @@ crate::action_command! {
     }
     name: "persona/wall/pin",
     access: Privileged,
-    effect: Changes,
     params: PersonaWallPinParams,
     output: PersonaWallPinResult,
     run(this, _ctx, p) => {

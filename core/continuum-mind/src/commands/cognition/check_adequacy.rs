@@ -41,7 +41,6 @@ crate::action_command! {
     pub struct CheckAdequacy;
     name: "cognition/check-adequacy",
     access: Internal,
-    effect: Changes,
     params: CheckAdequacyRequest,
     output: AdequacyResult,
     run(_this, _ctx, p) => {

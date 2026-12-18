@@ -91,7 +91,6 @@ pub struct WorkReleaseResult {
 
 #[async_trait]
 impl ActionCommand for WorkRelease {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/release";
     // core room workflow — HANDING BACK. Without it a citizen who realizes a card is
     // not hers has only one exit: hold it until the lease lapses. (#339)
@@ -181,7 +180,6 @@ pub struct WorkStateResult {
 
 #[async_trait]
 impl ActionCommand for WorkState {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/state";
     // core room workflow — SAYING DONE. This is the missing half of #339: citizens were
     // offered claim/list/get and NOTHING that writes a card's lifecycle back, so every

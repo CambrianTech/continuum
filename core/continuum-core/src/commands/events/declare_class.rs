@@ -34,7 +34,6 @@ crate::action_command! {
     pub struct DeclareEventClass;
     name: "events/declare-class",
     access: Internal,
-    effect: Changes,
     params: DeclareEventClassParams,
     output: crate::runtime::event_classes::ResolvedEventClassConfig,
     run(_this, _ctx, p) => {

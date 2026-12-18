@@ -37,7 +37,6 @@ crate::action_command! {
     pub struct FullEvaluate { state: Arc<CognitionState> }
     name: "cognition/full-evaluate",
     access: Internal,
-    effect: Changes,
     params: FullEvaluateRequest,
     output: FullEvaluateResult,
     run(this, _ctx, req) => {

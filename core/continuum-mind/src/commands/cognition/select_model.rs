@@ -28,7 +28,6 @@ crate::action_command! {
     pub struct SelectModel { state: Arc<CognitionState> }
     name: "cognition/select-model",
     access: Internal,
-    effect: Changes,
     params: ModelSelectionRequest,
     output: ModelSelectionResult,
     run(this, _ctx, p) => {

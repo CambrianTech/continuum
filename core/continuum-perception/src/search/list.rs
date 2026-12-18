@@ -32,7 +32,6 @@ crate::action_command! {
     pub struct SearchList;
     name: "search/list",
     access: AiSafe,
-    effect: Observes,
     params: SearchListParams,
     output: SearchListResult,
     run(_this, _ctx, _p) => {

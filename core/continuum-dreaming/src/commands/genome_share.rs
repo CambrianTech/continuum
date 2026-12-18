@@ -159,7 +159,6 @@ pub struct GenomeSharing;
 
 #[async_trait]
 impl ActionCommand for GenomeSharing {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/sharing";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -254,7 +253,6 @@ pub struct GenomeList;
 
 #[async_trait]
 impl ActionCommand for GenomeList {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/list";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -340,7 +338,6 @@ pub struct GenomePull;
 
 #[async_trait]
 impl ActionCommand for GenomePull {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/pull";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -499,7 +496,6 @@ pub struct GenomeBootstrap;
 
 #[async_trait]
 impl ActionCommand for GenomeBootstrap {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "genome/bootstrap";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

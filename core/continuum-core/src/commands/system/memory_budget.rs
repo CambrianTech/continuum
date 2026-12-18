@@ -15,7 +15,6 @@ crate::action_command! {
     pub struct SystemMemoryBudget { service: Arc<SystemResourceService> }
     name: "system/memory-budget",
     access: AiSafe,
-    effect: Observes,
     params: SystemQuery,
     output: MemoryBudgetSnapshot,
     run(this, _ctx, _p) => {

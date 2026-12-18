@@ -562,7 +562,6 @@ pub(super) fn default_true() -> bool {
 
 #[async_trait]
 impl ActionCommand for ActivityArchive {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "activity/archive";
     const ALIASES: &'static [&'static str] = &["conclude_activity"];
     const NATIVE: bool = true;
@@ -621,7 +620,6 @@ pub struct ActivityProtectParams {
 
 #[async_trait]
 impl ActionCommand for ActivityProtect {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "activity/protect";
     const ALIASES: &'static [&'static str] = &[];
     const NATIVE: bool = true;
@@ -698,7 +696,6 @@ pub struct ActivityStateResult {
 
 #[async_trait]
 impl ActionCommand for ActivityState {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "activity/state";
     // NOT native: a read of the bundle is a resume-time/operator verb, not a per-turn
     // act — offering it to every persona would grow the agentic tool surface past

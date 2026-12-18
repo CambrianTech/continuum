@@ -67,7 +67,6 @@ pub(super) struct Filed {
 
 #[async_trait]
 impl ActionCommand for WorkCreate {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/create";
     // Making cards toward an activity's goals is every participant's work (Joel,
     // 2026-09-28): a citizen who could claim and move cards but not create them could not

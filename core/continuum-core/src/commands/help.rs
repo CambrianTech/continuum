@@ -61,7 +61,6 @@ pub struct CommandsHelp;
 
 #[async_trait]
 impl ActionCommand for CommandsHelp {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "commands/help";
     const ALIASES: &'static [&'static str] = &["help"];
     const NATIVE: bool = true; // discovery pair — the on-demand "how do I call this?" tool

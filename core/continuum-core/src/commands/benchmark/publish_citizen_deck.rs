@@ -98,7 +98,6 @@ crate::register_stateless_command!(BenchmarkSweGrade);
 
 #[async_trait]
 impl ActionCommand for BenchmarkSweGrade {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "benchmark/swe-grade";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

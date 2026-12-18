@@ -48,7 +48,6 @@ crate::action_command! {
     pub struct ServingHandoffCloseCommand;
     name: "serving/handoff-close",
     access: Privileged,
-    effect: Changes,
     params: ServingHandoffCloseParams,
     output: ServingHandoffClose,
     run(_this, _ctx, p) => {
@@ -88,7 +87,6 @@ crate::action_command! {
     pub struct ServingHandoffReopenCommand;
     name: "serving/handoff-reopen",
     access: Privileged,
-    effect: Changes,
     params: ServingHandoffReopenParams,
     output: ServingHandoffReopen,
     run(_this, _ctx, p) => {

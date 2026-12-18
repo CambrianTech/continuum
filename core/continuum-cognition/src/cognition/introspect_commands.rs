@@ -96,7 +96,6 @@ pub struct CognitionTraceResult {
 
 #[async_trait]
 impl ActionCommand for CognitionTrace {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "cognition/trace";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -176,7 +175,6 @@ pub struct CognitionPromptResult {
 
 #[async_trait]
 impl ActionCommand for CognitionPrompt {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/prompt";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -253,7 +251,6 @@ pub struct CognitionPersonasResult {
 
 #[async_trait]
 impl ActionCommand for CognitionPersonas {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "cognition/personas";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -326,7 +323,6 @@ pub struct CognitionPlaybackResult {
 }
 #[async_trait]
 impl ActionCommand for CognitionPlayback {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/playback";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const NATIVE: bool = false;

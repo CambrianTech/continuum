@@ -13,7 +13,6 @@ crate::action_command! {
     pub struct VisionDescriptionGet { cache: Arc<VisionCache> }
     name: "vision/description-get",
     access: AiSafe,
-    effect: Observes,
     params: VisionKeyParams,
     output: VisionGetResult,
     run(this, _ctx, p) => {

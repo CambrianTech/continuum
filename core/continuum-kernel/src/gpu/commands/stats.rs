@@ -24,7 +24,6 @@ crate::action_command! {
     pub struct GpuStatsCmd { manager: Arc<GpuMemoryManager> }
     name: "gpu/stats",
     access: AiSafe,
-    effect: Observes,
     params: GpuStatsParams,
     output: GpuStats,
     run(this, _ctx, _p) => {

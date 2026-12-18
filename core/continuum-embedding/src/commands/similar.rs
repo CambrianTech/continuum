@@ -208,7 +208,6 @@ pub struct EmbeddingSimilar {
 
 #[async_trait]
 impl ActionCommand for EmbeddingSimilar {
-    const EFFECT: crate::sdk_codegen::ToolEffect = crate::sdk_codegen::ToolEffect::Changes;
     const NAME: &'static str = "embedding/similar";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =

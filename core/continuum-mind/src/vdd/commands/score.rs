@@ -152,7 +152,6 @@ crate::action_command! {
     pub struct VddScore;
     name: "vdd/score",
     access: AiSafe,
-    effect: Changes,
     params: VddScoreParams,
     output: VddScoreResult,
     run(_this, _ctx, _p) => {

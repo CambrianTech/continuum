@@ -78,7 +78,6 @@ pub struct SageProfile;
 
 #[async_trait]
 impl ActionCommand for SageProfile {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "sage/profile";
     // An operator diagnostic across every resident's parts, never her tool surface.
     const NATIVE: bool = false;

@@ -48,7 +48,6 @@ crate::action_command! {
     pub struct MemoryMultiLayerRecall { state: Arc<MemoryState> }
     name: "memory/multi-layer-recall",
     access: AiSafe,
-    effect: Changes,
     params: MemoryMultiLayerRecallParams,
     output: MemoryRecallResponse,
     run(this, _ctx, p) => {

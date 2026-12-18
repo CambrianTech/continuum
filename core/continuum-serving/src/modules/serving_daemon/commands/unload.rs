@@ -119,7 +119,6 @@ crate::action_command! {
     }
     name: "serving/unload",
     access: Privileged,
-    effect: Changes,
     params: ServingUnloadParams,
     output: UnloadReport,
     run(this, _ctx, p) => {

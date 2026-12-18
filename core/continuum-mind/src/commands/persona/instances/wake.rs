@@ -94,7 +94,6 @@ crate::action_command! {
     }
     name: "persona/instances/wake",
     access: Privileged,
-    effect: Changes,
     params: PersonaWakeParams,
     output: PersonaWakeReport,
     run(this, ctx, p) => {

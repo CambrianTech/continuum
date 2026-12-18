@@ -100,7 +100,6 @@ crate::action_command! {
     pub struct ModelsList { catalog: Arc<ModelCatalog> }
     name: "models/list",
     access: AiSafe,
-    effect: Observes,
     params: ModelsListParams,
     output: ModelCatalogView,
     run(this, _ctx, _p) => {

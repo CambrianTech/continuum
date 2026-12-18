@@ -181,7 +181,6 @@ crate::action_command! {
     }
     name: "persona/wall/list",
     access: AiSafe,
-    effect: Observes,
     params: PersonaWallListParams,
     output: PersonaWallListResult,
     run(this, ctx, p) => {

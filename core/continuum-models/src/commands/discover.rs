@@ -55,7 +55,6 @@ crate::action_command! {
     pub struct ModelsDiscover;
     name: "models/discover",
     access: AiSafe,
-    effect: Changes,
     params: ModelsDiscoverParams,
     output: ModelsDiscoverResult,
     run(_this, _ctx, p) => {

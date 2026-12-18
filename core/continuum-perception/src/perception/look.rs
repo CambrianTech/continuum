@@ -217,7 +217,6 @@ pub struct LookCommand;
 
 #[async_trait]
 impl ActionCommand for LookCommand {
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "perception/look";
     const NATIVE: bool = true; // live-call eyes — offered natively beside perception/observe
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;

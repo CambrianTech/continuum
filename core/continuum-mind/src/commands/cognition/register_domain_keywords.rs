@@ -48,7 +48,6 @@ crate::action_command! {
     pub struct RegisterDomainKeywords { state: Arc<CognitionState> }
     name: "cognition/register-domain-keywords",
     access: Internal,
-    effect: Changes,
     params: RegisterDomainKeywordsParams,
     output: RegisterDomainKeywordsResult,
     run(this, _ctx, p) => {
