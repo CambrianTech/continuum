@@ -9,6 +9,10 @@ thiserror = { workspace = true } # cow_clone::CloneRefused: why a tree was not c
 tokio = { workspace = true } # local_stream: the async local socket (a Unix domain socket, a Windows named pipe)
 tempfile = { workspace = true } # mapped_region::scratch: a nameless file (unlinked on Unix, delete-on-close on Windows), gone with the region or the process
 cap-std = "4.0.3" # confine: a held directory handle, so every create/open/rename below a root is resolved against it, never re-walked from a path a concurrent writer can redirect
+sha2 = { workspace = true } # launchd: the content digest of what gets registered and staged
+serde = { workspace = true } # install: TaskReport reads the scheduler's JSON through it
+serde_json = { workspace = true } # install: the scheduler's one-query report is JSON
+base64 = { workspace = true } # install: powershell.exe -EncodedCommand is UTF-16LE base64 at this process boundary
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = { workspace = true } # derived_dir: setxattr/getxattr for the Time Machine exclusion on macOS; mapped_region: mmap, msync, madvise, mincore; page: sysconf(_SC_PAGESIZE); host_memory: host_statistics64 + sysctlbyname on macOS, sysconf(_SC_PAGESIZE); process_class: setpriority; process_exit: proc_pidinfo, the only call that tells a macOS zombie from a running process; process_usage: sysconf(_SC_CLK_TCK) on Linux, libproc's c_int on macOS

@@ -3414,10 +3414,14 @@ dependencies = [
 name = "continuum-host"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cap-std",
  "landlock",
  "libc",
  "same-file",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
