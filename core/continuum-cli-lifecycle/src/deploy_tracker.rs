@@ -393,8 +393,9 @@ mod tests {
 
     // what this catches: the full guard ladder of track-canary.sh, ported so the Rust
     // owner makes the identical decision on every platform (the shell owner did not exist
-    // on Windows at all). Order matters — a red tip is refused before a dirty tree, and a
-    // hold beats an in-flight build.
+    // on Windows at all). Order matters — a red tip is refused before any deploy, and a hold
+    // beats an in-flight build. (No rung refuses on this tree's dirt anymore: #6365 moved
+    // deploys to their own worktree; card 61ba12dc deleted the shell guard.)
     #[test]
     fn the_guard_ladder_matches_the_shell_owner_in_order() {
         assert_eq!(

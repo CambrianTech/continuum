@@ -59,11 +59,11 @@ fn consumer_save_preserves_selection_and_refusal_for_health() -> Result<(), Box<
     }))?)?;
     let path = state.join("deploy-consume-attempts.json");
     let mut ledger = super::ConsumeLedger::default();
-    ledger.record_refusal("abcdef1234567", "abcdef1234567", RefusalKind::CheckoutDirty, "owner edits");
+    ledger.record_refusal("abcdef1234567", "abcdef1234567", RefusalKind::SourceAuthorization, "checks pending");
     ledger.save(&path)?;
     assert_eq!(super::ConsumeLedger::read(&path)?, ledger);
     assert!(matches!(deploy_health::read(root.path(), "123456789abcd", 0),
-        DeployHealth::Blocked { refusal, .. } if refusal.kind == RefusalKind::CheckoutDirty));
+        DeployHealth::Blocked { refusal, .. } if refusal.kind == RefusalKind::SourceAuthorization));
 
     let ledger = super::ConsumeLedger {
         selection: Some(DeploySelection { request: "abcdef1234567".into(), build: "7654321abcdef".into() }),
@@ -76,6 +76,52 @@ fn consumer_save_preserves_selection_and_refusal_for_health() -> Result<(), Box<
 
     super::ConsumeLedger::default().save(&path)?;
     assert!(!path.exists(), "only a wholly empty ledger is retired");
+    Ok(())
+}
+
+// A receipt an older consumer wrote can hold a refusal of the retired dirty-checkout kind (wire
+// spelling `checkout_dirty`). Nothing produces it anymore — #6365 moved deploys to their own
+// recorded worktree — and holding it reported Blocked for a cause that cannot recur. Read migrates
+// it away explicitly: typed outcome, every other entry preserved, cleaned receipt saved at once so
+// the drop logs once per stale file (card 61ba12dc). Handwritten JSON is the point here: no current
+// code path can record this kind, and save's cleanup would erase the very receipt we plant.
+#[test]
+fn a_recorded_refusal_of_the_retired_kind_migrates_away_on_read() -> Result<(), Box<dyn std::error::Error>> {
+    use continuum_cli_lifecycle::deploy_health::{self, DeployHealth};
+    let root = tempfile::tempdir()?;
+    let state = root.path().join("state");
+    std::fs::create_dir(&state)?;
+    std::fs::write(state.join("deploy-request.json"), serde_json::to_vec(&json!({
+        "tip_sha": "abcdef1234567", "requested_ms": 1
+    }))?)?;
+    let path = state.join("deploy-consume-attempts.json");
+    std::fs::write(&path, serde_json::to_vec(&json!({
+        "selection": null,
+        "refusal": {
+            "request": "abcdef1234567", "build": "abcdef1234567",
+            "kind": "checkout_dirty", "reason": "owner edits",
+            "since_ms": 0, "observed_ms": 0
+        },
+        "failures_by_build": { "254d11e1c": 1 },
+        "resource_deferrals": {}
+    }))?)?;
+
+    let (migrated, outcome) = super::ConsumeLedger::read_migrating(&path)?;
+    assert_eq!(outcome, super::LedgerRead::DroppedRetiredDirtyRefusal {
+        request: "abcdef1234567".into(), build: "abcdef1234567".into(), reason: "owner edits".into(),
+    }, "the migration is a typed outcome carrying the dropped receipt's facts");
+    assert!(migrated.refusal.is_none(), "the dead refusal no longer decodes into the ledger");
+    assert_eq!(migrated.failures("254d11e1c"), 1, "every entry but the dead refusal survives: evidence is preserved");
+
+    let text = std::fs::read_to_string(&path)?;
+    assert!(!text.contains("checkout_dirty"), "the cleaned ledger replaces the stale one on disk at once");
+    let (_, again) = super::ConsumeLedger::read_migrating(&path)?;
+    assert_eq!(again, super::LedgerRead::Clean, "a second read finds nothing to migrate — logged once, not per read");
+
+    // The stranded node deploys: the consumer's read above succeeds instead of stranding on
+    // "preserve evidence and repair", and health no longer reports Blocked for a dead cause.
+    assert!(!matches!(deploy_health::read(root.path(), "123456789abcd", 0), DeployHealth::Blocked { .. }),
+        "a migrated node reports no blocked-for-a-retired-cause state");
     Ok(())
 }
 

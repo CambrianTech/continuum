@@ -160,6 +160,20 @@ pub(super) struct ConsumeLedger {
     pub(super) resource_deferrals: std::collections::BTreeMap<String, continuum_cli_lifecycle::prebuilt_artifact::ResourceDeferral>,
 }
 
+/// What a ledger read found beyond decoding it — the retirement of #6365's dirty-checkout
+/// refusal is migrated away explicitly, never silently (card 61ba12dc).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LedgerRead {
+    /// The receipt decoded as-is; there was nothing to migrate.
+    Clean,
+    /// Dropped a recorded refusal of wire kind `checkout_dirty`: the consumer builds from its
+    /// own worktree (#6365), so no dirty main tree can refuse anymore, and holding the receipt
+    /// reported Blocked for a cause nothing produces. The cleaned ledger is saved at once — or
+    /// retired when wholly empty — so this drop happens once per stale file, never once per
+    /// read. Every other entry survives: evidence is preserved; the dead refusal alone migrates.
+    DroppedRetiredDirtyRefusal { request: String, build: String, reason: String },
+}
+
 impl ConsumeLedger {
     /// Only observed adoption resolves an incident. It never changes the newer
     /// request's selected build or forgives failures belonging to another build.
@@ -211,21 +225,64 @@ impl ConsumeLedger {
         ledger.write(path)
     }
 
+    /// Decode the ledger. A recorded refusal of the retired dirty-checkout kind is migrated away
+    /// on the way in ([`Self::read_migrating`] reports it); every other caller only wants the
+    /// ledger itself.
     pub(super) fn read(path: &Path) -> Result<Self, String> {
+        let (ledger, _) = Self::read_migrating(path)?;
+        Ok(ledger)
+    }
+
+    /// Decode the ledger and report what migration found. A refusal of wire kind `checkout_dirty`
+    /// is dropped before the strict decode — with that variant retired (#6365), keeping it would
+    /// strand this node on "preserve evidence and repair" for a cause nothing can produce (card
+    /// 61ba12dc) — and the cleaned ledger is saved at once, so the drop logs once per stale file.
+    pub(super) fn read_migrating(path: &Path) -> Result<(Self, LedgerRead), String> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Self::default(), LedgerRead::Clean)),
             Err(error) => return Err(format!("cannot read deploy resource/failure ledger {}: {error}; preserved", path.display())),
         };
         let invalid = |error| format!("invalid deploy resource/failure ledger {}: {error}; preserve evidence and repair before retry", path.display());
-        let value: Value = serde_json::from_str(&text).map_err(|error| invalid(format!("{error}")))?; // boundary: durable lifecycle receipt
+        let mut value: Value = serde_json::from_str(&text).map_err(|error| invalid(format!("{error}")))?; // boundary: durable lifecycle receipt
         if value.get("failures_by_build").is_none() && value.get("resource_deferrals").is_none() {
             if value.get("tip").is_some_and(Value::is_string) && value.get("failures").and_then(Value::as_u64).is_some() {
-                return Ok(Self::default()); // The documented old per-request shape attributes no build.
+                return Ok((Self::default(), LedgerRead::Clean)); // The documented old per-request shape attributes no build.
             }
             return Err(invalid("unrecognized receipt shape".into()));
         }
-        serde_json::from_value(value).map_err(|error| invalid(format!("{error}"))) // boundary: validated lifecycle receipt
+        // Migration point: the kind is checked on the raw JSON, before a strict decode that no
+        // longer knows the variant. The receipt is owned first so the removal can take &mut value.
+        let refusal = value.get("refusal").cloned();
+        let retired = refusal.as_ref().and_then(|r| r.get("kind")).and_then(Value::as_str).map(str::to_string);
+        let dropped_facts = if retired.as_deref() == Some("checkout_dirty") {
+            let fact = |name: &str| match refusal.as_ref().and_then(|r| r.get(name)).and_then(Value::as_str) {
+                Some(text) => text.to_string(),
+                None => String::new(), // A hand-edited receipt may omit a field; the note still names what it has.
+            };
+            let dropped = (fact("request"), fact("build"), fact("reason"));
+            if let Some(receipt) = value.as_object_mut() { receipt.remove("refusal"); } // always Some: get matched to reach here
+            Some(dropped)
+        } else { None };
+        let ledger: Self = serde_json::from_value(value).map_err(|error| invalid(format!("{error}")))?; // boundary: validated lifecycle receipt
+        match dropped_facts {
+            None => Ok((ledger, LedgerRead::Clean)),
+            Some((request, build, reason)) => {
+                // Persist the cleaned receipt at once — save retires it when nothing else remains —
+                // so this drop is logged once per stale file. A failed rewrite leaves the stale
+                // receipt for the next read to migrate again; this pass proceeds on the migrated
+                // ledger either way, which is the whole point: a dead refusal must not strand one.
+                let persisted = match ledger.save(path) {
+                    Ok(()) => "the cleaned ledger replaces it on disk".to_string(),
+                    Err(error) => format!("the cleaned ledger could not be written back ({error}); the next read migrates again"),
+                };
+                deploy_note(&format!(
+                    "deploy-consume: migrated {}: dropped the recorded refusal of retired kind checkout_dirty (request {request}, build {build}: {}); every other entry is preserved, and {persisted}",
+                    path.display(), reason,
+                ));
+                Ok((ledger, LedgerRead::DroppedRetiredDirtyRefusal { request, build, reason }))
+            }
+        }
     }
 
     /// Staged beside the ledger, synced and renamed over it (`continuum_host::durable`): a

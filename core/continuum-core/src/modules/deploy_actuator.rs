@@ -24,8 +24,9 @@
 //!
 //! WHY THE CONSUMER VERB AND NOT A BARE `reboot`: `continuum reboot` builds the tracked
 //! checkout's CURRENT HEAD. The request names a TIP. `deploy-consume` is the verb that
-//! already checks the tip out detached, refuses a dirty tree, honors the deploy claim,
-//! bounds its own attempts per tip, then runs the reboot — one action, one place.
+//! already builds from its own recorded worktree at the named tip — never the operator's
+//! checkout, whose dirt refuses nothing (#6365) — honors the deploy claim, bounds its own
+//! attempts per tip, then runs the reboot: one action, one place.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
