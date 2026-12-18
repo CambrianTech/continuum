@@ -565,3 +565,69 @@ she needs the rest of the file. Test two predictions separately. **When will she
   and training time, packing, peak transition bytes, p99 stalls and latency for other minds. Require
   preserved task quality and a measured service gain on unseen work after restart. The K3 expert IDs
   cannot establish this result. Collect KV reuse, representation and outcome observations first.
+
+### Who leaves memory is the one cache decision still made by a fixed rule (Joel + Fable, 2026-12-18)
+
+Joel: "Nothing speeds it up more than reduced prefill and reused memory"; "a solid reinforcement learning or
+otherwise intelligent cache is the difference between sage fast and the status quo"; "We wrote an algorithm
+class and other sage components for this type of thing. It's universal."
+
+**What it costs today (measured).** The 5090, Codex, 2026-12-18 17:25-17:40Z on 97c6ab9b28 + patches: 532 inbound
+copies enqueued 903.56 GB and took 85.66 s of a 900 s window; Sahar and Kimi left 265 and 260 times, after a median
+35 and 34 steps. Across 16:40-18:10Z the first step after a bind cost +0.355 ms at p50 over the next, on 656
+same-mind pairs (504 of them in that window): that is the step after the bind, not the bind's own time. The M5, 88bfe46968, 16:55-18:25Z: 97.6% of resident prompt tokens reused, and five re-prefills (125k,
+100k, 70k, 57k, 43k tokens) are over half of the 700,821 prefilled.
+
+**What exists (read on canary c9e1fba780; file headers and traits, not every body).**
+- The universal class: `continuum-sage/src/decide`. A decision is a `UseCase` (typed situation, `Copy` actions,
+  measured outcome, an envelope no policy overrides). A `Policy` chooses by index, learns from each closed record,
+  has typed parameters and saves its state as bytes. `Algorithms` creates policies by name. `Decider` records every
+  decision; `replay` runs another policy over that history offline. `LinearUcb` and `Ridge` are learners;
+  `Selection` races a challenger against the incumbent and promotes the better one, kept across a restart.
+- Live on it: the lane (`cases::lane`, `driver/lane.rs`) and a context's start (`cases::start`).
+- Built, not live: `cases::prefetch` (how far ahead to bring a mind back, learned from late and wasted moves) is
+  used only by `slice/room.rs` and `slice/sim.rs`, nothing outside `continuum-sage`.
+- Scaffolds with no caller: `cases::residency` (Keep or Demote a parked mind; situation carries predicted prefix
+  hit, predicted return and restore time; continuity is its constraint), `cases::placement`, `cases::volume`.
+- What decides live: two rules in the pager, neither recorded. (Codex checked both on the 5090's 97c6ab9b28.)
+  - *Which bound mind leaves for one arriving* (`kv_pager/arrival.rs:66` `leave_order`): those off the lane's
+    horizon first, ordered by id, then the horizon from its end (`kv_pager.rs:208-212` orders it by slack, then
+    unserved). On the 5090 one stream is bound, so there is no alternative to choose: this decision is empty there.
+  - *Which parked minds keep their pages resident* (`kv_pager.rs:298` `keep_within`): those already resident first,
+    then the rest, soonest needed first within each group, each kept if it still fits the room (the device's working
+    set less everything else, and the host's room), skipped if not. The resident-first rule is itself a measurement:
+    trading a resident mind for a sooner-needed one missed at every bind (the M5, 2026-12-12: 77 let go and 77
+    missed a minute, a missed step 93 ms against 33). This is where the M5 has alternatives.
+  `slice/room.rs:97` evicts by latest predicted need (her leaving plus her measured time away), only in the sim.
+
+**So the work is wiring, not a new mechanism.** Residency becomes a live use case whose owner is the pager:
+- situation from what the blocks and the lane already publish (resident bytes, restore price on this link, time
+  since served, the horizon, her measured time away per kind of wait: a tool call, a review, idle);
+- outcome when she next runs: bytes moved back, seconds waited, tokens re-prefilled, and continuity;
+- the current order registered by name as the incumbent, so a challenger races it through `Selection`.
+
+**Validator first: three policies in the existing `slice/sim`, on the M5's load** (fit from its trace; no second
+simulator). The 5090's six windows hold 1,775 copy movements (872 in, 903 out) with bytes, elapsed, kept rows and
+recurrent bytes, but no action sets or horizon, and no alternative victim, so its line is bytes per move (Codex:
+extent replay and placement), not who leaves:
+1. the incumbent rule as recorded;
+2. hindsight: evict whoever is needed furthest ahead, read from the trace's own future. It bounds misses only
+   for equal-sized, equal-cost minds (Codex); with unequal bytes and restore prices it is a reference arm, not the
+   optimum, so each arm is scored in bytes and seconds, never in misses;
+3. predicted need: the same rule on a prediction made only from the past (`slice/room.rs`'s).
+Scored by bytes moved, seconds moving and tokens re-prefilled at equal memory. The gate is 3 against 1 directly, on
+held-out traces: cost, continuity and tail wait at equal budget, whatever 2 reads (with unequal costs 3 can beat
+both; Codex). If 3 closes most of the gap, it ships as the
+incumbent and a learner is only a challenger. `replay` hands a policy outcomes only for actions that were taken,
+so the hindsight and predicted arms need the room simulated (`slice/sim.rs`), not record replay alone.
+
+**Checked before building (same day): the three arms would not differ on either node today.** In `slice/sim` the
+`Unified` device's copy is zero (`frame/device.rs:61`), and live on the M5 a residency miss costs one step at 93 ms
+against 33; the 5090 has no alternative victim. Who leaves matters on a Dedicated device with more than one bound
+stream, and the validator above waits for one. The M5's cost today is re-prefill, which is the context's own
+decision (`cases::start`, live on this class in `continuum-context/src/view/cache.rs`), so that is traced first:
+what changed in a view to rewrite 125k tokens mid-session.
+
+**Limits.** The reward is the system's cost, never a score on a mind. A switch on unified memory moves no bytes,
+so on the M5 the same decision is priced in host memory held and re-prefill, not copies. Whether the lane's
+horizon is long enough to predict a return after a multi-minute tool call is not known; the trace answers it.
