@@ -22,6 +22,15 @@ fn said(tier: &UnifiedTier<'_, '_>, at: &str) {
     }
 }
 
+/// What a step computed, exactly: the token it would say and the bits of every logit folded together, so two builds
+/// that must compute the same thing (a memory change that touches no kernel) are compared by one line.
+fn heard(tier: &UnifiedTier<'_, '_>, at: &str, row: usize) {
+    let logits = tier.logits_ith(row as i32);
+    let says = logits.iter().enumerate().fold((0usize, f32::MIN), |best, (i, &v)| if v > best.1 { (i, v) } else { best });
+    let bits = logits.iter().fold(0u64, |sum, v| sum.rotate_left(5) ^ u64::from(v.to_bits()));
+    println!("step_memory: {at:<28} says {} ({:.6}) logits {bits:016x}", says.0, says.1);
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let model_path = args.get(1).ok_or("usage: step_memory <model.gguf> <minds> <depth_tokens> <steps> [window_tokens] [streams] [f16|q8_0|q4_0]")?;
@@ -168,10 +177,12 @@ fn main() -> Result<(), String> {
     tier.submit(id, Step { tokens: Tokens::copied(&chunk), from: pos, logits_at_end: true, genes: Arc::clone(&base_genes()), learns: None }).map_err(|e| e.to_string())?;
     tier.settle().map_err(|e| e.to_string())?;
     said(&tier, "her first chunk after the restore");
+    heard(&tier, "her first chunk after the restore", chunk.len() - 1);
     let pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
     tier.submit(id, Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&base_genes()), learns: None }).map_err(|e| e.to_string())?;
     tier.settle().map_err(|e| e.to_string())?;
     said(&tier, "her first token after the restore");
+    heard(&tier, "her first token after the restore", 0);
     drop(blocks);
     Ok(())
 }
