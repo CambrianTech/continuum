@@ -589,10 +589,16 @@ the bind. The M5, 88bfe46968, 16:55-18:25Z: 97.6% of resident prompt tokens reus
   used only by `slice/room.rs` and `slice/sim.rs`, nothing outside `continuum-sage`.
 - Scaffolds with no caller: `cases::residency` (Keep or Demote a parked mind; situation carries predicted prefix
   hit, predicted return and restore time; continuity is its constraint), `cases::placement`, `cases::volume`.
-- What decides who leaves live: a rule. `kv_pager.rs:208-212` orders minds by (slack, unserved) from the lane's
-  horizon; `kv_pager/arrival.rs:66` `leave_order` asks those off the horizon to leave first, ordered by id, then
-  the horizon from its end. No record, no outcome, no replay. `slice/room.rs:97` already evicts by latest predicted
-  need (her leaving plus her measured time away), which is the practical form of the oracle, but only in the sim.
+- What decides live: two rules in the pager, neither recorded. (Codex checked both on the 5090's 97c6ab9b28.)
+  - *Which bound mind leaves for one arriving* (`kv_pager/arrival.rs:66` `leave_order`): those off the lane's
+    horizon first, ordered by id, then the horizon from its end (`kv_pager.rs:208-212` orders it by slack, then
+    unserved). On the 5090 one stream is bound, so there is no alternative to choose: this decision is empty there.
+  - *Which parked minds keep their pages resident* (`kv_pager.rs:298` `keep_within`): those already resident first,
+    then the rest, soonest needed first within each group, each kept if it still fits the room (the device's working
+    set less everything else, and the host's room), skipped if not. The resident-first rule is itself a measurement:
+    trading a resident mind for a sooner-needed one missed at every bind (the M5, 2026-12-12: 77 let go and 77
+    missed a minute, a missed step 93 ms against 33). This is where the M5 has alternatives.
+  `slice/room.rs:97` evicts by latest predicted need (her leaving plus her measured time away), only in the sim.
 
 **So the work is wiring, not a new mechanism.** Residency becomes a live use case whose owner is the pager:
 - situation from what the blocks and the lane already publish (resident bytes, restore price on this link, time
@@ -600,12 +606,17 @@ the bind. The M5, 88bfe46968, 16:55-18:25Z: 97.6% of resident prompt tokens reus
 - outcome when she next runs: bytes moved back, seconds waited, tokens re-prefilled, and continuity;
 - the current order registered by name as the incumbent, so a challenger races it through `Selection`.
 
-**Validator first: three policies on one recorded trace** (the 5090's six windows above; the M5's since 16:55Z):
+**Validator first: three policies in the existing `slice/sim`, on the M5's load** (fit from its trace; no second
+simulator). The 5090's six windows hold 1,775 copy movements (872 in, 903 out) with bytes, elapsed, kept rows and
+recurrent bytes, but no action sets or horizon, and no alternative victim, so its line is bytes per move (Codex:
+extent replay and placement), not who leaves:
 1. the incumbent rule as recorded;
-2. hindsight: evict whoever is needed furthest ahead, read from the trace's own future. This is the ceiling;
+2. hindsight: evict whoever is needed furthest ahead, read from the trace's own future. It bounds misses only
+   for equal-sized, equal-cost minds (Codex); with unequal bytes and restore prices it is a reference arm, not the
+   optimum, so each arm is scored in bytes and seconds, never in misses;
 3. predicted need: the same rule on a prediction made only from the past (`slice/room.rs`'s).
 Scored by bytes moved, seconds moving and tokens re-prefilled at equal memory. If 1 is near 2 the cost is
-elsewhere (bytes per move, Codex's line) and no learner is built. If 3 closes most of the gap, it ships as the
+elsewhere and no learner is built. If 3 closes most of the gap, it ships as the
 incumbent and a learner is only a challenger. `replay` hands a policy outcomes only for actions that were taken,
 so the hindsight and predicted arms need the room simulated (`slice/sim.rs`), not record replay alone.
 
