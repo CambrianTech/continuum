@@ -161,9 +161,19 @@ own `restore`, its own `keep` and its own result enum.
 
 **The two outliers that prove it** (CLAUDE.md, outlier validation), before any third consumer:
 
-- **A, the turn's landed calls** (small, hot, changes per tool result, `AtChange`): a keeper that hears her hands'
-  `CallEvent::Landed` and holds each result against its act until her turn settles it. Fixture: stop between a landed
-  call and the turn's end; the resumed turn sees the result and makes zero repeated calls.
+- **A, the turn's landed calls** (small, hot, changes per tool result, `AtChange`). The keeper is NOT a listener: a
+  landed result travels as a single-use parcel (`call.rs`, `CallEvent::Landed`; `hands.rs` takes it once), so a part
+  that only hears `Landed` can find it already taken, or stop before keeping it (Codex, review of #6448). The owner
+  that completes the call, her hands, commits the result through its holder, keyed by the call's stable act and call
+  id, BEFORE it says `Landed`; what it says is a reference to the kept result, which any reader, early or late,
+  resolves. "Kept before it is visible" is therefore one ordered step in one owner, never two parts racing.
+  - **The window that remains is named, never retried blind.** A stop after the call's effect on the world and
+    before the commit leaves no record that it ran. On resume a call that was started (kept at start, `AtChange`) and
+    has no kept result is `Unknown`: a verb that declares itself idempotent or reconcilable is reconciled by its
+    declared check; any other is reported to her as unknown, with what was started, for her to decide.
+  - Fixtures: stop before the commit (the call is `Unknown`, nothing repeats on its own); stop after the commit and
+    before `Landed` is heard (the resumed turn reads the result, zero repeated calls); a listener that starts late
+    still resolves the reference.
 - **B, her hands' running calls** (a child process that outlives the core): the holder keeps each running call's
   handle and where its output lands; resume re-attaches to a process still running or reports its end, and a process
   that died with nothing kept is a typed loss she is told about.
