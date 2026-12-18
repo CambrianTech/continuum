@@ -94,6 +94,36 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     staged.publish_new(Path::new(name))
 }
 
+/// The file at `from` as a new file at `to`, by READING its bytes in bounded pieces: staged beside `to`, synced and
+/// published, never replacing one there (`AlreadyExists`). Never a clone: a file a device writes through a mapping
+/// (a no-copy Metal buffer over an `mmap`) is whole to `read`, while an APFS clone of it taken after `MS_SYNC` carries
+/// none of those bytes (the M5, 2026-12-18: 0 of 12,288,032 in every Metal arm, all of them by `pread`), and
+/// `std::fs::copy` is a clone there. Returns the bytes copied.
+pub fn copy_read_new(from: &Path, to: &Path) -> io::Result<u64> {
+    use std::io::Read;
+    let (dir, name) = staging::split(to)?;
+    let mut staged = Staging::new_in(dir)?;
+    let mut source = File::open(from)?;
+    let mut piece = vec![0u8; COPY_PIECE]; // cold: one buffer per kept file, beside two fsyncs
+    let mut copied = 0u64;
+    loop {
+        let read = match source.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let part = piece.get(..read).ok_or_else(|| io::Error::other("a read returned more than its buffer"))?;
+        staged.write_all(part)?;
+        copied += read as u64;
+    }
+    staged.publish_new(Path::new(name))?;
+    Ok(copied)
+}
+
+/// One read of [`copy_read_new`]: 1 MiB, a few hundred pages a call, so a 12 MB block is a dozen reads.
+const COPY_PIECE: usize = 1 << 20;
+
 /// [`write_replace`] for a file whose shape belongs to someone else (a workspace file a tool
 /// edits): the bytes land on a symlink's target, never over the link, and the replacement keeps
 /// the old file's permissions, so editing an executable script or a linked file changes only its
