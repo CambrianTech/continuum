@@ -35,6 +35,22 @@ struct Turn {
     urgency: Urgency,
     /// When she was ready in the record, since its origin.
     ready_at: Duration,
+    /// The prefill she asked for when first seen (remaining, at): her demand even if the record never served it.
+    asked: Option<(u64, u64)>,
+    /// No step of hers moved anything in the record: her demand is `asked`, her decode length is unknown.
+    unstarted: bool,
+}
+
+impl Turn {
+    /// A turn the record never served replays at the demand it asked for (the M5, 2026-12-18: a 23-token one-off offered
+    /// in 29,863 decisions moved nothing, so its work read as zero and the world dropped it: a starved turn vanished from
+    /// the replay that was meant to show it). Her decode is not invented: it stays zero and she is reported apart.
+    fn as_asked(self) -> Self {
+        match self.asked {
+            Some((remaining, at)) if self.prompt == 0 && self.decode == 0 && remaining > 0 => Self { prompt: remaining, at, unstarted: true, ..self },
+            Some(_) | None => self,
+        }
+    }
 }
 
 /// Each mind's recorded turns and costs.
@@ -200,7 +216,11 @@ fn record(windows: &[&Window]) -> Recorded {
                             }
                             let ready_at = t - mind.waited.as_secs_f64();
                             // her work is what her steps move (her prompt past what she reused, known only once she resumes)
-                            entry.turn = Some((Turn { prompt: 0, at: 0, decode: 0, urgency: mind.urgency, ready_at: Duration::from_secs_f64((ready_at - origin.unwrap_or(ready_at)).max(0.0)) }, ready_at)); // unwrap_or: origin is set above
+                            let asked = match mind.phase {
+                                Phase::Prefill { remaining, at } => Some((remaining, at)),
+                                Phase::Decode => None,
+                            };
+                            entry.turn = Some((Turn { asked, unstarted: false, prompt: 0, at: 0, decode: 0, urgency: mind.urgency, ready_at: Duration::from_secs_f64((ready_at - origin.unwrap_or(ready_at)).max(0.0)) }, ready_at)); // unwrap_or: origin is set above
                         }
                         entry.last_remaining = remaining;
                         entry.last_seen = t;
@@ -349,6 +369,11 @@ struct Result {
     /// serves dreams in an act's way shows as the acts' time.
     turns: Vec<Duration>,
     background: Vec<Duration>,
+    /// Turns the record never served, replayed at the prefill they asked for: how long each waited until that prefill was
+    /// done here (her decode is unknown, so this is her first service, never a completed turn), and the ages of those
+    /// still unserved at the cutoff.
+    unstarted: Vec<Duration>,
+    unstarted_open: Vec<Duration>,
     /// Prefill steps and tokens of background work (dreams), within `prefill_steps` and `prefill_tokens`.
     background_prefill: (u64, u64),
     swaps: u64,
@@ -445,9 +470,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             if let Some(State::Thinking { until }) = state.get(mind).copied() {
                 if until <= now {
                     let index = next_turn[mind];
-                    let turn = recorded.turns[mind][index];
+                    let turn = recorded.turns[mind][index].as_asked();
                     if turn.prompt == 0 && turn.decode == 0 {
-                        // a turn that moved nothing in the record: she is ready again her next think later
+                        // a turn that asked for nothing and moved nothing in the record: she is ready again her next think later
                         next_turn.insert(*mind, index + 1);
                         state.insert(*mind, match recorded.turns[mind].get(index + 1) { Some(next) => State::Thinking { until: next.ready_at.max(now) }, None => State::Done });
                         continue;
@@ -582,7 +607,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 if turn.urgency.wait_bound().is_some() {
                     out.minds.entry(*mind).or_default().finished += 1;
                 }
-                if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now + took_total - began);
+                if turn.unstarted { &mut out.unstarted } else if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now + took_total - began);
                 let index = next_turn[mind] + 1;
                 next_turn.insert(*mind, index);
                 let next = recorded.turns[mind].get(index).copied();
@@ -613,7 +638,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     // the same cutoff as the record: turns still open count at their age then
     for s in state.values() {
         if let State::Ready { turn, began, .. } = s {
-            if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now.saturating_sub(*began));
+            if turn.unstarted { &mut out.unstarted_open } else if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now.saturating_sub(*began));
             out.open += 1;
         }
     }
@@ -650,6 +675,17 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
         let bq = |p: f64| result.background.get(((result.background.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no dream finished
         println!("  {algorithm:>11} dreams: {} turns, p50 {:.1} s, p90 {:.1} s, max {:.1} s; prefill {} steps, {} tokens a step", result.background.len(), bq(0.5), bq(0.9), bq(1.0), result.background_prefill.0, shown(per(result.background_prefill.1, result.background_prefill.0), 0));
+        result.unstarted.sort();
+        result.unstarted_open.sort();
+        let secs = |d: Option<&Duration>| d.map_or(f64::NAN, Duration::as_secs_f64); // map_or: none of that kind
+        println!(
+            "  {algorithm:>11} unstarted in the record (asked prefill replayed, decode unknown): {} got that prefill, wait p50 {:.1} s, max {:.1} s; {} still unserved at the cutoff, oldest {:.1} s",
+            result.unstarted.len(),
+            secs(result.unstarted.get(result.unstarted.len().saturating_sub(1) / 2)),
+            secs(result.unstarted.last()),
+            result.unstarted_open.len(),
+            secs(result.unstarted_open.last())
+        );
         println!(
             "  {algorithm:>11}{}: {} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
             if gaps_busy { " gaps-busy" } else { " gaps-idle" }, shown(per(result.offered, result.decisions), 2), result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
@@ -662,5 +698,26 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         for (mind, resident) in minds {
             println!("    {mind:?}: {} turns finished, first step after at most {:.1} s, worst wait {:.1} s", resident.finished, resident.first_step.as_secs_f64(), resident.worst_wait.as_secs_f64());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches: a turn the record offered and never served (the M5, 2026-12-18: a 23-token Content one-off,
+    // 29,863 decisions) read as zero work and dropped from the world, so the replay could not show the starvation it
+    // was run to measure; and the opposite error, inventing work for a turn that asked for nothing.
+    #[test]
+    fn a_turn_the_record_never_served_replays_at_the_prefill_it_asked_for() {
+        let unserved = Turn { prompt: 0, at: 0, decode: 0, urgency: Urgency::Content, ready_at: Duration::ZERO, asked: Some((23, 23)), unstarted: false };
+        let replayed = unserved.as_asked();
+        assert_eq!((replayed.prompt, replayed.at, replayed.decode, replayed.unstarted), (23, 23, 0, true), "her demand, no invented decode");
+        let nothing = Turn { asked: None, ..unserved }.as_asked();
+        assert!(nothing.prompt == 0 && nothing.decode == 0 && !nothing.unstarted, "asked for nothing: still the skipped turn");
+        let reused = Turn { asked: Some((0, 4096)), ..unserved }.as_asked();
+        assert!(reused.prompt == 0 && !reused.unstarted, "nothing left to prefill is not a demand");
+        let served = Turn { prompt: 400, at: 1000, decode: 12, ..unserved }.as_asked();
+        assert_eq!((served.prompt, served.at, served.decode, served.unstarted), (400, 1000, 12, false), "what her steps moved stands");
     }
 }
