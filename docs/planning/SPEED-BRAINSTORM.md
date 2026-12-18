@@ -397,3 +397,45 @@ recurrent state only to a checkpoint), and neither saw the other's positions.
 - **Every provider its own ladder** (`Source::ladder`, landed 83682ed960 / 6d12529e76): results page, conversation folds
   to a recap, code to its outline; one walk (`Leveled::reduce_over`) chooses levels for every consumer.
 - **Checkpoint placement learned from cuts.** The seams where her collapses actually cut, recorded, place her rungs.
+
+### Experts as a cache, loops, routing controllers, vision (Joel + Fable, 2026-12-18)
+
+Each line is an idea until its validator posts numbers. Order agreed: memory holds on the M5, then Qwen4 learns, then
+these.
+
+- **Experts are blocks, paged like the genome** (Joel: "treat experts like we do caching too. Then page them in like
+  our genome"; "you keep it fairly stable other than routing"). Two timescales. Per token the router picks among
+  experts already resident and no memory moves. Per activity the resident set is corrected from measured use, a few
+  experts in and out, as the genome's mixture changes while its adapters stay loaded. Experts live in the one block
+  layer (UNIFIED-PAGING), never a second pager. Extends S8. Validator, offline on recorded routing: (1) how
+  concentrated a mind's routing is, (2) how stable her top set is across an activity, (3) hit rate and page-ins per
+  1k tokens at each resident-set size. A set that churns fails here, before anything is built.
+- **Routing controllers, learned** (Joel: "dynamic routing controllers or ml might be good for us too"). A small
+  policy decides which experts stay resident and what to prefetch from her recent routes, trained on our own traces
+  and scored offline against the "most used" rule ("Learned, not tuned" above). The reward is the system's service
+  (hit rate, step time), never a grade on a mind.
+- **Expert pruning by use** (Inkling 2 Mini, Thinking Machines Lab: two thirds of experts pruned mid-training, 128
+  kept per layer, 8 active; read from summaries only, 12-18, the lab's own numbers). For us pruning is residency, not
+  deletion: an expert nobody routes to costs flash, not VRAM. The same histogram answers both.
+- **A looped middle** (Inkling 2 Mini: early layers once, the middle three times with shared weights and a gated
+  message between passes, last layers once). It adds compute per token and saves stored weights, so for decode speed
+  it pays only where it replaces thinking tokens. Qwen4 was not trained to loop: repeating its middle needs adapters
+  trained for it, so this is a learning experiment after Qwen4 learns. Cheap first read: Inkling 2 Mini beside Qwen4
+  through the gateway on the same captured sessions, speed and answer quality.
+- **Vision: a JEPA predictor on the MTP head** (Joel, 12-18, for his company's robotic sorters; published once
+  tested). Qwen4's ViT as context encoder, a latent predictor beside or in place of the MTP objective, the recurrent
+  state as world-state memory, genome LoRAs where every token passes (shared expert, recurrent projections), vision
+  tower frozen. The pasted architecture claims (2B MTP module, placement) are unverified against the GGUF and the
+  fork. Prerequisite: Qwen4 takes no row gradients in the fork today (`llama-kv-cache-dsv4.cpp` `training_error`, a
+  stub; card 90e2038d). Likely shape: a lesson's rows carry the gradient as in the plain cache, stopped at the
+  compressed states. Proof: a gradient check against numerical on the real model, then a lesson that lowers its own
+  loss and survives a restart.
+- **The working graph must not give back what Q4_0 K/V saves** (Fable, the M5, 12-18, build 39aa97a2c1). Live
+  compute grew with a mind's depth: 2.40 to 7.40 GB on a prefill chunk at 227k tokens, 9.77 to 17.90 GB at 652k, and
+  a kept one-token graph of 0.95 to 2.73 GB per deep mind. Offline at F16 only part reproduces: the paged layout
+  reserves its worst case for every stream at the deepest mind's rows (`persona_pool_reserve_seqs` falls back to
+  `n_seq_max`; 1 stream 2.41 GB, 4 streams 4.56 GB at 227k). The rest is open; the live core stores Q4_0 and the
+  offline runs were F16. Levers once measured: reserve for the minds a step carries, each at her own rows; an
+  attention kernel that takes the per-token bound (one integer) and never a dense tokens x rows mask
+  (`dsv4_set_kq_mask` fills one by CPU loop each step); quantized rows read in place, never expanded per step;
+  admission prices compute as well as pages. Validator: `step_memory` at the live window, stream count and K/V type.
