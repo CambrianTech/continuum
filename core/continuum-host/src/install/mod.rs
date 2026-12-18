@@ -98,12 +98,6 @@ impl From<ArmError> for String {
     fn from(e: ArmError) -> String { e.to_string() }
 }
 
-#[cfg(target_os = "macos")]
-pub use macos::{check_browser_drift, check_engine_drift};
-#[cfg(windows)]
-pub use windows::{check_browser_drift, check_engine_drift};
-#[cfg(not(any(target_os = "macos", windows)))]
-pub use unix_generic::{check_browser_drift, check_engine_drift};
 
 // ---------------------------------------------------------------------------
 // The platform facts the arms answer with, stated once per adapter.
@@ -116,12 +110,6 @@ pub use unix_generic::{check_browser_drift, check_engine_drift};
 /// ownership is expressed by the supervisor arms themselves, and the reboot handoff waits
 /// on the job rather than on a service handoff. Other platforms: false until an arm says
 /// otherwise.
-#[cfg(target_os = "macos")]
-pub use macos::SERVICE_HANDOFF;
-#[cfg(windows)]
-pub use windows::SERVICE_HANDOFF;
-#[cfg(not(any(target_os = "macos", windows)))]
-pub use unix_generic::SERVICE_HANDOFF;
 
 // ---------------------------------------------------------------------------
 // The arm contracts: what every platform's install arms speak, held once.
@@ -197,14 +185,14 @@ impl ArmError {
     /// Wrap an already-flattened upstream failure — a base runner's own words — reporting those
     /// words where they happen; the channel carries the typed fact (the same posture as
     /// [`InstallCheckError`]). The flattening happened below this layer.
-    pub fn upstream(why: String) -> Self {
+    pub fn upstream(why: &str) -> Self {
         eprintln!("install: {why}");
         Self::Failed { kind: ArmFailureKind::UpstreamCall }
     }
 
     /// A failure whose words are composed at its site: reported there, and the typed `kind` is
     /// what travels to the caller that prints the receipt.
-    pub fn reported(kind: ArmFailureKind, words: String) -> Self {
+    pub fn reported(kind: ArmFailureKind, words: &str) -> Self {
         eprintln!("install: {words}");
         Self::Failed { kind }
     }
@@ -378,6 +366,18 @@ pub struct MacosSupervisorArm {
     pub library_path_on: fn(&mut std::process::Command) -> Result<(), ArmError>,
 }
 
+/// What the supervisor arm needs injected, in one place: each adapter uses what this OS owns
+/// and ignores the rest, so the walk calls one name on every platform with no cfg at the call
+/// site (Fable, review of #6381 finding 2).
+pub struct SupervisorInjections {
+    /// The Windows task registration's judgment half — cli-lifecycle owns the installed-release
+    /// record it reads; a fn pointer because every caller passes the same pure judge.
+    pub judge: fn(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, String>,
+    /// The macOS launchd registration's pieces (mode/domain already reflect check and --user);
+    /// ignored where launchd does not own supervision.
+    pub macos: MacosSupervisorArm,
+}
+
 // ---------------------------------------------------------------------------
 // The arm surface: one set of names on every platform, chosen once at this
 // module boundary. Each adapter implements all of them — the real calls where
@@ -386,20 +386,19 @@ pub struct MacosSupervisorArm {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-pub use macos::{
-    add_dir_to_user_path, core_task_description, install_supervisor_arm,
-    install_supervisor_macos_arm, register_elevated_lines, register_elevated_plan,
-    supervisor_status_arm, uninstall_macos_arm, user_path,
-};
+use macos as platform;
 #[cfg(windows)]
-pub use windows::{
-    add_dir_to_user_path, caller_sid, core_task_description, install_supervisor_arm,
-    install_supervisor_macos_arm, powershell, register_elevated_lines, register_elevated_plan,
-    run_installer_script, supervisor_status_arm, task_report, uninstall_macos_arm, user_path,
-};
+use windows as platform;
 #[cfg(not(any(target_os = "macos", windows)))]
-pub use unix_generic::{
-    add_dir_to_user_path, core_task_description, install_supervisor_arm,
-    install_supervisor_macos_arm, register_elevated_lines, register_elevated_plan,
-    supervisor_status_arm, uninstall_macos_arm, user_path,
+use unix_generic as platform;
+
+pub use platform::{
+    add_dir_to_user_path, check_browser_drift, check_engine_drift, core_task_description,
+    install_guard, install_supervisor, run_elevated_child, supervisor_status_arm,
+    uninstall_macos_arm, user_choice_ok, user_path, CLI_ARM_PRESENT, SERVICE_HANDOFF,
 };
+
+// The Windows scheduler boundary fns: consumed by continuum-cli-lifecycle's maintenance tree
+// under the same cfg — they exist only where Task Scheduler does.
+#[cfg(windows)]
+pub use windows::{caller_sid, powershell, run_installer_script, task_report};

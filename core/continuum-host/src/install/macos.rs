@@ -34,7 +34,7 @@ pub fn is_elevated() -> bool {
 
 /// The macOS elevated registration's lines: what the consented sudo run writes.
 pub fn register_elevated_lines(plan: &Path, sha256: &str) -> Result<Vec<String>, ArmError> {
-    crate::launchd::live::register_elevated(plan, sha256).map_err(ArmError::upstream)
+    crate::launchd::live::register_elevated(plan, sha256).map_err(|why| ArmError::upstream(&why))
 }
 
 /// The macOS supervisor arm of `continuum install`. The body reads the registered
@@ -64,12 +64,12 @@ where
         SupervisorDomain::System => Domain::System,
     };
     let read = || -> Result<Vec<MacDrift>, ArmError> {
-        let job = live::job().map_err(ArmError::upstream)?;
+        let job = live::job().map_err(|why| ArmError::upstream(&why))?;
         let plist = match &job {
             Some(j) => {
                 let path = j.domain.plist_path(std::path::Path::new(&home));
                 let text = std::fs::read_to_string(&path)
-                    .map_err(|e| ArmError::reported(ArmFailureKind::UpstreamCall, format!("cannot read {}: {e}", path.display())))?;
+                    .map_err(|e| ArmError::reported(ArmFailureKind::UpstreamCall, &format!("cannot read {}: {e}", path.display())))?;
                 Some(text)
             }
             None => None,
@@ -119,7 +119,7 @@ where
     // without one. Like `reboot`, an unsaved module is printed, not fatal: the goal is a
     // supervised core, and refusing would leave the node down.
     if let Some(pid) = live::serving_core_pid(&socket) {
-        let owned = live::job().map_err(ArmError::upstream)?.and_then(|j| live::job_pid(&j.domain)) == Some(pid);
+        let owned = live::job().map_err(|why| ArmError::upstream(&why))?.and_then(|j| live::job_pid(&j.domain)) == Some(pid);
         println!(
             "▶ a core (pid {pid}) is serving {socket}{} — stopping it through the save rail before re-registering",
             if owned { " under the existing launchd job" } else { " outside launchd" }
@@ -129,7 +129,7 @@ where
     // live::install takes the Domain by value while read() borrows it afterwards: one
     // clone, bound outside the call so what travels is visible at the binding.
     let registration_domain = want.clone();
-    let job = live::install(registration_domain, &artifact, &slot, &socket, &env).map_err(ArmError::upstream)?;
+    let job = live::install(registration_domain, &artifact, &slot, &socket, &env).map_err(|why| ArmError::upstream(&why))?;
     // The caller's artifact is the installed slot when one exists (its resolver prefers
     // it), so this REGISTERS what is in the slot; the core arm (or `reboot`) is what
     // brings HEAD to the slot.
@@ -144,7 +144,7 @@ where
     // domain in on-demand-only mode bootstrap does NOT start it (measured).
     let runs_before = live::spawn_runs(&job.domain);
     if matches!(job.domain, Domain::Gui(_)) {
-        live::kickstart(&job.domain).map_err(ArmError::upstream)?;
+        live::kickstart(&job.domain).map_err(|why| ArmError::upstream(&why))?;
     }
     let core_pid = || live::serving_core_pid(&socket);
     match live::wait_owned(&job, runs_before, core_pid, up, Duration::from_secs(5 * 60)).await {
@@ -153,7 +153,7 @@ where
             let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(3 * 60));
             return Err(ArmError::reported(
                 ArmFailureKind::NotSupervised,
-                format!(
+                &format!(
                     "registered but NOT supervised: {why}{}",
                     if on_demand {
                         " — launchd: \"pending spawn, domain in on-demand-only mode\": the user agent cannot run on this Mac; run `continuum install` (system, sudo once)"
@@ -184,7 +184,7 @@ where
     use crate::launchd::{live, supervision_verdict};
     use std::time::Duration;
     let core_pid = || live::serving_core_pid(socket);
-    let job = live::job().map_err(ArmError::upstream)?;
+    let job = live::job().map_err(|why| ArmError::upstream(&why))?;
     let job_pid = job.as_ref().and_then(|j| live::job_pid(&j.domain));
     let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(15 * 60));
     let verdict: crate::launchd::SupervisionVerdict = supervision_verdict(job.as_ref().map(|j| j.domain.clone()), job_pid, core_pid(), on_demand);
@@ -205,25 +205,25 @@ where
         return if verdict.is_healthy() {
             Ok(())
         } else {
-            Err(ArmError::reported(ArmFailureKind::UnsupervisedVerdict, verdict.line()))
+            Err(ArmError::reported(ArmFailureKind::UnsupervisedVerdict, &verdict.line()))
         };
     }
     let Some(job) = job else {
         return Err(ArmError::reported(
             ArmFailureKind::CrashTestRefused,
-            "--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string(),
+            &"--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string(),
         ));
     };
     let Some(victim) = core_pid() else {
         return Err(ArmError::reported(
             ArmFailureKind::CrashTestRefused,
-            "--crash-test refused: no core is answering to crash".to_string(),
+            &"--crash-test refused: no core is answering to crash".to_string(),
         ));
     };
     if job_pid != Some(victim) {
         return Err(ArmError::reported(
             ArmFailureKind::CrashTestRefused,
-            format!(
+            &format!(
                 "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
             ),
         ));
@@ -235,7 +235,7 @@ where
     if rc != 0 {
         return Err(ArmError::reported(
             ArmFailureKind::KillFailed,
-            format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()),
+            &format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()),
         ));
     }
     let t0 = std::time::Instant::now();
@@ -248,7 +248,7 @@ where
             if secs > 60 {
                 return Err(ArmError::reported(
                     ArmFailureKind::HealedTooSlow,
-                    format!("healed, but in {secs}s — the receipt is 60 s"),
+                    &format!("healed, but in {secs}s — the receipt is 60 s"),
                 ));
             }
             Ok(())
@@ -257,7 +257,7 @@ where
             let again = live::domain_on_demand_only_recently(Duration::from_secs(5 * 60));
             Err(ArmError::reported(
                 ArmFailureKind::WaitOwned,
-                format!(
+                &format!(
                     "NOT HEALED after {}s: {why}{}",
                     t0.elapsed().as_secs(),
                     if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
@@ -270,7 +270,7 @@ where
 /// `continuum uninstall`: unregister the job from launchd (both domains). The staged binary
 /// and `~/.continuum` stay; a running core is stopped by the bootout.
 pub fn uninstall_macos_arm() -> Result<(), ArmError> {
-    let removed = crate::launchd::live::uninstall().map_err(ArmError::upstream)?;
+    let removed = crate::launchd::live::uninstall().map_err(|why| ArmError::upstream(&why))?;
     if removed.is_empty() {
         println!("no launchd job registered for {}", crate::launchd::LABEL);
     }
@@ -328,4 +328,49 @@ pub async fn check_browser_drift(
     _check: bool,
 ) -> Result<String, super::InstallCheckError> {
     Ok(String::new())
+}
+
+
+// ---------------------------------------------------------------------------
+// The walk's platform facts (Fable, review of #6381 finding 2): which arms exist here, what
+// --user means, and what the elevated child does are each stated by this adapter — install.rs
+// names no OS. One supervisor entry carries both injections; this platform uses its own.
+// ---------------------------------------------------------------------------
+
+/// Whether this platform's CLI arm (PATH copies following the slot's CLI) is in the binary yet.
+/// macOS: owed — the slot carries no CLI descriptor on this OS yet; the walk says so and never
+/// counts it as converged.
+pub const CLI_ARM_PRESENT: bool = false;
+
+/// This platform has its arms in the binary (the upfront refusal belongs to platforms that do
+/// not — unix_generic states its own).
+pub fn install_guard() -> Result<(), String> { Ok(()) }
+
+/// --user selects the launchd domain on this OS (agent vs system): always accepted here.
+pub fn user_choice_ok(_user: bool) -> Result<(), String> { Ok(()) }
+
+/// The elevated child on macOS: prints the registration's lines and returns — base's flow,
+/// under one name.
+pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), String> {
+    for line in register_elevated_lines(plan, sha256)? {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The supervisor arm under one name on every platform: this OS's launchd registration over
+/// the injected pieces; check_only is already encoded in the arm's mode.
+pub async fn install_supervisor<STOP, StopFut, UP, UpFut>(
+    _check_only: bool,
+    injections: super::SupervisorInjections,
+    stop_core: STOP,
+    up: UP,
+) -> Result<ArmReport, ArmError>
+where
+    STOP: FnOnce() -> StopFut,
+    StopFut: std::future::Future<Output = Result<(), ArmError>>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
+{
+    install_supervisor_macos_arm(injections.macos, stop_core, up).await
 }

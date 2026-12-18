@@ -155,22 +155,22 @@ pub async fn install_supervisor_arm(
     check_only: bool,
     judge: impl FnOnce(&TaskReport, &TaskReport, &str) -> Result<Vec<(&'static str, Drift)>, String>,
 ) -> Result<ArmReport, ArmError> {
-    let core = task_report(CORE_TASK).await.map_err(ArmError::upstream)?;
+    let core = task_report(CORE_TASK).await.map_err(|why| ArmError::upstream(&why))?;
     if !core.present {
         return Err(ArmError::reported(
             ArmFailureKind::Refused,
-            format!(
+            &format!(
                 "continuum install --supervisor: no installed release on this machine (the {CORE_TASK} task is absent). \
                  Run the installer once — `powershell -ExecutionPolicy Bypass -File .\\install.ps1` from the checkout — \
                  which stages the release and registers it; `continuum install` converges an installed machine."
             ),
         ));
     }
-    let sid = caller_sid().await.map_err(ArmError::upstream)?;
+    let sid = caller_sid().await.map_err(|why| ArmError::upstream(&why))?;
     // Both tasks are read before the verdict now (the seam takes both reports): on a machine
     // with no installed release this is one extra scheduler query and the same answer.
-    let deploy = task_report(DEPLOY_TASK).await.map_err(ArmError::upstream)?;
-    let before = judge(&core, &deploy, &sid).map_err(ArmError::upstream)?;
+    let deploy = task_report(DEPLOY_TASK).await.map_err(|why| ArmError::upstream(&why))?;
+    let before = judge(&core, &deploy, &sid).map_err(|why| ArmError::upstream(&why))?;
     if before.is_empty() {
         println!(
             "✓ supervisor: converged — {CORE_TASK} S4U at boot (state {}), {DEPLOY_TASK} S4U every {DEPLOY_EVERY_MIN} min (state {})",
@@ -205,7 +205,7 @@ pub fn register_elevated_plan(_plan_path: &Path, _plan_sha: &str) -> Result<(), 
 
 /// The installed ContinuumCore task's description under one name on every platform.
 pub async fn core_task_description() -> Result<Option<String>, ArmError> {
-    let report = task_report(CORE_TASK).await.map_err(ArmError::upstream)?;
+    let report = task_report(CORE_TASK).await.map_err(|why| ArmError::upstream(&why))?;
     Ok(if report.present { Some(report.description) } else { None })
 }
 
@@ -213,7 +213,7 @@ pub async fn core_task_description() -> Result<Option<String>, ArmError> {
 /// the CLI arm says so and skips rather than guessing. (Windows: always some.)
 pub async fn user_path() -> Result<Option<String>, ArmError> {
     // An environment read states its own wall: thirty seconds.
-    let value = powershell("[Environment]::GetEnvironmentVariable('PATH','User')", std::time::Duration::from_secs(30)).await.map_err(ArmError::upstream)?;
+    let value = powershell("[Environment]::GetEnvironmentVariable('PATH','User')", std::time::Duration::from_secs(30)).await.map_err(|why| ArmError::upstream(&why))?;
     Ok(Some(value))
 }
 
@@ -224,7 +224,7 @@ pub async fn add_dir_to_user_path(dir: &Path) -> Result<(), ArmError> {
         dir.display().to_string().replace('\'', "''")
     );
     // An environment write states its own wall: thirty seconds.
-    powershell(&script, std::time::Duration::from_secs(30)).await.map(|_| ()).map_err(ArmError::upstream)
+    powershell(&script, std::time::Duration::from_secs(30)).await.map(|_| ()).map_err(|why| ArmError::upstream(&why))
 }
 
 // The macOS arms' refusals, in this platform's own words: the arm exists on one OS only.
@@ -356,4 +356,45 @@ pub async fn check_browser_drift(
             .map_err(|why| report_check_failure("browser release", why))
             .map(|_| String::new())
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// The walk's platform facts (Fable, review of #6381 finding 2): which arms exist here, what
+// --user means, and what the elevated child does are each stated by this adapter — install.rs
+// names no OS. One supervisor entry carries both injections; this platform uses its own.
+// ---------------------------------------------------------------------------
+
+/// Whether this platform's CLI arm is in the binary yet: yes — the slot carries its CLI and
+/// the user PATH exists here.
+pub const CLI_ARM_PRESENT: bool = true;
+
+/// This platform has its arms in the binary (the upfront refusal belongs to platforms that do
+/// not — unix_generic states its own).
+pub fn install_guard() -> Result<(), String> { Ok(()) }
+
+/// --user is the macOS agent choice; Windows registers the S4U task — base's own words.
+pub fn user_choice_ok(user: bool) -> Result<(), String> {
+    if user {
+        Err("--user is the macOS agent choice; Windows registers the S4U task".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// The elevated child on Windows: the per-release Rust registrar is retired — base's fact,
+/// stated by this adapter (the shared installer provisions the protected supervisor once).
+pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), String> {
+    Ok(register_elevated_plan(plan, sha256)?)
+}
+
+/// The supervisor arm under one name on every platform: this OS's S4U task registration over
+/// the injected judgment; the launchd pieces and the save-rail closures are not this OS's.
+pub async fn install_supervisor<STOP, StopFut, UP, UpFut>(
+    check_only: bool,
+    injections: super::SupervisorInjections,
+    _stop_core: STOP,
+    _up: UP,
+) -> Result<ArmReport, ArmError> {
+    install_supervisor_arm(check_only, injections.judge).await
 }

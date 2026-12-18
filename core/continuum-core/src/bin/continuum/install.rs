@@ -10,18 +10,6 @@ use continuum_host::install::registrar::{RegistrarMode, RegistrarOutcome};
 // =============================================================================
 
 pub(super) async fn install(options: supervisor_install::InstallOptions) -> Result<(), String> {
-    // Runtime platform dispatch — cfg eliminated per ratchet rule.
-    use std::env::consts::OS as CURRENT_OS;
-
-    if !matches!(CURRENT_OS, "windows" | "macos") {
-        let _ = options;
-        return Err(format!(
-            "continuum install: this platform's arms are not in the binary yet — \
-             the Linux arm (`systemd --user` + linger) is owed; Windows and macOS are here. \
-             Until it lands: tools/scripts/install-service.sh ({CURRENT_OS} arm)."
-        ));
-    }
-
     // The sudo refusal runs before anything stops or writes (card 77ec829d's DoD): an install
     // run whole as the superuser is refused here, and the running core stays as it was. The
     // --elevated child is exempt by construction — it IS the one privileged step, relaunched
@@ -30,54 +18,18 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
         continuum_host::installing_account::refuse_superuser()?;
     }
 
-    if CURRENT_OS == "macos" {
-        if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
-            for line in continuum_host::install::register_elevated_lines(plan, sha)? {
-                println!("{line}");
-            }
-            return Ok(());
-        }
-        let check = options.check;
-        let mut reports: Vec<(supervisor_install::Arm, supervisor_install::ArmReport)> = Vec::new();
-        let mut failed: Vec<(supervisor_install::Arm, String)> = Vec::new();
-        let mut take = |arm: supervisor_install::Arm, r: Result<supervisor_install::ArmReport, String>| match r {
-            Ok(report) => reports.push((arm, report)),
-            Err(why) => {
-                println!("✗ {}: {why}", arm.name());
-                failed.push((arm, why));
-            }
-        };
-        if options.runs(supervisor_install::Arm::Supervisor) {
-            take(supervisor_install::Arm::Supervisor, install_supervisor_agent(check, options.user).await);
-        }
-        if options.runs(supervisor_install::Arm::Core) {
-            take(supervisor_install::Arm::Core, install_core(check).await);
-        }
-        if options.runs(supervisor_install::Arm::Airc) {
-            take(supervisor_install::Arm::Airc, install_airc(check).await);
-        }
-        if options.runs(supervisor_install::Arm::Cli) {
-            // The macOS CLI arm (PATH copies follow the slot's CLI) is owed: on this OS the
-            // slot carries no CLI descriptor yet. Said, never counted as converged.
-            if options.cli {
-                return Err("install --cli: the macOS CLI arm is not in the binary yet (the slot carries no CLI descriptor on this OS)".to_string());
-            }
-            println!("  cli: the macOS arm is owed — skipped, not counted");
-        }
-        return finish_install(check, &reports, &failed);
-    }
+    // This file names no OS (Fable, review of #6381 finding 2): which arms exist here, what
+    // --user means, and what the elevated child does are each the adapters' to state — a
+    // runtime string compare would be the same branch as #[cfg], hidden from the ratchet.
+    continuum_host::install::install_guard()?;
 
-    // CURRENT_OS == "windows" — and every name below exists on every platform: the
-    // OS difference lives in the adapter's answer, never in a branch here.
     if options.elevated {
         if let (Some(plan), Some(sha)) = (options.plan.as_deref(), options.plan_sha.as_deref()) {
-            continuum_host::install::register_elevated_plan(plan, sha)?;
-            return Ok(());
+            return continuum_host::install::run_elevated_child(plan, sha);
         }
     }
-    if options.user {
-        return Err("install --user is the macOS agent choice; Windows registers the S4U task".to_string());
-    }
+    continuum_host::install::user_choice_ok(options.user)?;
+
     let check = options.check;
     // Every arm runs, whatever the one before it did: an arm that cannot do its
     // job is REPORTED as one remaining drift (with its reason) and the next arm
@@ -93,18 +45,29 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
             failed.push((arm, why));
         }
     };
-    // 1. The supervisor: a core can only be handed to a prepared one.
+    // 1. The supervisor: a core can only be handed to a prepared one. Both injections travel
+    //    whole; each adapter uses what this OS owns and ignores the rest.
     if options.runs(supervisor_install::Arm::Supervisor) {
-        take(supervisor_install::Arm::Supervisor, supervisor_arm_result(check).await);
+        take(supervisor_install::Arm::Supervisor, supervisor_arm_result(check, options.user).await);
     }
-    //    staged into the slot and handed to the supervisor — `reboot --service`, the
-    //    same path the unattended consumer takes. Hand-run, the tip is what you have.
+    // 2. The core: built from HEAD, staged into the slot and handed to the supervisor —
+    //    `reboot --service`, the same path the unattended consumer takes. Hand-run, the tip
+    //    is what you have.
     if options.runs(supervisor_install::Arm::Core) {
         take(supervisor_install::Arm::Core, install_core(check).await);
     }
-    // 3. The CLI on PATH follows the slot's CLI (fresh after a stage).
+    // 3. The CLI on PATH follows the slot's CLI (fresh after a stage) — where this platform
+    //    has that arm; where it is owed, the adapter's fact says so and the walk skips it,
+    //    said but never counted as converged. Arm order is presentation only: each runs
+    //    whatever the one before it did.
     if options.runs(supervisor_install::Arm::Cli) {
-        take(supervisor_install::Arm::Cli, install_cli(check).await);
+        if continuum_host::install::CLI_ARM_PRESENT {
+            take(supervisor_install::Arm::Cli, install_cli(check).await);
+        } else if options.cli {
+            return Err("install --cli: this platform's CLI arm is not in the binary yet".to_string());
+        } else {
+            println!("  cli: this platform's CLI arm is owed — skipped, not counted");
+        }
     }
     // 4. The mesh: airc installed and started at login.
     if options.runs(supervisor_install::Arm::Airc) {
@@ -113,11 +76,27 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     finish_install(check, &reports, &failed)
 }
 
-/// The Windows supervisor arm's result on the walk's channel: the typed error crosses the host
-/// boundary whole and is rendered once at this seam between arm and walk — never flattened at
-/// the call site (review of #6381, item 1).
-async fn supervisor_arm_result(check: bool) -> Result<supervisor_install::ArmReport, String> {
-    Ok(continuum_host::install::install_supervisor_arm(check, continuum_cli_lifecycle::supervisor_install::judge_scheduled_tasks).await?)
+/// The supervisor arm on the walk's channel: both injections built once for every platform —
+/// each adapter uses what this OS owns and ignores the rest — and the typed error rendered once
+/// at this seam between arm and walk, never flattened at the call site (review of #6381).
+async fn supervisor_arm_result(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
+    use supervisor_install::{ArmMode, MacosSupervisorArm, SupervisorDomain};
+    let injections = continuum_host::install::SupervisorInjections {
+        judge: continuum_cli_lifecycle::supervisor_install::judge_scheduled_tasks,
+        macos: MacosSupervisorArm {
+            mode: if check { ArmMode::CheckOnly } else { ArmMode::Converge },
+            domain: if user { SupervisorDomain::UserAgent } else { SupervisorDomain::System },
+            socket: socket_path(),
+            home: home_dir()?,
+            slot: continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?
+                .join("bin")
+                .join("continuum-core-server"),
+            resolve_artifact: resolve_core_artifact_for_arm,
+            command_of: direct_core_command,
+            library_path_on: apply_runtime_library_path_for_arm,
+        },
+    };
+    Ok(continuum_host::install::install_supervisor(check, injections, || stop_core_for_arm(), core_is_up).await?)
 }
 
 /// The bin's engine-slot fact behind the host seam: base propagated its words into the install
@@ -277,7 +256,6 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
         println!("✗ core: drifted; `continuum install` builds HEAD, stages it and hands it to the supervisor");
         return Ok(ArmReport::read_only(1));
     }
-    let is_windows = std::env::consts::OS == "windows";
     // Reuse beats rebuild, under one name on every platform: the host adapter's pair when it
     // matches HEAD, else the installed slot's own pair (the slot exists only on Windows; the
     // adapter answers None elsewhere).
@@ -288,24 +266,24 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
         None => slot_prebuilt_pair(running.as_deref(), &head).await,
     };
     let options = RebootOptions {
-        service: is_windows,
+        // The adapter's compile-time fact: whether a reboot hands this core to a registered
+        // system service — stated once per platform, never compared at run time here.
+        service: continuum_host::install::SERVICE_HANDOFF,
         operator_present: true,
         stage_prebuilt,
         prebuilt,
         ..Default::default()
     };
-    // The Windows engine-receipt requirement lived here behind a cfg branch. install.rs names
-    // no OS branch, and reboot's field stays gated there: a staged service handoff now takes
-    // reboot's published-engine promotion path instead. Flagged on the PR — if that is a
-    // regression, the follow-up makes the field universal in reboot.rs (whose own cleanup is
-    // a card of its size).
+    // The engine-receipt requirement once lived here behind a cfg branch; the service handoff
+    // is now the adapter's stated fact above, and reboot's field stays gated there: a staged
+    // service handoff takes reboot's published-engine promotion path instead.
     reboot(options).await.map_err(|error| error.to_string())?;
-    // Post-reboot engine drift check (Windows only).
-    if is_windows {
-        let drift = continuum_host::install::check_engine_drift(&repo, active_engine_slot).await?; // same propagation as base (review item 2)
-        if !drift.is_empty() {
-            return Err(format!("install: engine handoff did not converge: {drift}"));
-        }
+    // Post-reboot convergence: the universal check answers this platform's own fact — an empty
+    // string where no engine slot exists — so it runs wherever the walk runs, and its Err still
+    // fails the install (review item 2).
+    let drift = continuum_host::install::check_engine_drift(&repo, active_engine_slot).await?;
+    if !drift.is_empty() {
+        return Err(format!("install: engine handoff did not converge: {drift}"));
     }
     let now = running_build_sha().await;
     match now.as_deref() {
@@ -467,52 +445,21 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
     }
 }
 
-/// The macOS supervisor arm under one name on every platform: the body lives in the adapter
-/// (cli-lifecycle owns launchd), and this passes the bin's own pieces — the socket, the home,
-/// the slot path, the artifact/command/library-path computations, the save-rail stop, and the
-/// core probe. On every other platform the adapter answers with this arm's refusal.
-pub(super) async fn install_supervisor_agent(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
-    use supervisor_install::{ArmMode, MacosSupervisorArm, SupervisorDomain};
-    let socket = socket_path();
-    let home = home_dir()?;
-    // The slot the registration stages into: `resolve_core_artifact` prefers an installed
-    // one over a fresh build, so on a node that already has a slot this registers what is
-    // in it; the core arm (or `reboot`) is what brings HEAD to the slot.
-    let slot = continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?
-        .join("bin")
-        .join("continuum-core-server");
-    Ok(continuum_host::install::install_supervisor_macos_arm(
-        MacosSupervisorArm {
-            mode: if check { ArmMode::CheckOnly } else { ArmMode::Converge },
-            domain: if user { SupervisorDomain::UserAgent } else { SupervisorDomain::System },
-            socket,
-            home,
-            slot,
-            resolve_artifact: resolve_core_artifact_for_arm,
-            command_of: direct_core_command,
-            library_path_on: apply_runtime_library_path_for_arm,
-        },
-        || stop_core_for_arm(),
-        core_is_up,
-    )
-    .await?)
-}
-
 /// The bin's artifact resolver behind the arm's typed error (the adapter answers ArmError).
 fn resolve_core_artifact_for_arm() -> Result<std::path::PathBuf, continuum_host::install::ArmError> {
-    resolve_core_artifact().map_err(continuum_host::install::ArmError::upstream)
+    resolve_core_artifact().map_err(|why| continuum_host::install::ArmError::upstream(&why))
 }
 
 /// The bin's library-path computation behind the arm's typed error.
 fn apply_runtime_library_path_for_arm(cmd: &mut std::process::Command) -> Result<(), continuum_host::install::ArmError> {
-    apply_runtime_library_path(cmd).map_err(continuum_host::install::ArmError::upstream)
+    apply_runtime_library_path(cmd).map_err(|why| continuum_host::install::ArmError::upstream(&why))
 }
 
 /// The save-rail stop behind the arm's typed error.
 async fn stop_core_for_arm() -> Result<(), continuum_host::install::ArmError> {
     // The arm's body discards the outcome (`let _ = stop_core().await?`): the save rail has
     // printed what it saved; only the failure travels.
-    stop_with(true).await.map(|_| ()).map_err(continuum_host::install::ArmError::upstream)
+    stop_with(true).await.map(|_| ()).map_err(|why| continuum_host::install::ArmError::upstream(&why))
 }
 
 /// `continuum uninstall`: unregister the job from launchd (both domains). The staged binary

@@ -111,3 +111,48 @@ pub async fn check_browser_drift(
 ) -> Result<String, super::InstallCheckError> {
     Ok(String::new())
 }
+
+
+// ---------------------------------------------------------------------------
+// The walk's platform facts (Fable, review of #6381 finding 2): which arms exist here, what
+// --user means, and what the elevated child does are each stated by this adapter — install.rs
+// names no OS. One supervisor entry carries both injections; this platform uses its own.
+// ---------------------------------------------------------------------------
+
+/// Whether this platform's CLI arm is in the binary yet: no arms at all here — the guard
+/// refuses before any walk runs; the value keeps the shape honest if one ever did.
+pub const CLI_ARM_PRESENT: bool = false;
+
+/// The upfront refusal, stated by the platform that owes it (base's words, minus the runtime
+/// OS interpolation this file replaces with its own knowledge).
+pub fn install_guard() -> Result<(), String> {
+    Err("continuum install: this platform's arms are not in the binary yet — \
+the Linux arm (`systemd --user` + linger) is owed; Windows and macOS are here. \
+Until it lands: tools/scripts/install-service.sh".to_string())
+}
+
+/// Unreachable behind the guard, but stated rather than missing.
+pub fn user_choice_ok(_user: bool) -> Result<(), String> { Ok(()) }
+
+/// Unreachable behind the guard; this platform's own refusal would answer if it ever ran.
+pub fn run_elevated_child(plan: &Path, sha256: &str) -> Result<(), String> {
+    Ok(register_elevated_plan(plan, sha256)?)
+}
+
+/// The supervisor arm under one name on every platform: this OS owns no supervision yet —
+/// its own refusal answers (the guard normally refuses before the walk ever runs).
+pub async fn install_supervisor<STOP, StopFut, UP, UpFut>(
+    _check_only: bool,
+    injections: super::SupervisorInjections,
+    stop_core: STOP,
+    up: UP,
+) -> Result<ArmReport, ArmError>
+where
+    STOP: FnOnce() -> StopFut,
+    StopFut: std::future::Future<Output = Result<(), ArmError>>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
+{
+    let _ = injections.judge;
+    install_supervisor_macos_arm(injections.macos, stop_core, up).await
+}
