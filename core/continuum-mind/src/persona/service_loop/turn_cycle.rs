@@ -315,11 +315,6 @@ pub(super) async fn run_turn_cycle(
             // against whatever the serving daemon has resident. Never
             // fabricate a Pass over a broken lane
             // ([[fallbacks-are-illegal-fail-loud]]).
-            tracing::warn!(
-                lamport = msg.lamport,
-                error = %error,
-                "deliberation inference FAILED — skipping turn (not a chosen silence)"
-            );
             continuum_base::probe!(
                 class = "persona.turn.inference_failed",
                 persona = %ctx.identity.agent_name,
