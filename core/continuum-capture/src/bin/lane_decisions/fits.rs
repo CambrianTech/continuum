@@ -362,20 +362,27 @@ pub fn switch_cost(windows: &[&Window]) -> Option<super::world::NodeCosts> {
     Some(super::world::NodeCosts { step: std::time::Duration::from_secs_f64(step_cost.max(0.0)), switch: std::time::Duration::from_secs_f64(switch_beyond.max(0.0)) })
 }
 
-#[test]
-fn interleaved_prefills_follow_last_step_and_count_only_returns() {
-    let step = |id, remaining| Step {
-        mind: PersonaId(uuid::Uuid::from_u128(id)),
-        tokens: 1,
-        at: 0,
-        took: 0.25,
-        live: None,
-        switched: true,
-        remaining,
-    };
-    let rows = Prefill::in_completion_order(&[step(1, 3), step(2, 1), step(1, 2), step(1, 2), step(3, 1)]);
-    assert_eq!(rows.iter().map(|p| p.last).collect::<Vec<_>>(), [1, 2, 3, 4]);
-    assert_eq!(rows.iter().map(|p| p.interruptions).collect::<Vec<_>>(), [0, 1, 0, 0]);
-    assert_eq!(rows[1].tokens, 2);
-    assert_eq!(rows[1].engine, 0.5);
+#[cfg(test)]
+mod tests {
+    use super::{PersonaId, Prefill, Step};
+
+    // What this catches: flushing open prefills in map order changes the cost fit
+    // between replays. A switch onto a new prefill is not an interruption.
+    #[test]
+    fn interleaved_prefills_follow_last_step_and_count_only_returns() {
+        let step = |id, remaining| Step {
+            mind: PersonaId(uuid::Uuid::from_u128(id)),
+            tokens: 1,
+            at: 0,
+            took: 0.25,
+            live: None,
+            switched: true,
+            remaining,
+        };
+        let rows = Prefill::in_completion_order(&[step(1, 3), step(2, 1), step(1, 2), step(1, 2), step(3, 1)]);
+        assert_eq!(rows.iter().map(|p| p.last).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(rows.iter().map(|p| p.interruptions).collect::<Vec<_>>(), [0, 1, 0, 0]);
+        assert_eq!(rows[1].tokens, 2);
+        assert_eq!(rows[1].engine, 0.5);
+    }
 }
