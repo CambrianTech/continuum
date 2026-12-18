@@ -503,3 +503,15 @@ Found while preparing it (Codex, 06:17-06:19Z; his readings, not re-checked by F
   a stable snapshot predicts nothing; its unit test accepts empty. It needs the current pass's prefix kept apart
   from actual residency, and a test that predicts after an eviction. Whether the live SAGE path uses that pager is
   not established. Owner: Codex.
+
+**Fidelity follows use, both ways** (Joel, 2026-12-18: "More experts and the ones used intensely increased fidelity
+and vice versa"; "maybe it's not also getting rid of unuseful experts to optimize"). Removal is one lever among
+several. The same memory holds MORE experts when the rarely used ones are stored cheaply, and the ones a mind uses
+hard get the bytes back as higher fidelity, the way a renderer spends texture detail where the camera looks. It
+moves both ways: an expert whose use rises is promoted, one whose use falls is demoted, never a one-way squeeze
+("Control both ways"). The first trace is collected once and records, per mind: ordered routing; use per expert
+(count and how much of the output it carries); which experts fire together (batching minds that share experts
+reads fewer bytes per step); and how alike two experts' outputs are on the same input (near-duplicates share one
+stored copy plus a difference). Codex's first offline read (K3 trace, 8 decode cycles) had recency and prior-group
+overlap nearly tied, which is why the popular-set rule alone is not expected to be the whole gain. Validator: at
+equal memory, uniform precision against use-weighted precision, scored end to end on unseen work.
