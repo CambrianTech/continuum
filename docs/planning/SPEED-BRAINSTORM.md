@@ -574,8 +574,8 @@ class and other sage components for this type of thing. It's universal."
 
 **What it costs today (measured).** The 5090, Codex, 2026-12-18 17:25-17:40Z on 97c6ab9b28 + patches: 532 inbound
 copies enqueued 903.56 GB and took 85.66 s of a 900 s window; Sahar and Kimi left 265 and 260 times, after a median
-35 and 34 steps. The first step after a bind cost +0.355 ms at p50 over 656 pairs, so the cost is the bytes, not
-the bind. The M5, 88bfe46968, 16:55-18:25Z: 97.6% of resident prompt tokens reused, and five re-prefills (125k,
+35 and 34 steps. Across 16:40-18:10Z the first step after a bind cost +0.355 ms at p50 over the next, on 656
+same-mind pairs (504 of them in that window): that is the step after the bind, not the bind's own time. The M5, 88bfe46968, 16:55-18:25Z: 97.6% of resident prompt tokens reused, and five re-prefills (125k,
 100k, 70k, 57k, 43k tokens) are over half of the 700,821 prefilled.
 
 **What exists (read on canary c9e1fba780; file headers and traits, not every body).**
@@ -615,8 +615,9 @@ extent replay and placement), not who leaves:
    for equal-sized, equal-cost minds (Codex); with unequal bytes and restore prices it is a reference arm, not the
    optimum, so each arm is scored in bytes and seconds, never in misses;
 3. predicted need: the same rule on a prediction made only from the past (`slice/room.rs`'s).
-Scored by bytes moved, seconds moving and tokens re-prefilled at equal memory. If 1 is near 2 the cost is
-elsewhere and no learner is built. If 3 closes most of the gap, it ships as the
+Scored by bytes moved, seconds moving and tokens re-prefilled at equal memory. The gate is 3 against 1 directly, on
+held-out traces: cost, continuity and tail wait at equal budget, whatever 2 reads (with unequal costs 3 can beat
+both; Codex). If 3 closes most of the gap, it ships as the
 incumbent and a learner is only a challenger. `replay` hands a policy outcomes only for actions that were taken,
 so the hindsight and predicted arms need the room simulated (`slice/sim.rs`), not record replay alone.
 
