@@ -305,12 +305,20 @@ impl<G: Send> SeatRun<G> {
                 self.phase = self.before;
                 Heard::Kept { why: Arc::clone(why) }
             }
+            SeatState::ReleaseRefused { why } => {
+                // Only the answer to Release permits another explicit attempt.
+                if self.phase == Phase::Releasing {
+                    self.phase = Phase::Quarantined;
+                }
+                Heard::Quarantined { why: Arc::clone(why) }
+            }
             SeatState::Quarantined { why } => {
-                self.phase = Phase::Quarantined;
+                if !matches!(self.phase, Phase::Releasing | Phase::Gone) {
+                    self.phase = Phase::Quarantined;
+                }
                 // The engine reports quarantine before the refused step. Once its id is
                 // cleared that reply cannot drive release. Ask once through the uncertain
-                // path, retaining every guard until Released. A refusal of release itself
-                // has no step in flight and must never cause a retry loop.
+                // path, retaining every guard until Released.
                 if self.in_flight.take().is_some() {
                     return self.uncertain(port);
                 }
