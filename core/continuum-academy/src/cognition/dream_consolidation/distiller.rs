@@ -337,12 +337,12 @@ impl SemanticDistiller {
         let format = DistilledLesson::format(listed)?;
         let prompt = LessonPrompt { lens: &lens, block: &block, format: &format };
         let mut room = LessonRoom::for_mind(persona_id)?;
-        let lesson = loop {
+        let (lesson, request) = loop {
             let response = self.generate_lesson(&prompt, persona_id, room).await?;
             let read = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed]);
             let stop = room.record(persona_id, &response, read.is_ok());
             match read {
-                Ok(lesson) => break lesson,
+                Ok(lesson) => break (lesson, response.request_id),
                 Err(unreadable) if stop == Some(EmissionStop::CutMidAnswer) => {
                     match room.after_cut(persona_id, response.usage.output_tokens)? {
                         Some(larger) => room = larger,
@@ -352,6 +352,19 @@ impl SemanticDistiller {
                 Err(unreadable) => return Err(unreadable.into()),
             }
         };
+        // The marker that a generation was a dream's belief review: the 5090's analysis pairs it with the engine's
+        // own record of the same request (Codex, 2026-12-18; removed as narration in #6441 and restored).
+        if !prior_beliefs.is_empty() {
+            continuum_base::probe!(
+                class = "dream.review.verdict",
+                persona = ?persona_id,
+                request = ?request,
+                reviewed = prior_beliefs.len(),
+                superseded = lesson.supersedes.len(),
+                unlisted = ?lesson.unlisted,
+                "belief-review verdict, as the lesson's typed field"
+            );
+        }
         if lesson.content.is_empty() {
             return Err(DistillError::EmptyDistillation);
         }
