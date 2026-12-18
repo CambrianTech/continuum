@@ -79,7 +79,7 @@ impl Resident {
 
     /// Her act: the generation that emits the call rides the caller, bound by the act seam.
     fn act(&self, generation: &str) -> Ctx {
-        Ctx { caller: Some(CallerIdentity::local_persona(self.airc.peer_id()).issued_by(generation.into())), ..Default::default() }
+        Ctx { caller: Some(CallerIdentity::local_persona(self.airc.peer_id()).issued_by(crate::persona::training_producer::test_support::id(generation).to_string())), ..Default::default() }
     }
 
     fn submit(&self) -> WorkSubmit {
@@ -124,7 +124,7 @@ impl Resident {
         Ok(stored_credit_rows(&self.data(), self.name)
             .await
             .into_iter()
-            .find(|row| row.receipts.iter().any(|r| r.submitted_request_id == generation))
+            .find(|row| row.receipts.iter().any(|r| r.submitted_request_id == crate::persona::training_producer::test_support::id(generation)))
             .ok_or("the staged row carries the generation")?)
     }
 
@@ -175,7 +175,7 @@ pub(super) async fn an_ordinary_submit_binds_the_turn_that_issued_it_through_rev
     let recorded: reviewed::PendingCreditBinding = reviewed::read_one(&r.data(), r.name, &published.submission_id.to_string())
         .await?
         .ok_or("work/submit recorded the issuing generation before publishing")?;
-    assert_eq!(recorded.selection.issuing_generation, "issuing-gen");
+    assert_eq!(recorded.selection.issuing_generation, crate::persona::training_producer::test_support::id("issuing-gen"));
 
     let review_card = r.review_card(published.submission_id);
     let held = r.airc.claim_work_card(airc_lib::ClaimWorkCard { card_id: review_card, ttl_ms: 60_000 }).await?;
@@ -206,7 +206,7 @@ pub(super) async fn an_ordinary_submit_binds_the_turn_that_issued_it_through_rev
     let kept: reviewed::PendingCreditBinding = reviewed::read_one(&reopened, r.name, &published.submission_id.to_string())
         .await?
         .ok_or("the pending record is retained")?;
-    assert_eq!(kept.selection.issuing_generation, "issuing-gen", "a retry never reattributes the work");
+    assert_eq!(kept.selection.issuing_generation, crate::persona::training_producer::test_support::id("issuing-gen"), "a retry never reattributes the work");
     Ok(())
 }
 
@@ -318,7 +318,7 @@ pub(super) async fn a_retry_from_a_persisted_unpublished_record_keeps_the_first_
         &r.data(),
         r.name,
         r.persona,
-        reviewed::PendingSelection { publication: r.publication(submission)?, issuing_generation: "first-gen".into() },
+        reviewed::PendingSelection { publication: r.publication(submission)?, issuing_generation: crate::persona::training_producer::test_support::id("first-gen") },
     )
     .await?;
     let board = r.airc.work_board_in(&r.room).await?;
@@ -335,7 +335,7 @@ pub(super) async fn a_retry_from_a_persisted_unpublished_record_keeps_the_first_
     let kept: reviewed::PendingCreditBinding = reviewed::read_one(&r.data(), r.name, &submission.to_string())
         .await?
         .ok_or("the record is retained")?;
-    assert_eq!(kept.selection.issuing_generation, "first-gen", "the act that made it, not the retry");
+    assert_eq!(kept.selection.issuing_generation, crate::persona::training_producer::test_support::id("first-gen"), "the act that made it, not the retry");
 
     let review_card = r.review_card(submission);
     let held = r.airc.claim_work_card(airc_lib::ClaimWorkCard { card_id: review_card, ttl_ms: 60_000 }).await?;
@@ -358,7 +358,7 @@ pub(super) async fn a_refused_record_publishes_nothing() -> TestResult {
         &r.data(),
         r.name,
         r.persona,
-        reviewed::PendingSelection { publication: other, issuing_generation: "other-gen".into() },
+        reviewed::PendingSelection { publication: other, issuing_generation: crate::persona::training_producer::test_support::id("other-gen") },
     )
     .await?;
     let mut attempt = r.params.clone();
@@ -433,7 +433,7 @@ pub(super) async fn a_checkout_derived_submit_publishes_her_patch_and_records_it
     let recorded: reviewed::PendingCreditBinding = reviewed::read_one(&r.data(), r.name, &published.submission_id.to_string())
         .await?
         .ok_or("the issuing generation is recorded")?;
-    assert_eq!(recorded.selection.issuing_generation, "issuing-gen");
+    assert_eq!(recorded.selection.issuing_generation, crate::persona::training_producer::test_support::id("issuing-gen"));
     Ok(())
 }
 

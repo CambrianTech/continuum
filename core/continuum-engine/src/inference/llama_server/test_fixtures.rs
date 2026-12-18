@@ -15,7 +15,7 @@ pub fn generation_has_exited(generation: &crate::inference::slots::EngineGenerat
 pub(super) fn target(id: &str) -> ServingTarget {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     ServingTarget {
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        host_prompt_cache_mib: 0,
         model: Model {
             weights_bytes: None,
             mmproj_bytes: None,

@@ -90,7 +90,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                 provider: "scripted".into(),
                 usage: UsageMetrics::default(),
                 response_time_ms: 0,
-                request_id: format!("step-{step}"),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: (step < 2).then(|| {
                     vec![ToolCall {
@@ -103,6 +103,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             });
         }
         let recorded = Arc::new(Mutex::new(Vec::<TextGenerationRequest>::new()));
@@ -213,10 +214,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                     .collect::<Vec<_>>()
                     .join("\n");
                 assert!(text.contains(task));
-                if framing.self_initiated {
-                    assert!(!text.contains("This message names you"),
-                    "a priority input must not rewrite the original self-turn's addressing fact");
-                }
+                assert!(!text.contains("This message names you"), "no addressing instruction reaches her prompt");
                 assert_eq!(
                     text.matches(&later_message.text).count(),
                     usize::from(index > 1)

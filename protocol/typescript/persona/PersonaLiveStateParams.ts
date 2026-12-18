@@ -9,10 +9,10 @@ export type PersonaLiveStateParams = {
  */
 persona: string, 
 /**
- * Look back from this epoch-ms (default: the last six hours).
+ * Look back from this epoch-ms.
  */
-sinceMs?: number, 
+sinceMs: number, 
 /**
- * How many recent turns to list (default 10).
+ * How many recent turns to list, newest last.
  */
-turns?: number, };
+turns: number, };

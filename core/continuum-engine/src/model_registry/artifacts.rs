@@ -28,9 +28,7 @@ pub fn resolve_model_artifacts(model: &mut Model) {
 /// exists to prevent. Callers that resolve a path by another route (`attach_local_artifact`
 /// after a pull) call this too, so a row never carries a path without its size.
 pub fn hydrate_artifact_sizes(model: &mut Model) {
-    model.weights_bytes = resolve_gguf_for_model(model)
-        .map(|p| total_gguf_bytes(&p))
-        .filter(|n| *n > 0);
+    model.weights_bytes = resolve_gguf_for_model(model).and_then(|p| resident_weight_bytes(&p));
     // `Some(0)` when the model HAS NO PROJECTOR — that is a real, known fact, not a
     // missing measurement. `None` is reserved for "we could not resolve it", so a
     // consumer can tell "this model holds no projector bytes" apart from "nobody has
@@ -40,6 +38,36 @@ pub fn hydrate_artifact_sizes(model: &mut Model) {
         None => Some(0),
         Some(path) => fs::metadata(path).ok().map(|md| md.len()),
     };
+}
+
+/// The weight bytes a model keeps resident while it serves, measured by the engine without allocating them
+/// (`llama::PooledContextPlanner`: device and host, less what its loader reads from the file on demand). The file size
+/// is not it: Qwen4 35B A3B Q4_K_M is 32.9 GB of files and 21.4 GB resident (its per-layer n-gram table, 11.5 GB, is
+/// read on demand; the M5, 2026-12-11), so the planner sized it at the files and never chose it on a 32.5 GB budget.
+/// Measured once per artifact path. `None` when the engine cannot load it, said loudly (the footprint then reads the files).
+fn resident_weight_bytes(first: &Path) -> Option<u64> {
+    static MEASURED: std::sync::OnceLock<dashmap::DashMap<PathBuf, Option<u64>>> = std::sync::OnceLock::new();
+    let measured = MEASURED.get_or_init(dashmap::DashMap::new);
+    if let Some(hit) = measured.get(first) {
+        return *hit;
+    }
+    let started = std::time::Instant::now();
+    let resident = match llama::PooledContextPlanner::open(first, -1) {
+        Ok(planner) => {
+            let weights = planner.weights();
+            continuum_base::probe!(class = "serving.weights.measured", path = %first.display(), device = weights.device, host = weights.host,
+                on_demand = weights.on_demand, resident = weights.resident(), files = total_gguf_bytes(first), ms = started.elapsed().as_millis() as u64,
+                "a model's resident weight bytes, measured by the engine without allocating them");
+            Some(weights.resident()).filter(|n| *n > 0)
+        }
+        Err(refused) => {
+            continuum_base::probe!(class = "serving.weights.refused", path = %first.display(), error = %refused,
+                "the engine could not measure a model's weights: the planner sizes it by its files");
+            None
+        }
+    };
+    measured.insert(first.to_path_buf(), resident);
+    resident
 }
 
 /// Total on-disk weight bytes for a GGUF artifact — SUMS ALL SHARDS of a split
@@ -275,7 +303,7 @@ fn names_the_same_base_in(registry: Option<&crate::model_registry::Registry>, se
 }
 
 pub fn resolve_local_model_dir_for_model_id(model_id: &str) -> Option<PathBuf> {
-    resolve_from_local_model_roots(model_id).and_then(|gguf| gguf.parent().map(Path::to_path_buf))
+    resolve_from_local_model_roots(model_id, None).and_then(|gguf| gguf.parent().map(Path::to_path_buf))
 }
 
 pub fn find_first_local_gguf() -> Option<PathBuf> {
@@ -320,30 +348,31 @@ fn resolve_gguf(model_id: &str, hint: Option<&str>, explicit: Option<&Path>) -> 
 }
 
 fn resolve_stored_gguf(model_id: &str, hint: Option<&str>, explicit: Option<&Path>) -> Option<PathBuf> {
+    let form = served_form(hint);
     if let Some(path) = explicit {
         let expanded = expand_user_path(path);
-        if expanded.exists() {
+        if expanded.exists() && carries_form(&expanded, form) {
             return Some(expanded);
         }
     }
 
-    if let Some(path) = resolve_from_local_model_roots(model_id) {
+    if let Some(path) = resolve_from_local_model_roots(model_id, form) {
         return Some(path);
     }
 
     if let Some(hint) = hint {
-        if let Some(path) = resolve_from_huggingface_hint(hint) {
+        if let Some(path) = resolve_from_huggingface_hint(hint, form) {
             return Some(path);
         }
     }
 
-    resolve_from_huggingface_model_id(model_id)
+    resolve_from_huggingface_model_id(model_id, form)
 }
 
-fn resolve_from_local_model_roots(model_id: &str) -> Option<PathBuf> {
+fn resolve_from_local_model_roots(model_id: &str, form: Option<&str>) -> Option<PathBuf> {
     for root in local_model_roots() {
         if let Some(dir) = find_model_dir_in_root(model_id, &root) {
-            if let Some(gguf) = first_gguf_in_dir(&dir) {
+            if let Some(gguf) = gguf_in_dir(&dir, form) {
                 return Some(gguf);
             }
         }
@@ -481,21 +510,21 @@ fn find_model_dir_in_root(model_id: &str, root: &Path) -> Option<PathBuf> {
     best.map(|(_, path)| path)
 }
 
-fn resolve_from_huggingface_hint(hint: &str) -> Option<PathBuf> {
+fn resolve_from_huggingface_hint(hint: &str, form: Option<&str>) -> Option<PathBuf> {
     let repo_slug = hf_repo_slug(hint)?;
     let cache = crate::paths::huggingface::huggingface_cache_root()?;
     let model_dir = find_hf_model_dir(&cache, &repo_slug)?;
-    find_ggufs_under_snapshots(&model_dir)
+    find_ggufs_under_snapshots(&model_dir, form)
 }
 
-fn resolve_from_huggingface_model_id(model_id: &str) -> Option<PathBuf> {
+fn resolve_from_huggingface_model_id(model_id: &str, form: Option<&str>) -> Option<PathBuf> {
     let cache = crate::paths::huggingface::huggingface_cache_root()?;
     let wanted = model_id.to_lowercase().replace('/', "--");
     let mut candidates = Vec::new();
     for entry in fs::read_dir(cache).ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().to_lowercase();
         if name.starts_with("models--") && name.contains(&wanted) {
-            if let Some(gguf) = find_ggufs_under_snapshots(&entry.path()) {
+            if let Some(gguf) = find_ggufs_under_snapshots(&entry.path(), form) {
                 candidates.push(gguf);
             }
         }
@@ -531,7 +560,7 @@ fn find_hf_model_dir(cache: &Path, repo_slug: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_ggufs_under_snapshots(model_dir: &Path) -> Option<PathBuf> {
+fn find_ggufs_under_snapshots(model_dir: &Path, form: Option<&str>) -> Option<PathBuf> {
     let snapshots = model_dir.join("snapshots");
     let mut candidates = Vec::new();
     for snap in fs::read_dir(snapshots).ok()?.flatten() {
@@ -540,7 +569,7 @@ fn find_ggufs_under_snapshots(model_dir: &Path) -> Option<PathBuf> {
         };
         for file in files.flatten() {
             let p = file.path();
-            if is_main_model_gguf(&p) {
+            if is_main_model_gguf(&p) && carries_form(&p, form) {
                 candidates.push(p);
             }
         }
@@ -563,10 +592,15 @@ fn collect_ggufs_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn first_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
+    gguf_in_dir(dir, None)
+}
+
+/// The model file in `dir` of `form` (any form when `None`), newest first.
+fn gguf_in_dir(dir: &Path, form: Option<&str>) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     for entry in fs::read_dir(dir).ok()?.flatten() {
         let p = entry.path();
-        if is_main_model_gguf(&p) {
+        if is_main_model_gguf(&p) && carries_form(&p, form) {
             candidates.push(p);
         }
     }
@@ -598,6 +632,9 @@ fn is_gguf(path: &Path) -> bool {
 /// same failure shape — the draft downloads AFTER the main weights, so
 /// mtime-newest would serve the 1.6GB head as the 27B model. Draft heads load
 /// via `--spec-draft-model`, never `-m`.
+/// Also excludes every shard of a split set but the first (`…-00003-of-00003.gguf`): a load starts at shard 1, and
+/// mtime-newest picked Qwen4's last shard as the model (the M5, 2026-12-11: the engine could not load it, and the row
+/// was sized as the whole Q8_0 set, so the planner never chose Qwen4).
 /// ONE predicate for every main-model collector; [`find_mmproj_beside`] and
 /// [`find_mtp_draft_beside`] remain the sidecar-POSITIVE scans.
 pub(crate) fn is_main_model_gguf(path: &Path) -> bool {
@@ -608,8 +645,32 @@ pub(crate) fn is_main_model_gguf(path: &Path) -> bool {
         .and_then(|s| s.to_str())
         .is_some_and(|name| {
             let name = name.to_ascii_lowercase();
-            !name.contains("mmproj") && !name.starts_with("mtp-")
+            !name.contains("mmproj") && !name.starts_with("mtp-") && !is_later_shard(&name)
         })
+}
+
+/// `…-NNNNN-of-MMMMM.gguf` with NNNNN past 1.
+fn is_later_shard(name: &str) -> bool {
+    let Some(of) = name.rfind("-of-") else { return false };
+    let Some(dash) = name[..of].rfind('-') else { return false };
+    let index = &name[dash + 1..of];
+    !index.is_empty() && index.chars().all(|c| c.is_ascii_digit()) && index.trim_start_matches('0') != "1"
+}
+
+/// The form a row serves, when its Hugging Face hint names one after the repo (`…/X-GGUF:Q4_K_M`, llama.cpp's own
+/// `-hf repo:quant` convention): a repo publishes several (Qwen4 ships Q4_K_M and Q8_0), and the row's measured speed,
+/// learning receipts and MTP draft belong to one. `None`: the hint names no form, and any form of the model serves.
+fn served_form(hint: Option<&str>) -> Option<&str> {
+    let repo_and_form = hint?.strip_prefix("huggingface.co/")?;
+    repo_and_form.rsplit_once(':').map(|(_, form)| form).filter(|form| !form.is_empty())
+}
+
+/// Whether `path` is the model file of `form` (a `-FORM.gguf` or `-FORM-00001-of-…` name), or any when no form is named.
+fn carries_form(path: &Path, form: Option<&str>) -> bool {
+    let Some(form) = form else { return true };
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let (name, form) = (name.to_ascii_lowercase(), form.to_ascii_lowercase());
+    name.ends_with(&format!("-{form}.gguf")) || name.contains(&format!("-{form}-"))
 }
 
 fn home_dir_string() -> Option<String> {

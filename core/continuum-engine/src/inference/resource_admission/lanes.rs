@@ -353,7 +353,7 @@ impl LaneAdmission {
         priority: LanePriority,
         expected_occupancy: Option<std::time::Duration>,
     ) -> ServingLanePermit {
-        let (_, acquire) = self.serving_lane_request(persona, priority, expected_occupancy);
+        let acquire = self.serving_lane_request(persona, priority, expected_occupancy);
         acquire.await
     }
 
@@ -363,7 +363,7 @@ impl LaneAdmission {
         persona: Option<uuid::Uuid>,
         priority: LanePriority,
         expected_occupancy: Option<std::time::Duration>,
-    ) -> (super::LaneWait, impl std::future::Future<Output = ServingLanePermit> + Send) {
+    ) -> impl std::future::Future<Output = ServingLanePermit> + Send {
         let (observer, progress) = self.observe(persona, priority);
         let aging = observer.clone();
         let acquire = async move {
@@ -454,7 +454,7 @@ impl LaneAdmission {
             priority,
         }
         };
-        (observer, acquire)
+        acquire
     }
 
     /// Active work and aged residents compete by ticket; only the winner tries
@@ -586,6 +586,6 @@ pub async fn acquire_serving_lane(
 }
 
 /// Observe the process gate without changing its queue policy.
-pub fn serving_lane_request(persona: Option<uuid::Uuid>, priority: LanePriority, expected: Option<std::time::Duration>) -> (super::LaneWait, impl std::future::Future<Output = ServingLanePermit> + Send) {
+pub fn serving_lane_request(persona: Option<uuid::Uuid>, priority: LanePriority, expected: Option<std::time::Duration>) -> impl std::future::Future<Output = ServingLanePermit> + Send {
     LANES.serving_lane_request(persona, priority, expected)
 }

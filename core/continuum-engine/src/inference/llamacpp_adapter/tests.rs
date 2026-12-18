@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 fn lcd_compat_launch() -> LlamaCppLaunch {
     LlamaCppLaunch {
-        model_id: "continuum-ai/qwen2.5-0.5b-instruct-GGUF".to_string(),
+        model_id: "continuum-ai/qwen2.5-0.5b-instruct-GGUF".into(),
         gguf_path: PathBuf::from("/tmp/test-qwen2.5-0.5b-instruct-q4_k_m.gguf"),
         context_length: 2048,
         n_seq_max: 1,
@@ -30,7 +30,7 @@ fn for_launch_populates_all_overrides_from_the_launch() {
         PathBuf::from("/tmp/test-qwen2.5-0.5b-instruct-q4_k_m.gguf")
     );
     assert_eq!(adapter.default_model, launch.model_id);
-    assert!(matches!(adapter.generation, GenerationSupport::Enabled { context: 2048 }));
+    assert!(matches!(adapter.generation, GenerationSupport::Enabled { context: 2048, .. }));
     assert_eq!(adapter.n_seq_max_override, Some(1));
     assert_eq!(adapter.n_ubatch_override, Some(512));
     assert_eq!(adapter.n_gpu_layers_override, Some(0));
@@ -39,9 +39,10 @@ fn for_launch_populates_all_overrides_from_the_launch() {
 fn text_request(response_format: Option<ResponseFormat>) -> TextGenerationRequest {
     TextGenerationRequest {
         messages: vec![ChatMessage {
-            role: "user".to_string(),
+            role: "user".into(),
             content: MessageContent::Text("Return JSON.".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: None,
@@ -57,17 +58,18 @@ fn text_request(response_format: Option<ResponseFormat>) -> TextGenerationReques
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 fn synthetic_llamacpp_local_model(id: &str, gguf_path: Option<PathBuf>) -> Model {
     Model {
@@ -229,7 +231,7 @@ fn try_new_from_succeeds_with_at_least_one_resolved_path() {
     }
 }
 
-/// what this catches: that the OWNED in-process page-in (`ensure_adapter`
+/// what this catches: that the OWNED in-process page-in (`wear_gene`
 /// → scheduler `set_loras` before decode, committed d763da1b7) actually
 /// LOADS a GGUF-lora produced by our own conversion path
 /// (`forge::lora_convert::mlx_to_gguf_lora`) against the real dense base
@@ -271,9 +273,10 @@ async fn owned_gene_page_in_changes_output() {
         that ignores case and non-alphanumeric characters. Reply with only the code.";
     let make_req = |adapters: Option<Vec<ActiveAdapterRequest>>| TextGenerationRequest {
         messages: vec![ChatMessage {
-            role: "user".to_string(),
+            role: "user".into(),
             content: MessageContent::Text(prompt.to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: None,
@@ -289,21 +292,22 @@ async fn owned_gene_page_in_changes_output() {
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: Some(ResponseFormat::Text),
         active_adapters: adapters,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: Some(uuid::Uuid::nil().to_string()),
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     // context_length MUST be set explicitly — the scheduler refuses the
     // GGUF's n_ctx_train (262144) fallback (would crush Metal KV alloc).
     let adapter =
-        LlamaCppAdapter::with_model_id(base.clone(), "qwen2.5-coder-3b-instruct".to_string())
+        LlamaCppAdapter::with_model_id(base, "qwen2.5-coder-3b-instruct".to_string())
             .with_context_length(2048);
 
     let out_base = adapter
@@ -313,9 +317,9 @@ async fn owned_gene_page_in_changes_output() {
         .text;
     let out_gene = adapter
         .generate_text(make_req(Some(vec![ActiveAdapterRequest {
-            name: "coder-3b-dense".to_string(),
-            path: gene.clone(),
-            domain: "code".to_string(),
+            name: "coder-3b-dense".into(),
+            path: gene,
+            domain: "code".into(),
             scale: 1.0,
         }])), crate::ai::adapter::Dispatched::fixture())
         .await
@@ -337,7 +341,7 @@ async fn owned_gene_page_in_changes_output() {
 async fn embedding_only_adapter_refuses_generation_before_model_loading() {
     let adapter = LlamaCppAdapter::with_model_id(
         PathBuf::from("/nonexistent/embedding-only.gguf"), "embedding-only".into());
-    let result = adapter.generate_text(TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture()).await;
+    let result = adapter.generate_text(TextGenerationRequest::mint(Vec::new()), crate::ai::adapter::Dispatched::fixture()).await;
     assert_eq!(result.expect_err("unsupported operation"),
         "embedding-only adapter does not support text generation");
     assert!(adapter.backend.read().is_none());

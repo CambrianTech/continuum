@@ -4,7 +4,7 @@ use super::*;
 
 // what this catches (card ba82d0a0): a turn's bound is its MEASURED occupancy —
 // the uncached prompt at the box's prefill rate plus the output at its decode
-// rate — with headroom, and on a slow box it outgrows BOTH fixed floors (300 s
+// rate — times the worst overrun measured (the ceiling until one is), and on a slow box it outgrows BOTH fixed floors (300 s
 // pre-stream, 600 s remote) that used to kill the turn and read it as dead.
 // The IntelMac's shape: 30k cold at ~25 tok/s. A warm cache pays only the
 // uncached prefix. An unmeasured or NaN rate is an absence, never a number.
@@ -13,9 +13,12 @@ fn a_turns_bound_is_its_measured_occupancy_with_headroom_and_outgrows_every_floo
     let cold = TurnShape { input: 30_000, cached: 0, output: 800 };
     let expected = occupancy_of(cold, 25.0, 10.0).expect("both rates measured");
     assert_eq!(expected.as_secs(), 1_280, "1200 s of prefill + 80 s of decode");
-    let bound = crate::inference::turn_bound::from_expectation(Some(expected))
-        .expect("an expectation yields a bound");
-    assert_eq!(bound.as_secs(), 2_560);
+    // Before any overrun is measured the bound is the act ceiling (75 min); once one is, it is
+    // the expectation times the worst overrun measured (pure: the global slot is not read here).
+    let unmeasured = crate::inference::turn_bound::bound_with(Some(expected), None).expect("an expectation yields a bound");
+    assert_eq!(unmeasured.as_secs(), 4_500, "unmeasured: the ceiling, never a guessed headroom");
+    let bound = crate::inference::turn_bound::bound_with(Some(expected), Some(2.0)).expect("an expectation yields a bound");
+    assert_eq!(bound.as_secs(), 2_560, "a measured 2x overrun doubles the expectation");
     assert!(bound > std::time::Duration::from_secs(crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS));
     assert!(bound > crate::inference::airc_remote::transport::REMOTE_INFERENCE_DEADLINE);
     let warm = TurnShape { input: 30_000, cached: 29_000, output: 800 };

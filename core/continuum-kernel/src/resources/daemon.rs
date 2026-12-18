@@ -57,7 +57,7 @@ use tokio::sync::{mpsc, watch};
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 use crate::paging::PressureBroker;
 use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger, DEFAULT_QUARANTINE_LIMIT};
-use crate::{clog_info, clog_warn};
+use crate::clog_warn;
 
 use super::capacity::CapacitySource;
 use super::consumer::{ConsumerFootprint, ReclaimOutcome, ResourceConsumer};
@@ -184,8 +184,9 @@ pub struct ResourceDaemon {
     /// what it decides. Grows after startup (no restart), like `consumers`; each observer is
     /// panic-isolated so one broken consumer can't abort the reconcile tick.
     tick_observers: RwLock<Vec<Arc<dyn Fn(&LeaseBoard) + Send + Sync>>>,
-    /// The holders of elastic leases, by their lease's core entry: who the law's shrink asks are delivered to.
-    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, Arc<dyn shrink::ShrinkHolder>>>,
+    /// The holders of elastic leases, by their lease's core entry, with what each declared: who the law's shrinks
+    /// and offers of room are delivered to.
+    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, (Arc<dyn shrink::Holder>, super::ledger::Elastic)>>,
     /// What is free, said on the node bus once boot gives it one ([`Self::say_on`]).
     said: Mutex<Option<said::Said>>,
 }
@@ -340,6 +341,12 @@ impl ResourceDaemon {
         Ok(LeaseGuard { daemon: std::sync::Arc::clone(self), lease_id: lease.lease_id, released: false })
     }
 
+    /// The kind whose physical bytes `kind` draws on: two leases on kinds with one pool compete for the same bytes
+    /// (unified memory: VRAM on RAM), so a holder sizing what it waits for sums them.
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+        self.governor.lock().pool_of(kind)
+    }
+
     /// The holder of `lease_id` declares its bytes resident (see [`LeaseGuard::landed`]).
     pub fn landed(&self, lease_id: &str) -> Result<(), LeaseError> {
         // only a reading observed from here on was taken after the declaration and can show the bytes
@@ -438,7 +445,6 @@ impl ResourceDaemon {
         // default.
         self.quarantine.lock().clear(&id);
         self.consumers.write().push(consumer);
-        clog_info!("🧮 ResourceDaemon: consumer '{id}' registered");
     }
 
     /// Register a closure to run EVERY reconcile tick with the authoritative fresh
@@ -495,10 +501,11 @@ impl ResourceDaemon {
     /// pressure relief reaches the lease pool. Each view's `evict_at_least` is
     /// the non-blocking queue post.
     pub fn register_with_broker(self: &Arc<Self>, broker: &PressureBroker) {
-        for kind in ResourceKind::ALL {
+        let kinds = self.governor.lock().kinds();
+        for kind in kinds {
             broker.register(Arc::new(LeasePoolView {
                 kind,
-                tier_name: format!("leases-{}", kind.label()),
+                tier_name: format!("leases-{}", kind.name()),
                 daemon: Arc::downgrade(self),
             }));
         }
@@ -588,6 +595,9 @@ impl ResourceDaemon {
                 g.set_physical_sample(*kind, *sample);
                 g.set_backing(*kind, *backing);
             }
+            if let Some(walk) = super::mapped::latest() {
+                g.set_mapped(walk);
+            }
             // Feed the self-declared attribution axis: each consumer's freshly-polled
             // residency. Surfaces per-consumer on the board (the WHO); the physical
             // total above is what drives `available`.
@@ -601,17 +611,21 @@ impl ResourceDaemon {
             // lease — the arbiter weighs victims against true oversubscription, not
             // just our own grants. Precomputed into a Copy array so the reconcile
             // closures don't borrow the guard.
-            let mut pmap = [0.0f64; 3];
-            for kind in ResourceKind::ALL {
-                let ceil = g.capacity(kind);
-                if ceil > 0 {
-                    pmap[kind_idx(kind)] = (g.committed(kind) as f64 / ceil as f64).clamp(NO_CONTENTION, FULL_CONTENTION);
-                }
-            }
+            let pmap: std::collections::BTreeMap<ResourceKind, f64> = g
+                .kinds()
+                .into_iter()
+                .filter_map(|kind| {
+                    let ceil = g.capacity(kind);
+                    (ceil > 0).then(|| (kind, (g.committed(kind) as f64 / ceil as f64).clamp(NO_CONTENTION, FULL_CONTENTION)))
+                })
+                .collect();
 
             let plans = g.reconcile_for_demand(
                 now,
-                |k| pmap[kind_idx(k)],
+                |k| match pmap.get(&k) {
+                    Some(&pressure) => pressure,
+                    None => NO_CONTENTION, // an axis with no ceiling: no contention to weigh
+                },
                 |k| demand.get(&k).copied().unwrap_or(0), // unwrap_or: a kind no consumer asked for this tick is a demand of 0 bytes, not an unknown
             );
             (plans, g.board(), g.accounts())
@@ -636,6 +650,7 @@ impl ResourceDaemon {
                     place = account.place.label(),
                     physical = ?account.physical,
                     ours = ?account.ours,
+                    mapped = ?account.mapped,
                     placed = account.placed,
                     external = ?account.external,
                     unowned = ?account.unowned,
@@ -846,7 +861,7 @@ impl Daemon for ResourceDaemon {
 
     async fn tick(&self) {
         self.reconcile().await;
-        self.deliver_shrinks();
+        self.deliver_resizes();
     }
 }
 
@@ -917,13 +932,6 @@ impl ResourcePool for LeasePoolView {
 
 // ---- small helpers ----------------------------------------------------------
 
-fn kind_idx(kind: ResourceKind) -> usize {
-    match kind {
-        ResourceKind::Vram => 0,
-        ResourceKind::Ram => 1,
-        ResourceKind::Disk => 2,
-    }
-}
 
 pub mod ask;
 pub mod shrink;

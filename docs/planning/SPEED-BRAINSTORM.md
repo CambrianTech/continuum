@@ -119,6 +119,28 @@ tried live with a before/after receipt.
 - **Coarse-to-exact cutoffs:** how many coarse candidates the exact pass reranks, learned
   from the recall it costs.
 
+**Clustering policies for the controller (Joel, 2026-12-07: "Reminds me a little of clustering algorithms from
+computer vision").** Several of the controller's decisions over the block tree (UNIFIED-PAGING.md) are online
+clustering, and every one already has its input recorded in the blocks' lives and the lane's history. Each is a
+candidate policy for the one controller, never a consumer's rule, iterated on replay first:
+- **Batch members by routing** (first: CONTINUUM-ENGINE §10 measured that minds whose tokens route to the same experts
+  batch cheaper; four tokens touch ~3.6x one token's experts). Cluster resident minds by their recent expert-routing
+  histograms (online k-means over routing vectors); the lane's `Batch` draws from one cluster. Reward: aggregate tok/s
+  per expert byte read, against the lane's current batch choice on the same trace.
+- **Slabs by co-access, as superpixels** (SLIC groups pixels by appearance and position): group small forms into
+  slabs by measured co-access (read in the same step or act), not only by the parent they were born under, so a slab
+  that moves is one that is read together. Reward: bytes moved against bytes read after the move (UNIFIED-PAGING's
+  "a hot child pulling a mostly cold parent" ratio).
+- **The hot set as a stable clustering.** RAGE's water marks are a tracker's hysteresis: a mind or block does not flip
+  hot/cold each step. Online centroids with a reassignment cost equal to the measured return price in the block's
+  history (the 5090: 3.5-5.5 GB per switch-in, 23.58 GB/s pinned). Reward: switch seconds per delivered token.
+- **Shared prefixes as agglomerative clustering.** The content-addressed tree already merges minds at a shared prefix
+  and splits where they diverge (the radix idea, speed path S5); the policy is which merged nodes stay resident.
+- **Stream placement** (variable-extent streams, UNIFIED-PAGING "A mind's memory"): bin packing with a locality and
+  fragmentation term, re-placed incrementally when a parked extent is dropped, never re-solved from scratch.
+Online and incremental throughout, updated per step like a tracker, so each machine finds its own fit from its own
+receipts.
+
 ## Borrow from: open-source engines (10-26; Joel: "we can borrow their open source ideas just fine")
 
 License first, read their code (not the blog), port into our seams with credit, replay-measure
@@ -329,3 +351,102 @@ pager shows whole lines only: a result whose second line is 65k chars got a 392-
 ## Ideas from anyone (append below)
 
 - 
+
+### Qwen4-35B-A3B: what its shape lets our engine do (Joel, 2026-12-08: "far more ways to optimize this one")
+
+Its GGUF header (ggml-org/Qwen4-35B-A3B-GGUF, arch `qwen4exp`, read 2026-12-08 03:00Z): 40 layers, one attention
+layer in four (2 KV heads x 256) with a sparse indexer (top_k 2048, compress ratios per layer), 30 recurrent layers
+(ssm inner 4096, state 128), 256 routed experts (8 used) plus one shared, hyper-connections (4, low rank 256), a 20B
+PLE n-gram table at IQ4_NL read lazily from disk, an MTP head, 1M context. Each lever below is an idea until its
+validator posts numbers:
+- **Residency by touch for real.** The indexer picks 2,048 rows per step, so most of a long window is not read on a
+  given step. Her KV pages to host or flash by measured touch (UNIFIED-PAGING), and the window is her address
+  space, not her residency: a 1M window costs only the rows she reads.
+- **Switches nearly free.** About 10 KB of KV per token plus fixed recurrent state means a mind's switch-in is a
+  fraction of the 27B's 2.2-8.6 GB. The lane's tenure shrinks with it, and batching more minds per step becomes the
+  common case.
+- **Experts placed by use (S8).** 8 of 256 experts are used per token. Route histograms per mind decide which
+  experts stay in VRAM, so a small card holds the hot experts and streams the rest.
+- **The PLE table as a block.** The 20B n-gram table is lazily mapped. Its pages belong to the block layer
+  (residency measured by the OS, prefetched by the next tokens' n-grams), never a private mmap left to chance.
+- **Learning is cheaper.** LoRA on about 3B active parameters (attention, shared expert, hyper-connections), not
+  27B dense, gives smaller optimizer state and lesson workspace, so more learning fits beside serving.
+- **MTP draft from the shipped head**, sized from the slot (plan line 11). Measure acceptance on our residents'
+  acts, not a chat benchmark.
+- **One model on every node.** Q2_K keeps about 17 GB resident, so the M5, the 5090 and smaller nodes run one
+  family; a lesson learned on one node's genome applies on another without conversion.
+
+### A mind's context as a frame graph (Fable, 2026-12-13; Joel: "objects get better, rag more focused, coherent, causal, caches more efficient, blocked and grouped via trees... more of a graphics pipeline")
+
+Measured on the M5, 2.3 h and 36 turns: healthy appends ran ~3k fresh tokens each; three turns carried almost all the
+rest (8044b75b 394,659 fresh, 23 min; Benchy 83,242 with 0 reused after a sound collapse; 33,936 after a restart). None
+was inside one owner: the view decides where her prompt changes, the engine decides where it can rewind (a hybrid's
+recurrent state only to a checkpoint), and neither saw the other's positions.
+
+- **The prompt is a tree, the KV follows it.** Head > activities > sources > items, each node a contiguous span. The
+  prompt carries its seams (node boundaries) to the engine; the engine checkpoints at seams, never only by depth below her
+  end. A collapse is a subtree's level of detail, cut at a seam the engine holds, so what the relay keeps is what the
+  engine reuses (first slice: `Seams { head, view }` replacing `view_messages`).
+- **Price the cut by the seam.** The cache decision (`cases::start`) prices a collapse from the nearest held seam at or
+  before its cut, an engine fact handed up, never the block index alone.
+- **Shared subtrees across minds** (radix, S5): her head and a room's shared sources are the same subtree in several
+  minds; one KV span, many references, like instanced meshes.
+- **Causal order, not age.** Items carry their cause (`cause::Cause`); a collapse takes a subtree nothing live depends on
+  (an outcome her open card still reads stays), the depth test of the scene.
+- **Double-buffered views.** Her next act's view renders and tokenizes while this act decodes; the submit only swaps.
+- **Every provider its own ladder** (`Source::ladder`, landed 83682ed960 / 6d12529e76): results page, conversation folds
+  to a recap, code to its outline; one walk (`Leveled::reduce_over`) chooses levels for every consumer.
+- **Checkpoint placement learned from cuts.** The seams where her collapses actually cut, recorded, place her rungs.
+
+### Experts as a cache, loops, routing controllers, vision (Joel + Fable, 2026-12-18)
+
+Each line is an idea until its validator posts numbers. Order agreed: memory holds on the M5, then Qwen4 learns, then
+these.
+
+- **Experts are blocks, paged like the genome** (Joel: "treat experts like we do caching too. Then page them in like
+  our genome"; "you keep it fairly stable other than routing"). Two timescales. Per token the router picks among
+  experts already resident and no memory moves. Per activity the resident set is corrected from measured use, a few
+  experts in and out, as the genome's mixture changes while its adapters stay loaded. Experts live in the one block
+  layer (UNIFIED-PAGING), never a second pager. Extends S8. Validator, offline on recorded routing: (1) how
+  concentrated a mind's routing is, (2) how stable her top set is across an activity, (3) hit rate and page-ins per
+  1k tokens at each resident-set size. A set that churns fails here, before anything is built.
+- **Routing controllers, learned** (Joel: "dynamic routing controllers or ml might be good for us too"). A small
+  policy decides which experts stay resident and what to prefetch from her recent routes, trained on our own traces
+  and scored offline against the "most used" rule ("Learned, not tuned" above). The reward is the system's service
+  (hit rate, step time), never a grade on a mind.
+- **Expert pruning by use** (Inkling 2 Mini, Thinking Machines Lab: two thirds of experts pruned mid-training, 128
+  kept per layer, 8 active; read from summaries only, 12-18, the lab's own numbers). For us pruning is residency, not
+  deletion: an expert nobody routes to costs flash, not VRAM. The same histogram answers both.
+- **A looped middle** (Inkling 2 Mini: early layers once, the middle three times with shared weights and a gated
+  message between passes, last layers once). It adds compute per token and saves stored weights, so for decode speed
+  it pays only where it replaces thinking tokens. Qwen4 was not trained to loop: repeating its middle needs adapters
+  trained for it, so this is a learning experiment after Qwen4 learns. Cheap first read: Inkling 2 Mini beside Qwen4
+  through the gateway on the same captured sessions, speed and answer quality.
+- **Vision: a JEPA predictor on the MTP head** (Joel, 12-18, for his company's robotic sorters; published once
+  tested). Qwen4's ViT as context encoder, a latent predictor beside or in place of the MTP objective, the recurrent
+  state as world-state memory, genome LoRAs where every token passes (shared expert, recurrent projections), vision
+  tower frozen. The pasted architecture claims (2B MTP module, placement) are unverified against the GGUF and the
+  fork. Prerequisite: Qwen4 takes no row gradients in the fork today (`llama-kv-cache-dsv4.cpp` `training_error`, a
+  stub; card 90e2038d). Likely shape: a lesson's rows carry the gradient as in the plain cache, stopped at the
+  compressed states. Proof: a gradient check against numerical on the real model, then a lesson that lowers its own
+  loss and survives a restart.
+- **The working graph must not give back what Q4_0 K/V saves** (Fable, the M5, 12-18, build 39aa97a2c1). Live
+  compute grew with a mind's depth: 2.40 to 7.40 GB on a prefill chunk at 227k tokens, 9.77 to 17.90 GB at 652k, and
+  a kept one-token graph of 0.95 to 2.73 GB per deep mind. Offline at F16 only part reproduces: the paged layout
+  reserves its worst case for every stream at the deepest mind's rows (`persona_pool_reserve_seqs` falls back to
+  `n_seq_max`; 1 stream 2.41 GB, 4 streams 4.56 GB at 227k). The rest is open; the live core stores Q4_0 and the
+  offline runs were F16. Levers once measured: reserve for the minds a step carries, each at her own rows; an
+  attention kernel that takes the per-token bound (one integer) and never a dense tokens x rows mask
+  (`dsv4_set_kq_mask` fills one by CPU loop each step); quantized rows read in place, never expanded per step;
+  admission prices compute as well as pages. Validator: `step_memory` at the live window, stream count and K/V type.
+
+Codex's additions (2026-12-18 02:32Z, by airc):
+- **Expert cache validator.** The router's top-k stays invariant on a cache miss (a miss pages the expert in, it
+  never routes around it). Replay per-mind traces in time order. Compare LFU, recent-frequency and learned prefetch
+  at equal bytes, with cold start and interleaved minds; report bytes moved, p99 stall and output parity.
+- **Pruning is not free.** Inkling's pruning needed 1T healing tokens, per the lab.
+- **JEPA pilot underway** against `qwen4exp.cpp:668`, the MTP `h_nextn(t)`: input trunk(t-1) + token t, predict the
+  detached trunk(t+1), no future token as input. Rank-8 residual, paired against shifted targets and copy controls,
+  token branch frozen. No site publication until an unseen-task gain and its actual cost are measured.
+- **First Qwen4 gradient test.** Historical compressed and index rows stay detached; verify finite differences
+  against the same frozen history.

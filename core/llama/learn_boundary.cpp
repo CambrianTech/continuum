@@ -5,7 +5,10 @@
 // carry its shadow and role); here each is adapted to one `continuum_row`, so Rust reads one shape.
 // Exceptions terminate on this side of the Rust FFI boundary.
 #include "common.h"
+#include "ggml-cpp.h"
+#include "gguf.h"
 
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -103,13 +106,43 @@ extern "C" int continuum_adapter_measure(llama_model *model, const char *path, c
     return guarded([&] { return llama_adapter_lora_measure(model, path, adapter_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
-// What an attached shadow learning a reply of up to `reply_rows` tokens, in a lesson of up to `lesson_rows`, would hold: its optimizer and the shared
-// workspace that reply needs, allocating nothing. Always sized by the reply: a measure at the context's whole window
-// reported 5,513,766,976 bytes of compute on the 0.5B at 2,048 tokens where its lesson needs 451,808,352 (2026-11-24),
-// and attention priced at the served window quoted 78 to 105 GB for lessons on the 35B the M5 serves (2026-11-26).
-extern "C" int continuum_opt_measure_shadow_graph(llama_context *ctx, llama_opt_params params, uint32_t reply_rows, uint32_t lesson_rows,
+// Whether every weight of the adapter at `path` is a finite number: done when they all are, refused when one is not, when
+// a tensor is not F32 (what llama_adapter_lora_save writes) or when the file cannot be read. Returns a continuum_outcome.
+extern "C" int continuum_adapter_file_finite(const char *path) noexcept {
+    return guarded([&] {
+        ggml_context *tensors = nullptr;
+        const gguf_context_ptr file(gguf_init_from_file(path, {/*.no_alloc =*/false, /*.ctx =*/&tensors}));
+        const ggml_context_ptr held(tensors);
+        if (!file || !held) {
+            return false;
+        }
+        for (int64_t i = 0; i < gguf_get_n_tensors(file.get()); ++i) {
+            const ggml_tensor *tensor = ggml_get_tensor(held.get(), gguf_get_tensor_name(file.get(), i));
+            if (tensor == nullptr || tensor->type != GGML_TYPE_F32) {
+                return false;
+            }
+            const auto *weights = static_cast<const float *>(tensor->data);
+            for (int64_t at = 0; at < ggml_nelements(tensor); ++at) {
+                if (!std::isfinite(weights[at])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
+}
+
+// What learning a reply of `reply` rows ending a lesson of `lesson` rows, in tiles of `tile` rows, would hold
+// (llama_opt_learn_cost), as rows, allocating nothing on the device: its optimizer's state, the walk's host memory, and
+// per buffer the shared compute its largest tile needs in all and what the buffer already holds.
+extern "C" int continuum_opt_learn_cost(llama_context *ctx, llama_opt_params params, uint32_t tile, uint32_t reply, uint32_t lesson,
         const continuum_rows_sink *sink) noexcept {
-    return guarded([&] { return llama_opt_measure_shadow_graph(ctx, params, reply_rows, lesson_rows, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
+    return guarded([&] { return llama_opt_learn_cost(ctx, params, tile, reply, lesson, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
+}
+
+extern "C" int continuum_opt_in_place_cost(llama_context *ctx, llama_opt_params params, uint32_t rows, uint32_t context,
+        const continuum_rows_sink *sink) noexcept {
+    return guarded([&] { return llama_opt_in_place_cost(ctx, params, rows, context, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
 // Write `shadow`'s optimizer state to `path`, bound to `binding` (the generation's identity the caller

@@ -143,13 +143,14 @@ async fn llamacpp_local_models_coexist_without_metal_oom() {
                 role: "user".to_string(),
                 content: continuum_core::ai::types::MessageContent::Text("hi".to_string()),
                 name: None,
+                generated: None,
             }],
             model: Some(model_id.clone()),
             provider: Some("local".to_string()),
             temperature: Some(0.0),
             max_tokens: Some(4),
             purpose: Some("multi-adapter-smoke".to_string()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let decode_start = std::time::Instant::now();
         let terms = continuum_core::ai::types::DispatchTerms::thinking(continuum_core::ai::types::Think::ModelDefault);

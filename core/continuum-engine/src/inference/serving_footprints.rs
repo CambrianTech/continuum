@@ -39,7 +39,6 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::inference::llama_server::ServingSnapshot;
-use crate::inference::vision_sidecar::SIDECAR_CTX;
 use crate::model_registry::live::ModelCatalog;
 use crate::model_registry::types::Model;
 use crate::resources::footprint_source::{FootprintReading, FootprintSource};
@@ -141,16 +140,17 @@ pub fn lane_claim(snap: &ServingSnapshot, vision: bool) -> LaneClaim {
         );
     }
 
-    match &snap.vision_model {
-        // A separate describe sidecar: one lane, at the window `ensure_sidecar` spawns
-        // it with. SIDECAR_CTX is read from the one constant the spawn uses, never
-        // copied — a second copy is how a size silently stops tracking the thing.
-        Some(id) => LaneClaim::Holds(LaneShape {
+    match (&snap.vision_model, snap.vision_sidecar_window) {
+        // A separate describe sidecar: one lane, at the window it was spawned with, as
+        // the lane itself published it (its projector's image bound plus the describe
+        // contract), never a copy of how it was derived.
+        (Some(id), Some(window)) => LaneClaim::Holds(LaneShape {
             model_id: id.clone(),
-            window: SIDECAR_CTX,
+            window,
             lanes: 1,
         }),
-        None => LaneClaim::Live("vision verified but no model named"),
+        (Some(_), None) => LaneClaim::Live("a vision sidecar is verified but published no window"),
+        (None, _) => LaneClaim::Live("vision verified but no model named"),
     }
 }
 
@@ -394,12 +394,13 @@ mod tests {
         s.vision_ready = true;
         s.vision_base_url = Some("http://127.0.0.1:58091".into());
         s.vision_model = Some("qwen2.5-vl-7b".into());
+        s.vision_sidecar_window = Some(5_184);
 
         assert_eq!(
             lane_claim(&s, true),
             LaneClaim::Holds(LaneShape {
                 model_id: "qwen2.5-vl-7b".into(),
-                window: SIDECAR_CTX,
+                window: 5_184,
                 lanes: 1,
             }),
             "sized at the sidecar's own spawn window, not the persona lane's"

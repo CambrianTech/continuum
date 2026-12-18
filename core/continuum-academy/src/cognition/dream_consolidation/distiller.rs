@@ -1,6 +1,9 @@
 //! The semantic distiller: N related episodic engrams in, one durable fact out.
 
 use super::*;
+use crate::ai::types::ResponseFormat;
+use super::lesson_room::LessonRoom;
+use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
 ///
@@ -49,7 +52,7 @@ pub enum DistillError {
     #[error(transparent)]
     Unreadable(#[from] UnreadableLesson),
     /// No act of hers has a measured output need yet, so no bound can be derived: the pass waits
-    /// for her first act, the cluster kept (`lens_terms`).
+    /// for her first act, the cluster kept (`LessonRoom::for_mind`).
     #[error("no measured act need for this mind yet: the distillation waits for her first act")]
     Unmeasured,
     /// The lesson's response schema did not serialize, so no request can hold her answer to it.
@@ -325,15 +328,65 @@ impl SemanticDistiller {
             );
         }
 
-        // Sized and thought from her measured need (`lens_terms`); the answer held to the lesson.
-        let (max_tokens, think) = lens_terms(persona_id)?;
+        // Sized and thought from her measured distillation need (`LessonRoom::for_mind`); the answer held to
+        // the lesson. A lesson cut inside its answer raises that need at once (the answer a lower
+        // bound), so the cluster is retried in this same dream while the room grows (Cormac on
+        // cec2c526). A cut inside the think is recorded (it raises her think bound) but not
+        // retried here: a thinking model fills whatever room it is given, so growth comes only
+        // from lessons she ends or a cut in the answer, as for acts (`EmissionStop::CutMidThought`).
+        let format = DistilledLesson::format(listed)?;
+        let prompt = LessonPrompt { lens: &lens, block: &block, format: &format };
+        let mut room = LessonRoom::for_mind(persona_id)?;
+        let lesson = loop {
+            let response = self.generate_lesson(&prompt, persona_id, room).await?;
+            let read = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed]);
+            let stop = room.record(persona_id, &response, read.is_ok());
+            match read {
+                Ok(lesson) => break lesson,
+                Err(unreadable) if stop == Some(EmissionStop::CutMidAnswer) => {
+                    match room.after_cut(persona_id, response.usage.output_tokens)? {
+                        Some(larger) => room = larger,
+                        None => return Err(unreadable.into()),
+                    }
+                }
+                Err(unreadable) => return Err(unreadable.into()),
+            }
+        };
+        if lesson.content.is_empty() {
+            return Err(DistillError::EmptyDistillation);
+        }
+        // Provenance is prefixed at the ONE synthesis point (see distill_with
+        // docs): a tagged lens's output always reads as typed inner speech.
+        let content = if lens.tag_output {
+            format!("[thought:{}] {}", lens.name, lesson.content)
+        } else {
+            lesson.content
+        };
+
+        Ok(DistilledFact {
+            content,
+            source_ids: kept.iter().map(|e| e.id).collect(),
+            tags: Self::union_recall_keys(kept),
+            supersedes: lesson.supersedes,
+        })
+    }
+
+    /// One lesson generation of `prompt` in `room`, held to the lesson's schema.
+    async fn generate_lesson(
+        &self,
+        prompt: &LessonPrompt<'_>,
+        persona_id: Option<Uuid>,
+        room: LessonRoom,
+    ) -> Result<crate::ai::types::TextGenerationResponse, DistillError> {
+        use crate::ai::types::{Think, ThinkBudget};
+        let LessonPrompt { lens, block, format } = *prompt;
         let request = TextGenerationRequest {
             messages: vec![ChatMessage::text("user", block)],
             system_prompt: Some(lens.system_prompt.to_string()),
             model: self.model.clone(),
             provider: None,
             temperature: None,
-            max_tokens: Some(max_tokens),
+            max_tokens: Some(room.max_tokens),
             top_p: None,
             top_k: None,
             repeat_penalty: None,
@@ -343,10 +396,10 @@ impl SemanticDistiller {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
-            response_format: Some(DistilledLesson::format(listed)?),
+            response_format: Some(format.to_owned()),
             active_adapters: None,
-            request_id: None,
             user_id: None,
             room_id: None,
             purpose: Some(lens.purpose.to_string()),
@@ -354,10 +407,11 @@ impl SemanticDistiller {
             // released when it ends. Run as her, a ~500-token dream overwrote her conversation's
             // cached state, and her next act prefilled from scratch (the M5, 20c6586616 and
             // a4927bf139, 2026-11-21: prefix reuse p50 0.0 against 0.94 before dreams ran,
-            // 40-76 s prefills). Her id still sizes the dream (`lens_terms` above).
+            // 40-76 s prefills). Her id still sizes the dream (`LessonRoom::for_mind`).
             persona_id: None,
             turn_bound: None,
-        };
+        ..TextGenerationRequest::mint(Vec::new())
+    };
 
         // A DREAM YIELDS TO RESIDENTS, and engine admission owns how (`SlotClass::Dream`,
         // `turn_admission::admit`, card 920c43bc). Unguarded, a dream once took any decode
@@ -377,41 +431,8 @@ impl SemanticDistiller {
             request.purpose.as_deref(),
         )
         .await;
-        let terms = crate::ai::types::DispatchTerms::thinking(think);
-        let response = self
-            .adapter
-            .generate_under(request, terms)
-            .await
-            .map_err(|e| DistillError::Inference(e.to_string()))?;
-
-        let lesson = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed])?;
-        if !prior_beliefs.is_empty() {
-            continuum_base::probe!(
-                class = "dream.review.verdict",
-                persona = ?persona_id,
-                reviewed = prior_beliefs.len(),
-                superseded = lesson.supersedes.len(),
-                unlisted = ?lesson.unlisted,
-                "belief-review verdict, as the lesson's typed field"
-            );
-        }
-        if lesson.content.is_empty() {
-            return Err(DistillError::EmptyDistillation);
-        }
-        // Provenance is prefixed at the ONE synthesis point (see distill_with
-        // docs): a tagged lens's output always reads as typed inner speech.
-        let content = if lens.tag_output {
-            format!("[thought:{}] {}", lens.name, lesson.content)
-        } else {
-            lesson.content
-        };
-
-        Ok(DistilledFact {
-            content,
-            source_ids: kept.iter().map(|e| e.id).collect(),
-            tags: Self::union_recall_keys(kept),
-            supersedes: lesson.supersedes,
-        })
+        let dispatch = crate::ai::types::DispatchTerms::thinking(Think::Budget(ThinkBudget(room.think)));
+        self.adapter.generate_under(request, dispatch).await.map_err(|e| DistillError::Inference(e.to_string()))
     }
 
     /// Render the cluster as a numbered observation list, BUDGETED to `budget_chars`
@@ -451,24 +472,11 @@ impl SemanticDistiller {
     }
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// Slice 3: the DreamConsolidationRegion — the organism's rest-state servicer.
-// ───────────────────────────────────────────────────────────────────────────
-
-/// What one distillation may spend, from her measured need (`working_set::need_of`): an output room
-/// of her act's (`act_room`, which bounds every string the lesson schema allows) and a think at her
-/// measured reasoning need, raised by a recent cut. A lens's own measured need, with an upward
-/// probe, replaces this prior (next slice). Unmeasured (no act of hers has landed since boot) is
-/// typed and defers the pass: the cluster stays for a later dream, never a guessed bound (Fable on
-/// #5811: a constant for an unknown).
-pub(super) fn lens_terms(persona_id: Option<Uuid>) -> Result<(u32, crate::ai::types::Think), DistillError> {
-    use crate::ai::types::{Think, ThinkBudget};
-    let need = persona_id.and_then(|persona| crate::cognition::working_set::global().need_of(persona));
-    let Some(need) = need else {
-        continuum_base::probe!(class = "dream.distill.unmeasured", persona = ?persona_id,
-            "no measured act need yet: the distillation waits for her first act, its cluster kept");
-        return Err(DistillError::Unmeasured);
-    };
-    let think = need.reasoning_at_least.map_or(need.reasoning, |at_least| at_least.max(need.reasoning));
-    Ok((need.act_room(), Think::Budget(ThinkBudget(think))))
+/// What one lesson is asked: the lens that frames it, the observation block, and the lesson's
+/// schema, borrowed for every attempt in one dream.
+#[derive(Clone, Copy)]
+struct LessonPrompt<'a> {
+    lens: &'a Lens,
+    block: &'a str,
+    format: &'a ResponseFormat,
 }

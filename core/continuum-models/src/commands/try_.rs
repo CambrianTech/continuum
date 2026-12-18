@@ -72,7 +72,7 @@ crate::action_command! {
         let snap = this.catalog.snapshot();
         let live = snap.get(&p.model_id).ok_or_else(|| {
             CommandError::NotFound(format!(
-                "unknown model id '{}' — call models/list to see the live universe, don't name a provider artifact directly",
+                "unknown model id '{}' — name an id from the live model universe, not a provider artifact directly",
                 p.model_id
             ))
         })?;
@@ -120,6 +120,7 @@ async fn run_text_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, Op
             role: "user".to_string(),
             content: MessageContent::Text("Reply with the single word: ok".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: Some(model_id.to_string()),
@@ -135,15 +136,16 @@ async fn run_text_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, Op
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("models/try:text".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let adapter = match registry.select(None, Some(model_id), InferenceDevice::default()) {
@@ -198,6 +200,7 @@ async fn run_vision_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, 
                 },
             ]),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: Some(model_id.to_string()),
@@ -213,15 +216,16 @@ async fn run_vision_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, 
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("models/try:vision".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let adapter = match registry.select(None, Some(model_id), InferenceDevice::default()) {

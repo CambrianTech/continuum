@@ -9,24 +9,31 @@
 //! blocks do not hold. A switch is the persona engine's native bind. Measured on the M5: four minds
 //! decoding at once ran 2 tok/s each; one at a time runs at the full rate.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use llama::{FlashAttn, KvCacheType, LoraAdapter, Model, ModelParams};
+use llama::{FlashAttn, KvCacheType, Model, ModelParams};
 
-use super::persona_scheduler::{GenerationRequest, Scheduler, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
+use super::persona_scheduler::{GenerationRequest, Prompt, Scheduler, TurnRequest, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
 use super::SamplingConfig;
 use crate::runtime;
 
 mod validate_embedding_model;
 pub use validate_embedding_model::*;
 mod llama_cpp_backend;
-pub use llama_cpp_backend::{Answer, TurnAnswer, TurnPrompt};
+pub use llama_cpp_backend::{Answer, PromptText, TurnAnswer, TurnPrompt, Vocabulary};
 mod embedding_lane;
 mod embedding_batch;
 mod learn_port;
+mod model_encoder;
+pub use model_encoder::ModelEncoder;
+mod turn_blocks;
+mod gene_load;
+pub use gene_load::{GeneLoadRefused, GENES_CONSUMER_ID};
+pub(crate) use gene_load::GeneTable;
+pub use turn_blocks::{TurnBlockRefused, TurnBlocks};
+pub(crate) use turn_blocks::place_refused;
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};
 
 #[cfg(test)]

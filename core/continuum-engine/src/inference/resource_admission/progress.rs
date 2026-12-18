@@ -32,11 +32,6 @@ pub struct LaneWait {
     gate: &'static LaneAdmission,
     id: u64,
 }
-#[derive(Clone, Debug)]
-pub struct LaneProgress {
-    pub grants: (u64, u64),
-    pub holders: Vec<(u64, uuid::Uuid)>,
-}
 pub(super) struct ProgressGuard {
     gate: &'static LaneAdmission,
     id: u64,
@@ -127,36 +122,6 @@ impl LaneAdmission {
         )
     }
 }
-impl LaneWait {
-    /// Only holders of the required budget count. A budget holder itself queued
-    /// for a physical slot links that dependency to the physical slot holders.
-    /// Thus an unrelated busy reserved lane cannot hide a leaked work permit.
-    pub fn progress(&self) -> LaneProgress {
-        let ledger = self.gate.progress.lock();
-        let physical = ledger
-            .entries
-            .get(&self.id)
-            .is_some_and(|e| e.phase == Phase::Physical)
-            || ledger
-                .entries
-                .values()
-                .any(|e| e.budget && e.phase == Phase::Physical);
-        let grants = (
-            if physical { ledger.physical_grants } else { 0 },
-            ledger.budget_grants,
-        );
-        let holders = ledger
-            .entries
-            .iter()
-            .filter(|(id, e)| {
-                **id != self.id && e.phase == Phase::Granted && (physical || e.budget)
-            })
-            .filter_map(|(id, e)| e.persona.map(|p| (*id, p)))
-            .collect();
-        LaneProgress { grants, holders }
-    }
-}
-
 impl ProgressLedger {
     pub(super) const fn new() -> Self {
         Self {

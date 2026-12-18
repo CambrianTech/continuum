@@ -477,12 +477,12 @@ async fn apply_act_abstains_when_the_hand_fails() {
 async fn an_acts_calls_carry_the_generation_that_issued_them() {
     #[derive(Clone)]
     struct StampingExecutor {
-        issued: Option<String>,
-        seen: Arc<Mutex<Vec<Option<String>>>>,
+        issued: Option<crate::ai::RequestId>,
+        seen: Arc<Mutex<Vec<Option<crate::ai::RequestId>>>>,
     }
     #[async_trait]
     impl ToolExecutor for StampingExecutor {
-        fn issued_by(&self, generation: String) -> Option<Arc<dyn ToolExecutor>> {
+        fn issued_by(&self, generation: crate::ai::RequestId) -> Option<Arc<dyn ToolExecutor>> {
             Some(Arc::new(Self { issued: Some(generation), seen: self.seen.clone() }))
         }
         async fn execute_native_batch(
@@ -527,12 +527,13 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
         ToolCall { id: "submit-2".into(), name: "work/submit".into(), input: serde_json::json!({"card_id": "b"}) },
     ];
 
+    let generation = crate::ai::RequestId::mint();
     let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(Arc::new(exec.clone()), admission()));
-    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some("gen-1".into())).await;
+    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some(generation)).await;
     assert!(matches!(stamped, ActOutcome::Acted { .. }), "{stamped:?}");
-    assert_eq!(seen_of(&exec), vec![Some("gen-1".to_string()); 2], "one act, one issuing generation, every call");
+    assert_eq!(seen_of(&exec), vec![Some(generation); 2], "one act, one issuing generation, every call");
 
     let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
@@ -543,30 +544,25 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
 
     let plain = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(body(plain, admission()));
-    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some("gen-2".into())).await;
+    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some(crate::ai::RequestId::mint())).await;
     assert!(matches!(acted, ActOutcome::Acted { .. }), "hands that cannot stamp still act: {acted:?}");
 }
 
-// what this catches (card e7a53122; Fable's reviews of #6383): the receipt planes must not cross —
-// her words lead as conversation on the Message plane, while her act lines ride ONE Event frame
-// carrying the node's telemetry hint (the publisher owns it), so no mind perceives them as speech
-// and none is woken by them. Under airc #1726 (wake on any conversation kind) every crossed line
-// would wake every agent in the room. The slots are process-global fn pointers, so captures filter
-// to this test's rooms: parallel tests' receipts can never pollute an assertion. parking_lot keeps
-// there no unwrap to justify; RoomReceipt keeps persona and room from swapping silently.
-static CAPTURED_MESSAGES: parking_lot::Mutex<Vec<(Uuid, String)>> = parking_lot::Mutex::new(Vec::new());
-static CAPTURED_EVENTS: parking_lot::Mutex<Vec<(Uuid, String)>> = parking_lot::Mutex::new(Vec::new());
+// what this catches (card e7a53122, #6383): her words and her acts published as one kind of line. Her words are
+// conversation; her act lines are a receipt, which wakes nobody (airc #1726 wakes on any conversation). The slot is a
+// process-global fn pointer, so a reader takes only its own rooms: parallel tests' lines never reach an assertion.
+static CAPTURED: parking_lot::Mutex<Vec<crate::cognition::extensions::RoomReceipt>> = parking_lot::Mutex::new(Vec::new());
 
-fn capture_message(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
-    CAPTURED_MESSAGES.lock().push((receipt.room, receipt.text));
+fn capture(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
+    CAPTURED.lock().push(receipt);
     Box::pin(async move { Some(Ok(())) })
 }
 
-fn capture_event(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
-    CAPTURED_EVENTS.lock().push((receipt.room, receipt.text));
-    Box::pin(async move { Some(Ok(())) })
+/// What was published into `room` as `line`. The guard is dropped on return: the next batch publishes through the same
+/// capture, and parking_lot is not reentrant.
+fn published(room: Uuid, line: continuum_airc_protocol::LineKind) -> Vec<String> {
+    CAPTURED.lock().iter().filter(|r| r.room == room && r.line == line).map(|r| r.text.to_string()).collect()
 }
-
 
 // The receipt block only radiates through an executor that EXPOSES the core CommandExecutor
 // with a message bus wired — the live persona's wiring. RecordingExecutor alone returns None
@@ -610,16 +606,14 @@ impl ToolExecutor for BusExposedExecutor {
     }
 }
 #[tokio::test]
-async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
+async fn a_batch_speaks_her_words_and_traces_her_acts() {
     use crate::cognition::extensions;
     use crate::cognition::working_memory::WorkingMemory;
+    use continuum_airc_protocol::LineKind;
 
     let room = Uuid::new_v4();
     let quiet_room = Uuid::new_v4(); // a batch that only acted: no words recorded for it
-    CAPTURED_MESSAGES.lock().clear();
-    CAPTURED_EVENTS.lock().clear();
-    extensions::install_room_voice(capture_message);
-    extensions::install_room_event(capture_event);
+    extensions::install_room_voice(capture);
 
     let wm = Arc::new(WorkingMemory::new(3));
     wm.record_action_statement("I checked the math", room);
@@ -628,33 +622,19 @@ async fn act_receipts_route_words_to_message_and_acts_to_one_telemetry_event() {
         .with_acting(body_with_wm(exec, admission(), wm));
     let _outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", room, &ActChain::new(), None, None).await;
 
-    // The guards are held in locals and the entries borrowed: a clone at a call's argument
-    // position is itself a contract_shape site (lexical), and this test adds none.
-    let captured_messages = CAPTURED_MESSAGES.lock();
-    let messages: Vec<&String> = captured_messages.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
-    assert_eq!(messages.len(), 1, "her words lead as conversation — exactly one Message");
-    assert!(messages[0].contains("I checked the math"), "the said line carries her words");
-    drop(captured_messages);
-    let captured_events = CAPTURED_EVENTS.lock();
-    let events: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == room).map(|(_, t)| t).collect();
-    assert_eq!(events.len(), 1, "the act lines ride ONE Event frame per batch");
-    // Dropped BEFORE the second apply_act below: its receipt block publishes through this same
-    // capture fn, and parking_lot is not reentrant — holding the guard across that call deadlocks
-    // the test thread on itself (sampled live: capture_event → RawMutex::park).
-    drop(captured_events);
+    let spoken = published(room, LineKind::Spoken);
+    assert_eq!(spoken.len(), 1, "her words lead as conversation: exactly one spoken line");
+    assert!(spoken[0].contains("I checked the math"), "the spoken line carries her words");
+    assert!(!spoken[0].contains('⚙'), "no act rides her words");
+    assert_eq!(published(room, LineKind::Receipt).len(), 1, "the act lines ride one receipt per batch");
 
-    // A batch with only acts publishes no Message at all.
+    // A batch with only acts speaks no line at all.
     let wm2 = Arc::new(WorkingMemory::new(3));
     let exec2 = bus_exposed();
     let cycle2 = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body_with_wm(exec2, admission(), wm2));
     let _outcome = apply_act(&cycle2, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check again", quiet_room, &ActChain::new(), None, None).await;
 
-    let captured_messages = CAPTURED_MESSAGES.lock();
-    let messages_quiet = captured_messages.iter().filter(|(r, _)| *r == quiet_room).count();
-    assert_eq!(messages_quiet, 0, "a batch that only acted publishes no Message");
-    drop(captured_messages);
-    let captured_events = CAPTURED_EVENTS.lock();
-    let events_quiet: Vec<&String> = captured_events.iter().filter(|(r, _)| *r == quiet_room).map(|(_, t)| t).collect();
-    assert_eq!(events_quiet.len(), 1, "its acts still ride the Event plane");
+    assert!(published(quiet_room, LineKind::Spoken).is_empty(), "a batch that only acted says nothing");
+    assert_eq!(published(quiet_room, LineKind::Receipt).len(), 1, "its acts are still traced");
 }

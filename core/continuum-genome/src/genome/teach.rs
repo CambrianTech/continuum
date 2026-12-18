@@ -38,7 +38,7 @@ pub struct TeachTask {
     /// The test appended to the answer and RUN; a task without one cannot be validated and is
     /// dropped with a named reason.
     pub test: Option<String>,
-    /// Language of `test`; `rust` when unset.
+    /// Language of `test`; a task naming none is dropped with a named reason (no language is assumed).
     pub lang: Option<String>,
 }
 
@@ -117,7 +117,7 @@ pub async fn teacher_generate(
     messages: Vec<ChatMessage>,
     temperature: f32,
 ) -> Result<TeacherGeneration, CommandError> {
-    let request_id = uuid::Uuid::new_v4().to_string();
+    let request_id = continuum_engine::ai::RequestId::mint();
     let request = TextGenerationRequest {
         messages,
         system_prompt: None,
@@ -135,10 +135,11 @@ pub async fn teacher_generate(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: Some(request_id.clone()),
+        request_id,
         user_id: None,
         room_id: None,
         purpose: Some("genome/teach".to_string()),
@@ -286,7 +287,17 @@ pub async fn synthesize_remediation_with_adapter(
             });
             continue;
         };
-        let lang = task.lang.as_deref().unwrap_or("rust");
+        // The grader runs the test in the task's own language; a task naming none is dropped
+        // with a reason, never graded as a language it did not choose.
+        let Some(lang) = task.lang.as_deref() else {
+            outcomes.push(GenomeTeachTaskOutcome {
+                id: task.id.clone(),
+                solved: false,
+                attempts: 0,
+                last_error: Some("task has no `lang` — cannot grade, dropped".into()),
+            });
+            continue;
+        };
 
         // The trajectory we build turn-by-turn; on green it becomes the example.
         let mut trajectory = vec![

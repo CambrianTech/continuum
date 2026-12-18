@@ -55,9 +55,9 @@ pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, Co
     //    the per-request `lora` field decides per turn whether it actually pages in,
     //    which is exactly the base-vs-gene A/B below).
     let target = ServingTarget {
-        // Single-purpose lane: no citizen population to derive from — the
-        // declared cold-start prior is the honest value (restore-economy 1.b).
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // A single-purpose one-slot lane has no second conversation to restore: its
+        // measured need for a host prompt cache is none (`--cache-ram 0`).
+        host_prompt_cache_mib: 0,
         model: base.clone(),
         context_window: lane_ctx,
         lanes: 1,
@@ -191,7 +191,7 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
         .and_then(|r| r.model(base_id).cloned())
         .ok_or_else(|| {
             CommandError::NotFound(format!(
-                "base_model_id '{base_id}' is not in the model registry — cannot stand up a measurement lane for it. Call ai/inference/models for loadable ids."
+                "base_model_id '{base_id}' is not in the model registry — cannot stand up a measurement lane for it."
             ))
         })?;
     // External-provider rows (ds4 sidecar, cloud models) are served by someone else's
@@ -217,9 +217,9 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
     let (placement_evidence, vram_lease) =
         crate::inference::single_purpose_lane::decide_lane_placement(&base, lane_ctx, &format!("eval-lane base:{base_id}"), EVAL_LANE_TERMS);
     let target = ServingTarget {
-        // Single-purpose lane: no citizen population to derive from — the
-        // declared cold-start prior is the honest value (restore-economy 1.b).
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // A single-purpose one-slot lane has no second conversation to restore: its
+        // measured need for a host prompt cache is none (`--cache-ram 0`).
+        host_prompt_cache_mib: 0,
         model: base.clone(),
         context_window: lane_ctx,
         lanes: 1,
@@ -320,7 +320,7 @@ impl PrivateTeacherLane {
         };
         let placement = crate::inference::llama_server::LanePlacement::Gpu;
         let target = ServingTarget {
-            host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+            host_prompt_cache_mib: 0, // one slot: nothing to restore
             context_window: crate::inference::single_purpose_lane::plan_lane_ctx(base),
             model: base.clone(),
             lanes: 1,
@@ -556,11 +556,17 @@ pub(super) async fn build_external_eval_lane_inner(
     })?;
     // The provider's live /v1/models context_length is the serving truth (the ds4
     // sidecar serves 8192 while the catalog row states the model's 1M capability);
-    // budget the fork against what the server will actually accept. Row ctx is the
-    // fallback when the provider doesn't report one.
-    let served_ctx = external_served_context_window(&base_url, &base.id)
-        .await
-        .unwrap_or(base.context_window);
+    // budget the fork against what the server will actually accept. A provider that
+    // reports none is refused: the catalog row's capability is not what it serves.
+    let served_ctx = match external_served_context_window(&base_url, &base.id).await {
+        Some(ctx) => ctx,
+        None => {
+            continuum_base::probe!(class = "eval.external_lane.no_served_context", provider = %base.provider, model = %base.id, base_url = %base_url, "the external provider reports no served context length");
+            return Err(CommandError::Internal(
+                "external provider does not report a served context length; the fork cannot be budgeted against what it will accept".to_string(),
+            ));
+        }
+    };
     Ok(EvalLaneInner {
         measured_gene: None,
         _lane: None,
@@ -585,8 +591,8 @@ pub(super) async fn build_external_eval_lane_inner(
 /// #312 — the exam's disposable world: a CoW clone of the shared checkout under the
 /// system temp dir, one per run. clonefile on APFS / reflink on btrfs-XFS (instant,
 /// block-sharing), plain recursive copy where the FS lacks CoW — the same platform
-/// split as citizen-layer provisioning (`ensure_citizen_layer_from_base`). `cfg!`
-/// (not `#[cfg]`) so both arms type-check on every platform.
+/// split as citizen-layer provisioning (`ensure_citizen_layer_from_base`), owned by
+/// `continuum_host::cow_clone`.
 pub(super) fn provision_ephemeral_eval_root(tag: &str) -> Result<std::path::PathBuf, String> {
     let base = std::env::current_dir().map_err(|e| format!("cwd: {e}"))?;
     let root = std::env::temp_dir().join("continuum-eval").join(tag);
@@ -600,31 +606,10 @@ pub(super) fn provision_ephemeral_eval_root(tag: &str) -> Result<std::path::Path
         return Ok(root); // resume of the same run reuses its world
     }
     std::fs::create_dir_all(&parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    let mut clone = std::process::Command::new("cp");
-    if cfg!(target_os = "macos") {
-        clone.arg("-cR");
-    } else {
-        clone.args(["--reflink=auto", "-R"]);
-    }
-    let out = clone
-        .arg(&base)
-        .arg(&root)
-        .output()
-        .map_err(|e| format!("cp spawn: {e}"))?;
-    if !out.status.success() {
+    if let Err(refused) = continuum_host::cow_clone::clone_tree(&base, &root) {
         let _ = std::fs::remove_dir_all(&root); // never leave a half-clone
-        return Err(format!(
-            "CoW clone {} -> {} failed: {}",
-            base.display(),
-            root.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("CoW clone {} -> {} failed: {refused}", base.display(), root.display()));
     }
-    continuum_base::probe!(
-        class = "eval.workspace.provisioned",
-        root = root.display().to_string().as_str(),
-        "exam world provisioned — CoW clone of the shared checkout, removed when the run ends"
-    );
     write_eval_run_marker(&root, tag);
     Ok(root)
 }

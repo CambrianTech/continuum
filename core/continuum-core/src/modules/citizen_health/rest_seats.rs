@@ -110,7 +110,17 @@ static LAST_HOUR: parking_lot::Mutex<Option<CitizenHealth>> = parking_lot::Mutex
 /// a peek does not), plus what is served now.
 fn assemble(read: Read) -> CitizenHealth {
     let now_ms = EpochMs::now().millis();
-    let window_secs = now_ms.saturating_sub(WINDOW_OPENED_MS.load(Ordering::Relaxed)) / 1000;
+    let opened_ms = WINDOW_OPENED_MS.load(Ordering::Relaxed);
+    let window_secs = now_ms.saturating_sub(opened_ms) / 1000;
+    // the hour's prefix reuse is the run's account over the same window (OBSERVABILITY, "A run's account"): resident
+    // turns' reused and fresh prompt tokens, never a counter of its own; a window holding no time holds no turns
+    let (prompt_cached_tokens, prompt_prefill_tokens) = match crate::cognition::account::Window::new(opened_ms, now_ms) {
+        Some(window) => {
+            let turns = crate::cognition::account::store().write().window(window, now_ms);
+            (turns.reused_tokens, turns.fresh_tokens)
+        }
+        None => (0, 0),
+    };
     let c = hour(read);
     let resident = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
         .map(|r| r.live_personas().len() as u64)
@@ -150,8 +160,8 @@ fn assemble(read: Read) -> CitizenHealth {
         generations: c.generations,
         generations_dropped: c.generations_dropped,
         knee: knee_of(serving.active_model.as_deref()),
-        prompt_cached_tokens: c.prompt_cached,
-        prompt_prefill_tokens: c.prompt_prefilled,
+        prompt_cached_tokens,
+        prompt_prefill_tokens,
         lane_starved: c.lane_starved,
         moves_opportunity: c.moves_opportunity,
         moves_failure: c.moves_failure,

@@ -70,13 +70,13 @@ pub struct ServedProvenance {
     pub model: String,
     /// `TextGenerationResponse::provider` — which adapter served it.
     pub provider: String,
-    /// `TextGenerationResponse::request_id` — the join back to the generation.
-    pub request_id: String,
+    /// The generation's request id: the join back to it.
+    pub request_id: crate::ai::RequestId,
 }
 
 /// Credit CAPTURED AT SELECTION, before any verdict exists (card 0d51573a).
 ///
-/// Taken from the projected winning `WorkCard` at `act_question` selection, so
+/// Taken from the projected winning `WorkCard` at the turn's card binding, so
 /// ownership is READ from the accepted claim rather than inferred from a time
 /// window — no event-store rescan, no `persona_id == peer_id` invariant load-bearing
 /// (that equality is prose at this module's line ~444, not a type).

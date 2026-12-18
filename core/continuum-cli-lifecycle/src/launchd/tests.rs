@@ -71,31 +71,27 @@
         ));
     }
 
-    // what this catches (review of #4668): the rollback deleted any earlier `.failed`
-    // build before keeping the new refused one, destroying what an operator may still be
-    // inspecting. Real files: previous restored, refused kept by its own name, an older
-    // kept build untouched, and a missing previous refused without touching the slot.
+    // what this catches: a rollback that loses the serving build or the latest refusal, or
+    // keeps every refusal (one binary each: 35 of them, 7 GB, the M5 at 97% on 2026-12-07).
+    // Real files: previous restored, the refused build kept as `.failed` over the one before,
+    // and a missing previous refused without touching the slot.
     #[test]
-    fn rollback_restores_previous_and_keeps_every_refused_build() {
+    fn rollback_restores_previous_and_keeps_the_latest_refused_build() {
         let dir = std::env::temp_dir().join(format!("rollback-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let slot = dir.join("continuum-core-server");
         std::fs::write(&slot, b"refused").unwrap();
         std::fs::write(slot.with_extension("prev"), b"serving").unwrap();
-        std::fs::write(slot.with_extension("failed"), b"older evidence").unwrap();
+        std::fs::write(slot.with_extension("failed"), b"older refusal").unwrap();
 
-        let kept = restore_previous_in(&slot, 42).expect("rollback");
+        let kept = restore_previous_in(&slot).expect("rollback");
         assert_eq!(std::fs::read(&slot).unwrap(), b"serving");
-        assert_eq!(kept, slot.with_extension("failed-42"));
-        assert_eq!(std::fs::read(&kept).unwrap(), b"refused");
-        assert_eq!(
-            std::fs::read(slot.with_extension("failed")).unwrap(),
-            b"older evidence"
-        );
+        assert_eq!(kept, slot.with_extension("failed"));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"refused", "the latest refusal replaces the one before");
         assert!(!slot.with_extension("prev").exists());
 
-        let err = restore_previous_in(&slot, 43).unwrap_err();
+        let err = restore_previous_in(&slot).unwrap_err();
         assert!(err.contains("no previous build"), "{err}");
         assert_eq!(
             std::fs::read(&slot).unwrap(),
@@ -327,7 +323,8 @@
             "escaped, in launchd's dict"
         );
         assert!(
-            daemon.contains("<key>Crashed</key><true/>")
+            // what this catches: a job that stays down after the core's own exit 1 (the M5, 2026-12-11 03:29Z)
+            daemon.contains(KEEP_ALIVE)
                 && daemon.contains("<key>RunAtLoad</key><true/>")
         );
         assert!(
@@ -390,9 +387,17 @@
                 MacDrift::WrapperCommand,
                 MacDrift::KillsLanes,
                 MacDrift::Throttled,
+                MacDrift::StaysDownAfterFailure,
                 MacDrift::CannotHeal,
             ],
             "the script-installed agent on IntelMac, read against the daemon contract"
+        );
+        // what this catches: a job registered `KeepAlive { Crashed }` read as current, so `continuum
+        // install` never rewrites it and the guard's exit 1 leaves the node down (the M5, 2026-12-11).
+        let crashed_only = daemon.replace(KEEP_ALIVE, "<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>");
+        assert_eq!(
+            mac_drift(Some((&Domain::System, &crashed_only)), &Domain::System, Some(7), Some(7), false),
+            vec![MacDrift::StaysDownAfterFailure]
         );
         // regression for card 3bdfc972: a plist that runs the core at Background priority
         // (every engine thread at PRI 4 on IntelMac and the M5, 2026-11-04) is a drift,

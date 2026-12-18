@@ -73,7 +73,7 @@ use tokio::sync::watch;
 use ts_rs::TS;
 
 use crate::runtime::{spawn_daemon, Daemon, DaemonChannel};
-use crate::{clog_info, clog_warn};
+use crate::clog_warn;
 
 mod poll_interval;
 pub use poll_interval::*;

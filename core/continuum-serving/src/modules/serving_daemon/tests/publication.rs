@@ -510,7 +510,7 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     let catalog = test_catalog();
     let id = "footprint-probe";
     catalog.register(
-        fake_model(id),
+        Model { weights_bytes: None, ..fake_model(id) }, // not downloaded: no weights stamped on its row
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,
@@ -763,4 +763,18 @@ async fn a_demand_move_publishes_the_grants_without_a_tick() {
         .await
         .expect("the demand move published an evaluation")
         .expect("the evaluation channel is open");
+}
+
+// what this catches (self_sized, the fixed MOE_PLAN_WINDOW_K = 8 it replaced): the pins'
+// recency window is the measured run length of a routed expert, 1/(1 - repeat recall),
+// never a constant; it never claims more tokens than the trace saw; and before two decode
+// tokens are scored it is absent, so the plan omits the key instead of inventing a window.
+#[test]
+fn the_pin_window_is_the_measured_expert_run_length() {
+    assert_eq!(measured_recency_window(None, 500), None, "unmeasured: absent");
+    assert_eq!(measured_recency_window(Some(0), 500), Some(1), "no repeats: one token");
+    assert_eq!(measured_recency_window(Some(50), 500), Some(2), "half repeat: two tokens");
+    assert_eq!(measured_recency_window(Some(90), 500), Some(10), "90% repeat: ten tokens");
+    assert_eq!(measured_recency_window(Some(99), 40), Some(40), "capped at what the trace saw");
+    assert_eq!(measured_recency_window(Some(100), 40), Some(40), "every token repeats: all observed");
 }

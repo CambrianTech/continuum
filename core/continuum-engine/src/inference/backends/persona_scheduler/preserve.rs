@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use continuum_saved_state::{OwnedFile, Retention, SaveError, SavedState, Singleton, Store};
+use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 mod mind_files;
 pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
@@ -26,8 +26,9 @@ pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored,
 /// standing.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StoreError {
-    #[error("no continuum home: {0}")]
-    Home(String), // continuum_home's own refusal, which is text
+    /// The disk class that owns minds' files is not registered in this process (boot registers it).
+    #[error("disk class persona-blocks has no directory in this process: boot registers the classes first")]
+    Unregistered,
     #[error("persona-blocks {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: std::io::Error },
     #[error(transparent)]
@@ -43,8 +44,7 @@ pub(super) struct PreservedMind {
     pub epoch: u64,
     pub basis: String,
     /// The genes her blocks were computed under, with the files they were loaded from: a resumed mind
-    /// loads them again (gene.rs). A manifest written before they were kept names none.
-    #[serde(default)]
+    /// loads them again (gene.rs).
     pub genes: Vec<super::Gene>,
     /// The stop that wrote her files; her record carries it too, and a record of another is refused.
     pub generation: u64,
@@ -53,45 +53,71 @@ pub(super) struct PreservedMind {
     /// Her KV file: her attention rows, exactly her storage, handed over by a rename.
     pub kv: Option<String>,
     pub tokens: Tokens,
-    /// Her view-end checkpoint, handed over in the same generation as her blocks: the first turn after a
-    /// restart rewinds to it instead of re-prefilling her whole prompt. `None` when she had none to keep.
-    pub checkpoint: Option<PreservedCheckpoint>,
+    /// Her checkpoints, handed over in the same generation as her blocks: her view ends, her learned prefixes and her
+    /// ladder, so a turn after a restart rewinds near where her prompt changed instead of re-prefilling it whole (the M5,
+    /// 2026-12-09 19:35Z: one checkpoint crossed a stop, and a mind whose prompt changed 277 tokens from her 175k end
+    /// re-prefilled all of it while a ready mind waited 526 s). Empty when she kept none.
+    pub checkpoints: Vec<PreservedCheckpoint>,
+    /// Her last answered generation while nothing below its end changed: her next act follows it after the restart as
+    /// after a swap. `None` when none stands.
+    pub answered: Option<PreservedAnswer>,
 }
 
-/// Her checkpoint as the manifest names it: its file and the tokens it holds through (exclusive end),
-/// a prefix of her token history under the genes her blocks were computed under.
+/// The generation her blocks hold through `end` (its request id), as her stop handed it over.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PreservedAnswer {
+    pub request: crate::ai::RequestId,
+    pub end: u64,
+}
+
+/// Her checkpoint as the manifest names it: its file, the tokens it holds through (exclusive end), a prefix of her
+/// token history under the genes her blocks were computed under, and the place in her history it goes back to.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PreservedCheckpoint {
     pub file: String,
     pub end: u64,
+    pub slot: CheckpointSlot,
 }
 
-/// Her token history, as the manifest names it.
+/// Where a checkpoint lives in her history (driver/history.rs): one of her kept boundaries, or a rung of her ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum CheckpointSlot {
+    View,
+    PreviousView,
+    Learned,
+    EarliestLearned,
+    Settled,
+    Rung,
+}
+
+/// Her token history, as the manifest names it: raw `i32`s in their own file, `count` of them, one write of the bytes
+/// she holds, never an encoding.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) enum Tokens {
-    /// Raw `i32`s in their own file, `count` of them: one write of the bytes she holds, never an encoding.
-    File { name: String, count: u64 },
-    /// A format-1 or format-2 manifest's history, carried until her next stop writes the file: the one
-    /// migration (Codex: a preserved mind never starts cold for a format change). Deleted once no node
-    /// holds a format-2 manifest.
-    Migrating(Vec<i32>),
+pub(super) struct Tokens {
+    pub name: String,
+    pub count: u64,
 }
 
-/// A format-1 or format-2 entry: her history inline, her rows inside her one block file (`blocks`;
-/// format 1 had none named, and hers was the fixed `<persona>.cpb`).
-#[derive(serde::Deserialize)]
-struct PreservedMindV2 {
-    persona: uuid::Uuid,
-    epoch: u64,
-    basis: String,
-    held: Vec<i32>,
-    #[serde(default)]
-    blocks: Option<String>,
-}
 /// What a preserved mind is valid against: the model she ran on.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ServedModel {
     pub model: String,
+}
+
+/// Written by position; the model is its one field.
+impl Encoded for ServedModel {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes)
+    }
+}
+
+impl Contract for ServedModel {
+    fn diverged(&self, saved: &Self) -> Option<&'static str> {
+        (self.model != saved.model).then_some("model")
+    }
 }
 
 /// The kind: the minds one engine preserved at its last complete stop.
@@ -99,38 +125,14 @@ pub(super) struct PreservedMinds;
 
 impl SavedState for PreservedMinds {
     const KIND: &'static str = "preserved-minds";
-    const FORMAT: u32 = 4;
+    /// 11: what she learned left her entry for her own record (driver/in_work/kept.rs); a 10 is refused.
+    const FORMAT: u32 = 11;
     const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
     type Contract = ServedModel;
-    type Value = Vec<PreservedMind>;
+    type Value = Positional<Vec<PreservedMind>>;
     type Medium = OwnedFile;
 
-    /// Formats 1 and 2 held her rows inside her one block file and her history inline: each becomes a
-    /// record holding her rows (the fork reads a format-1 record as one) and a migrating history, so she
-    /// resumes warm, and her next stop writes the current format. Format 3 kept no checkpoint: each of
-    /// its minds is read as she was, with none (her first turn after it re-prefills once, as before).
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Self::Value> {
-        if found == 3 {
-            let serde_json::Value::Array(mut minds) = old else { return None };
-            for mind in &mut minds {
-                mind.as_object_mut()?.insert("checkpoint".into(), serde_json::Value::Null);
-            }
-            return serde_json::from_value(serde_json::Value::Array(minds)).ok(); // disk boundary: the saved-state envelope's format-3 body
-        }
-        let minds: Vec<PreservedMindV2> = matches!(found, 1 | 2).then(|| serde_json::from_value(old).ok()).flatten()?; // disk boundary: the saved-state envelope's format-1/2 body
-        Some(minds.into_iter().map(|m| PreservedMind {
-            record: m.blocks.unwrap_or_else(|| format!("{}.cpb", m.persona)), // unwrap_or_else: format 1 named no file; hers was fixed
-            persona: m.persona,
-            epoch: m.epoch,
-            basis: m.basis,
-            genes: Vec::new(), // a format-1 or format-2 manifest kept no gene files
-            generation: 0, // a format-1 record carries none, and the fork reads it under any
-            kv: None,
-            tokens: Tokens::Migrating(m.held),
-            checkpoint: None, // a format-1 or format-2 manifest kept no checkpoint
-        }).collect())
-    }
 }
 
 /// One stop's generation: the number its files and records carry, fresh at every stop.
@@ -162,20 +164,21 @@ impl Generation {
         format!("{persona}.{:016x}.tok", self.0)
     }
 
-    /// Her checkpoint's name in this generation.
-    pub(super) fn checkpoint(self, persona: uuid::Uuid) -> String {
-        format!("{persona}.{:016x}.ckp", self.0)
+    /// Her checkpoint ending at `end`'s name in this generation: one file per checkpoint, each named by its end.
+    pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize) -> String {
+        format!("{persona}.{:016x}.{end}.ckp", self.0)
     }
 }
 
 /// The manifest a stop publishes: every mind written this generation, and every other mind of the
 /// last complete generation, as she was. An entry leaves only when a newer write replaces it: a mind
-/// whose write failed, whose resume was refused (a smaller window at boot), or who had no turn before
-/// this stop keeps her last entry and her file (nothing this stop wrote has its name). Codex on #6159:
-/// a refused restore followed by a stop must never delete her last saved blocks.
-pub(super) fn next_manifest(last: &[PreservedMind], written: &[PreservedMind]) -> Vec<PreservedMind> {
+/// whose write failed, or who had no turn before this stop keeps her last entry and her file (nothing
+/// this stop wrote has its name). An entry this core `held` (its resume refused it) is never replaced:
+/// it stays beside her newer one, so what she last had outlives a build that cannot read it. Codex on
+/// #6159: a refused restore followed by a stop must never delete her last saved blocks.
+pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], written: &[PreservedMind]) -> Vec<PreservedMind> {
     let replaced: HashSet<uuid::Uuid> = written.iter().map(|mind| mind.persona).collect();
-    let kept = last.iter().filter(|mind| !replaced.contains(&mind.persona)).cloned();
+    let kept = last.iter().filter(|mind| held.contains(mind) || !replaced.contains(&mind.persona)).cloned();
     written.iter().cloned().chain(kept).collect()
 }
 
@@ -186,7 +189,8 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default(); // unwrap_or_default: a non-UTF-8 name is no file of ours
+        // every file of ours is named in UTF-8: any other name is not ours to sweep
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
         let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp"].iter().any(|suffix| name.ends_with(suffix));
         if ours && !named.contains(name) {
             out.push(path);
@@ -198,12 +202,8 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
 impl PreservedMind {
     /// Every file of hers the manifest names.
     fn files(&self) -> impl Iterator<Item = &str> {
-        let tokens = match &self.tokens {
-            Tokens::File { name, .. } => Some(name.as_str()),
-            Tokens::Migrating(_) => None,
-        };
-        let checkpoint = self.checkpoint.as_ref().map(|checkpoint| checkpoint.file.as_str());
-        std::iter::once(self.record.as_str()).chain(self.kv.as_deref()).chain(tokens).chain(checkpoint)
+        let checkpoints = self.checkpoints.iter().map(|checkpoint| checkpoint.file.as_str());
+        std::iter::once(self.record.as_str()).chain(self.kv.as_deref()).chain([self.tokens.name.as_str()]).chain(checkpoints)
     }
 }
 
@@ -216,20 +216,26 @@ pub(super) struct Preserved {
     /// The minds this core holds custody of, from her restore (or her first stop) to the end of the
     /// process: one OS lock per mind, so two cores never both move her files (mind_files.rs).
     custody: std::collections::HashMap<uuid::Uuid, continuum_host::durable::Lock>,
+    /// Entries this core could not read at its resume (another layout, a smaller window): what each of those minds last
+    /// had. Every manifest it publishes carries them as they are, beside her newer entry, so their files are never
+    /// swept, and a core that can read one resumes her from it (the M5, 2026-12-12 14:02Z: a build that refused four
+    /// minds' 300-800k-token state served them cold, and its next stop deleted that state as unnamed).
+    held: Vec<PreservedMind>,
 }
 
 impl Preserved {
-    /// The node's preserved minds, under its continuum home.
+    /// The node's preserved minds, in the directory the disk class `persona-blocks` names (its one owner, so what the
+    /// disk reporter weighs is where they are: the class named `cache/persona-blocks` while this wrote beside it).
     pub(super) fn at_home() -> Result<Self, StoreError> {
-        let dir = continuum_kernel::paths::continuum_home().map_err(StoreError::Home)?.join("persona-blocks");
-        Self::at(dir)
+        let class = continuum_kernel::system_resources::disk_reporters::tracked_dir("persona-blocks").ok_or(StoreError::Unregistered)?;
+        Self::at(class.path().to_path_buf())
     }
 
     fn at(dir: PathBuf) -> Result<Self, StoreError> {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new() })
+        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
     }
 
     /// The last complete generation, as loaded at start.
@@ -241,18 +247,32 @@ impl Preserved {
         &self.last
     }
 
+    /// Her entry names nothing left (its history is gone): no manifest this core publishes carries it.
+    pub(super) fn retire(&mut self, mind: &PreservedMind) {
+        self.last.retain(|kept| kept != mind);
+    }
+
+    /// Her entry, refused at this resume: kept in every manifest this core publishes.
+    pub(super) fn hold(&mut self, mind: PreservedMind) {
+        self.held.push(mind);
+    }
+
+    pub(super) fn held(&self) -> &[PreservedMind] {
+        &self.held
+    }
+
     /// The path of a block file named by a manifest or a generation.
     /// This core's place for its minds' live KV files (UNIFIED-PAGING.md slice 2): its own directory under
     /// `live/`, held under a lease for as long as it runs, so a copy of us beside it never maps there. A
     /// directory whose lease no live core holds belonged to a copy that is gone, and is reclaimed here.
-    pub(super) fn live_kv(&self) -> Result<continuum_blocks::Instance, StoreError> {
+    pub(super) fn live_kv(&self) -> Result<continuum_persona_llama::LiveFiles, StoreError> {
         let root = self.dir.join("live");
         let (instance, reclaimed) = continuum_blocks::Instance::join(&root, &uuid::Uuid::new_v4().simple().to_string())
-            .map_err(|source| StoreError::Dir { dir: root, source })?;
+            .map_err(|source| StoreError::Dir { dir: root.clone(), source })?; // cold: refusal path of the live KV directory
         if reclaimed.instances > 0 {
             continuum_base::probe!(class = "persona.kv_home.reclaimed", instances = reclaimed.instances as u64, bytes = reclaimed.bytes, "live KV of copies that are gone was reclaimed");
         }
-        Ok(instance)
+        continuum_persona_llama::LiveFiles::over(instance).map_err(|source| StoreError::Dir { dir: root, source })
     }
 
     /// This node's directory for what outlives its engine: minds' files and the lane's learned state.
@@ -271,12 +291,12 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
-        let manifest = manifest.to_vec();
+        let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
-        self.last = manifest;
+        self.last = manifest.0;
         let unnamed = match unreferenced(&self.dir, &self.last) {
             Ok(unnamed) => unnamed,
-            Err(listing) => return Ok(vec![(self.dir.clone(), listing)]),
+            Err(listing) => return Ok(vec![(self.dir.clone(), listing)]), // cold: a store directory that would not list
         };
         let mut kept = Vec::new();
         for path in unnamed {
@@ -294,7 +314,7 @@ mod tests {
     use continuum_saved_state::Loaded;
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
-        PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens::Migrating(vec![n as i32]), checkpoint: None }
+        PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
@@ -319,8 +339,8 @@ mod tests {
         let loaded = reopened.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "the last manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
-        assert_eq!(loaded, published, "the last complete generation, unchanged");
-        assert_eq!(std::fs::read(reopened.path(&loaded[0].record)).ok().as_deref(), Some(&b"generation one"[..]), "with its own blocks");
+        assert_eq!(loaded.0, published, "the last complete generation, unchanged");
+        assert_eq!(std::fs::read(reopened.path(&loaded.0[0].record)).ok().as_deref(), Some(&b"generation one"[..]), "with its own blocks");
     }
 
     // what this catches (Codex on #6159): a resident dropped from the next manifest because this stop
@@ -329,8 +349,29 @@ mod tests {
     #[test]
     fn a_mind_not_written_this_stop_keeps_her_last_complete_entry() {
         let last = vec![mind(1, "a.old.cpb"), mind(2, "b.old.cpb"), mind(3, "c.old.cpb")];
-        let next = next_manifest(&last, &[mind(1, "a.new.cpb")]);
+        let next = next_manifest(&last, &[], &[mind(1, "a.new.cpb")]);
         assert_eq!(next, vec![mind(1, "a.new.cpb"), mind(2, "b.old.cpb"), mind(3, "c.old.cpb")], "written: new; the rest: as they were");
+    }
+
+    // regression for the M5, 2026-12-12 14:02Z: a refused entry replaced, and its files swept, once the build that refused
+    // her served her cold and stopped. Her held entry stays beside her new one, and its files outlive the publish.
+    #[test]
+    fn a_refused_entry_outlives_her_cold_restart_and_its_files_are_kept() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        for file in ["a.deep.cpb", "a.deep.kv", "a.cold.cpb", "b.old.cpb"] {
+            std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
+        }
+        let deep = PreservedMind { kv: Some("a.deep.kv".into()), ..mind(1, "a.deep.cpb") };
+        preserved.remember(&[deep.clone(), mind(2, "b.old.cpb")]);
+        preserved.hold(deep.clone());
+        let manifest = next_manifest(preserved.last(), preserved.held(), &[mind(1, "a.cold.cpb")]);
+        assert_eq!(manifest, vec![mind(1, "a.cold.cpb"), deep, mind(2, "b.old.cpb")], "her cold entry, her held one, the rest as they were");
+        let kept = preserved.publish(&ServedModel { model: "m".into() }, &manifest).expect("test: publish"); // expect: the test's own precondition
+        assert!(kept.is_empty(), "{kept:?}");
+        for file in ["a.deep.cpb", "a.deep.kv", "a.cold.cpb", "b.old.cpb"] {
+            assert!(preserved.path(file).exists(), "{file} kept");
+        }
     }
 
     // what this catches (Codex on #6159, the highest-risk path): a refused restore followed by a stop
@@ -346,7 +387,7 @@ mod tests {
         std::fs::write(saved_at.path(&file), b"her rows at the large window").expect("test: write"); // expect: the test's own precondition
         // her genes and their files travel with her (a resumed resident learns before her next turn, 2026-11-26)
         let genes = vec![crate::inference::backends::persona_scheduler::Gene { id: "served".into(), path: "/genes/served/adapter.gguf".into(), scale: 1.0 }];
-        let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens::File { name: format!("{her}.tok"), count: 3 }, checkpoint: None }];
+        let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens { name: format!("{her}.tok"), count: 3 }, checkpoints: Vec::new(), answered: None }];
         saved_at.publish(&served, &original).expect("test: publish"); // expect: the test's own precondition
 
         // the smaller boot: her manifest loads, her read is refused, so she never enters the warm
@@ -355,8 +396,8 @@ mod tests {
         let loaded = refused_at.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "her manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
-        refused_at.remember(&loaded);
-        let manifest = next_manifest(refused_at.last(), &[]);
+        refused_at.remember(&loaded.0);
+        let manifest = next_manifest(refused_at.last(), refused_at.held(), &[]);
         let unremoved = refused_at.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "{unremoved:?}");
 
@@ -365,8 +406,8 @@ mod tests {
         let back = fits.store.load(&Singleton, &served);
         assert!(matches!(back, Loaded::Matched(_)), "her manifest loads: {}", back.describe());
         let Loaded::Matched(back) = back else { return };
-        assert_eq!(back, original, "her original history and file");
-        assert_eq!(std::fs::read(fits.path(&back[0].record)).ok().as_deref(), Some(&b"her rows at the large window"[..]), "her blocks, never deleted");
+        assert_eq!(back.0, original, "her original history and file");
+        assert_eq!(std::fs::read(fits.path(&back.0[0].record)).ok().as_deref(), Some(&b"her rows at the large window"[..]), "her blocks, never deleted");
     }
 
     // what this catches (Codex on #6159): a committed manifest reported as lost, and `last` left
@@ -395,29 +436,11 @@ mod tests {
         for file in files {
             std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
         }
-        let a = PreservedMind { kv: Some("a.g2.kv".into()), tokens: Tokens::File { name: "a.g2.tok".into(), count: 1 }, checkpoint: Some(PreservedCheckpoint { file: "a.g2.ckp".into(), end: 1 }), ..mind(1, "a.g2.cpb") };
+        let a = PreservedMind { kv: Some("a.g2.kv".into()), tokens: Tokens { name: "a.g2.tok".into(), count: 1 }, checkpoints: vec![PreservedCheckpoint { file: "a.g2.ckp".into(), end: 1, slot: CheckpointSlot::View }], ..mind(1, "a.g2.cpb") };
         let kept = preserved.publish(&ServedModel { model: "m".into() }, &[a, mind(2, "b.g1.cpb")]).expect("test: publish"); // expect: the test's own precondition
         assert!(kept.is_empty(), "{kept:?}");
         let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();
         assert_eq!(left, ["a.custody", "a.g2.ckp", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "b.g1.cpb"].map(str::to_owned));
-    }
-
-    // what this catches (Codex, 2026-11-25: a named cold start loses her continuity): a format change
-    // dropping every preserved mind at the first start after it. Format 1 (her blocks at a fixed name)
-    // and format 2 (named per generation) both upgrade to a record holding her rows and her history
-    // carried until her next stop, so she resumes warm; format 3 (no checkpoint kept) reads as she was.
-    #[test]
-    fn an_older_manifest_upgrades_and_her_mind_resumes_warm() {
-        let id = uuid::Uuid::from_u128(7);
-        let migrated = |record: String| vec![PreservedMind { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record, kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoint: None }];
-        let one = serde_json::json!([{ "persona": id, "epoch": 3, "basis": "", "held": [1, 2] }]);
-        assert_eq!(PreservedMinds::upgrade(1, one), Some(migrated(format!("{id}.cpb"))));
-        let two = serde_json::json!([{ "persona": id, "epoch": 3, "basis": "", "held": [1, 2], "blocks": format!("{id}.abc.cpb") }]);
-        assert_eq!(PreservedMinds::upgrade(2, two), Some(migrated(format!("{id}.abc.cpb"))));
-        // format 3 kept no checkpoint: each mind as she was, with none
-        let mut three = serde_json::to_value(migrated(format!("{id}.abc.cpb"))).expect("test: a format-3 body"); // expect: the test's own precondition
-        three[0].as_object_mut().expect("test: one mind").remove("checkpoint"); // expect: the test's own precondition
-        assert_eq!(PreservedMinds::upgrade(3, three), Some(migrated(format!("{id}.abc.cpb"))));
     }
 }
