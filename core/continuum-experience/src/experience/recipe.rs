@@ -288,7 +288,7 @@ impl ExperienceRecipe {
             }
         }
 
-        serde_json::from_value(value)
+        serde_json::from_value(value) // boundary: the authored recipe file on disk — every node loads the same JSON text through this one crossing
     }
 
     /// Project this authored recipe into a live [`Experience`]: compute each
