@@ -345,6 +345,13 @@ extern "C" llama_token continuum_turn_sampler_sample(continuum_turn_sampler *tur
     return refused == 0 ? next : LLAMA_TOKEN_NULL;
 }
 
+// `token` accepted into every stage as her own (the grammar included), without a decode: nonzero, with why in `reply`,
+// when a stage refuses it. The grammar refuses by throwing once its trigger has fired and no rule admits the token,
+// so a sequence of these says which calls a render's sampler lets her write. No turn calls it; a validator does.
+extern "C" int continuum_turn_sampler_accept(continuum_turn_sampler *turn, llama_token token, continuum_chat_reply *reply) noexcept {
+    return guarded([&] { common_sampler_accept(turn->sampler, token, true); }, reply);
+}
+
 extern "C" void continuum_turn_sampler_free(continuum_turn_sampler *turn) noexcept {
     delete turn;
 }
