@@ -3033,6 +3033,7 @@ dependencies = [
  "continuum-store",
  "continuum-text-analysis",
  "continuum-tool-protocol",
+ "continuum-vitals",
  "crossbeam-channel",
  "csv",
  "dashmap",

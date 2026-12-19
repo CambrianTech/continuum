@@ -65,6 +65,7 @@ continuum-sage = { workspace = true } # the node's Owner: its parts start at boo
 continuum-perception = { workspace = true }
 continuum-sentinel = { workspace = true }
 continuum-mind = { workspace = true }
+continuum-vitals = { workspace = true }  # health_ledger: per-mind metrics, LEDGER stats
 continuum-memory = { workspace = true }
 continuum-academy = { workspace = true }  # commands::hf re-exports its hf/* (#5452): a normal dependency, not only a test one
 continuum-dreaming = { workspace = true }
