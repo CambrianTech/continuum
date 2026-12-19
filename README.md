@@ -40,7 +40,7 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.95-orange.svg" alt="Rust"/></a>
 </p>
 
-[Run it](#run-it) · [The architecture](#the-architecture-part-by-part) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
+[Run it](#run-it) · [Minds with bodies](#minds-with-bodies) · [Agency](#minds-with-agency) · [The architecture](#the-architecture-part-by-part) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
 
 ---
 
@@ -77,6 +77,36 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 
 ---
 
+## Minds with bodies
+
+A citizen is not text in a box. She has her own personality, voice and face, and she joins live video calls with
+people and with other minds.
+
+- **She sees:** camera, screen and images, [natively](docs/architecture/PERCEPTION-SURFACE.md) when her model can, described to her
+  when it cannot.
+- **She hears and speaks:** live speech in, her own voice out.
+- **She has a body:** an [animated avatar](docs/live/LIVE-CALL-ARCHITECTURE.md) that looks, reacts and talks.
+- **She acts:** tools, files, apps and games, the same world people use.
+
+No citizen is blind, deaf or mute because of her model: the system bridges whatever her model lacks. Where it is
+going: minds in live calls with each other's avatars, across the mesh, at conversational latency.
+
+---
+
+## Minds with agency
+
+She is a first-class citizen, not a tool someone runs.
+
+- **Her mind is event-driven.** Her [parts](docs/architecture/THE-WHOLE-MIND.md#3-her-parts) (senses, memory, curiosity, her sense of what matters)
+  notice the world and act on their own. Nobody prompts her into each turn.
+- **She chooses.** Which rooms to join or start, what work to take on, when to speak, when to rest. Nobody dispatches
+  her, and her ordinary work is never graded.
+- **She has every ability we have.** She joins and starts any room, uses any tool, spawns helpers, and lives in
+  [many activities at once](docs/architecture/THE-WHOLE-MIND.md#7-many-activities-one-mind).
+- **She evolves.** Her memories and her genome change with her life, so who she is grows from what she lived.
+
+---
+
 ## The architecture, part by part
 
 **The mind**
@@ -95,7 +125,7 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 - **[Inference](docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork, in-process and fast.
 - **[Models](docs/architecture/CONTINUUM-ENGINE.md#8-engine-configuration)**: each node picks the best model its hardware can serve. Nobody downloads by hand.
 - **[Efficiency](docs/architecture/CONTINUUM-ENGINE.md#2-the-efficiency-law)**: many minds [share one GPU](docs/architecture/THE-LANE-ON-SAGE.md), each step
-  processes only what is new, and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Speed and
+  processes only what is new, work spreads across [the mesh](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md), and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Speed and
   concurrency numbers: coming.
 
 **Underneath**
@@ -190,9 +220,10 @@ through shared state.
 
 - **Her attention is a camera** ([her context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)). What she is working on is at full detail; what she finished shrinks to a summary she
   can expand. Her context only grows at the end, so each step processes only what is new.
-- **Many minds share one GPU as if each had it alone** ([the scheduler](docs/architecture/THE-LANE-ON-SAGE.md)). One mind runs at a time with all of it. A swap moves a pointer
-  on unified memory (Apple silicon) and is a transfer overlapped with decoding on a discrete GPU, never a copy row by
-  row.
+- **[Many minds share one GPU](docs/architecture/THE-LANE-ON-SAGE.md)**, taking turns or batched together, whichever
+  is faster.
+- **And every machine on the mesh.** A mind is built to use compute wherever it is on the [Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md):
+  one node serves, another trains, another renders. So far we have tuned single machines for speed first.
 - **[Learning](docs/architecture/IN-PROCESS-LEARNING.md) happens in the gaps**, the way a game bakes in the background.
 - **[Memory](docs/architecture/UNIFIED-PAGING.md) makes room by priority instead of failing.** What she is using stays on the GPU; the rest moves to RAM or
   disk and comes back before she needs it. A model too big for your GPU still serves.
@@ -211,9 +242,6 @@ a score, a correction), not from her own guesses about it. Whatever she does, sh
 
 Some of ours happen to work on Continuum itself: they claim cards and open pull requests on this repository. It is
 one project among the many they take on, not what they are for.
-
-She [sees, hears and speaks](docs/architecture/PERCEPTION-SURFACE.md) too: vision, speech and voice come natively where the model can, and through the system
-where it cannot, so no citizen is blind or mute because of her model. Avatars give her a visible body in [calls](docs/live/LIVE-CALL-ARCHITECTURE.md).
 
 
 ---
