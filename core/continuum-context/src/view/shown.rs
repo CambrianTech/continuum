@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::cause::ElementId;
-use crate::epoch::{Block, Event, SourceId};
+use crate::epoch::{Block, Event};
 use super::cache::fingerprint;
 use super::log::LOG;
 use super::{Judged, Level, View};
@@ -26,10 +26,10 @@ use super::{Judged, Level, View};
 pub struct NewOccurrence {
     /// Indices into the request's messages, every one of them wholly this occurrence.
     pub messages: Range<u32>,
-    pub source: SourceId,
+    /// The occurrence: stable across epochs and restarts, so the identity (an item key is not needed beside it).
     pub element: ElementId,
-    /// Its version within `Shown::epoch` (versions restart at each epoch, so the occurrence is the identity).
-    pub version: u32,
+    /// Its version within `Shown::epoch`, which restarts at each epoch; `None` for her act's tail, not in her view yet.
+    pub version: Option<u32>,
 }
 
 /// What a prompt shows her for the first time, in prompt order, ranges disjoint.
@@ -80,11 +80,9 @@ impl Served {
         let Self::Through { events, before } = self else {
             return Self::Unknown;
         };
-        let shows: HashSet<ElementId> = next.iter().filter_map(|event| event.element).collect();
-        let mut carried = Before {
-            occurrences: before.occurrences.intersection(&shows).copied().collect(),
-            bytes: HashSet::new(),
-        };
+        let shows: HashSet<ElementId> = next.iter().filter_map(|event| event.element).collect(); // cold: once per start, the ids her new epoch shows
+        let mut carried = Before { occurrences: HashSet::new(), bytes: HashSet::new() };
+        carried.occurrences.extend(before.occurrences.intersection(&shows));
         let was = &old[..(*events).min(old.len())];
         for event in was {
             if let Some(element) = event.element.filter(|element| shows.contains(element)) {
@@ -135,7 +133,7 @@ impl<T: Block> View<T> {
             }
             let messages = one(head + at).filter(|_| placed && !before.occurrences.contains(&element));
             match messages {
-                Some(messages) => shown.new.push(NewOccurrence { messages, source: event.source.clone(), element, version: event.version }),
+                Some(messages) => shown.new.push(NewOccurrence { messages, element, version: Some(event.version) }),
                 None => shown.uncovered += 1,
             }
         }
@@ -151,7 +149,7 @@ impl Shown {
             return;
         }
         match one(message).filter(|_| exact) {
-            Some(messages) => self.new.push(NewOccurrence { messages, source: judged.id().clone(), element: judged.element(), version: 0 }),
+            Some(messages) => self.new.push(NewOccurrence { messages, element: judged.element(), version: None }),
             None => self.uncovered += 1,
         }
     }

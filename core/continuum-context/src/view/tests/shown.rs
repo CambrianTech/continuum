@@ -6,7 +6,7 @@ fn messages(view: &View<String>) -> usize {
 }
 
 fn listed(shown: &Shown) -> Vec<(u32, u32, ElementId)> {
-    shown.new.iter().map(|new| (new.messages.start, new.messages.end, new.element)).collect()
+    shown.new.iter().map(|new| (new.messages.start, new.messages.end, new.element)).collect() // cold: a test's reading of the list
 }
 
 fn id(key: &str) -> ElementId {
