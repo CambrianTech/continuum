@@ -26,6 +26,10 @@ import { repeat } from 'lit/directives/repeat.js';
 import type { LiveContentBody, LiveParticipantVM } from '@continuum/patterns';
 import { fireLiveCameraToggle, fireLiveCaptionsToggle, fireLiveFaceToggle, fireLiveMediaAsk, fireLiveMicToggle, fireLiveTilePin } from '../render/parts';
 
+// Mobile renderer — TikTok-native full-bleed overlay layout (card 0dd1123c).
+// Imported separately to keep desktop render tree clean; dispatched at runtime.
+import { renderLiveMobile as _mobileRenderer } from './renderLiveMobile';
+
 /** Kind glyph for a tile with no stored avatar — the honest fallback face. */
 function tileGlyph(kind: string): string {
   if (kind === 'human') return '🧑';
@@ -172,6 +176,11 @@ const mediaAskCard = (ask: NonNullable<LiveContentBody['mediaAsk']>): TemplateRe
 };
 
 export function renderLive(body: LiveContentBody): TemplateResult {
+  // Mobile dispatch (card 0dd1123c): narrow viewport → TikTok full-bleed overlay layout.
+  if (typeof window !== 'undefined' && window.innerWidth < 720) {
+    return _mobileRenderer(body);
+  }
+
   const hangup = (e: Event): void => {
     fireLiveFaceToggle(e, false);
   };
