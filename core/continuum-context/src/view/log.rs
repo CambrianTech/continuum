@@ -63,41 +63,31 @@ pub(super) fn fold_id(source: &str, first: &str, last: &str) -> SourceId {
 /// Before this the re-lay skipped every logged item, so a collapse of items logged at their summary freed nothing and
 /// was decided again at her next act (Aris, the M5, 2026-12-19 18:00:38Z and 18:08:34Z: 305 then 284 lowered,
 /// 84,398 tokens predicted freed, her view 434,593 to 343,298 chars, 505 blocks kept from a cut at 5).
-pub(super) fn lower<T: Block>(log: &mut Vec<Logged<T>>, arranged: &Arranged<'_, T>, level_of: &dyn Fn(&SourceId) -> Level) {
-    let at: HashMap<SourceId, usize> = log.iter().enumerate().filter(|(_, entry)| entry.covers.is_empty()).map(|(index, entry)| (entry.id.clone(), index)).collect();
-    let mut gone: HashSet<usize> = HashSet::new();
-    for (source, items) in arranged.sources.iter().zip(&arranged.items) {
-        for item in items {
-            let id = key(source.name(), &item.key);
-            let Some(&index) = at.get(&id) else { continue };
-            let level = level_of(&id);
-            if level.detail() >= log[index].level.detail() {
-                continue;
-            }
-            let text = match level {
-                Level::Summary => item.summary.as_ref(),
-                Level::Pointer => item.pointer.as_ref(),
-                // A fold is its source's block over a run, decided at a start from grants; the rest are not below a logged level.
-                Level::Folded | Level::Full | Level::Repeat { .. } | Level::Page => continue,
-            };
-            match text {
-                Some(text) => {
-                    log[index].level = level;
-                    log[index].text = text.clone();
-                }
-                None => {
-                    gone.insert(index);
-                }
-            }
+pub(super) fn lower<T: Block>(log: &mut Vec<Logged<T>>, arranged: &mut Arranged<'_, T>, level_of: &dyn Fn(&SourceId) -> Level) {
+    let mut items: HashMap<SourceId, &mut Item<T>> =
+        arranged.sources.iter().zip(arranged.items.iter_mut()).flat_map(|(source, items)| items.iter_mut().map(|item| (key(source.name(), &item.key), item))).collect(); // cold: only at a re-lay her cache decision chose, borrowed items by id
+    log.retain_mut(|entry| {
+        let Some(item) = items.get_mut(&entry.id).filter(|_| entry.covers.is_empty()) else { return true };
+        let level = level_of(&entry.id);
+        if level.detail() >= entry.level.detail() {
+            return true;
         }
-    }
-    if !gone.is_empty() {
-        let mut index = 0;
-        log.retain(|_| {
-            index += 1;
-            !gone.contains(&(index - 1))
-        });
-    }
+        // The item's text at that level moves into her log: a logged item renders nowhere else at this start.
+        let text = match level {
+            Level::Summary => item.summary.take(),
+            Level::Pointer => item.pointer.take(),
+            // A fold is its source's block over a run, decided at a start from grants; the rest are not below a logged level.
+            Level::Folded | Level::Full | Level::Repeat { .. } | Level::Page => return true,
+        };
+        match text {
+            Some(text) => {
+                entry.level = level;
+                entry.text = text;
+                true
+            }
+            None => false,
+        }
+    });
 }
 
 /// A start's sources in their measured order, each with its items, its claim (the log's share of it
