@@ -467,15 +467,15 @@ impl LlmDeliberationFaculty {
     }
 }
 
-/// One tool as her view names it: its function signature, the JSON line the list at the top shows for a tool.
-/// The M5, 2026-12-19 05:31-05:46Z, 321a4257b4: told as `name: description` and `parameters:` prose, a tail verb
-/// was callable (the sampler admits its call, #6468) and no mind opened a call of one in 18 turns that carried
-/// one: a model calls what it reads as a signature.
+/// One tool as her view names it: its function signature, the JSON line the list at the top shows for a tool (the
+/// one mapping serving sends, `request_body::openai_tool`). A hypothesis, not a finding: told as `name: description`
+/// and `parameters:` prose, a tail verb was callable (the sampler admits its call, #6468) and no mind opened a call
+/// of one in 18 turns that carried one (the M5, 2026-12-19 05:31-05:46Z, 321a4257b4); whether a model calls what it
+/// reads as a signature is what the live count says.
 fn say_tool(said: &mut String, tool: &crate::ai::types::NativeToolSpec) {
-    // boundary: her prompt reads a tool as this JSON, as the list at the top shows it
-    let signature = serde_json::json!({ "type": "function", "function": { "name": tool.name, "description": tool.description, "parameters": tool.input_schema } }); // cold: only for a tool her head does not show as it is now, said once into her view
     said.push('\n');
-    said.push_str(&signature.to_string()); // cold: as above
+    // boundary: her prompt reads a tool as this JSON, as the list at the top shows it
+    said.push_str(&crate::inference::request_body::openai_tool(tool).to_string()); // cold: only for a tool her head does not show as it is now, said once into her view
 }
 
 #[cfg(test)]

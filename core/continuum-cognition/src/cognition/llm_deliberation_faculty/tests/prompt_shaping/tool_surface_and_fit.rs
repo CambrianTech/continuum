@@ -649,7 +649,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     // what is said is what is callable: every spec the request's tail carries (she loaded none herself), and no other
     let said = faculty.hands(&moved).said().expect("her moves added a verb");
     for spec in second.tools.tail.iter() {
-        let signature = serde_json::json!({ "type": "function", "function": { "name": spec.name, "description": spec.description, "parameters": spec.input_schema } });
+        let signature = crate::inference::request_body::openai_tool(spec);
         assert!(said.contains(&format!("\n{signature}")), "each tail verb is said as its whole signature: {said}");
     }
     assert_eq!(said.matches("\n{\"").count(), second.tools.tail.len(), "nothing said that is not offered");
