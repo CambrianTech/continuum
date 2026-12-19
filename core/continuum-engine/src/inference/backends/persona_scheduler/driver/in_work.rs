@@ -20,8 +20,9 @@ use super::super::preserve::Preserved;
 pub(super) mod kept;
 mod pace;
 
-/// Her learning slot in her unit: her shadow's growth this run. What she learned before is her own record's
-/// (`kept.rs`), read when her shadow grows, never her saved context's.
+/// A mind's learning this run: her shadow's growth, one for every stream of hers, held by the driver under her id
+/// (`Driver::shadows`), never in a stream's unit. What she learned before is her own record's (`kept.rs`), read when
+/// her shadow grows, never her saved context's.
 #[derive(Default)]
 pub(crate) struct InWork {
     now: Growth,
@@ -83,42 +84,47 @@ fn halved(rank: u32, shrink: u32) -> u32 {
 
 impl Driver<'_, '_> {
     /// What her prefill step learns, growing her shadow first if she has none: her newest rows at her pace, `None` on a
-    /// step her pace skips, when the engine has no policy, or when she is not the mind bound.
-    pub(super) fn in_work_learns(&mut self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
+    /// step her pace skips, when the engine has no policy, or when `stream` is not the mind bound. Her shadow is
+    /// `owner`'s, one for every stream of hers (IN-PROCESS-LEARNING, "One shadow for all of her streams"): it rides
+    /// whichever of them is on the Core.
+    pub(super) fn in_work_learns(&mut self, stream: PersonaId, owner: PersonaId) -> Option<continuum_persona_llama::Learns> {
         let policy = Arc::clone(self.in_work.as_ref()?);
-        let allowed = self.lane.slack_beside(persona); // a learning step holds the Core: it fits every other mind's slack
-        let her = self.engine.active_mut().filter(|her| her.id() == persona)?;
-        let mind = MindId { persona, epoch: her.epoch() };
-        if let Growth::Ungrown { shrink } = her.parts().learning.now {
+        let allowed = self.lane.slack_beside(stream); // a learning step holds the Core: it fits every other mind's slack
+        self.engine.active_mut().filter(|her| her.id() == stream)?;
+        let ungrown = match self.shadows.entry(owner).or_default().now {
+            Growth::Ungrown { shrink } => Some(shrink),
+            Growth::Learning { .. } => None,
+        };
+        if let Some(shrink) = ungrown {
             let rank = halved(policy.rank, shrink);
-            let grown = self.grow(&policy, rank, mind).map(|shadow| (shadow, self.ceiling()));
-            let her = self.engine.active_mut()?;
-            her.parts_mut().learning.now = match grown {
+            let grown = self.grow(&policy, rank, owner).map(|shadow| (shadow, self.ceiling()));
+            let now = match grown {
                 Ok((shadow, ceiling)) => {
-                    continuum_base::probe!(class = "learning.in_work.grown", persona = %persona.0, ceiling = ceiling.get(),
+                    continuum_base::probe!(class = "learning.in_work.grown", persona = %owner.0, ceiling = ceiling.get(),
                         "her shadow learns: her prefill trains it, at most this many rows a step");
                     Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0 }
                 }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
-                    continuum_base::probe!(class = "learning.in_work.ungrown", persona = %persona.0, reason = %why, rank, next_rank = halved(policy.rank, next),
+                    continuum_base::probe!(class = "learning.in_work.ungrown", persona = %owner.0, reason = %why, rank, next_rank = halved(policy.rank, next),
                         "DEFECT: her shadow was not grown: tried again at her next prefill, smaller while it can be");
                     Growth::Ungrown { shrink: next }
                 }
             };
+            self.shadows.entry(owner).or_default().now = now;
         }
-        match &mut self.engine.active_mut()?.parts_mut().learning.now {
+        match &mut self.shadows.get_mut(&owner)?.now {
             Growth::Learning { shadow, pace, .. } => pace.this_step(allowed).map(|newest| continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest }),
             Growth::Ungrown { .. } => None,
         }
     }
 
-    /// A prefill step of hers of `rows` rows, `labelled` of them learning, took `took`: her pace follows it, and the
-    /// steps her shadow committed are said when they moved.
-    pub(super) fn in_work_stepped(&mut self, persona: PersonaId, rows: u32, labelled: Option<NonZeroU32>, took: Duration) {
-        let Some(her) = self.engine.active_mut().filter(|her| her.id() == persona) else { return };
-        let mind = MindId { persona, epoch: her.epoch() };
-        let Growth::Learning { shadow, pace, said, .. } = &mut her.parts_mut().learning.now else { return };
+    /// A prefill step of `stream` (a stream of `owner`'s) of `rows` rows, `labelled` of them learning, took `took`: her
+    /// pace follows it, and the steps her shadow committed are said when they moved.
+    pub(super) fn in_work_stepped(&mut self, stream: PersonaId, owner: PersonaId, rows: u32, labelled: Option<NonZeroU32>, took: Duration) {
+        let Some(epoch) = self.engine.active_mut().filter(|her| her.id() == stream).map(|her| her.epoch()) else { return };
+        let mind = MindId { persona: stream, epoch };
+        let Some(InWork { now: Growth::Learning { shadow, pace, said, .. } }) = self.shadows.get_mut(&owner) else { return };
         let Some(labelled) = labelled else {
             pace.served(rows, took);
             return;
@@ -129,17 +135,17 @@ impl Driver<'_, '_> {
         self.lane.learned_in_work(added);
         match self.engine.shadow_committed(mind, &shadow) {
             Ok(steps) if steps > said_before => {
-                if let Some(Growth::Learning { said, .. }) = self.engine.active_mut().map(|her| &mut her.parts_mut().learning.now) {
+                if let Some(InWork { now: Growth::Learning { said, .. } }) = self.shadows.get_mut(&owner) {
                     *said = steps;
                 }
-                continuum_base::probe!(class = "learning.in_work.committed", persona = %persona.0, steps, rows, labelled = labelled.get(),
+                continuum_base::probe!(class = "learning.in_work.committed", persona = %owner.0, stream = %stream.0, steps, rows, labelled = labelled.get(),
                     took_ms = took.as_millis() as u64, "her prefill committed optimizer steps into her shadow as she served");
-                self.keep_at_commit(persona, &shadow, steps);
+                self.keep_at_commit(owner, &shadow, steps);
             }
             // a lesson commits at the step that carries its rows, unless its update was not finite and was put back
-            Ok(steps) => continuum_base::probe!(class = "learning.in_work.update_undone", persona = %persona.0, steps, rows, labelled = labelled.get(),
+            Ok(steps) => continuum_base::probe!(class = "learning.in_work.update_undone", persona = %owner.0, stream = %stream.0, steps, rows, labelled = labelled.get(),
                 "her update left a value that is not finite and was undone: her shadow stands at its last commit (the engine's log names the tensor)"),
-            Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %persona.0, refusal = %refusal,
+            Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %owner.0, stream = %stream.0, refusal = %refusal,
                 "her shadow's committed steps could not be read"),
         }
     }
@@ -152,8 +158,7 @@ impl Driver<'_, '_> {
     /// Her shadow, retained on the context: grown from the pair of her last commit when she has one (her weights read
     /// from it, her block copied from it and restored), fresh otherwise. A kept pair that cannot be read is said and she
     /// grows a fresh one.
-    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, mind: MindId) -> Result<Arc<Shadow>, Ungrowable> {
-        let persona = mind.persona;
+    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, persona: PersonaId) -> Result<Arc<Shadow>, Ungrowable> {
         let block = self.block_path(persona);
         let resumed = match self.kept.last(persona.0) {
             Some(pair) => match self.resume_kept(persona, &block, pair) {
@@ -197,18 +202,20 @@ impl Driver<'_, '_> {
         Ok((adapter, continuum_persona_llama::GeneBlock::restore(block)))
     }
 
-    /// At her stop: the steps her last commit's pair does not hold yet are kept. One that could not be is said, and her
-    /// record names the pair it had.
-    pub(super) fn keep_in_work(&self, persona: PersonaId, learning: &InWork, custody: &mut Preserved) {
-        // only a shadow that committed a step has learned anything since: one grown and never stepped has no block yet
-        let Growth::Learning { shadow, said, kept, .. } = &learning.now else { return };
-        if said <= kept {
-            return;
-        }
-        match self.keep_pair(persona, shadow, custody) {
-            Ok(()) => continuum_base::probe!(class = "learning.in_work.kept", persona = %persona.0, steps = said, "her shadow was kept at her stop: her next start resumes it"),
-            Err(why) => continuum_base::probe!(class = "learning.in_work.unkept", persona = %persona.0, steps = said, kept_steps = kept, why = %why,
-                "her shadow's pair was not kept at this stop: her next start resumes the one before"),
+    /// At a stop: for every mind, the steps her last commit's pair does not hold yet are kept. One that could not be is
+    /// said, and her record names the pair it had.
+    pub(super) fn keep_in_work(&self, custody: &mut Preserved) {
+        for (owner, learning) in &self.shadows {
+            // only a shadow that committed a step has learned anything since: one grown and never stepped has no block yet
+            let Growth::Learning { shadow, said, kept, .. } = &learning.now else { continue };
+            if said <= kept {
+                continue;
+            }
+            match self.keep_pair(*owner, shadow, custody) {
+                Ok(()) => continuum_base::probe!(class = "learning.in_work.kept", persona = %owner.0, steps = said, "her shadow was kept at her stop: her next start resumes it"),
+                Err(why) => continuum_base::probe!(class = "learning.in_work.unkept", persona = %owner.0, steps = said, kept_steps = kept, why = %why,
+                    "her shadow's pair was not kept at this stop: her next start resumes the one before"),
+            }
         }
     }
 
@@ -221,7 +228,7 @@ impl Driver<'_, '_> {
         self.store = Some(custody);
         match written {
             Ok(()) => {
-                if let Some(Growth::Learning { kept, .. }) = self.engine.active_mut().filter(|her| her.id() == persona).map(|her| &mut her.parts_mut().learning.now) {
+                if let Some(InWork { now: Growth::Learning { kept, .. } }) = self.shadows.get_mut(&persona) {
                     *kept = steps;
                 }
                 continuum_base::probe!(class = "learning.in_work.commit_kept", persona = %persona.0, steps, took_ms = started.elapsed().as_millis() as u64,

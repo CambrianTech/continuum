@@ -101,6 +101,7 @@ impl Driver<'_, '_> {
                 Err(why) => retained.push((id.0, why.to_string())), // the stop's report: Display at the edge // cold: once, at a stop
             }
         }
+        self.keep_in_work(&mut store);
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
         let served = preserve::ServedModel { model: self.model_id.clone() }; // cold: once, at a stop
@@ -148,7 +149,6 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
-        self.keep_in_work(id, &parts.learning, store);
         let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), answered: parts.tokens.mark() };
         Ok(store.hand_over(leaving, generation)?)
     }

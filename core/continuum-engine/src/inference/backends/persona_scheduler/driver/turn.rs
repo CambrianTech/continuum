@@ -31,6 +31,14 @@ pub(super) struct Turn {
     pub(super) emitted_before: usize,
 }
 
+impl Turn {
+    /// Whose turn this is, whichever stream of hers it continues: her learning is hers, not a stream's. `None` for
+    /// a one-off.
+    pub(super) fn owner(&self) -> Option<PersonaId> {
+        self.req.stream.map(|stream| PersonaId(stream.owner()))
+    }
+}
+
 /// Where a turn stands.
 #[derive(Clone, Copy)]
 pub(super) enum Phase {

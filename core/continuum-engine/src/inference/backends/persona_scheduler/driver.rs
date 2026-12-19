@@ -101,10 +101,10 @@ enum StartError {
 
 /// One mind this scheduler serves: the unit that travels (CONTINUUM-ENGINE 4.17). Her blocks are her
 /// own part, so wherever her unit is (active, parked, preserved) her blocks are with her.
-type Mind = PersonaUnit<Blocks, History, Basis, in_work::InWork, Tenure>;
+type Mind = PersonaUnit<Blocks, History, Basis, (), Tenure>;
 
 /// Her parts, as the active mind's record is changed in place.
-type Parts = PersonaParts<Blocks, History, Basis, in_work::InWork, Tenure>;
+type Parts = PersonaParts<Blocks, History, Basis, (), Tenure>;
 
 /// How long she stays: a resident is parked between turns and preserved at a stop; a one-off (no
 /// persona) is dropped, blocks and all, when her turn ends.
@@ -217,6 +217,8 @@ struct Driver<'c, 'm> {
     lane: lane::Lanes,
     /// What the trainer told, worked between her turns.
     learning: learning::Learning,
+    /// Each mind's shadow this run, by her own id: one for every stream of hers (driver/in_work.rs).
+    shadows: std::collections::HashMap<PersonaId, in_work::InWork>,
     /// The shape and rate every mind's shadow grows with (driver/in_work.rs); `None`: minds serve without learning.
     in_work: Option<Arc<crate::inference::learning::InWorkPolicy>>,
     /// The engine's genes, shared with serving requests (llamacpp/gene_load.rs).
@@ -270,7 +272,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) { // cold: a restore from disk at engine start
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
-                let parts = Parts { blocks, tokens, genome, learning: in_work::InWork::default(), decode: Tenure::Resident };
+                let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
@@ -427,6 +429,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         cost,
         stopping: false,
         learning: learning::Learning::default(),
+        shadows: std::collections::HashMap::new(),
         in_work: config.in_work.clone().map(Arc::new), // cold: once, when the engine thread starts
         genes: Arc::clone(&config.genes),
         on_board: on_board::CoreHeld::new(),
