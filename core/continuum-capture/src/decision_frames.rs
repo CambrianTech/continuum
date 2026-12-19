@@ -373,10 +373,19 @@ pub struct Session<S, A, O> {
     pub unsealed: Vec<(At, RecordedEvent<S, A, O>)>,
 }
 
-/// A decision log read back: every session, in the order it first wrote.
+/// A session whose packed decisions cannot be decoded by this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExcludedSession {
+    pub id: u64,
+    pub layout: u16,
+    pub expected: u16,
+}
+
+/// A decision log read back in first-write order, with incompatible sessions reported separately.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recording<S, A, O> {
     pub sessions: Vec<Session<S, A, O>>,
+    pub excluded: Vec<ExcludedSession>,
 }
 
 /// Why a decision log could not be read.
@@ -412,7 +421,7 @@ type Decoded<S, A, O> = (u64, Duration, RecordedEvent<S, A, O>);
 /// `owner`'s decision log under `class`, every generation, as each session's recorded windows: the scan owns sessions
 /// and seals; `decode` reads each decision frame of its own format, and refuses any other kind.
 fn scan_decisions<S, A, O>(class: &ClassWriter, owner: Uuid, mut decode: impl FnMut(&crate::frame::FrameRef<'_>) -> Result<Decoded<S, A, O>, FrameError>) -> Result<Recording<S, A, O>, ReadError> {
-    let mut recording = Recording { sessions: Vec::new() };
+    let mut recording = Recording { sessions: Vec::new(), excluded: Vec::new() };
     let mut failed: Option<FrameError> = None;
     capture_log::scan(&class.owned_by(owner), |_, frame| {
         if failed.is_some() {
@@ -426,13 +435,33 @@ fn scan_decisions<S, A, O>(class: &ClassWriter, owner: Uuid, mut decode: impl Fn
             }),
             _ => decode(&frame).map(|(session, at, event)| recording.session(session).unsealed.push((At::from_origin(at), event))),
         };
-        if let Err(error) = decoded {
-            failed = Some(error);
+        match decoded {
+            Ok(()) => {}
+            // A layout belongs to a process session. Its seals carry no version, so
+            // exclude the entire session after scanning, including any earlier seals.
+            Err(FrameError::Layout { found, expected }) => match packed_stamp(frame.header_bytes()) {
+                Ok((_, id, _)) => {
+                    let excluded = ExcludedSession { id, layout: found, expected };
+                    if !recording.excluded.contains(&excluded) {
+                        recording.excluded.push(excluded);
+                    }
+                }
+                Err(error) => failed = Some(error),
+            },
+            Err(error) => failed = Some(error),
         }
     })?;
     match failed {
         Some(error) => Err(error.into()),
-        None => Ok(recording),
+        None => {
+            recording.sessions.retain(|s| !recording.excluded.iter().any(|x| x.id == s.id));
+            if recording.sessions.is_empty() {
+                if let Some(x) = recording.excluded.first() {
+                    return Err(FrameError::Layout { found: x.layout, expected: x.expected }.into());
+                }
+            }
+            Ok(recording)
+        }
     }
 }
 
@@ -705,7 +734,14 @@ mod tests {
         assert!(decider.outcome(a, outcome).is_some());
         frames.0.seal(Instant::now());
 
+        let foreign = DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour());
+        let version = <Chunk as continuum_sage::decide::packed::Packed>::VERSION;
+        let other = version ^ 1;
+        foreign.write(FrameKind::PackedIssued, |stamp| Ok((packed_header(other, stamp)?, vec![1])));
+        foreign.seal(Instant::now());
+        foreign.write(FrameKind::PackedTerminal, |stamp| Ok((packed_header(other, stamp)?, vec![2])));
         let recording = read_packed::<Chunk>(&class, owner).expect("test: the packed log reads back"); // expect: written above
+        assert_eq!(recording.excluded, [ExcludedSession { id: foreign.session, layout: other, expected: version }]);
         let [session] = recording.sessions.as_slice() else { panic!("one session") };
         let [window] = session.windows.as_slice() else { panic!("one window") };
         assert!(window.replayable());
@@ -713,12 +749,15 @@ mod tests {
         assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome && issue.policy.name == lane::SERVING), "{standings:?}");
         let mut sizes = Vec::new();
         crate::capture_log::scan(&class.owned_by(owner), |_, frame| if let Some(run) = frame.runs.first() { sizes.push((frame.kind, run.len())) }).expect("test: the log scans"); // expect: written above
+        // A layout change inside a session invalidates even its earlier sealed window.
+        frames.0.write(FrameKind::PackedIssued, |stamp| Ok((packed_header(other, stamp)?, vec![3])));
+        assert!(matches!(read_packed::<Chunk>(&class, owner), Err(ReadError::Frame(FrameError::Layout { .. }))));
         // Four records grow past the initial one-mind buffer. Check the exact encoded length.
         use continuum_sage::decide::packed::Packed;
         let mut situation = Vec::new();
         Chunk::pack_situation(&warm, &mut situation).expect("test: warm offer"); // expect: same offer captured above
         let issued = issue_bytes::<Chunk>() - Chunk::SITUATION + situation.len();
-        assert!(matches!(sizes.as_slice(), [(FrameKind::PackedIssued, a), (FrameKind::PackedIssued, b), (FrameKind::PackedTerminal, t)] if a == b && *a == issued && *t == terminal_bytes::<Chunk>()), "{sizes:?}");
+        assert!(matches!(sizes.as_slice(), [(FrameKind::PackedIssued, a), (FrameKind::PackedIssued, b), (FrameKind::PackedTerminal, t), (FrameKind::PackedIssued, 1), (FrameKind::PackedTerminal, 1)] if a == b && *a == issued && *t == terminal_bytes::<Chunk>()), "{sizes:?}");
         assert!(matches!(read::<lane::Situation<continuum_persona_engine::persona::PersonaId>, lane::Action, lane::Outcome>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
     }
 

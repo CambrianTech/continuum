@@ -128,9 +128,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = std::env::args().any(|arg| arg == "--all");
     let pricing = std::env::args().any(|arg| arg == "--model");
     let class = continuum_capture::capture::decision_class_offline()?;
+    let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
+    for skipped in &recording.excluded {
+        eprintln!("excluded session {:016x}: packed layout {}, reader expects {}", skipped.id, skipped.layout, skipped.expected);
+    }
     if std::env::args().any(|arg| arg == "--world") {
         // one core run (a session): its turns' think times are only meaningful within it; the busiest by events
-        let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
         let Some(session) = recording.sessions.iter().max_by_key(|s| s.windows.iter().map(|w| w.events.len()).sum::<usize>() + s.unsealed.len()) else { return Ok(()) };
         let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
         let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
@@ -141,13 +144,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if std::env::args().any(|arg| arg == "--gate") {
-        let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
         let windows: Vec<&Window> = recording.sessions.iter().flat_map(|session| session.windows.iter()).collect();
         gate::run(&windows);
         return Ok(());
     }
     if std::env::args().any(|arg| arg == "--fits") {
-        let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
         let opens: Vec<Option<Window>> = recording.sessions.iter().map(|session| session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() })).collect();
         let windows: Vec<&Window> = recording.sessions.iter().zip(&opens).flat_map(|(session, open)| session.windows.iter().chain(open.iter())).collect();
         if std::env::args().any(|arg| arg == "--shape") {
@@ -161,7 +162,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
     for session in &recording.sessions {
         println!("session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
         if std::env::args().any(|arg| arg == "--open") {
