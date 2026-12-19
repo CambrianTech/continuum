@@ -105,6 +105,33 @@ policy, and a new policy is tried on recorded history without changing the produ
   page-in, a claim that only expires is a slow outage. The test is a round trip: fire it, reverse the input, assert
   the state came back.
 - **No parallel managers.** A new `XManager` or `YCoordinator` almost always duplicates an owner that exists; find it.
+- **Work has an owner and a stable identity, or it does not run.** A request to the engine names the mind it is
+  for and the activity it belongs to, so its context is reused, its cost is accounted and its turn is scheduled
+  like any other. A dream review sent with no room and no persona to avoid touching her conversation (2026-11)
+  was cold every time and, on the M5 on 2026-12-19, was admitted 109 times in 72 minutes and never served.
+- **A caller that no longer wants a result closes its channel, and the executor honours it.** That is the whole
+  of cancellation: no timeout around a request, no retry on a timer. Work that cannot run now waits its turn
+  with its need stated; a timeout that abandons it and a tick that submits it again grow the queue by one each
+  time (the same M5 window: queue depth 23 to 132).
+- **Everything done for a mind is done by her, attached to her** (Joel, 2026-12-19: "minds not being attached
+  and in charge of their own destiny is insane. You're managing an event based mind with outside ratchets too
+  much"). Dreaming, review, recall, learning and rest are her own parts on her own bus, woken by her own events,
+  with her identity on every request they make and their need folded into hers. The substrate does two things
+  only: it shares the Core among minds by the need they state, and it moves their memory. It never launches work
+  about her from outside, never ends, drops or re-plans her act by a budget, count or timer of its own, and never
+  decides when she thinks. A check outside her that can stop her is listed in the audit below until it is
+  deleted or becomes a fact she perceives and acts on herself.
+  A mind is built and extended as parts, never as a loop around a model (Joel, 2026-12-19: "This is NOT a
+  harness ... we build sophisticated minds and add to them via new ml, jepa, layers of LLMs, mind parts like
+  amygdala, hippocampus and many more as truly concurrent sage component mind parts that all have event
+  subscriber robotic os level abilities. This signaling across the mind is what makes them organic"). A new
+  ability is one more `MindPart` (`continuum-sage/src/mind.rs`, a `Component` with her identity;
+  [MIND-PARTS.md](MIND-PARTS.md) section 4) that subscribes to her topics and publishes its own; nothing else is
+  edited to add it. On 2026-12-19 nine types implement `MindPart`; her dreaming, memory decay, self cycle and
+  backlog are still run from outside her and are the first to become parts.
+- **A ready mind waits only for the Core.** Anything else on a turn's path that can refuse, defer, hold or end
+  it is a defect with a file and a line until this chapter or [THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md) names
+  why it must exist. The step loop's thread never writes a file or waits on another stage's reply.
 - **Failure is contained where work runs**: a stage run is quarantined after repeated panics and its last output
   kept (`dataflow::runner`), never allowed to take the node down; startup never `unwrap`s.
 - Exceptions are narrow: a one-shot startup read of a static fact (CPU or GPU vendor, OS version), configuration
@@ -155,6 +182,25 @@ that object calls its sub objects method of the same name."
   the same things: her blocks in the block layer (UNIFIED-PAGING.md), `readiness` preparing the next one ahead, the
   `place` ledger holding the parked ones whole, a `decide` use case naming the next. A switch between her
   activities is not a second mechanism beside a switch between minds.
+
+- **Lifecycle is a tier move, never a second API** (Joel, 2026-12-19: "lifecycle is really just part of the cache
+  since disk is and it's really a natural part of ANYTHING needing state"). Proposed. Anything that holds state is
+  one object whose bytes sit on the tier chain of [UNIFIED-PAGING.md](UNIFIED-PAGING.md): VRAM where there is any,
+  RAM, flash, a cold volume where there is one. Pause is its move to RAM, stop its move to flash, restart its move
+  back, eviction its move down under pressure, and a cache miss its move up; each is the same fenced transfer by the
+  block layer, placed by the same law. So the base's sleep and wake hooks are tier moves, a saved file is the
+  object's flash tier, and there is no separate saver, loader, cache, retention rule or eviction story for an
+  object to write. What an object declares, once:
+  - its identity (owner and key), which is also what keys its saved form;
+  - its bytes as blocks, or a typed value the base encodes into one block;
+  - whether it is the only copy (her KV, what she learned, her view) or can be derived again from named inputs (an
+    embedding, a rendered prefix, a rate, a corpus loaded from the store), since only a derived object may be
+    dropped instead of moved down;
+  - its format version, so a changed layout is a refused read and an explicit migration, never an upgrade reader.
+
+  `continuum-saved-state` is this for small typed values today (kinds, a `Store`, retention by key) and
+  `continuum-blocks` for large ones; they become the two encodings under one parent, and every row of "State beside
+  the saver" below moves onto it.
 
 Measured against this rule on 2026-12-04 (fable/mind-unit, a58da32768): `Lifecycle` had no production caller and
 the production unit's parts did not implement it; 68 or more process-wide tables were keyed by persona id; her
@@ -252,3 +298,29 @@ Each row is deleted when its last instance moves:
 | `ResourcePool` + `PressureBroker` | the kernel's pools | `Resident`s on the authority; eviction is a shrink answered by its holder |
 | `dataflow::StageRunner` | recall (`deferred_faculty.rs`) | a stage run on its component's worker |
 | `slice::{Slicer, Lane, Control, Tuner}` | none (unwired) | deleted |
+
+### The 2026-12-19 audit: what is still outside
+
+Joel, 2026-12-19: "Too many cheap patches. Let's work on a design together then finish building." Two read-only
+sweeps of canary cb808fbc06 (by search, each row to be verified at its line before it is changed) and the M5's
+probes on build 542554ce12, 14:35 to 15:47Z. The design above already named these as not built; this is the count.
+
+| What the design says | Found | First to move |
+|---|---|---|
+| Every worker is a `Component` | about 420 hand-spawn sites and 121 timer or sleep sites outside `continuum-sage`, against about 20 `Component` implementations | the loops that run for the node's life: the dream pass (`continuum-academy` `dream_consolidation/consolidate.rs`), the embedding cache flush, the kernel's daemon tick and runtime ticker, the memory pressure poll, each mind's self cycle, the airc heartbeat and inbound pump, the grid allocator tick |
+| Holders are `Resident`s of the one authority | no implementor outside `continuum-sage`; four pressure reporters and one `ShedLru` are registered, every other holder is private | each mind's whole engram table held in memory, her memory corpus with its embeddings, the store's vector cache, the frame derivatives in `shared_compute`, the recurrent rungs beside her token history, the embedding cache |
+| One saver | 12 kinds on `continuum-saved-state`; about 40 families write their own files | the three rate stores (prefill rate, decode knee, lane footprint), each mind's token history, her seven JSON files, the working set and volatile checkpoint |
+| A ready mind waits only for the Core | 154 sites on a turn's path that refuse, drop, hold or wait | on the step loop's thread: the lane's save at a verdict, the in-work keep, the wait on Record at every turn end; then the constants (`need.rs` 1 s act and wait bounds, the backlog resync that drops older turns after 50 ms, the 1 s settle after perceiving) |
+| A swap is a transfer | M5, 5 bound streams. In 72 minutes, 1,518 of 1,599 full-pool handoffs returned to the stream requested two handoffs earlier. The trace lacks the full binding set, so it cannot tell us which neighbours were idle | prefer an idle neighbour over displacing an active turn, then compare eviction choices by measured cost (Codex); the pager never gives away what was running a step ago while nothing is short (Fable) |
+
+Not yet attributed: 7.8 GB of untagged memory in the core's 13 GB heap (11 GB of it compressed), and 18,761 small
+regions tagged as media capture data on a headless core.
+
+The order, each step with its validator before its live number:
+1. The dream pass as an owned activity with a stable stream, and the driver releasing a turn whose caller is gone.
+2. The stream and pager choices above.
+3. The base object with lifecycle as a tier move; the rate stores and a mind's own files are its first movers, and
+   each deletes its writer.
+4. The holders in the second row, as residents that page or are derived again.
+5. The hand loops in the first row, as components woken by their events.
+6. The gates in the fourth row, each deleted or named with its reason in the lane's chapter.
