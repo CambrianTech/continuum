@@ -662,6 +662,12 @@ her sources at every start to keep more of the next start; these two starts kept
   Idea only; not checked against the engine's sequence capacity.
 
 **Validator first** (the context replay, any machine, seconds): over captured consecutive prompts across a start,
-tokens kept with "the previous epoch's order" against today's re-rank, per mind. Gate: a start keeps at least the
-head plus every source whose bytes did not change; live, no `diverged` with `shared_tokens` below the head's
-length. Then the live receipt: re-processed tokens per act against appended tokens (the FIFO health number).
+tokens kept with "the previous epoch's order" against today's re-rank, per mind. What is kept is only the longest
+identical contiguous prefix of the RENDERED TOKENS, separators and boundary tokenization included, counted when the
+fixed opening matches: an unchanged source standing after a shortened one is recomputed like everything else behind
+it (A, shortened B, C: C's KV is lost though C's bytes are the same). A tailward move is charged from the earlier
+of the source's old and new positions. The replay needs each source's identity and order before rendering, to
+build the counterfactual prompt; a capture that holds only the rendered prompt cannot do it (Codex's review of
+this section, 2026-12-19). Gate: at a start, the kept prefix under "order preserved" is at least today's, and
+reaches the first source whose rendered tokens changed. Live: re-processed tokens per act against appended tokens
+(the FIFO health number), and no `diverged` whose `shared_tokens` ends inside the head.
