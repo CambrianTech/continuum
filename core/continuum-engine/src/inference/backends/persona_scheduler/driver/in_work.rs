@@ -121,7 +121,8 @@ impl Driver<'_, '_> {
 
     /// A prefill step of `stream` (a stream of `owner`'s) of `rows` rows, `labelled` of them learning, took `took`: her
     /// pace follows it, and the steps her shadow committed are said when they moved.
-    pub(super) fn in_work_stepped(&mut self, stream: PersonaId, owner: PersonaId, rows: u32, labelled: Option<NonZeroU32>, took: Duration) {
+    pub(super) fn in_work_stepped(&mut self, hers: continuum_base::mind_room::Stream, rows: u32, labelled: Option<NonZeroU32>, took: Duration) {
+        let (stream, owner) = (PersonaId(hers.id()), PersonaId(hers.owner()));
         let Some(epoch) = self.engine.active_mut().filter(|her| her.id() == stream).map(|her| her.epoch()) else { return };
         let mind = MindId { persona: stream, epoch };
         let Some(InWork { now: Growth::Learning { shadow, pace, said, .. } }) = self.shadows.get_mut(&owner) else { return };

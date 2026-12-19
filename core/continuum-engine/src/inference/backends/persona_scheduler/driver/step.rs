@@ -259,8 +259,8 @@ impl Driver<'_, '_> {
         // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
         // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
         self.engine.settle()?;
-        if let Some(owner) = turn.owner() {
-            self.in_work_stepped(turn.id, owner, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
+        if let Some(hers) = turn.req.stream {
+            self.in_work_stepped(hers, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
         }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         self.report_footprint(turn.id, turn.one_off);
@@ -272,8 +272,8 @@ impl Driver<'_, '_> {
     /// Once a chunk short of her prompt's end landed (alone or riding a batch): her rows are hers, her checkpoint or
     /// rung is kept where due, and she stands at `end`.
     pub(super) fn chunk_landed(&mut self, turn: &mut Turn, pos: usize, end: usize, labelled: Option<NonZeroU32>, took: Duration) -> Result<(), TurnError> {
-        if let Some(owner) = turn.owner() {
-            self.in_work_stepped(turn.id, owner, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
+        if let Some(hers) = turn.req.stream {
+            self.in_work_stepped(hers, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
         }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         let prefilled = turn.spent.prefill + took;
