@@ -162,15 +162,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
+    let include_open = std::env::args().any(|arg| arg == "--open");
     for session in &recording.sessions {
-        println!("session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
-        if std::env::args().any(|arg| arg == "--open") {
-            if let Some((last, _)) = session.unsealed.last() {
-                let to = last.since_origin();
-                let open = RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to, dropped: 0 }, events: session.unsealed.clone() };
-                println!("(the open window, to its last event; not sealed: its loss is not yet counted)");
-                summarize(&open, all);
-            }
+        let last_open = session.unsealed.last().filter(|_| include_open);
+        let note = if last_open.is_some() { "\n(the open window, to its last event; not sealed: its loss is not yet counted)" } else { "" };
+        println!("session {:016x}: {} sealed windows, {} events unsealed{note}", session.id, session.windows.len(), session.unsealed.len());
+        if let Some((last, _)) = last_open {
+            let to = last.since_origin();
+            let open = RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to, dropped: 0 }, events: session.unsealed.clone() };
+            summarize(&open, all);
         }
         if std::env::args().any(|arg| arg == "--speed") {
             let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
