@@ -345,6 +345,7 @@ fn said_kind(said: &Said) -> &'static str {
             SeatState::Refused { .. } => "seat_refused",
             SeatState::Kept { .. } => "kept",
             SeatState::Released => "released",
+            SeatState::ReleaseRefused { .. } => "release_refused",
             SeatState::Quarantined { .. } => "quarantined",
             SeatState::Demoted { .. } => "demoted",
         },
@@ -367,7 +368,7 @@ fn said_kind(said: &Said) -> &'static str {
 fn why_of(said: &Said) -> &str {
     use crate::inference::learning::{GenerationOutcome, SeatState, StepOutcome};
     match said {
-        Said::Seat { state: SeatState::Refused { why } | SeatState::Kept { why } | SeatState::Quarantined { why }, .. }
+        Said::Seat { state: SeatState::Refused { why } | SeatState::Kept { why } | SeatState::Quarantined { why } | SeatState::ReleaseRefused { why }, .. }
         | Said::Step { outcome: StepOutcome::Refused { why }, .. }
         | Said::Generation { outcome: GenerationOutcome::Refused { why }, .. } => why,
         _ => "",
