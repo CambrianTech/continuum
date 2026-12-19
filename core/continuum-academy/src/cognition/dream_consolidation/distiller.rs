@@ -244,7 +244,7 @@ impl SemanticDistiller {
         //
         // Measured on BigMama: one user message of 141,984 approx tokens against
         // a 25,344-token served slot - 5.6x over, and every overshoot was
-        // timestamp-identical to a dream.cluster.budgeted row. The slot rejects
+        // timestamp-identical to a row saying the cluster was cut to its budget. The slot rejects
         // it, so the pass yields nothing and the engrams stay unconsolidated.
         //
         // A floor is reserved for beliefs so supersession cannot be starved to
@@ -317,17 +317,6 @@ impl SemanticDistiller {
         // The shape she answers in, from the type the engine holds the answer to (`lesson`).
         block.push_str("\n\n");
         block.push_str(&DistilledLesson::instruction());
-        if kept_n < sources.len() {
-            tracing::info!(
-                probe_class = "dream.cluster.budgeted",
-                cluster = sources.len(),
-                kept = kept_n,
-                budget_chars = self.max_observation_chars,
-                "dream cluster exceeded the served slot budget — distilling the first \
-                 {kept_n} engrams, deferring the rest (never overflow the slot, #175)"
-            );
-        }
-
         // Sized and thought from her measured distillation need (`LessonRoom::for_mind`); the answer held to
         // the lesson. A lesson cut inside its answer raises that need at once (the answer a lower
         // bound), so the cluster is retried in this same dream while the room grows (Cormac on
@@ -341,15 +330,17 @@ impl SemanticDistiller {
         let ((observation_bytes, observation_max), (belief_bytes, belief_max)) = (sized(kept), sized(&prior_beliefs[..listed]));
         continuum_base::probe!(
             class = "dream.review.sized",
+            cluster = sources.len(),
             observations = kept.len(),
             observation_bytes,
             observation_max,
+            prior_beliefs = prior_beliefs.len(),
             beliefs = listed,
             belief_bytes,
             belief_max,
             block_bytes = block.len(),
             budget_bytes = self.max_observation_chars,
-            "what a dream review's message holds, by half"
+            "what a dream review's message holds, by half; observations below cluster means the cluster was cut to its budget and the rest wait for a later pass"
         );
         let format = DistilledLesson::format(listed)?;
         let prompt = LessonPrompt { lens: &lens, block: &block, format: &format };
