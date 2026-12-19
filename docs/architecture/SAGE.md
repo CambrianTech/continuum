@@ -79,8 +79,12 @@ policy, and a new policy is tried on recorded history without changing the produ
   can only be lined up by time. The receipts for that gap, all from one day (2026-12-19): the 5090's dream blocks
   matched to their frames "by time only"; 22 admitted requests with no frame start that could not be told from 22
   boundary retries; a collapse whose predicted and realized sizes were read one act apart, with arrivals between.
-  **The rule:** the engine stamps every emit and every probe with the frame it was produced in, as it already
-  stamps provenance, so no part does it by hand; a part's history is a queue of its events in frame order; a
+  **The rule:** the engine stamps every emit and every probe with the frame it was produced in and its time on the
+  one `Clock`, as it already stamps provenance, so no part does it by hand. Both are needed (Joel: "timestamps are
+  extraordinarily important in an event based rtos, it's how the orchestra keeps rhythm"): the frame says which
+  events belong to the same moment, and the time says how long each took and how far apart they were, which is
+  every rate, wait and latency the system steers by. One clock, read once where the event is made, never a second
+  reading taken later by whoever logs it; a part's history is a queue of its events in frame order; a
   decision's situation reads other parts' histories at the same frame, and its outcome is found by frame, never by
   a time window. This is also how the system understands the minds in it: what she perceived, what she was
   weighing, what she held and who stepped are one timeline. Built: `Frame`, the lane's history on it, provenance
