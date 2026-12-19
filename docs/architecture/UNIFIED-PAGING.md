@@ -846,6 +846,47 @@ are read; an encoding exists only at a boundary outside us that demands one (a g
   re-tokenized; text and a tokenizer only for a credit whose tokens she never held;
 - already right: her prefill's labels are a span of her prompt's shared tokens; a stop's tokens file is raw i32.
 
+### Saved state is the same lifecycle: a kind is a block, the store is one of its media (Joel, 2026-12-19)
+
+"Lifecycle is really just part of the cache since disk is and it's really a natural part of ANYTHING needing state."
+"You just make each base object provide the lifecycle code and make the saver universal and easy to use." Two owners
+answer one question today, what of this object must survive and where it lives:
+- `continuum-saved-state`: a kind declares `KIND`, `FORMAT`, `Key`, `Contract`, `Value`, `RETENTION` and a `Medium`;
+  the trunk owns the envelope, the lock, generations, verdicts and the one in-memory copy. Its only medium is
+  `OwnedFile` (a whole small file replaced on each save). 12 kinds are on it.
+- `continuum-blocks`: a block declares its key, forms, parent and `Remake`; the controller owns its tier.
+The same fact is declared twice in two vocabularies: a `Rebuildable` kind is a block whose remake is `Rebuild`, and
+every other kind is `Remake::Only`. About 40 families of state are on neither (the 2026-12-19 audit in SAGE.md): rate
+and knee stores written as JSON, per-mind token histories, seven mind files, the lane's footprint, grid peers.
+
+**The one shape.** An object that needs state declares it once, on its type; nothing else in the object mentions
+disk, a path, a save or a load:
+- *identity*: its typed key, and its parent in the tree (a mind's state under her; a node's under the node);
+- *what must survive*: `Only`, or how it is made again (`Rebuild`, `Fetch`) and so may be dropped;
+- *its bytes*: one typed value (small, replaced whole) or blocks in their consumer's layout (large, appended);
+- *what it is valid under*: its contract and its format number; a mismatch is a typed verdict, never a guess.
+
+**How the two owners become one.** `SavedState` keeps its trunk and gains a second medium, the block layer: a kind's
+envelope is a block whose key is (kind, key), whose remake comes from the kind (`Rebuildable` is derived from it, not
+declared beside it), and whose commit is this lifecycle's handover (written, flushed, the manifest published last).
+`OwnedFile` remains the medium for a node with no block controller running (a tool, a test). Then:
+- a stop, a pause, a swap-out and a demotion are one verb on one object, a move down a tier, and a start, a resume
+  and a swap-in are the move back; an object that survives a swap survives a restart by construction;
+- retention is the controller's worth and the drive budget, never a per-kind sweep;
+- a mind's generation (the history above) names her saved-state blocks beside her KV, so rollback restores all of
+  her together;
+- a format change is one bump on the kind with an offline migration, as now.
+
+**What it deletes, in the order it moves** (each a PR that removes more than it adds; `Only` state first verified
+byte for byte before its old writer goes):
+1. the rate, knee and footprint stores written as JSON by hand (rebuildable: the smallest risk, three writers);
+2. a mind's seven files and her token history (`preserve/mind_files.rs`): one declaration under her, in her
+   generation;
+3. the lane registry, the saved ledger, the working set and volatile checkpoint;
+4. grid peers, sentinel checkpoints, academy logs.
+Gate for each: the kind's round trip, a restart on the M5 and the 5090 that reads `Matched` for every key it had,
+and the old path's writer and reader gone in the same change.
+
 ### Her K/V blocks on the lifecycle (Cormac, 2026-12-09; Fable accepted 18:23Z)
 
 **Inherits, adds no new root.**

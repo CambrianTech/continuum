@@ -205,7 +205,8 @@ that object calls its sub objects method of the same name."
 
   `continuum-saved-state` is this for small typed values today (kinds, a `Store`, retention by key) and
   `continuum-blocks` for large ones; they become the two encodings under one parent, and every row of "State beside
-  the saver" below moves onto it.
+  the saver" below moves onto it. The design and its order are in
+  [UNIFIED-PAGING.md](UNIFIED-PAGING.md), "Saved state is the same lifecycle".
 
 Measured against this rule on 2026-12-04 (fable/mind-unit, a58da32768): `Lifecycle` had no production caller and
 the production unit's parts did not implement it; 68 or more process-wide tables were keyed by persona id; her
