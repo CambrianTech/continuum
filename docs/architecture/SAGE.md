@@ -68,6 +68,23 @@ policy, and a new policy is tried on recorded history without changing the produ
 - **The heartbeat is the frame counter, not a clock.** Every publication's `InputRevision { topic, through }` is its
   frame number; freshness is frames behind; waking is "a newer frame exists". The wall clock is only for deadlines a
   component chose.
+- **Every event carries the frame it happened in: one synchronization tag for the whole system** (Joel, 2026-12-19:
+  "you use a synchronization tag, like in cbarframes this was a frame id. Then as events and their histories in
+  queues go out they're all known in time, which also helps each concern work more intelligently and avoid these
+  inefficient scheduling problems"). In CBAR every stage's output carried the frame id of the camera frame it came
+  from, so any stage could line its history up with any other's. Here the tag is the engine's `Frame`
+  (`readiness::Frame`: mind-steps the Core has taken), with the mind and the activity it belongs to. Today only the
+  lane's history is kept on it. A publication carries its own topic's revision (`InputRevision`), and a probe
+  carries a wall-clock millisecond, so a view decision, a pager move, a dream request and the step that served them
+  can only be lined up by time. The receipts for that gap, all from one day (2026-12-19): the 5090's dream blocks
+  matched to their frames "by time only"; 22 admitted requests with no frame start that could not be told from 22
+  boundary retries; a collapse whose predicted and realized sizes were read one act apart, with arrivals between.
+  **The rule:** the engine stamps every emit and every probe with the frame it was produced in, as it already
+  stamps provenance, so no part does it by hand; a part's history is a queue of its events in frame order; a
+  decision's situation reads other parts' histories at the same frame, and its outcome is found by frame, never by
+  a time window. This is also how the system understands the minds in it: what she perceived, what she was
+  weighing, what she held and who stepped are one timeline. Built: `Frame`, the lane's history on it, provenance
+  and revisions per topic. Not built: the frame on emits and probes, and histories other than the lane's kept on it.
 - **The only serial work is a queue insert or a state read.** Expensive work runs on the worker that owns it and is
   published when done; assembling a turn's context is a pass of reads of finished frames.
 - **The engine's step is the only serial work in a mind's life.** Everything else (her perception, tools, memory,
