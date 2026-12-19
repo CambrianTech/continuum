@@ -432,7 +432,10 @@ impl<T: Block> View<T> {
             })
             .collect();
         let folds = arranged.logged.iter().zip(&grants).any(|(logged, grant)| logged > grant);
-        let (log, arranged) = if folds { (Vec::new(), log::arrange(cost, &motion, sources, &[])) } else { (log, arranged) };
+        let (mut log, mut arranged) = if folds { (Vec::new(), log::arrange(cost, &motion, sources, &[])) } else { (log, arranged) };
+        if let Some(level_of) = pinned {
+            log::lower(&mut log, &mut arranged, level_of);
+        }
         let mut view = Self {
             epoch: Epoch::new(id, head),
             collapsed: HashSet::new(),
