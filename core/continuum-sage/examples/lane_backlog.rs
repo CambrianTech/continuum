@@ -138,21 +138,19 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
             Rule::Aged => live_owed || (!backlog.is_zero() && age >= backlog),
         };
         let mut admissible = Vec::new();
-        let mut action = match Lane::<usize>::envelope(&situation, &mut admissible) {
+        let action = match Lane::<usize>::envelope(&situation, &mut admissible) {
             Gate::Forced(action) => action,
             Gate::Choose => admissible[NeedFirst.choose(&situation, &admissible).index],
             Gate::Defer(_) => Action::Idle,
         };
         // `ride`: a forced Continue of a decoding act takes the decoding dreams beside her, as many as the width holds
-        if arm.ride && action == Action::Continue && running.is_some_and(|i| loads[i].foreground && loads[i].prefill == 0) {
-            let mask = situation.ready.iter().enumerate().filter(|(_, m)| matches!(m.phase, Phase::Decode)).take(arm.width.saturating_sub(1) as usize).fold(0, |mask, (slot, _)| mask | (1 << slot));
-            if mask != 0 {
-                action = Action::Batch(mask);
-            }
-        }
+        let ride = arm.ride && action == Action::Continue && running.is_some_and(|i| loads[i].foreground && loads[i].prefill == 0);
         let (stepped, took): (Vec<usize>, Duration) = match action {
             Action::Idle => break,
-            Action::Continue => (running.into_iter().collect(), Duration::ZERO),
+            Action::Continue => {
+                let riders = situation.ready.iter().filter(|m| ride && matches!(m.phase, Phase::Decode)).take(arm.width.saturating_sub(1) as usize);
+                (running.into_iter().chain(riders.map(|m| m.mind)).collect(), Duration::ZERO)
+            }
             Action::Switch(slot) => {
                 let next = order[slot as usize];
                 let switch = loads[next].switch_in;
@@ -160,7 +158,7 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
                 since = at;
                 (vec![next], switch)
             }
-            Action::Batch(mask) => (running.into_iter().chain(order.iter().enumerate().filter(|(slot, _)| mask & (1 << slot) != 0).map(|(_, &i)| i)).collect(), Duration::ZERO),
+            Action::Batch(plan) => (running.into_iter().chain(plan.members(&situation).into_iter().map(|slot| order[slot])).collect(), Duration::ZERO),
         };
         // a prefill step moves her prompt, no decoded token: her first token is the decode step after it
         let prefilled = match stepped.as_slice() {

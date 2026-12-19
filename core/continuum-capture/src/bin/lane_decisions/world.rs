@@ -249,9 +249,10 @@ fn record(windows: &[&Window]) -> Recorded {
                         RecordedVerdict::Deferred(_) | RecordedVerdict::Vacant => continue,
                     };
                     match action {
-                        Action::Batch(mask) => {
-                            batch.entry(1 + mask.count_ones()).or_default().push(took.as_secs_f64());
-                            for mind in issue.situation.running.iter().chain(issue.situation.ready.iter().enumerate().filter(|(bit, _)| (mask >> bit) & 1 == 1).map(|(_, mind)| mind)) {
+                        Action::Batch(plan) => {
+                            let members = plan.members(&issue.situation);
+                            batch.entry(1 + members.len() as u32).or_default().push(took.as_secs_f64());
+                            for mind in issue.situation.running.iter().chain(members.into_iter().map(|slot| &issue.situation.ready[slot])) {
                                 if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
                                     turn.decode += 1;
                                 }
@@ -500,7 +501,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             if active == Some(*mind) {
                 core.offer(m, true);
                 running_offered = Some(*mind);
-            } else if core.offer(m, false) {
+            } else {
+                core.offer(m, false);
                 offered.push(*mind);
             }
         }
@@ -527,8 +529,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         };
         let stepped: Vec<PersonaId> = match step.action {
             Action::Continue => running_offered.into_iter().collect(),
-            Action::Switch(slot) => offered.get(usize::from(slot)).copied().into_iter().collect(),
-            Action::Batch(mask) => running_offered.into_iter().chain(offered.iter().enumerate().filter(|(bit, _)| (mask >> bit) & 1 == 1).map(|(_, m)| *m)).collect(),
+            Action::Switch(slot) => offered.get(slot).copied().into_iter().collect(),
+            Action::Batch(plan) => running_offered.into_iter().chain(plan.members(core.situation()).into_iter().map(|slot| offered[slot])).collect(),
             Action::Idle => Vec::new(),
         };
         if stepped.is_empty() {

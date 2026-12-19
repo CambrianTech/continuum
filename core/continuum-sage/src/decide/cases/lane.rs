@@ -4,7 +4,7 @@
 //! hot-path: the lane decides at every Core step (THE-LANE-ON-SAGE.md, "The types").
 //!
 //! It decides at every step, so it allocates nothing past its buffers' high-water mark: actions name ready minds by
-//! slot (their index in `ready`) and a batch by a bitmask of slots; a mind's key is `Copy`.
+//! slot (their index in `ready`) and a batch by its membership rule; a mind's key is `Copy`.
 
 use std::fmt::Debug;
 use std::marker::PhantomData;
@@ -18,14 +18,40 @@ use crate::decide::Slack;
 use super::super::policy::{Choice, Policy, PolicyId};
 use super::super::use_case::{Gate, UseCase, Violation};
 
-/// A ready mind's index in [`Situation::ready`]. Only the first [`SLOTS`] ready minds are offered.
-pub type Slot = u8;
+/// A ready mind's index in [`Situation::ready`].
+pub type Slot = usize;
 
-/// A batch's members: bit `i` is ready slot `i`.
-pub type Mask = u64;
+/// A batch is resolved against the same immutable offer that produced it.
+/// Only the stream count limits its membership. Every ready mind can be named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Batch {
+    /// Decoders of the running mind's urgency in offer order.
+    Peers,
+    /// Serve this decoder first, then fill by pressure, breaking ties by offer order.
+    With(Slot),
+}
 
-/// How many ready minds a decision can name: one per bit of a [`Mask`], a fact of the type.
-pub const SLOTS: usize = Mask::BITS as usize;
+impl Batch {
+    /// Materialize the selected slots for replay. The decision path needs only the descriptor.
+    pub fn members<K>(self, situation: &Situation<K>) -> Vec<Slot> {
+        let Some(running) = situation.running.as_ref().filter(|m| matches!(m.phase, Phase::Decode)) else { return Vec::new() };
+        let width = situation.batch_width.saturating_sub(1) as usize;
+        let decoders = situation.ready.iter().enumerate().filter(|(_, m)| matches!(m.phase, Phase::Decode));
+        match self {
+            Self::Peers => decoders.filter(|(_, m)| m.urgency == running.urgency).take(width).map(|(slot, _)| slot).collect(),
+            Self::With(first) => {
+                if batch_with(situation, first).is_none() {
+                    return Vec::new();
+                }
+                let mut slots: Vec<_> = decoders.map(|(slot, _)| slot).collect();
+                slots.sort_unstable_by_key(|&slot| (slot != first, situation.ready[slot].pressed(), slot));
+                slots.truncate(width);
+                slots.sort_unstable();
+                slots
+            }
+        }
+    }
+}
 
 /// Where her turn stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -140,13 +166,13 @@ pub struct Situation<K> {
     pub background_owed: bool,
 }
 
-/// The lane's actions: slots and masks, never owned keys.
+/// The lane's actions: slots and batch descriptors, never owned keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Continue,
     Switch(Slot),
-    /// One step for the running mind and the ready minds whose bits are set.
-    Batch(Mask),
+    /// One step for the running mind and the selected ready decoders.
+    Batch(Batch),
     Idle,
 }
 
@@ -194,7 +220,7 @@ fn worth<K>(situation: &Situation<K>, running: &Mind<K>, waiter: &Mind<K>) -> Op
     running.on_core.measured()?;
     // A round brings each of them in once, so a visit is weighed against their mean price: one mind cold after a
     // restart is dear once, and is not charged as if every switch of the round cost what hers does.
-    let peers = || situation.ready.iter().take(SLOTS).filter(|mind| mind.urgency == waiter.urgency);
+    let peers = || situation.ready.iter().filter(|mind| mind.urgency == waiter.urgency);
     let others = NonZeroU32::new(peers().count() as u32)?;
     let mean = (running.switch_in.value() + peers().map(|mind| mind.switch_in.value()).sum::<Duration>()) / others.saturating_add(1).get();
     let part = peers().filter_map(|mind| mind.next_step(situation.batch_tokens)).max();
@@ -291,7 +317,7 @@ pub struct Outcome {
 /// for a step, let a crowd overrun by a step apiece (the M5, 2026-11-25 21:45 to 21:55Z: 1,005 act
 /// violations at p50 1.02 of the bound).
 pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Option<Duration> {
-    let waiting = || situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left)));
+    let waiting = || situation.running.iter().chain(situation.ready.iter()).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left)));
     let turn = waiting().map(|(mind, _)| mind.step.value() + mind.switch_in.value()).max()?;
     waiting()
         .enumerate()
@@ -305,24 +331,15 @@ pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Opt
 /// A batch for the running mind and the ready mind in `slot` with the other decoding ready minds, the most pressed
 /// first, as many as the streams beside her hold; `None` when she or the running mind does not decode, or the Core
 /// binds one stream. A batch is one decode step: a mind still prefilling is never in one.
-fn batch_with<K>(situation: &Situation<K>, slot: usize) -> Option<Mask> {
+fn batch_with<K>(situation: &Situation<K>, slot: usize) -> Option<Batch> {
     let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);
     let width = (situation.batch_width as usize).saturating_sub(1);
-    let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
+    let ready = situation.ready.as_slice();
     let running = situation.running.as_ref()?;
     if width == 0 || !decoding(running) || !ready.get(slot).is_some_and(decoding) {
         return None;
     }
-    let mut mask: Mask = 1 << slot;
-    for _ in 1..width {
-        // the most pressed first: every bounded mind before background work (`Slack`'s order)
-        let next = ready.iter().enumerate().filter(|&(at, mind)| mask & (1 << at) == 0 && decoding(mind)).min_by_key(|&(_, mind)| mind.pressed());
-        match next {
-            Some((at, _)) => mask |= 1 << at,
-            None => break,
-        }
-    }
-    Some(mask)
+    Some(Batch::With(slot))
 }
 
 /// The least a step of hers is worth taking: a decode step, or a prefill chunk long enough that its
@@ -355,7 +372,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     const NAME: &'static str = "lane";
 
     fn envelope(situation: &Situation<K>, admissible: &mut Vec<Action>) -> Gate<Action> {
-        let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
+        let ready = situation.ready.as_slice();
         // A mind the next step would carry past her deadline goes next (the most pressed), whatever
         // any policy prefers: a step cannot be preempted, so forcing her only once she is past it
         // misses the bound by a step every time (the M5, 2026-11-25 19:56 to 20:06Z: 1,037 violations,
@@ -373,14 +390,14 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let overdue = ready.iter().enumerate().filter(|(_, mind)| crowded && mind.deadline.is_some()).min_by_key(|(_, mind)| mind.pressed());
         if let Some((slot, _)) = overdue {
             // a waiter at her bound who decodes is served by a batch with the running mind: one step, both advance
-            if let Some(mask) = batch_with(situation, slot) {
-                return Gate::Forced(Action::Batch(mask));
+            if let Some(batch) = batch_with(situation, slot) {
+                return Gate::Forced(Action::Batch(batch));
             }
             // her switch is paid for only once the running mind has been served as long: until then it buys transitions
             if situation.running.as_ref().is_some_and(|running| tenure(situation, running, &ready[slot]).is_some()) {
                 return Gate::Forced(Action::Continue);
             }
-            return Gate::Forced(Action::Switch(slot as Slot));
+            return Gate::Forced(Action::Switch(slot));
         }
         // Background work's guarantee: when its class is owed (served behind arrival, its queue would
         // grow), it gets steps, but never in a mind's way (Joel, 2026-12-03: "Dreams aren't supposed to
@@ -397,21 +414,21 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // tokens a step against 307, residents' p50 38 s against 23).
         if situation.running.as_ref().is_some_and(|running| !bounded(running)) {
             if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.pressed()) {
-                return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot as Slot), Action::Batch));
+                return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot), Action::Batch));
             }
         }
         if situation.background_owed {
             let dreams = || ready.iter().enumerate().filter(|(_, mind)| !bounded(mind));
             if situation.running.as_ref().is_some_and(bounded) {
-                if let Some(mask) = dreams().max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
-                    return Gate::Forced(Action::Batch(mask));
+                if let Some(batch) = dreams().max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
+                    return Gate::Forced(Action::Batch(batch));
                 }
             } else if !ready.iter().any(bounded) {
                 if situation.running.is_some() {
                     return Gate::Forced(Action::Continue);
                 }
                 if let Some((slot, _)) = dreams().max_by_key(|(_, mind)| mind.waited) {
-                    return Gate::Forced(Action::Switch(slot as Slot));
+                    return Gate::Forced(Action::Switch(slot));
                 }
             }
         }
@@ -422,7 +439,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // consolidation at Content took 62% of the Core from residents at Want).
         let top = ready.iter().map(|mind| mind.urgency).chain(situation.running.iter().map(|running| running.urgency)).max();
         let in_class = |mind: &Mind<K>| Some(mind.urgency) == top;
-        let switches = ready.iter().enumerate().filter(|(_, mind)| in_class(mind)).map(|(slot, _)| Action::Switch(slot as Slot));
+        let switches = ready.iter().enumerate().filter(|(_, mind)| in_class(mind)).map(|(slot, _)| Action::Switch(slot));
         let Some(running) = &situation.running else {
             if ready.is_empty() {
                 return Gate::Forced(Action::Idle);
@@ -443,24 +460,24 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // A policy's switch away from her is paid for by her service alone: left to choose, the
         // 5090's linear-UCB switched away 2,032 times in 1,011 s, 2,006 of them after one token, 459 of 528 engine
         // seconds moving KV (Codex, 2026-12-08 02:45Z, trace 13b11d05fe28403b). Outranked, the class decides.
-        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if chosen_tenure(situation, running, &ready[*slot as usize]).is_some())));
+        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if chosen_tenure(situation, running, &ready[*slot]).is_some())));
         // the running mind and the ready minds of the top class that decode, as many as the streams beside her hold:
         // a batch is one decode step, so a mind still prefilling is never in one
         let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);
         let width = (situation.batch_width as usize).saturating_sub(1);
         if width > 0 && !outranked && decoding(running) {
-            let mask = ready.iter().enumerate().filter(|(_, mind)| in_class(mind) && decoding(mind)).take(width).fold(0 as Mask, |mask, (slot, _)| mask | (1 << slot));
-            if mask != 0 {
+            let last = ready.iter().enumerate().filter(|(_, mind)| in_class(mind) && decoding(mind)).take(width).last();
+            if let Some((through, _)) = last {
                 // One batch step serves the running mind and every member at about one step's cost (the M5, 2026-11-28:
                 // four minds 67.1 -> 141.6 tok/s aggregate; the 5090: 160.0 -> 435.8), so continuing her alone, or
                 // switching to a member and leaving her waiting, is dominated by it and not offered. A switch to a
                 // mind outside the batch (one still prefilling) stays the policy's to weigh against it.
                 admissible.retain(|action| match action {
                     Action::Continue => false,
-                    Action::Switch(slot) => mask & (1 << slot) == 0,
+                    Action::Switch(slot) => *slot > through || !decoding(&ready[*slot]),
                     Action::Batch(_) | Action::Idle => true,
                 });
-                admissible.push(Action::Batch(mask));
+                admissible.push(Action::Batch(Batch::Peers));
             }
         }
         Gate::Choose
@@ -484,11 +501,11 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for NeedFirst
     }
 
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
-        let best = situation.ready.iter().take(SLOTS).enumerate().max_by(|(_, a), (_, b)| a.urgency.cmp(&b.urgency).then(a.waited.cmp(&b.waited)));
+        let best = situation.ready.iter().enumerate().max_by(|(_, a), (_, b)| a.urgency.cmp(&b.urgency).then(a.waited.cmp(&b.waited)));
         let wanted = match (&situation.running, best) {
-            (Some(running), Some((slot, mind))) if mind.urgency > running.urgency => Action::Switch(slot as Slot),
+            (Some(running), Some((slot, mind))) if mind.urgency > running.urgency => Action::Switch(slot),
             (Some(_), _) => Action::Continue,
-            (None, Some((slot, _))) => Action::Switch(slot as Slot),
+            (None, Some((slot, _))) => Action::Switch(slot),
             (None, None) => Action::Idle,
         };
         Choice::wanted_or_envelopes_first(admissible, &wanted)

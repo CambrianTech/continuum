@@ -17,7 +17,7 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use super::super::policy::{Choice, Policy, PolicyId};
-use super::lane::{Action, Lane, Mind, Situation, SLOTS};
+use super::lane::{Action, Lane, Mind, Situation};
 
 /// The policy's name in the lane's registry.
 pub const NAME: &str = "least-left";
@@ -37,13 +37,13 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for LeastLeft
     }
 
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
-        let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
+        let ready = situation.ready.as_slice();
         // what each offered action costs before its mind's turn is done
         let cost = |action: &Action| -> Option<Duration> {
             match action {
                 Action::Batch(_) => Some(Duration::ZERO), // one step serves several: never worse than any one of them
                 Action::Continue => situation.running.as_ref().map(to_finish),
-                Action::Switch(slot) => ready.get(usize::from(*slot)).map(|mind| to_finish(mind).saturating_add(mind.switch_in.value())),
+                Action::Switch(slot) => ready.get(*slot).map(|mind| to_finish(mind).saturating_add(mind.switch_in.value())),
                 Action::Idle => None,
             }
         };

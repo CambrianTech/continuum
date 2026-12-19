@@ -1,7 +1,7 @@
 //! The lane's decisions as a fixed binary layout (decide::packed; Joel, 2026-11-29: no costly encoding on the thread the
 //! GPU waits on). The lane decides at every Core step, so its log is the largest a node writes: in MessagePack about
-//! 1,350 bytes a decision, walked field by field. Here a mind is 128 fixed bytes, a situation an 8-byte head and its
-//! minds (bounded by `SLOTS`), an outcome 56 bytes; four minds come to 520.
+//! 1,350 bytes a decision, walked field by field. Here a mind is 128 fixed bytes, a situation a 16-byte head and its
+//! minds, an outcome 56 bytes; four minds come to 528.
 //!
 //! A mind: its key (16 bytes), urgency, phase, a flag byte saying which of her four facts that may be absent are present,
 //! a pad byte, a basis word (two bits for each of the six costs her history answered: hers, this Core's, or the
@@ -14,7 +14,7 @@ use crate::component::Urgency;
 
 use super::super::measured::{Basis, Known, Measured};
 use super::super::packed::{put_duration, put_f64, put_u64, Bytes, Packed, Unpackable};
-use super::lane::{self, Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
+use super::lane::{self, Action, Lane, Mind, Outcome, Phase, Situation};
 
 /// The bytes one mind takes.
 const MIND: usize = 24 + 14 * 8;
@@ -164,18 +164,18 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 6; // 6: the batch's tokens in the head; 5: a mind's switch_unpriced (flag bit 5)
-    /// A head (running present, ready count, background owed, padding, batch width, batch tokens) and at most SLOTS + 1
-    /// minds.
-    const SITUATION: usize = 12 + (SLOTS + 1) * MIND;
+    const VERSION: u16 = 7; // full ready count and batch descriptors
+    /// Initial allocation for the head and a running mind. The frame grows with the offer.
+    const SITUATION: usize = 16 + MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
     const OUTCOME: usize = 7 * 8;
     const POLICIES: &'static [&'static str] = &["baseline", "need-first", "cost-model", super::super::linear_ucb::NAME, super::lane_least_left::NAME]; // appended: a recorded index keeps its name
     const CONDITIONS: &'static [&'static str] = &[];
 
     fn pack_situation(s: &Situation<K>, out: &mut Vec<u8>) -> Result<(), Unpackable> {
-        let ready = u8::try_from(s.ready.len()).map_err(|_| Unpackable::Malformed)?;
-        out.extend_from_slice(&[u8::from(s.running.is_some()), ready, u8::from(s.background_owed), 0]);
+        let ready = u32::try_from(s.ready.len()).map_err(|_| Unpackable::Malformed)?;
+        out.extend_from_slice(&[u8::from(s.running.is_some()), u8::from(s.background_owed), 0, 0]);
+        out.extend_from_slice(&ready.to_le_bytes());
         out.extend_from_slice(&s.batch_width.to_le_bytes());
         out.extend_from_slice(&s.batch_tokens.to_le_bytes());
         for mind in s.running.iter().chain(s.ready.iter()) {
@@ -187,8 +187,9 @@ where
     fn pack_action(action: Action) -> (u8, u64) {
         match action {
             Action::Continue => (0, 0),
-            Action::Switch(slot) => (1, u64::from(slot)),
-            Action::Batch(mask) => (2, mask),
+            Action::Switch(slot) => (1, slot as u64),
+            Action::Batch(lane::Batch::With(slot)) => (2, slot as u64),
+            Action::Batch(lane::Batch::Peers) => (4, 0),
             Action::Idle => (3, 0),
         }
     }
@@ -210,7 +211,8 @@ where
     }
 
     fn unpack_situation(b: &mut Bytes<'_>) -> Result<Situation<K>, Unpackable> {
-        let (running, ready, background_owed, _pad) = (b.u8()?, b.u8()?, b.u8()?, b.u8()?);
+        let (running, background_owed, _, _) = (b.u8()?, b.u8()?, b.u8()?, b.u8()?);
+        let ready = u32::from_le_bytes([b.u8()?, b.u8()?, b.u8()?, b.u8()?]);
         let batch_width = u32::from_le_bytes([b.u8()?, b.u8()?, b.u8()?, b.u8()?]);
         let batch_tokens = u32::from_le_bytes([b.u8()?, b.u8()?, b.u8()?, b.u8()?]);
         let running = if running == 1 { Some(unpack_mind(b)?) } else { None };
@@ -221,8 +223,9 @@ where
     fn unpack_action(tag: u8, payload: u64) -> Result<Action, Unpackable> {
         match tag {
             0 => Ok(Action::Continue),
-            1 => u8::try_from(payload).map(Action::Switch).map_err(|_| Unpackable::Malformed),
-            2 => Ok(Action::Batch(payload)),
+            1 => usize::try_from(payload).map(Action::Switch).map_err(|_| Unpackable::Malformed),
+            2 => usize::try_from(payload).map(|slot| Action::Batch(lane::Batch::With(slot))).map_err(|_| Unpackable::Malformed),
+            4 if payload == 0 => Ok(Action::Batch(lane::Batch::Peers)),
             3 => Ok(Action::Idle),
             _ => Err(Unpackable::Malformed),
         }
@@ -263,6 +266,22 @@ mod tests {
         fn from(bytes: [u8; 16]) -> Self {
             Key(bytes)
         }
+    }
+
+    #[test]
+    fn a_wide_offer_keeps_its_tail_and_both_batch_rules() {
+        let decoder = mind(1, Phase::Decode, true);
+        let prefill = mind(2, Phase::Prefill { remaining: 100, at: 0 }, true);
+        let mut ready = vec![prefill; 300];
+        ready.extend([decoder, decoder, decoder]);
+        let offer = Situation { running: Some(decoder), ready, batch_width: 3, batch_tokens: 512, background_owed: false };
+        let mut bytes = Vec::new();
+        <Lane<Key> as Packed>::pack_situation(&offer, &mut bytes).expect("finite test offer");
+        let back = <Lane<Key> as Packed>::unpack_situation(&mut Bytes::new(&bytes)).expect("packed above");
+        assert_eq!(back, offer);
+        assert_eq!(lane::Batch::With(302).members(&back), [300, 302]);
+        assert_eq!(lane::Batch::Peers.members(&back), [300, 301]);
+        assert!(lane::Batch::With(299).members(&back).is_empty());
     }
 
     fn mind(n: u8, phase: Phase, measured: bool) -> Mind<Key> {
@@ -308,14 +327,14 @@ mod tests {
         let record = decider.records().last().expect("test: recorded"); // expect: decided above
         let mut bytes = Vec::new();
         assert_eq!(pack_issue(Run(1), record, &situation, &mut bytes), Ok(()));
-        assert_eq!(bytes.len(), super::super::super::packed::issue_bytes::<Lane<Key>>() - <Lane<Key> as Packed>::SITUATION + 12 + 4 * MIND, "four minds: the head and four mind records");
+        assert_eq!(bytes.len(), super::super::super::packed::issue_bytes::<Lane<Key>>() - <Lane<Key> as Packed>::SITUATION + 16 + 4 * MIND, "four minds: the head and four mind records");
         let back = unpack_issue::<Lane<Key>>(&bytes).expect("test: it reads back"); // expect: packed above
         assert_eq!((back.id, &back.situation, back.verdict, back.policy), (id, &situation, record.verdict, record.policy));
 
         let outcome = Outcome { tokens: Measured::Value(1_995), engine: Duration::from_millis(1_108), waited: lane::Waited::Nobody, switching: Duration::ZERO, served: Measured::Unmeasured };
         assert_eq!(pack_terminal::<Lane<Key>>(Run(1), id, &outcome, &mut bytes), Ok(()));
         assert_eq!(unpack_terminal::<Lane<Key>>(&bytes), Ok((Run(1), id, outcome)), "no bounded waiter reads back as no bounded waiter");
-        for (tag, action) in [(0, Action::Continue), (1, Action::Switch(5)), (2, Action::Batch(0b1011)), (3, Action::Idle)] {
+        for (tag, action) in [(0, Action::Continue), (1, Action::Switch(512)), (2, Action::Batch(lane::Batch::With(300))), (4, Action::Batch(lane::Batch::Peers)), (3, Action::Idle)] {
             let (packed_tag, payload) = <Lane<Key> as Packed>::pack_action(action);
             assert_eq!(packed_tag, tag);
             assert_eq!(<Lane<Key> as Packed>::unpack_action(packed_tag, payload), Ok(action));

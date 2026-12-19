@@ -11,7 +11,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::lane::{self, Action, Lane, Seen, Situation, SLOTS};
+use super::lane::{self, Action, Lane, Seen, Situation};
 use super::lane_history::{LaneHistory, Observation, Views};
 use crate::decide::{DecisionId, Decided, Decider, Ewma, Fraction, Known, Measured};
 
@@ -130,7 +130,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         Self {
             decider,
             history: LaneHistory::new(Views::default()),
-            situation: Situation { running: None, ready: Vec::with_capacity(SLOTS), batch_width: 1, batch_tokens: 1, background_owed: false }, // cold: built once; refilled in place
+            situation: Situation { running: None, ready: Vec::new(), batch_width: 1, batch_tokens: 1, background_owed: false }, // cold: built once; refilled in place
             open: None,
             moved: 0,
             switching: Duration::ZERO,
@@ -250,19 +250,14 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.situation.running = None;
     }
 
-    /// Offer a mind by her facts (her history answers her costs): the running one, or the next ready slot. `false`
-    /// when every slot is taken and she is not offered.
-    pub fn offer(&mut self, seen: Seen<K>, running: bool) -> bool {
+    /// Offer a mind by her facts (her history answers her costs): the running one, or the next ready slot.
+    pub fn offer(&mut self, seen: Seen<K>, running: bool) {
         let mind = self.history.mind(seen, Fraction::HALF);
         if running {
             self.situation.running = Some(mind);
-            return true;
+        } else {
+            self.situation.ready.push(mind);
         }
-        if self.situation.ready.len() >= SLOTS {
-            return false;
-        }
-        self.situation.ready.push(mind);
-        true
     }
 
     /// Close the last decision with what it measured, keep the background account, and decide the next step: at
@@ -314,7 +309,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let batch_offered = self.decider.admissible().iter().any(|offered| matches!(offered, Action::Batch(_)));
         let stepped = match action {
             Action::Continue => self.situation.running.as_ref(),
-            Action::Switch(slot) => self.situation.ready.get(usize::from(slot)),
+            Action::Switch(slot) => self.situation.ready.get(slot),
             Action::Batch(_) | Action::Idle => None,
         };
         self.open = Some(Open { id, at: now, left: stepped.map(|mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()) });
@@ -366,7 +361,7 @@ mod lesson_row_tests {
         for second in 1..=warm + 4 {
             let waiting = if second <= warm { 8 } else { 1 };
             core.begin();
-            assert!(core.offer(turn, false));
+            core.offer(turn, false);
             let _ = core.decide(Duration::from_secs(second), waiting);
             if second <= warm && core.learning_owed() { core.learned(job); }
         }
@@ -395,7 +390,7 @@ mod lesson_row_tests {
         core.learned(job);
         let turn = Seen { mind: 1, urgency: crate::component::Urgency::Want, waited: Duration::ZERO,
             deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: Duration::ZERO };
-        assert!(core.offer(turn, false));
+        core.offer(turn, false);
         let decide = |core: &mut LaneCore<u8>, seconds, waiting| {
             let _ = core.decide(Duration::from_secs(seconds), waiting);
         };

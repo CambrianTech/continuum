@@ -32,24 +32,24 @@ fn dream(mind: &Mind<PersonaId>) -> bool {
     mind.deadline.is_none()
 }
 
-fn serves(action: Action, dreams: u64) -> Option<Dream> {
+fn serves(action: Action, situation: &Situation<PersonaId>) -> Option<Dream> {
+    let sleeping = |slot: usize| situation.ready.get(slot).is_some_and(dream);
     match action {
-        Action::Switch(slot) if dreams & (1 << slot) != 0 => Some(Dream::Switched),
-        Action::Batch(mask) if mask & dreams != 0 => Some(Dream::Batched),
+        Action::Switch(slot) if sleeping(slot) => Some(Dream::Switched),
+        Action::Batch(batch) if batch.members(situation).into_iter().any(sleeping) => Some(Dream::Batched),
         Action::Switch(_) | Action::Batch(_) | Action::Continue | Action::Idle => None,
     }
 }
 
 fn classify(situation: &Situation<PersonaId>, admissible: &mut Vec<Action>) -> Option<(Dream, Duration, bool)> {
-    let dreams = situation.ready.iter().enumerate().filter(|(_, mind)| dream(mind)).fold(0u64, |mask, (slot, _)| mask | (1 << slot));
     let oldest = situation.ready.iter().filter(|mind| dream(mind)).max_by_key(|mind| mind.waited)?;
     admissible.clear();
     let what = match Lane::<PersonaId>::envelope(situation, admissible) {
-        Gate::Forced(action) => match serves(action, dreams) {
+        Gate::Forced(action) => match serves(action, situation) {
             Some(served) => served,
             None => Dream::ForcedPast,
         },
-        Gate::Choose if admissible.iter().any(|action| serves(*action, dreams).is_some()) => Dream::Offered,
+        Gate::Choose if admissible.iter().any(|action| serves(*action, situation).is_some()) => Dream::Offered,
         Gate::Choose => Dream::Excluded,
         Gate::Defer(_) => Dream::ForcedPast,
     };
@@ -104,9 +104,8 @@ pub fn run(windows: &[&Window]) {
             *tally.by.entry((what, prefilling)).or_default() += 1;
             tally.oldest = tally.oldest.max(waited);
             tally.running_bounded += u64::from(issue.situation.running.as_ref().is_some_and(|running| running.deadline.is_some()));
-            let dreams = issue.situation.ready.iter().enumerate().filter(|(_, mind)| dream(mind)).fold(0u64, |mask, (slot, _)| mask | (1 << slot));
             let did = match &issue.verdict {
-                RecordedVerdict::Forced(action) | RecordedVerdict::Chosen { action, .. } => serves(*action, dreams),
+                RecordedVerdict::Forced(action) | RecordedVerdict::Chosen { action, .. } => serves(*action, &issue.situation),
                 RecordedVerdict::Vacant | RecordedVerdict::Refused { .. } | RecordedVerdict::Deferred(_) => None,
             };
             tally.recorded_served += u64::from(did.is_some());

@@ -25,7 +25,7 @@ use std::time::Duration;
 use super::super::open::Open;
 use super::super::policy::{Choice, Param, Policy, PolicyId, Refused};
 use super::super::record::Record;
-use super::lane::{Action, Lane, Situation, Slot, SLOTS};
+use super::lane::{Action, Lane, Situation};
 
 /// The cost model: unseeded until its first contended decision with a measured step, or its saved
 /// state, gives it a margin.
@@ -112,13 +112,13 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
     }
 
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
-        let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
+        let ready = situation.ready.as_slice();
         // the tightest bounded waiter (background work has no bound to fit)
         let tightest = ready.iter().enumerate().filter_map(|(slot, mind)| mind.slack().bounded().map(|room| (slot, room, mind.pressed()))).min_by_key(|&(_, _, pressed)| pressed).map(|(slot, room, _)| (slot, room));
         // a more urgent waiter than the running mind (with none running, the most urgent of all)
         let urgent = ready.iter().enumerate().filter(|(_, mind)| situation.running.is_none_or(|running| mind.urgency > running.urgency)).max_by_key(|(_, mind)| mind.urgency);
         let wanted = match (&situation.running, urgent, tightest) {
-            (_, Some((slot, _)), _) => Action::Switch(slot as Slot),
+            (_, Some((slot, _)), _) => Action::Switch(slot),
             (None, None, _) => Action::Idle,
             (Some(_), None, None) => Action::Continue,
             (Some(running), None, Some((slot, room))) => {
@@ -132,7 +132,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
                     let remainder = running.remaining.measured().zip(next_step).map(|(left, step)| step.mul_f64(left as f64));
                     remainder.is_some_and(|rest| rest <= budget) || next_step.is_some_and(|step| step <= budget)
                 });
-                if fits { Action::Continue } else { Action::Switch(slot as Slot) }
+                if fits { Action::Continue } else { Action::Switch(slot) }
             }
         };
         Choice::wanted_or_envelopes_first(admissible, &wanted)
