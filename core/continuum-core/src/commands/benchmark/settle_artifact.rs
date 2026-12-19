@@ -1,4 +1,5 @@
 use super::*;
+use crate::sdk_codegen::{Category, NextMoves, NoMove, Refusal, RefusalCause};
 
 /// Settle a card's solution as an artifact (diff patch) that can be graded on another node.
 /// This implements the "patch-then-drop" shape: when a card is solved on one node,
@@ -40,6 +41,36 @@ pub struct SettleArtifactResult {
     pub base_commit: String,
 }
 
+/// Why a card's solution could not be settled: typed causes carrying their facts, with the
+/// words rendered by `Display` — never text formatted into a String error the caller cannot
+/// match on. Each variant names what failed and what the outcome route reported.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SettleRefusal {
+    #[error("the workspace directory could not be read")]
+    WorkspaceUnreadable(#[from] std::io::Error),
+    #[error("`git diff HEAD` in the solver's workspace produced no patch ({outcome})")]
+    DiffFailed { outcome: &'static str },
+    #[error("the solver's workspace has no resolvable HEAD to base a patch on ({outcome})")]
+    HeadUnresolvable { outcome: &'static str },
+}
+
+impl RefusalCause for SettleRefusal {
+    fn category(&self) -> Category {
+        // A domain precondition failed on the named checkout, not a verdict about her rights.
+        Category::Invalid
+    }
+}
+
+/// The refusal as every caller reads it: the typed cause plus whose move is next. In a team
+/// round the workspace being settled belongs to the solver, so repairing it — or the node's
+/// directory — is another participant's step; no call of hers moves it.
+fn refused(cause: SettleRefusal) -> CommandError {
+    CommandError::Refused(std::sync::Arc::new(Refusal::new(
+        cause,
+        NextMoves::None(NoMove::AwaitsAnother),
+    )))
+}
+
 /// `benchmark/settle` — capture a card's solution as a patch artifact for cross-node grading.
 #[derive(Default)]
 pub struct BenchmarkSettle;
@@ -55,47 +86,48 @@ impl ActionCommand for BenchmarkSettle {
     async fn run(&self, _ctx: &Ctx, p: SettleArtifactParams) -> Result<SettleArtifactResult, CommandError> {
         // Resolve workspace path.
         let ws = match p.workspace {
-            Some(ws) => std::path::PathBuf::from(&ws),
-            None => std::env::current_dir().map_err(|e| {
-                CommandError::Internal(format!("failed to get CWD: {e}"))
-            })?,
+            Some(ws) => ws,
+            None => std::env::current_dir()
+                .map_err(SettleRefusal::WorkspaceUnreadable)?
+                .display()
+                .to_string(),
         };
 
-        // Capture git diff.
-        let diff_output = std::process::Command::new("git")
-            .args(["diff", "--no-color", "HEAD"])
-            .current_dir(&ws)
-            .output()
-            .map_err(|e| CommandError::Internal(format!("failed to run git diff: {e}")))?;
-
-        if !diff_output.status.success() {
-            return Err(CommandError::Internal(
-                format!("git diff failed: {}", String::from_utf8_lossy(&diff_output.stderr))
-            ));
-        }
-
-        let patch = String::from_utf8_lossy(&diff_output.stdout).to_string();
+        // Capture git diff through the bounded route: a safety deadline, not a prediction of
+        // git latency. A workspace that is unreadable or not a checkout refuses with its
+        // typed outcome instead of a formatted String.
+        let probed = crate::system_resources::bounded_command::probe(
+            "git",
+            &["-C", ws.as_str(), "diff", "--no-color", "HEAD"],
+            std::time::Duration::from_secs(10),
+        );
+        let patch = match probed.stdout_if_ok() {
+            Some(patch) => patch.to_string(),
+            None => return Err(refused(SettleRefusal::DiffFailed { outcome: probed.outcome() })),
+        };
 
         // Count files changed.
         let files_changed = if patch.is_empty() { 0 } else {
             patch.matches("diff --git").count().max(1) as u32
         };
 
-        // Resolve base commit from git.
-        let base_commit_output = std::process::Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&ws)
-            .output()
-            .map_err(|e| CommandError::Internal(format!("failed to get HEAD: {e}")))?;
-
-        let base_commit = String::from_utf8_lossy(&base_commit_output.stdout).trim().to_string();
+        // Resolve base commit from git, same bounded route.
+        let head = crate::system_resources::bounded_command::probe(
+            "git",
+            &["-C", ws.as_str(), "rev-parse", "HEAD"],
+            std::time::Duration::from_secs(10),
+        );
+        let base_commit = match head.stdout_if_ok() {
+            Some(commit) => commit.trim().to_string(),
+            None => return Err(refused(SettleRefusal::HeadUnresolvable { outcome: head.outcome() })),
+        };
 
         Ok(SettleArtifactResult {
             card_id: p.card_id,
-            patch,
-            patch_bytes: diff_output.stdout.len(),
+            patch_bytes: patch.len(),
             files_changed,
             base_commit,
+            patch,
         })
     }
 }
