@@ -644,14 +644,15 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert!(second.tools.tail.iter().any(|spec| spec.name == wire_name), "the move's verb rides the tail, callable now: {:?}", second.tools.tail);
     // A tail verb is callable and never rendered, so her view names it: unsaid, she cannot know it is hers (the M5,
     // 2026-12-19 03:17Z: Benchy, holding a review card, reported `work_review` absent and went to the shell).
-    let named = |view: &DeliberationPromptView| view.messages.iter().any(|m| { let text = m.content_text(); text.contains("[More tools]") && text.contains(&format!("\n{wire_name}: ")) });
+    let named = |view: &DeliberationPromptView| view.messages.iter().any(|m| { let text = m.content_text(); text.contains("[More tools]") && text.contains(&format!("\"name\":\"{wire_name}\"")) });
     assert!(!named(&first) && named(&second), "her view names the verb her head does not list, with its parameters");
     // what is said is what is callable: every spec the request's tail carries (she loaded none herself), and no other
     let said = faculty.hands(&moved).said().expect("her moves added a verb");
     for spec in second.tools.tail.iter() {
-        assert!(said.contains(&format!("\n{}: {}\nparameters: {}", spec.name, spec.description, spec.input_schema.properties)), "{said}");
+        let signature = crate::inference::request_body::openai_tool(spec);
+        assert!(said.contains(&format!("\n{signature}")), "each tail verb is said as its whole signature: {said}");
     }
-    assert_eq!(said.matches("\nparameters: ").count(), second.tools.tail.len(), "nothing said that is not offered");
+    assert_eq!(said.matches("\n{\"").count(), second.tools.tail.len(), "nothing said that is not offered");
 
     // The act that starts her view's next epoch adopts the set her moves select.
     let (choice, _) = tools_within(&faculty, &moved, 200_000);
@@ -725,7 +726,7 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     assert_eq!(next.system, first.system, "her system message as it was sent");
     assert_eq!(next.tools.specs, first.tools.specs, "her tools as they were sent, the removed one too");
     let text = said(&next);
-    assert!(text.contains("[Changed tools]") && text.contains(&format!("\n{wire}: ")) && text.contains("added_by_this_build"), "{text}");
+    assert!(text.contains("[Changed tools]") && text.contains(&format!("\"name\":\"{wire}\"")) && text.contains("added_by_this_build"), "{text}");
     assert!(text.contains("no longer available"), "{text}");
     // her head's next epoch renders this build's text
     let (choice, _) = tools_within(&after, &ws, 200_000);

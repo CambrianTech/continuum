@@ -179,19 +179,20 @@ pub(crate) fn finish_body(
 /// and the engine trainer sends the same list so a lived turn renders with the tool
 /// block it was served with.
 pub fn openai_tools(tools: &[crate::ai::types::NativeToolSpec]) -> Vec<Value> {
-    tools
-        .iter()
-        .map(|tool| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.input_schema
-                }
-            })
-        })
-        .collect()
+    tools.iter().map(openai_tool).collect()
+}
+
+/// One tool as the OpenAI wire carries it: the function signature a chat template lists, and the one her view
+/// says a tool as when her head does not show it.
+pub fn openai_tool(tool: &crate::ai::types::NativeToolSpec) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.input_schema
+        }
+    })
 }
 
 /// One tool call as the OpenAI wire carries it: arguments as a JSON string.
