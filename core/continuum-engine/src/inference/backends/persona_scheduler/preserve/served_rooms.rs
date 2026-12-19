@@ -84,7 +84,7 @@ impl ServedRooms {
     /// after this stop finds its own. A mind whose write failed keeps her standing entry and the room saved with it,
     /// never the room of the turn whose blocks were not written.
     pub(in crate::inference::backends::persona_scheduler) fn keep(&mut self, manifest: &[PreservedMind], standing: &[&PreservedMind]) -> Result<(), SaveError> {
-        let written = manifest.iter().filter(|mind| !standing.contains(mind));
+        let written = manifest.iter().filter(|mind| !standing.contains(&mind));
         let new = written.filter_map(|mind| self.room(mind.persona).map(|room| Served { stream: mind.persona, generation: mind.generation, room }));
         let carried = self.saved.iter().filter(|served| standing.iter().any(|mind| served.names(mind))).copied();
         let next: Vec<Served> = new.chain(carried).collect(); // cold: once per stop
