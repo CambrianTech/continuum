@@ -158,6 +158,18 @@ fn try_new_from_errors_when_llamacpp_rows_exist_but_none_have_gguf_path() {
     }
 }
 
+// what this catches: the adapter falling back to the trait's `false` for tail tools (Codex on #6461): a verb that
+// joins a mind's hands mid-epoch then rewrites her head and every token behind it (the M5, 2026-12-19 01:18Z:
+// 2,252 of 254,624 tokens kept). An adapter that generates takes them; one that only embeds has no turn to carry them.
+#[test]
+fn a_generating_adapter_takes_tail_tools_and_an_embedding_one_does_not() {
+    let mut adapter = LlamaCppAdapter::for_launch(&lcd_compat_launch());
+    assert!(matches!(adapter.generation, GenerationSupport::Enabled { .. }));
+    assert!(adapter.accepts_tail_tools(&adapter.default_model));
+    adapter.generation = GenerationSupport::EmbeddingOnly;
+    assert!(!adapter.accepts_tail_tools(&adapter.default_model));
+}
+
 // ── n_seq_max coordinator wiring (task #109, step 4) ────────
 
 #[test]
@@ -248,7 +260,6 @@ fn try_new_from_succeeds_with_at_least_one_resolved_path() {
 #[tokio::test]
 #[ignore]
 async fn owned_gene_page_in_changes_output() {
-    use crate::ai::adapter::AIProviderAdapter;
     use crate::ai::types::ActiveAdapterRequest;
 
     let home = std::env::var("HOME").expect("HOME");
