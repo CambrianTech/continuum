@@ -85,6 +85,28 @@ impl Holding {
     }
 }
 
+/// Where the engine can take her context up again when her prompt changes before its end.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Resume {
+    /// At the changed token itself: an attention-only context is cut there.
+    Anywhere,
+    /// Only where a checkpoint of her state stands, each named by the slot it stands before, ascending: a hybrid
+    /// mind's recurrent state cannot be cut, so a change re-prefills from the last checkpoint at or before it, and
+    /// from her head when none is (Aris, the M5, 2026-12-19: five cuts within two blocks of her end, each priced at
+    /// about 310 tokens of re-prefill, re-read 1,796 to 14,486; twice back to the same 75,527).
+    Checkpoints(Vec<Slot>),
+}
+
+impl Resume {
+    /// The slot her context is taken up from when it changes at `from`.
+    fn from(&self, from: Slot) -> Slot {
+        match self {
+            Self::Anywhere => from,
+            Self::Checkpoints(at) => at.iter().copied().filter(|at| *at <= from).max().unwrap_or(0), // unwrap_or: no checkpoint at or before it, so from her head
+        }
+    }
+}
+
 /// Her view at one act, as two measured pictures: what she holds now, and what a re-lay lowering nothing would lay
 /// down (`items`). They differ, and only the second is what any collapse starts from: a re-lay drops what nothing
 /// offers any more and every superseded version, and lays a repeat or a paged read down as its whole (Aiko, the M5,
@@ -105,6 +127,8 @@ pub struct Situation {
     /// The first item a start cannot lay down as it stands (a superseded version, a retired notice, a block no source
     /// renders again): any collapse re-prefills from here at the latest. `items.len()` when every item lays down again.
     pub relaid_from: Slot,
+    /// Where the engine can take her context up again.
+    pub resume: Resume,
 }
 
 impl Situation {
@@ -192,7 +216,8 @@ impl Situation {
     /// names, holds and re-prefills: every sent item from the first lowered one, or from the first block a re-lay
     /// cannot lay down as it stood, at the size it then has.
     pub fn priced_at(&self, lowered: &[Lowered]) -> Collapsing {
-        let from = lowered.first().map_or(self.relaid_from, |first| first.slot.min(self.relaid_from)); // map_or: lowering nothing, the re-lay changes her view from where it stops matching
+        let changed = lowered.first().map_or(self.relaid_from, |first| first.slot.min(self.relaid_from)); // map_or: lowering nothing, the re-lay changes her view from where it stops matching
+        let from = self.resume.from(changed);
         let mut holds = 0u64;
         let mut rereads = Some(0.0);
         let mut reprefills = 0u64;
@@ -225,7 +250,13 @@ impl Situation {
             })
             .collect();
         let now = items.iter().map(|item| u64::from(item.tokens)).sum();
-        Situation { items, now, relaid_from: Slot::try_from(self.items.len()).unwrap_or(Slot::MAX), ..self.clone() } // unwrap_or: past u32 items every item lays down again
+        let end = Slot::try_from(self.items.len()).unwrap_or(Slot::MAX); // unwrap_or: past u32 items every item lays down again
+        // Sent, her view ends at a checkpoint: what her next act appends costs no re-prefill.
+        let resume = match &self.resume {
+            Resume::Anywhere => Resume::Anywhere,
+            Resume::Checkpoints(_) => Resume::Checkpoints(vec![end]),
+        };
+        Situation { items, now, relaid_from: end, resume, ..self.clone() }
     }
 
     /// Net prefill tokens `Collapse { from }` saves over her epoch life against keeping what she holds now; `None`
@@ -504,6 +535,7 @@ mod tests {
             life: Some(25.0),
             allowed: 1_000_000,
             relaid_from: 5,
+            resume: Resume::Anywhere,
         }
     }
 
@@ -558,6 +590,7 @@ mod tests {
             life: Some(life),
             allowed,
             relaid_from: 4,
+            resume: Resume::Anywhere,
         };
         let first = forced(vec![held(11, 2, 0.4), held(24, 2, 0.4), held(28, 6, 0.2), held(29, 2, 0.6)], 53, 2.0, 19.0);
         assert_eq!(choose(&left(&first)), Action::Keep, "a forced cut never unlocks an earlier one on the next act");
@@ -574,7 +607,7 @@ mod tests {
         assert_eq!(choose(&lines.lowered(&settled.lowered, &pointer)), Action::Keep, "nothing left for her next act to lower");
         // Codex's fit case (review of 99e8f693a8): one sent item 100 -> 60 -> 10 under 30 allowed. No cut fits at its
         // first level, so the fit goes on down the item's levels until she fits, in the one relay.
-        let tight = Situation { now: 100, items: vec![Held { tokens: 100, collapsed: 60, hazard: Some(0.0), guard: Guard::Open, standing: Standing::Sent }], hold: Some(Holding { per_token_s: 19.0, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), life: Some(2.0), allowed: 30, relaid_from: 1 };
+        let tight = Situation { now: 100, items: vec![Held { tokens: 100, collapsed: 60, hazard: Some(0.0), guard: Guard::Open, standing: Standing::Sent }], hold: Some(Holding { per_token_s: 19.0, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), life: Some(2.0), allowed: 30, relaid_from: 1, resume: Resume::Anywhere };
         let ten = |_: Slot, below: u8| (below == 1).then_some(10);
         let settled = Start::settled(&tight, &ten);
         assert_eq!((settled.action, settled.lowered.as_slice()), (Action::Fit, &[Lowered { slot: 0, rungs: 2, tokens: 10 }][..]));
@@ -608,7 +641,7 @@ mod tests {
         let open = |tokens, collapsed| Held { tokens, collapsed, hazard: None, guard: Guard::Open, standing: Standing::Sent };
         let newest = Held { tokens: 1_000, collapsed: 1_000, hazard: None, guard: Guard::Protected, standing: Standing::Sent };
         // She holds 42k: 1k, a superseded 20k, its latest 20k, her newest 1k. A re-lay lays down 22k of it.
-        let dropped = |allowed| Situation { items: vec![open(1_000, 30), open(20_000, 31), newest], now: 42_000, hold: None, life: None, allowed, relaid_from: 1 };
+        let dropped = |allowed| Situation { items: vec![open(1_000, 30), open(20_000, 31), newest], now: 42_000, hold: None, life: None, allowed, relaid_from: 1, resume: Resume::Anywhere };
         let settled = Start::settled(&dropped(30_000), &|_, _| None);
         assert_eq!((settled.action, settled.lowered.len(), settled.cost.holds, settled.cost.frees), (Action::Relay, 0, 22_000, 20_000), "the re-lay alone fits her: nothing is lowered");
         assert_eq!(settled.cost.reprefills, 21_000, "everything after the block that went is read again");
@@ -624,9 +657,31 @@ mod tests {
             life: Some(25.0),
             allowed: 1_000_000,
             relaid_from: 1,
+            resume: Resume::Anywhere,
         };
         assert!(grown.relay_saving().is_some_and(|saving| saving < -13_000.0), "growth is a cost, never hidden: {:?}", grown.relay_saving());
         assert_eq!(Start::settled(&grown, &|_, _| None).action, Action::Keep, "what she holds fits and nothing pays: her work is left alone");
+    }
+
+    // what this catches: a cut near her end priced as re-reading only what follows it, when a hybrid mind's context is
+    // taken up only from a checkpoint (the receipt on `Resume::Checkpoints`): priced at 310 tokens it paid on most
+    // acts; priced from the checkpoint she is rewound to, it does not.
+    #[test]
+    fn a_cut_is_priced_from_the_checkpoint_she_is_rewound_to() {
+        let mut situation = aiko(Some(0.066));
+        situation.items[4].standing = Standing::Sent;
+        assert_eq!(situation.priced(3).reprefills, 200 + 3_000, "cut anywhere: the lowered item and what follows it");
+        situation.resume = Resume::Checkpoints(vec![1, 5]);
+        assert_eq!(situation.priced(3).reprefills, 30_000 + 400_000 + 200 + 3_000, "rewound to the checkpoint before slot 1");
+        situation.resume = Resume::Checkpoints(vec![4, 5]);
+        assert_eq!(situation.priced(3).reprefills, 20_000 + 30_000 + 400_000 + 200 + 3_000, "no checkpoint at or before the cut: from her head");
+        // What her view ends at is a checkpoint: lowering only this act's arrivals re-prefills nothing.
+        let mut arriving = aiko(Some(0.066));
+        arriving.resume = Resume::Checkpoints(vec![4]);
+        assert_eq!(arriving.priced_at(&[Lowered { slot: 4, rungs: 1, tokens: 100 }]).reprefills, 0);
+        // The view a settled cut leaves ends at a checkpoint, so it keeps.
+        let left = situation.lowered(&[Lowered { slot: 2, rungs: 1, tokens: 300 }], &|_, _| None);
+        assert_eq!(left.resume, Resume::Checkpoints(vec![5]));
     }
 
     // what this catches: a view over what she may hold kept, cut where the cut does not bring it under, or refused.

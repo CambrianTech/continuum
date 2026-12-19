@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use continuum_sage::decide::cases::start::{Guard, Held, Lowered, Settled, Situation, Slot, Standing};
+use continuum_sage::decide::cases::start::{Guard, Held, Lowered, Resume, Settled, Situation, Slot, Standing};
 
 use super::{key, GrantMismatch, Level, SourceId, Start, View};
 use crate::cost::Estimate;
@@ -123,7 +123,13 @@ impl<T: Block> View<T> {
             }
         }
         let relaid_from = Slot::try_from(relaid_from).unwrap_or(Slot::MAX); // unwrap_or: past u32 blocks, every cut is before it
-        Ok(Cached { situation: Situation { items, now, hold, life, allowed: rung(allowed), relaid_from }, slots })
+        // Where a checkpoint of her state stands in what the re-lay keeps as it was: her settled front, and her view's
+        // end as the engine holds it (`view/settled.rs`: a hybrid mind resumes only from a checkpoint). The engine
+        // keeps more (the view end before, a ladder below); it does not publish them, so a cut is priced from the
+        // ones her view names and never cheaper than it is.
+        let slot = |events: usize| Slot::try_from(events).ok().filter(|at| *at <= relaid_from);
+        let resume = Resume::Checkpoints([slot(self.settled), slot(self.sent_events)].into_iter().flatten().collect()); // cold: two slots, once per priced decision
+        Ok(Cached { situation: Situation { items, now, hold, life, allowed: rung(allowed), relaid_from, resume }, slots })
     }
 
     /// Carry out a cache decision: a start that keeps every item of `sources` at the level her view holds it, each item
