@@ -39,17 +39,6 @@ pub struct Cached {
 }
 
 impl Cached {
-    /// The items `action` lowers, each to the level it was priced at. `Fit` lowers every one, her newest and her work in
-    /// hand included (goal 7's one exception: at its summary with a handle she can expand).
-    pub fn lowered(&self, action: Action) -> HashMap<SourceId, Level> {
-        let first = |slot: Slot| Lowered { slot, rungs: 1, tokens: 0 };
-        match action {
-            Action::Keep => HashMap::new(),
-            Action::Collapse { from } => self.lowers(&self.situation.collapses(from).into_iter().map(first).collect::<Vec<_>>()), // cold: tests and Fit only; the live path lowers a settled set
-            Action::Fit => self.lowers(&(0..rung(self.slots.len())).map(first).collect::<Vec<_>>()), // cold: the forced fit, once
-        }
-    }
-
     /// The decision carried to its end over every level each item has.
     pub fn settled(&self) -> Settled {
         continuum_sage::decide::cases::start::Start::settled(&self.situation, &|slot, below| self.below(slot, usize::from(below)).map(|(_, cost)| cost))
@@ -178,10 +167,6 @@ mod tests {
     use super::*;
     use crate::fixtures::Fake;
 
-    fn decide(situation: &Situation) -> Action {
-        continuum_sage::decide::cases::start::Start::priced(situation)
-    }
-
     // what this catches: a view over what she may hold re-rendered from grants, so items before the one that had to go
     // changed level and the engine re-prefilled everything after the first (Aiko, the M5, 2026-12-13: 458k collapsed to
     // 74,792 tokens, the prefix kept only to message 44). The cut collapses from the big result on; the block before it
@@ -200,9 +185,9 @@ mod tests {
         view.sent();
         let unpriced = |allowed| Pricing { allowed, hold: None, life: None };
         let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000))?;
-        let action = decide(&cached.situation);
-        assert_eq!(action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
-        let relaid = view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowered(action))?;
+        let settled = cached.settled();
+        assert_eq!(settled.action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
+        let relaid = view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowers(&settled.lowered))?;
         assert_eq!(relaid.kept_blocks, 1, "the block before the cut is reused");
         let texts: Vec<&String> = view.render().collect();
         assert_eq!(texts[0], &"a".repeat(1_000));
@@ -211,8 +196,9 @@ mod tests {
         assert_eq!(texts[3], &"d".repeat(1_000), "her newest stays whole");
         // Nothing fits whole: every item collapses, her newest too, and it is still sent.
         let fit = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10))?;
-        assert_eq!(decide(&fit.situation), Action::Fit);
-        assert!(fit.lowered(Action::Fit).len() >= 2);
+        let settled = fit.settled();
+        assert_eq!(settled.action, Action::Fit);
+        assert!(fit.lowers(&settled.lowered).len() >= 2);
         Ok(())
     }
 }

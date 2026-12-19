@@ -94,7 +94,7 @@ impl LlmDeliberationFaculty {
             let (from, lowered) = match action {
                 Action::Keep => return Ok(None),
                 Action::Collapse { from } => (from, cached.lowers(&settled.lowered)),
-                Action::Fit => (0, cached.lowered(action)),
+                Action::Fit => (0, cached.lowers(&settled.lowered)),
             };
             let priced_us = decided_at.elapsed().as_micros();
             let relaid = continuum_base::time_sync!("delib.view.cache.relay", view.relay(&cost, &sources, &lowered))?;

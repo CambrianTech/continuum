@@ -106,11 +106,6 @@ impl Situation {
         self.items.iter().map(|item| u64::from(item.tokens)).sum()
     }
 
-    /// Every item at the level its `collapsed` names.
-    fn every(&self) -> Vec<Lowered> {
-        self.items.iter().zip(0..).map(|(item, slot)| Lowered { slot, rungs: 1, tokens: item.collapsed }).collect()
-    }
-
     /// Whether her view holds more than she may hold.
     pub fn over(&self) -> bool {
         self.held() > u64::from(self.allowed)
@@ -291,24 +286,37 @@ impl Start {
     pub fn settled(situation: &Situation, further: &dyn Fn(Slot, u8) -> Option<u32>) -> Settled {
         let mut lowered: Vec<Lowered> = Vec::new();
         let mut view = situation.clone();
+        // One level further for `slot`, where it has one: whether it got smaller.
+        let lower = |lowered: &mut Vec<Lowered>, view: &Situation, slot: Slot| {
+            let (held, to) = (view.items[slot as usize].tokens, view.items[slot as usize].collapsed);
+            if to >= held {
+                return false;
+            }
+            match lowered.iter_mut().find(|lowered| lowered.slot == slot) {
+                Some(at) => (at.rungs, at.tokens) = (at.rungs.saturating_add(1), to),
+                None => lowered.push(Lowered { slot, rungs: 1, tokens: to }),
+            }
+            true
+        };
+        let slots = || 0..Slot::try_from(situation.items.len()).unwrap_or(Slot::MAX); // unwrap_or: past u32 items, the first u32
+        let mut fit = false;
         loop {
             let taken = match Self::priced(&view) {
                 Action::Keep => break,
                 Action::Collapse { from } => view.collapses(from),
-                // Fit lowers every item, her newest and her work in hand included: nothing is left to decide.
-                Action::Fit => return Settled { action: Action::Fit, lowered: Vec::new(), cost: situation.priced_at(&situation.every()) },
+                // No cut fits: every item goes to its next level, her newest and her work in hand included; then,
+                // while she is still over, her oldest open item one level further at a time until she fits or
+                // nothing has a level left (Codex's case, 2026-12-19: one item 100 -> 60 -> 10 under 30 allowed was
+                // left at 60 by a fit that stopped at the first level).
+                Action::Fit if !fit => {
+                    fit = true;
+                    slots().collect()
+                }
+                Action::Fit => slots().filter(|slot| view.items[*slot as usize].guard == Guard::Open && view.items[*slot as usize].frees() > 0).take(1).collect(),
             };
             let mut smaller = false;
             for slot in taken {
-                let (held, to) = (view.items[slot as usize].tokens, view.items[slot as usize].collapsed);
-                if to >= held {
-                    continue;
-                }
-                smaller = true;
-                match lowered.iter_mut().find(|lowered| lowered.slot == slot) {
-                    Some(at) => (at.rungs, at.tokens) = (at.rungs.saturating_add(1), to),
-                    None => lowered.push(Lowered { slot, rungs: 1, tokens: to }),
-                }
+                smaller |= lower(&mut lowered, &view, slot);
             }
             if !smaller {
                 break;
@@ -316,9 +324,11 @@ impl Start {
             lowered.sort_unstable_by_key(|lowered| lowered.slot);
             view = situation.lowered(&lowered, further);
         }
-        match lowered.first() {
-            Some(first) => Settled { action: Action::Collapse { from: first.slot }, cost: situation.priced_at(&lowered), lowered },
-            None => Settled { action: Action::Keep, lowered, cost: Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) } },
+        let cost = situation.priced_at(&lowered);
+        match (fit, lowered.first()) {
+            (true, _) => Settled { action: Action::Fit, cost, lowered },
+            (false, Some(first)) => Settled { action: Action::Collapse { from: first.slot }, cost, lowered },
+            (false, None) => Settled { action: Action::Keep, cost, lowered },
         }
     }
 }
@@ -338,7 +348,7 @@ pub struct Lowered {
 pub struct Settled {
     /// `Keep`, `Collapse` from the first slot it lowers, or `Fit`.
     pub action: Action,
-    /// Exactly the items a `Collapse` lowers, in view order; empty for `Keep` and for `Fit` (which lowers every item).
+    /// Exactly the items it lowers, in view order, each with how far; empty for `Keep`.
     pub lowered: Vec<Lowered>,
     /// What it frees and re-prefills, against her view as it stood.
     pub cost: Collapsing,
@@ -518,6 +528,16 @@ mod tests {
         let settled = Start::settled(&lines, &pointer);
         assert_eq!(settled.lowered.iter().find(|lowered| lowered.slot == 1), Some(&Lowered { slot: 1, rungs: 2, tokens: 20 }), "summary then pointer, at once");
         assert_eq!(choose(&lines.lowered(&settled.lowered, &pointer)), Action::Keep, "nothing left for her next act to lower");
+        // Codex's fit case (review of 99e8f693a8): one sent item 100 -> 60 -> 10 under 30 allowed. No cut fits at its
+        // first level, so the fit goes on down the item's levels until she fits, in the one relay.
+        let tight = Situation { items: vec![Held { tokens: 100, collapsed: 60, hazard: Some(0.0), guard: Guard::Open, standing: Standing::Sent }], hold: Some(Holding { per_token_s: 19.0, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), life: Some(2.0), allowed: 30, relaid_from: 1 };
+        let ten = |_: Slot, below: u8| (below == 1).then_some(10);
+        let settled = Start::settled(&tight, &ten);
+        assert_eq!((settled.action, settled.lowered.as_slice()), (Action::Fit, &[Lowered { slot: 0, rungs: 2, tokens: 10 }][..]));
+        assert!(!tight.lowered(&settled.lowered, &ten).over(), "she fits after the one relay");
+        // Her newest goes to its summary under a fit and no further: a protected item is never taken past it.
+        let guarded = Situation { items: vec![Held { guard: Guard::Protected, ..tight.items[0] }], ..tight.clone() };
+        assert_eq!(Start::settled(&guarded, &ten).lowered, vec![Lowered { slot: 0, rungs: 1, tokens: 60 }]);
     }
 
     // what this catches: admission and eviction deciding apart (a result admitted whole, then collapsed at the next
