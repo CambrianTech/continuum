@@ -239,9 +239,16 @@ mind room learn is ideal"), and what she learns is hers in every activity.
   not exported, not deleted, until she can choose.
 - *Fairness and service are charged to the owner* (the lane; Codex), so more streams buy no priority.
 
-Checked before a resident gets it: a lesson learned in her private stream changes her answer in another activity
-after a restart; another mind's answers are unchanged; no artifact with private provenance appears in a published
-catalog; one optimizer history per owner across A, B, A and a restart.
+Checked before a resident gets it (the last three are Codex's, on 8ea21bd35d):
+- a lesson learned in her private stream changes her answer in another activity after a restart, against three
+  controls: her shadow frozen, a plain reload, and another mind, whose answers are unchanged. A changed answer and
+  an improved answer on unseen tasks are reported separately;
+- no artifact with private provenance appears in a published catalog;
+- one optimizer history per owner across A, B, A and a restart;
+- two streams of one owner in the same step never update her block twice and never serve a half-updated
+  generation: the update lands at the existing completion boundary, with no reservation;
+- a crash between the pair's write and its provenance's leaves a whole old generation or a whole new one; a pair
+  whose provenance is missing is never publishable.
 
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
