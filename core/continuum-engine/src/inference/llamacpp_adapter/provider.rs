@@ -47,6 +47,16 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .build()
     }
 
+    /// The engine is linked into this process, so its build is this build: the request body carries `tail_tools`
+    /// (`chat_turn::chat_request`) and the boundary reads them (`llama/chat_boundary.cpp`). The prompt stays what her
+    /// head tools alone render; the parser, grammar and tool contract are built over head and tail together
+    /// (`common/chat.cpp`), so a tail verb is a real call and no byte her engine holds changes. Left to the trait default (`false`, right for a
+    /// server whose build is unknown), a verb her held card's move added rewrote her head and every token behind it
+    /// (the M5, 2026-12-19 01:18Z: Benchy, `work/review`, 2,252 of 254,624 tokens kept).
+    fn accepts_tail_tools(&self, _model: &str) -> bool {
+        matches!(self.generation, GenerationSupport::Enabled { .. })
+    }
+
     fn api_style(&self) -> ApiStyle {
         ApiStyle::Local
     }
