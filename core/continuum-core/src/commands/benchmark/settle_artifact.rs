@@ -88,7 +88,7 @@ impl ActionCommand for BenchmarkSettle {
         let ws = match p.workspace {
             Some(ws) => ws,
             None => std::env::current_dir()
-                .map_err(SettleRefusal::WorkspaceUnreadable)?
+                .map_err(|e| refused(SettleRefusal::WorkspaceUnreadable(e)))?
                 .display()
                 .to_string(),
         };
