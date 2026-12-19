@@ -41,18 +41,22 @@ impl Cached {
     /// The items `action` lowers, each to the level it was priced at. `Fit` lowers every one, her newest and her work in
     /// hand included (goal 7's one exception: at its summary with a handle she can expand).
     pub fn lowered(&self, action: Action) -> HashMap<SourceId, Level> {
-        let slot = |slot: Slot| self.slots.get(slot as usize).and_then(Option::as_ref).map(|(id, level)| (id.clone(), *level));
         match action {
             Action::Keep => HashMap::new(),
             Action::Collapse { from } => self.lowers(&self.situation.collapses(from)),
-            Action::Fit => self.slots.iter().flatten().map(|(id, level)| (id.clone(), *level)).collect(),
+            Action::Fit => levels(self.slots.iter().flatten()),
         }
     }
 
     /// Exactly `slots` lowered, each to the level it was priced at: a settled decision's items (`Start::settled`).
     pub fn lowers(&self, slots: &[Slot]) -> HashMap<SourceId, Level> {
-        slots.iter().filter_map(|slot| self.slots.get(*slot as usize).and_then(Option::as_ref)).map(|(id, level)| (id.clone(), *level)).collect()
+        levels(slots.iter().filter_map(|slot| self.slots.get(*slot as usize).and_then(Option::as_ref)))
     }
+}
+
+/// Each named item with the level it is lowered to.
+fn levels<'a>(held: impl Iterator<Item = &'a (SourceId, Level)>) -> HashMap<SourceId, Level> {
+    held.map(|(id, level)| (id.clone(), *level)).collect()
 }
 
 /// What a re-lay did: the start, and how many of the epoch's blocks it laid down again byte for byte (the engine
