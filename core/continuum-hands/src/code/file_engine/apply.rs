@@ -183,9 +183,70 @@ pub(super) fn apply_edit(content: &str, edit_mode: &EditMode) -> Result<String, 
             result.push_str(new_content);
             Ok(result)
         }
-        // Each edit applies to the result of the one before; the caller checks the final result once.
-        EditMode::Batch { edits } => edits.iter().try_fold(content.to_string(), |text, edit| apply_edit(&text, edit)),
+        EditMode::Batch { edits } => {
+            // Iteratively flatten all nested batches into leaf edits.
+            let mut leaves: Vec<(&EditMode, u32)> = Vec::new();
+            let mut stack: Vec<&[EditMode]> = vec![edits];
+
+            while let Some(slice) = stack.pop() {
+                for edit in slice.iter().rev() {
+                    match edit {
+                        EditMode::Batch { edits } => stack.push(edits),
+                        other => leaves.push((other, edit_start_line(other))),
+                    }
+                }
+            }
+
+            // Sort by start line descending so applying bottom-to-top doesn't shift positions of remaining edits.
+            let mut sorted = leaves.clone();
+            sorted.sort_by(|a, b| b.1.cmp(&a.1));
+
+            // Validate no overlapping ranges on the ORIGINAL content.
+            for i in 0..sorted.len() {
+                for j in (i + 1)..sorted.len() {
+                    let a_range = edit_line_range(sorted[i].0, content);
+                    let b_range = edit_line_range(sorted[j].0, content);
+                    if let (Some(a), Some(b)) = (a_range, b_range) {
+                        if ranges_overlap(&a, &b) {
+                            return Err(FileEngineError::EditFailed(format!(
+                                "Overlapping edits in batch: line range {:?} overlaps with {:?}",
+                                a, b
+                            )));
+                        }
+                    }
+                }
+            }
+
+            // Apply sequentially bottom-to-top.
+            sorted.into_iter().map(|(edit, _)| edit).try_fold(content.to_string(), |text, edit| apply_edit(&text, edit))
+        }
     }
+}
+
+/// Extract the start-line position of a non-batch edit.
+fn edit_start_line(edit: &EditMode) -> u32 {
+    match edit {
+        EditMode::LineRange { start_line, .. } => *start_line,
+        EditMode::InsertAt { line, .. } => *line,
+        _ => 1, // SearchReplace/Search and Append have no line anchor; sort first.
+    }
+}
+
+/// Extract the (start_line, end_line) range of a non-batch edit on the original content.
+fn edit_line_range(edit: &EditMode, _content: &str) -> Option<(u32, u32)> {
+    match edit {
+        EditMode::LineRange { start_line, end_line, .. } => Some((*start_line, *end_line)),
+        EditMode::InsertAt { line, .. } => Some((*line, *line - 1)), // insert is a zero-width range
+        _ => None, // SearchReplace and Append don't use line ranges.
+    }
+}
+
+/// Check whether two inclusive-exclusive line ranges overlap.
+fn ranges_overlap(a: &(u32, u32), b: &(u32, u32)) -> bool {
+    // Both are (start, end) pairs where end can be past EOF for inserts.
+    let a_start = if a.1 < a.0 { 0 } else { a.0 }; // zero-width insert
+    let b_start = if b.1 < b.0 { 0 } else { b.0 };
+    (a_start <= b.0 && a.0 > b_start) || (b_start <= a.0 && b.0 > a_start)
 }
 
 /// Simple reverse diff application.
