@@ -200,7 +200,7 @@ pub(crate) fn stepped<'s>(issue: &'s RecordedIssue<Situation<PersonaId>, Action>
     };
     match action {
         Action::Continue => issue.situation.running.as_ref(),
-        Action::Switch(slot) => issue.situation.ready.get(usize::from(slot)),
+        Action::Switch(slot) => issue.situation.ready.get(slot),
         Action::Batch(_) | Action::Idle => None,
     }
 }

@@ -19,7 +19,7 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use super::super::linear_ucb::Featured;
-use super::lane::{Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
+use super::lane::{Action, Lane, Mind, Outcome, Phase, Situation};
 
 /// The features: bias; continuing, with her step, the most pressed waiter's pressure, and whether she
 /// prefills; switching, with the target's switch cost, wait, step and prefill, and the pressure left
@@ -61,7 +61,7 @@ fn prefilling<K>(mind: &Mind<K>) -> f64 {
 
 impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> for Lane<K> {
     fn features(situation: &Situation<K>, action: Action) -> [f64; FEATURES] {
-        let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
+        let ready = situation.ready.as_slice();
         let pressed = ready.iter().max_by(|a, b| pressure(a).total_cmp(&pressure(b)));
         let mut x = [0.0; FEATURES];
         x[0] = 1.0;
@@ -76,14 +76,14 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
                 }
             }
             Action::Switch(slot) => {
-                if let Some(target) = ready.get(usize::from(slot)) {
+                if let Some(target) = ready.get(slot) {
                     x[5] = 1.0;
                     x[6] = against(target.switch_in.value(), target.scale());
                     x[7] = pressure(target);
                     x[8] = against(target.step.value(), target.scale());
                     x[9] = prefilling(target);
                     x[13] = finishing(situation, target);
-                    x[10] = ready.iter().enumerate().filter(|(other, _)| *other != usize::from(slot)).map(|(_, mind)| pressure(mind)).fold(0.0, f64::max);
+                    x[10] = ready.iter().enumerate().filter(|(other, _)| *other != slot).map(|(_, mind)| pressure(mind)).fold(0.0, f64::max);
                 }
             }
             Action::Batch(_) => x[11] = 1.0,

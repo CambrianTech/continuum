@@ -104,12 +104,12 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
         for (index, mind) in minds.iter().enumerate().filter(|(_, mind)| mind.done.is_none()) {
             let phase = if mind.prefill > 0 { Phase::Prefill { remaining: mind.prefill, at: mind.at } } else { Phase::Decode };
             let running = active == Some(index);
-            assert!(core.offer(lane::Seen { phase, waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running));
+            core.offer(lane::Seen { phase, waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running);
             if !running { slots.push(index); }
         }
         let next = match core.decide(now, 0) {
             Closed::Decided(step) => match step.action {
-                lane::Action::Switch(slot) => slots[usize::from(slot)],
+                lane::Action::Switch(slot) => slots[slot],
                 lane::Action::Continue => active.expect("one was running"),
                 other => panic!("one stream, work waiting: {other:?}"),
             },
@@ -155,4 +155,18 @@ fn a_reply_takes_an_equal_part_of_a_round_of_long_steps() {
     // alone, the re-readers take 69 + 105 + 196 steps: her reply costs them what it took of the Core, no more
     let all = minds.iter().filter_map(|mind| mind.done).max();
     assert!(all.is_some_and(|all| all <= step * (69 + 105 + 196) + token * 410), "the reply's own time: {all:?}");
+}
+
+#[test]
+fn an_overdue_mind_after_a_full_mask_still_goes_first() {
+    use crate::decide::cases::lane_core::{Closed, LaneCore};
+    let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane");
+    let mut core = LaneCore::new(crate::decide::Decider::new(policy, lane::DECISIONS));
+    core.begin();
+    for id in 0..64 {
+        core.offer(lane::Seen { urgency: Urgency::Content, deadline: None, ..seen(id) }, false);
+    }
+    core.offer(lane::Seen { urgency: Urgency::Urgent, waited: Duration::from_secs(2), ..seen(64) }, false);
+    let Closed::Decided(step) = core.decide(Duration::from_secs(2), 0) else { panic!("work waiting") };
+    assert_eq!(step.action, lane::Action::Switch(64), "offered {} of 65", core.situation().ready.len());
 }

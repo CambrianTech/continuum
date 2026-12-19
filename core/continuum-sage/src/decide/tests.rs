@@ -177,7 +177,7 @@ fn the_lane_forces_an_overdue_mind_and_offers_batches_only_as_wide_as_the_core()
     assert_eq!(gate, Gate::Choose);
     // the batch (the running mind and slot 0, as wide as the Core) replaces continuing her and switching to slot 0;
     // a switch to slot 1, which the batch cannot hold, stays offered
-    assert_eq!(offered, vec![lane::Action::Switch(1), lane::Action::Batch(0b1)]);
+    assert_eq!(offered, vec![lane::Action::Switch(1), lane::Action::Batch(lane::Batch::Peers)]);
 
     let alone = lane::Situation::<u8> { running: None, ready: vec![], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Idle));
@@ -627,7 +627,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
         let allowed = CHUNK; // a prefill step is the whole batch
         let stepped = match action {
             lane::Action::Continue => running,
-            lane::Action::Switch(slot) => slots.get(usize::from(slot)).copied(),
+            lane::Action::Switch(slot) => slots.get(slot).copied(),
             lane::Action::Batch(_) | lane::Action::Idle => None,
         };
         let Some(who) = stepped else {
@@ -759,7 +759,7 @@ fn background_work_keeps_its_queue_in_check_instead_of_a_wait_bound() {
     let owed = lane::Situation { background_owed: true, ..quiet.clone() };
     assert_ne!(envelope::<Lane<u8>>(&owed).0, Gate::Forced(lane::Action::Switch(0)), "owed, it never takes her step from her");
     let batched = lane::Situation { batch_width: 2, ..owed.clone() };
-    assert_eq!(envelope::<Lane<u8>>(&batched).0, Gate::Forced(lane::Action::Batch(1)), "owed, it rides her decoding step: both advance");
+    assert_eq!(envelope::<Lane<u8>>(&batched).0, Gate::Forced(lane::Action::Batch(lane::Batch::With(0))), "owed, it rides her decoding step: both advance");
     let alone = lane::Situation { running: None, ready: vec![dream], batch_width: 1, batch_tokens: 2_048, background_owed: true };
     assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Switch(0)), "with no act waiting it takes the Core");
     let dreaming = lane::Situation { running: Some(dream), ready: vec![mind(2, 10)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
@@ -821,8 +821,11 @@ fn the_exploring_learner_chooses_the_same_under_a_rescaled_value_unit() {
 fn a_crowd_at_the_bound_is_served_by_one_batch_when_the_streams_hold_it() {
     let running = mind(1, 0);
     let crowd = |batch_width| lane::Situation { running: Some(running), ready: vec![mind(2, 950), mind(3, 945), mind(4, 940)], batch_width, batch_tokens: 2_048, background_owed: false };
-    assert_eq!(envelope::<Lane<u8>>(&crowd(4)).0, Gate::Forced(lane::Action::Batch(0b111)), "the three waiters and the running mind in one step");
-    assert_eq!(envelope::<Lane<u8>>(&crowd(3)).0, Gate::Forced(lane::Action::Batch(0b011)), "as many as the streams hold, the most pressed first");
+    for (width, expected) in [(4, vec![0, 1, 2]), (3, vec![0, 1])] {
+        let situation = crowd(width);
+        let Gate::Forced(lane::Action::Batch(batch)) = envelope::<Lane<u8>>(&situation).0 else { panic!("expected batch") };
+        assert_eq!(batch.members(&situation, &mut Vec::new()), expected);
+    }
     assert_eq!(envelope::<Lane<u8>>(&crowd(1)).0, Gate::Forced(lane::Action::Switch(0)), "one stream: a switch, as before");
     let prefilling = Mind { phase: Phase::Prefill { remaining: 4_000, at: 0 }, ..mind(2, 950) };
     let with_prefill = lane::Situation { running: Some(running), ready: vec![prefilling, mind(3, 945), mind(4, 940)], batch_width: 4, batch_tokens: 2_048, background_owed: false };
@@ -840,7 +843,7 @@ fn a_batch_replaces_the_continue_and_switches_it_dominates() {
     let calm = lane::Situation { running: Some(running), ready: vec![mind(2, 300), mind(3, 200), prefilling], batch_width: 4, batch_tokens: 2_048, background_owed: false };
     let (gate, admissible) = envelope::<Lane<u8>>(&calm);
     assert_eq!(gate, Gate::Choose);
-    assert_eq!(admissible, vec![lane::Action::Switch(2), lane::Action::Batch(0b011)], "the batch, and a switch to the mind it cannot hold");
+    assert_eq!(admissible, vec![lane::Action::Switch(2), lane::Action::Batch(lane::Batch::Peers)], "the batch, and a switch to the mind it cannot hold");
     let one_stream = lane::Situation { batch_width: 1, ..calm };
     assert!(envelope::<Lane<u8>>(&one_stream).1.contains(&lane::Action::Continue), "with one stream nothing changes");
 }

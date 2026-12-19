@@ -33,8 +33,7 @@ pub enum Unpackable {
 pub trait Packed: UseCase {
     /// The layout's version: changed whenever a field moves.
     const VERSION: u16;
-    /// The most bytes its situation takes in an issue (exactly, for a situation of fixed fields; at most, for one that
-    /// holds a bounded list), and its outcome in a terminal.
+    /// Initial situation buffer size. Variable offers grow the reused buffer as needed.
     const SITUATION: usize;
     const OUTCOME: usize;
     /// The policies that may choose its decisions, by the names they register under.
@@ -51,7 +50,7 @@ pub trait Packed: UseCase {
     fn unpack_outcome(bytes: &mut Bytes<'_>) -> Result<Self::Outcome, Unpackable>;
 }
 
-/// The bytes an issue of `U` takes: run, id, the verdict (tag, action, expected or index) and the chooser, then its
+/// Initial buffer size for an issue of `U`: run, id, the verdict (tag, action, expected or index) and the chooser, then its
 /// situation.
 pub const fn issue_bytes<U: Packed>() -> usize {
     8 + 8 + 1 + 1 + 1 + 8 + 8 + 8 + 8 + U::SITUATION
@@ -113,7 +112,7 @@ fn index_of(names: &'static [&'static str], name: &'static str, missing: Unpacka
     names.iter().position(|known| *known == name).and_then(|at| u8::try_from(at).ok()).ok_or(missing)
 }
 
-/// Pack `record`'s issue in `situation`, decided by `run`, into `out` (cleared first; `issue_bytes::<U>()` long after).
+/// Pack `record`'s issue in `situation`, decided by `run`, into `out` (cleared first).
 pub fn pack_issue<U: Packed>(run: Run, record: &Record<U>, situation: &U::Situation, out: &mut Vec<u8>) -> Result<(), Unpackable> {
     out.clear();
     put_u64(out, run.0);

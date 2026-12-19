@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
-use continuum_sage::decide::cases::lane::{self, Seen, SLOTS};
+use continuum_sage::decide::cases::lane::{self, Seen};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Unknown};
@@ -111,7 +111,7 @@ impl Lanes {
         }; // cold: the lane is built once, with the driver
         Ok(Self {
             core: LaneCore::new(decider),
-            slots: Vec::with_capacity(SLOTS), // cold: built once; refilled in place
+            slots: Vec::new(), // cold: built once; refilled in place
             origin: Instant::now(),
             learned: None,
             kept_verdicts: 0,
@@ -279,12 +279,11 @@ impl Driver<'_, '_> {
                 continue;
             }
             if running == Some(index) {
-                let _seated = lanes.core.offer(seen(turn, holding), true); // the running seat is always taken
+                lanes.core.offer(seen(turn, holding), true);
                 continue;
             }
-            if lanes.core.offer(seen(turn, holding), false) {
-                lanes.slots.push(index);
-            }
+            lanes.core.offer(seen(turn, holding), false);
+            lanes.slots.push(index);
         }
         let closed = lanes.core.decide(lanes.origin.elapsed(), learning_waiting);
         // a verdict since the last save: the winner (or a retirement) is kept now, never only at a stop a crash skips.
@@ -299,7 +298,7 @@ impl Driver<'_, '_> {
             Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
         };
         match step.action {
-            lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied(),
+            lane::Action::Switch(slot) => lanes.slots.get(slot).copied(),
             lane::Action::Continue => running,
             // the Core holds one sequence, so this steps the first ready mind; sage's `Batch` goes with its own deletion
             lane::Action::Idle | lane::Action::Batch(_) => lanes.slots.first().copied(),
