@@ -244,7 +244,7 @@ impl SemanticDistiller {
         //
         // Measured on BigMama: one user message of 141,984 approx tokens against
         // a 25,344-token served slot - 5.6x over, and every overshoot was
-        // timestamp-identical to a dream.cluster.budgeted row. The slot rejects
+        // timestamp-identical to a row saying the cluster was cut to its budget. The slot rejects
         // it, so the pass yields nothing and the engrams stay unconsolidated.
         //
         // A floor is reserved for beliefs so supersession cannot be starved to
@@ -317,25 +317,20 @@ impl SemanticDistiller {
         // The shape she answers in, from the type the engine holds the answer to (`lesson`).
         block.push_str("\n\n");
         block.push_str(&DistilledLesson::instruction());
-        if kept_n < sources.len() {
-            tracing::info!(
-                probe_class = "dream.cluster.budgeted",
-                cluster = sources.len(),
-                kept = kept_n,
-                budget_chars = self.max_observation_chars,
-                "dream cluster exceeded the served slot budget — distilling the first \
-                 {kept_n} engrams, deferring the rest (never overflow the slot, #175)"
-            );
-        }
-
         // Sized and thought from her measured distillation need (`LessonRoom::for_mind`); the answer held to
         // the lesson. A lesson cut inside its answer raises that need at once (the answer a lower
         // bound), so the cluster is retried in this same dream while the room grows (Cormac on
         // cec2c526). A cut inside the think is recorded (it raises her think bound) but not
         // retried here: a thinking model fills whatever room it is given, so growth comes only
         // from lessons she ends or a cut in the answer, as for acts (`EmissionStop::CutMidThought`).
+        // What each half of this review's one message weighs, in bytes and counts only (never her text), said with each
+        // request it is sent as (`generate_lesson`): whether her observations or her prior beliefs make a review large.
+        // The 5090, 2026-12-19: blocks of 749,163 and 785,451 bytes, a first omitted belief alone 57,340 to 145,947
+        // bytes, and frames of 146,137 and 151,341 tokens next in time (matched by time only, no request id then).
+        let sized = |engrams: &[Engram]| engrams.iter().map(|engram| engram.content.trim().len()).fold(Half::default(), |half, bytes| Half { items: half.items + 1, bytes: half.bytes + bytes, max: half.max.max(bytes) });
+        let sizes = Sizes { cluster: sources.len(), observations: sized(kept), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: self.max_observation_chars };
         let format = DistilledLesson::format(listed)?;
-        let prompt = LessonPrompt { lens: &lens, block: &block, format: &format };
+        let prompt = LessonPrompt { lens: &lens, block: &block, format: &format, sizes };
         let mut room = LessonRoom::for_mind(persona_id)?;
         let (lesson, request) = loop {
             let response = self.generate_lesson(&prompt, persona_id, room).await?;
@@ -393,7 +388,7 @@ impl SemanticDistiller {
         room: LessonRoom,
     ) -> Result<crate::ai::types::TextGenerationResponse, DistillError> {
         use crate::ai::types::{Think, ThinkBudget};
-        let LessonPrompt { lens, block, format } = *prompt;
+        let LessonPrompt { lens, block, format, sizes } = *prompt;
         let request = TextGenerationRequest {
             messages: vec![ChatMessage::text("user", block)],
             system_prompt: Some(lens.system_prompt.to_string()),
@@ -437,6 +432,21 @@ impl SemanticDistiller {
         // resident's lane while queued on the scratch slot (M5 0b2854327, 01:24-01:50Z:
         // Aiko waited 1,141 s behind queued dreams with two slots idle).
         //
+        continuum_base::probe!(
+            class = "dream.review.sized",
+            request = %request.request_id,
+            cluster = sizes.cluster,
+            observations = sizes.observations.items,
+            observation_bytes = sizes.observations.bytes,
+            observation_max = sizes.observations.max,
+            prior_beliefs = sizes.prior_beliefs,
+            beliefs = sizes.beliefs.items,
+            belief_bytes = sizes.beliefs.bytes,
+            belief_max = sizes.beliefs.max,
+            block_bytes = block.len(),
+            budget_bytes = sizes.budget_bytes,
+            "what a dream review's message holds, by half, for this request; observations below cluster means the cluster was cut to its budget and the rest wait for a later pass"
+        );
         // DEFER BEFORE ANY GATE (2026-08-29, the leaked-permit ledger): hold-defer first,
         // holding nothing; every gate after it is admission's.
         crate::inference::measured_hold::defer_while_held(
@@ -493,4 +503,23 @@ struct LessonPrompt<'a> {
     lens: &'a Lens,
     block: &'a str,
     format: &'a ResponseFormat,
+    sizes: Sizes,
+}
+
+/// What one half of a review's message holds: how many items, their bytes together, and the largest.
+#[derive(Clone, Copy, Default)]
+struct Half {
+    items: usize,
+    bytes: usize,
+    max: usize,
+}
+
+/// What a review's message holds, computed once where it is composed and said with every request it is sent as.
+#[derive(Clone, Copy)]
+struct Sizes {
+    cluster: usize,
+    observations: Half,
+    prior_beliefs: usize,
+    beliefs: Half,
+    budget_bytes: usize,
 }
