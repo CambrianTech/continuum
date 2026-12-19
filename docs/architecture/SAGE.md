@@ -121,6 +121,14 @@ policy, and a new policy is tried on recorded history without changing the produ
   about her from outside, never ends, drops or re-plans her act by a budget, count or timer of its own, and never
   decides when she thinks. A check outside her that can stop her is listed in the audit below until it is
   deleted or becomes a fact she perceives and acts on herself.
+  A mind is built and extended as parts, never as a loop around a model (Joel, 2026-12-19: "This is NOT a
+  harness ... we build sophisticated minds and add to them via new ml, jepa, layers of LLMs, mind parts like
+  amygdala, hippocampus and many more as truly concurrent sage component mind parts that all have event
+  subscriber robotic os level abilities. This signaling across the mind is what makes them organic"). A new
+  ability is one more `MindPart` (`continuum-sage/src/mind.rs`, a `Component` with her identity;
+  [MIND-PARTS.md](MIND-PARTS.md) section 4) that subscribes to her topics and publishes its own; nothing else is
+  edited to add it. On 2026-12-19 nine types implement `MindPart`; her dreaming, memory decay, self cycle and
+  backlog are still run from outside her and are the first to become parts.
 - **A ready mind waits only for the Core.** Anything else on a turn's path that can refuse, defer, hold or end
   it is a defect with a file and a line until this chapter or [THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md) names
   why it must exist. The step loop's thread never writes a file or waits on another stage's reply.
