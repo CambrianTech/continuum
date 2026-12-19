@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use continuum_sage::decide::cases::start::{Action, Guard, Held, Situation, Slot, Standing};
+use continuum_sage::decide::cases::start::{Guard, Held, Lowered, Settled, Situation, Slot, Standing};
 
 use super::{key, GrantMismatch, Level, SourceId, Start, View};
 use crate::cost::Estimate;
@@ -23,8 +23,8 @@ use crate::source::{Item, Source};
 pub struct Pricing {
     /// What her grants and the room no claim took give her view, in the caller's cost.
     pub allowed: usize,
-    /// Prefill tokens one held token costs her an act; `None` unpriced.
-    pub hold: Option<f64>,
+    /// What holding costs her, by the context held; `None` unpriced.
+    pub hold: Option<continuum_sage::decide::cases::start::Holding>,
     /// Her measured epoch life in acts; `None` before one was measured.
     pub life: Option<f64>,
 }
@@ -33,20 +33,28 @@ pub struct Pricing {
 #[derive(Debug)]
 pub struct Cached {
     pub situation: Situation,
-    /// Per slot, the item a collapse lowers and the level it was priced at; `None` for a block nothing lowers.
-    slots: Vec<Option<(SourceId, Level)>>,
+    /// Per slot, the item a collapse lowers and every level below the one it holds with what it costs there, nearest
+    /// first (the first is the one the situation prices); `None` for a block nothing lowers.
+    slots: Vec<Option<(SourceId, Vec<(Level, u32)>)>>,
 }
 
 impl Cached {
-    /// The items `action` lowers, each to the level it was priced at. `Fit` lowers every one, her newest and her work in
-    /// hand included (goal 7's one exception: at its summary with a handle she can expand).
-    pub fn lowered(&self, action: Action) -> HashMap<SourceId, Level> {
-        let slot = |slot: Slot| self.slots.get(slot as usize).and_then(Option::as_ref).map(|(id, level)| (id.clone(), *level));
-        match action {
-            Action::Keep => HashMap::new(),
-            Action::Collapse { from } => self.situation.collapses(from).into_iter().filter_map(slot).collect(),
-            Action::Fit => self.slots.iter().flatten().map(|(id, level)| (id.clone(), *level)).collect(),
-        }
+    /// The decision carried to its end over every level each item has.
+    pub fn settled(&self) -> Settled {
+        continuum_sage::decide::cases::start::Start::settled(&self.situation, &|slot, below| self.below(slot, usize::from(below)).map(|(_, cost)| cost))
+    }
+
+    /// Exactly `lowered`, each at the level it was taken down to.
+    pub fn lowers(&self, lowered: &[Lowered]) -> HashMap<SourceId, Level> {
+        lowered
+            .iter()
+            .filter_map(|at| Some((self.slots.get(at.slot as usize)?.as_ref()?.0.clone(), self.below(at.slot, usize::from(at.rungs).checked_sub(1)?)?.0)))
+            .collect()
+    }
+
+    /// The level `below` levels under the one slot `slot`'s item is priced at, and what it costs there.
+    fn below(&self, slot: Slot, below: usize) -> Option<(Level, u32)> {
+        self.slots.get(slot as usize)?.as_ref()?.1.get(below).copied()
     }
 }
 
@@ -97,9 +105,11 @@ impl<T: Block> View<T> {
             // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
             let again = occurrences.get(&event.source).is_some_and(|count: &usize| *count > 1);
             // The next level down is the item's provider's to say (`Source::ladder`).
-            let priced = item
-                .filter(|_| !event.retired && !again)
-                .and_then(|(source, item, protected)| source.ladder(item, cost).below(event.level).map(|lowered| (*item, *protected, lowered)));
+            let priced = item.filter(|_| !event.retired && !again).and_then(|(source, item, protected)| {
+                let ladder = source.ladder(item, cost);
+                let below: Vec<(Level, u32)> = std::iter::successors(ladder.below(event.level), |(level, _)| ladder.below(*level)).collect();
+                (!below.is_empty()).then_some((*item, *protected, below))
+            });
             // An occurrence no source offers (it ended, or its source was shed) is gone at any re-lay: it frees its
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
             // again by her actions) only moves: no saving.
@@ -109,9 +119,10 @@ impl<T: Block> View<T> {
                 continue;
             }
             match priced {
-                Some((item, protected, (level, collapsed))) => {
+                Some((item, protected, below)) => {
+                    let collapsed = below[0].1;
                     items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), guard: if protected { Guard::Protected } else { Guard::Open }, standing });
-                    slots.push(Some((event.source.clone(), level)));
+                    slots.push(Some((event.source.clone(), below)));
                 }
                 None => {
                     items.push(Held { tokens: rung(tokens), collapsed: rung(tokens), hazard: None, guard: Guard::Protected, standing });
@@ -155,10 +166,7 @@ impl<T: Block> View<T> {
 mod tests {
     use super::*;
     use crate::fixtures::Fake;
-
-    fn decide(situation: &Situation) -> Action {
-        continuum_sage::decide::cases::start::Start::priced(situation)
-    }
+    use continuum_sage::decide::cases::start::Action;
 
     // what this catches: a view over what she may hold re-rendered from grants, so items before the one that had to go
     // changed level and the engine re-prefilled everything after the first (Aiko, the M5, 2026-12-13: 458k collapsed to
@@ -178,9 +186,9 @@ mod tests {
         view.sent();
         let unpriced = |allowed| Pricing { allowed, hold: None, life: None };
         let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000))?;
-        let action = decide(&cached.situation);
-        assert_eq!(action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
-        let relaid = view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowered(action))?;
+        let settled = cached.settled();
+        assert_eq!(settled.action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
+        let relaid = view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowers(&settled.lowered))?;
         assert_eq!(relaid.kept_blocks, 1, "the block before the cut is reused");
         let texts: Vec<&String> = view.render().collect();
         assert_eq!(texts[0], &"a".repeat(1_000));
@@ -189,8 +197,9 @@ mod tests {
         assert_eq!(texts[3], &"d".repeat(1_000), "her newest stays whole");
         // Nothing fits whole: every item collapses, her newest too, and it is still sent.
         let fit = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10))?;
-        assert_eq!(decide(&fit.situation), Action::Fit);
-        assert!(fit.lowered(Action::Fit).len() >= 2);
+        let settled = fit.settled();
+        assert_eq!(settled.action, Action::Fit);
+        assert!(fit.lowers(&settled.lowered).len() >= 2);
         Ok(())
     }
 }

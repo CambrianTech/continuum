@@ -278,10 +278,8 @@ impl LlmDeliberationFaculty {
         } else {
             // A view that fits is her cache: keep appending, or collapse what she stopped using from one cut, priced
             // by what holding it costs against re-reading it (`epoch/cache.rs`).
-            let hold = match hold {
-                continuum_context::depth::Hold::PerAct(rate) => Some(rate),
-                continuum_context::depth::Hold::Unpriced => None,
-            };
+            // By the context held, never the one rate at what she holds now: a cut is priced at the context it leaves.
+            let hold = continuum_context::depth::Hold::by_context(&act.price, next_act_tokens);
             let pricing = continuum_context::view::Pricing { allowed, hold, life: life.map(|acts| acts as f64) };
             if let Some(relaid) = self.cache_view(cost, &prompt.streams, pricing, &shed).map_err(&typed)? {
                 prompt.grounding_at = relaid.len();

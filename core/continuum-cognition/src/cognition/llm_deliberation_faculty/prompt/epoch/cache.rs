@@ -6,7 +6,7 @@
 //! source keeps its newest first.
 
 use continuum_context::view::Pricing;
-use continuum_sage::decide::cases::start::{Action, Start};
+use continuum_sage::decide::cases::start::Action;
 
 use super::*;
 
@@ -87,14 +87,15 @@ impl LlmDeliberationFaculty {
             let Some(view) = held.as_mut() else { return Ok(None) };
             let decided_at = std::time::Instant::now();
             let cached = continuum_base::time_sync!("delib.view.cache.price", view.cached(&cost, &sources, pricing))?;
-            let action = Start::priced(&cached.situation);
+            // Carried to its end here, before anything is sent: one cut, one re-prefill (`Cached::settled`).
+            let settled = cached.settled();
             let situation = &cached.situation;
-            let (from, predicted) = match action {
+            let (action, predicted) = (settled.action, settled.cost);
+            let (from, lowered) = match action {
                 Action::Keep => return Ok(None),
-                Action::Collapse { from } => (from, situation.priced(from)),
-                Action::Fit => (0, situation.priced(0)),
+                Action::Collapse { from } => (from, cached.lowers(&settled.lowered)),
+                Action::Fit => (0, cached.lowers(&settled.lowered)),
             };
-            let lowered = cached.lowered(action);
             let priced_us = decided_at.elapsed().as_micros();
             let relaid = continuum_base::time_sync!("delib.view.cache.relay", view.relay(&cost, &sources, &lowered))?;
             let decided_us = decided_at.elapsed().as_micros();
@@ -105,6 +106,7 @@ impl LlmDeliberationFaculty {
                 action = ?action,
                 from,
                 lowered = lowered.len(),
+                deeper = settled.lowered.iter().filter(|lowered| lowered.rungs > 1).count(),
                 held_tokens = situation.held(),
                 allowed = pricing.allowed,
                 predicted_frees = predicted.frees,
@@ -115,7 +117,9 @@ impl LlmDeliberationFaculty {
                 decided_us,
                 epoch = relaid.start.epoch,
                 start_chars = relaid.start.chars,
-                hold = ?pricing.hold,
+                hold = ?pricing.hold.and_then(|hold| hold.at(situation.held())),
+                hold_after = ?pricing.hold.and_then(|hold| hold.at(situation.held().saturating_sub(predicted.frees))),
+                lines = ?pricing.hold,
                 life = ?pricing.life,
                 "her view collapsed from one cut, every block before it laid down again as the engine holds it"
             );
