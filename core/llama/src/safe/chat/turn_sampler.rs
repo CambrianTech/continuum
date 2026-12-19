@@ -40,6 +40,8 @@ extern "C" {
     /// Her next token, or `LLAMA_TOKEN_NULL` (negative) when a stage refused, with why in `reply`.
     fn continuum_turn_sampler_sample(turn: *mut c_void, ctx: *mut sys::llama_context, idx: i32, reply: *mut Reply) -> i32;
     fn continuum_turn_sampler_free(turn: *mut c_void);
+    #[cfg(test)]
+    fn continuum_turn_sampler_accept(turn: *mut c_void, token: i32, reply: *mut Reply) -> c_int;
 }
 
 /// One turn's sampler state: what she has written so far, as the grammar, the reasoning budget and
@@ -72,6 +74,19 @@ impl TurnSampler {
             return Err(reply.refusal("sample"));
         }
         Ok(token)
+    }
+}
+
+#[cfg(test)]
+impl TurnSampler {
+    /// `token` accepted as hers with no decode behind it: refused by name when a stage (the grammar, once its
+    /// trigger fired) does not admit it.
+    pub(super) fn accept(&mut self, token: i32) -> Result<(), ChatRefusal> {
+        let mut reply = Reply::new();
+        match unsafe { continuum_turn_sampler_accept(self.ptr.as_ptr(), token, &mut reply) } {
+            0 => Ok(()),
+            _ => Err(reply.refusal("accept")),
+        }
     }
 }
 
