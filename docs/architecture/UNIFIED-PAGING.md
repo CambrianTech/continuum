@@ -859,6 +859,22 @@ The same fact is declared twice in two vocabularies: a `Rebuildable` kind is a b
 every other kind is `Remake::Only`. About 40 families of state are on neither (the 2026-12-19 audit in SAGE.md): rate
 and knee stores written as JSON, per-mind token histories, seven mind files, the lane's footprint, grid peers.
 
+**Cache and lifecycle are one system, and it serves information** (Joel, 2026-12-19: "the lifecycle and cache are
+really part of the same disk system. Disk is just cache levels too. It's more about information and keeping it fast,
+as secured and efficient as it needs to be ... Information all has requirements in how it's used"; "Your long waits
+have often been cache breakdowns, missing information between either swaps or restarts. The cache is intelligence
+and it supports the minds"). So a declaration states the information's requirements, and the one controller meets
+them on whatever tiers the node has:
+- *how fast it must come back* (her newest tail and record at once; a rate curve whenever);
+- *how secured it must be* (a private mind-room block sealed under her key on every tier, hashed sealed);
+- *how efficiently it may be held* (its cheaper forms, and whether it may be dropped and made again).
+**A long wait is a cache miss until shown otherwise.** Every re-prefill, cold start and rebuilt prompt is attributed
+to the information that was missing and the boundary that lost it (a swap, a restart, a view switch, a format the
+reader refused), as a typed miss on that block, counted. The 2026-12-19 receipts are all this shape: 109 dream
+reviews submitted under no persona, so nothing was ever reused; a view switch that re-read 102,780 of 113,078
+tokens; a collapse priced before the cut and paid twice. A miss class with no count is a hole in the cache, and the
+fix is always that the information gets an owner and a declaration, never a wait made shorter.
+
 **The one shape.** An object that needs state declares it once, on its type; nothing else in the object mentions
 disk, a path, a save or a load:
 - *identity*: its typed key, and its parent in the tree (a mind's state under her; a node's under the node);
