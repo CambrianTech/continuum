@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn only_a_residents_own_appended_rows_learn() {
         let her = uuid::Uuid::from_u128(7);
-        let (own, private) = (Stream::of(her, None), Stream::of(her, Some(continuum_base::mind_room::mind_room_id(her))));
+        let (own, private) = (Stream::of(her, uuid::Uuid::from_u128(9)), Stream::of(her, continuum_base::mind_room::mind_room_id(her)));
         assert!(learns(Some(own), Some(Start::Append)), "her own stream, appending");
         assert!(!learns(Some(private), Some(Start::Append)), "her private stream never learns");
         assert!(!learns(None, Some(Start::Append)), "a one-off is not hers");

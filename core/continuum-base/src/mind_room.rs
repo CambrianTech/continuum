@@ -38,11 +38,14 @@ pub struct Stream {
 impl Stream {
     /// The stream of `persona`'s a turn in `room` continues: her mind room's for a turn there, her own otherwise.
     /// The engine keeps each stream's context whole and switches between them by pointer, so moving between
-    /// thinking privately and acting in a room never prefills either again.
-    pub fn of(persona: Uuid, room: Option<Uuid>) -> Self {
-        match room {
-            Some(room) if is_private_room(persona, room) => Self { owner: persona, id: room, private: true },
-            _ => Self { owner: persona, id: persona, private: false },
+    /// thinking privately and acting in a room never prefills either again. A stream is continued only by a turn
+    /// that names its room: a request made in her name with no room (a utility prompt, a command sent for her) is
+    /// not her thinking, has no stream, and so can neither replace the context she holds nor train her.
+    pub fn of(persona: Uuid, room: Uuid) -> Self {
+        if is_private_room(persona, room) {
+            Self { owner: persona, id: room, private: true }
+        } else {
+            Self { owner: persona, id: persona, private: false }
         }
     }
 
@@ -85,11 +88,11 @@ mod tests {
     #[test]
     fn a_turn_in_her_mind_room_continues_her_private_stream_and_any_other_her_own() {
         let kimi = Uuid::new_v4();
-        let private = Stream::of(kimi, Some(mind_room_id(kimi)));
+        let private = Stream::of(kimi, mind_room_id(kimi));
         assert_eq!((private.id(), private.owner(), private.is_private()), (mind_room_id(kimi), kimi, true), "private, and still hers");
-        for room in [Some(Uuid::new_v4()), None, Some(mind_room_id(Uuid::new_v4()))] {
+        for room in [Uuid::new_v4(), mind_room_id(Uuid::new_v4())] {
             let hers = Stream::of(kimi, room);
-            assert_eq!((hers.id(), hers.owner(), hers.is_private()), (kimi, kimi, false), "a room, no room and another's mind room are her own stream");
+            assert_eq!((hers.id(), hers.owner(), hers.is_private()), (kimi, kimi, false), "a room and another's mind room are her own stream");
         }
     }
 }
