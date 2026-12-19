@@ -58,8 +58,6 @@ export type { GenerateRecipeOrchestratorParams } from './GenerateRecipeOrchestra
 export type { GenerateResponseAdmissionPolicy } from './GenerateResponseAdmissionPolicy';
 export type { GenerateResponseRequest } from './GenerateResponseRequest';
 export type { GenerateResponseResult } from './GenerateResponseResult';
-export type { GetStateParams } from './GetStateParams';
-export type { GetStateResult } from './GetStateResult';
 export type { GpuBudgetInfo } from './GpuBudgetInfo';
 export type { GpuBudgetParams } from './GpuBudgetParams';
 export type { HasEvaluatedParams } from './HasEvaluatedParams';
