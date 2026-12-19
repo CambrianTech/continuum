@@ -31,19 +31,6 @@ pub(super) struct Turn {
     pub(super) emitted_before: usize,
 }
 
-impl Turn {
-    /// Whether this turn's prefill rows are hers to learn from (`Driver::in_work_learns`): see [`learns`].
-    pub(super) fn learns(&self) -> bool {
-        learns(self.req.stream, self.spent.start)
-    }
-}
-
-/// Whether a turn's prefill rows may learn: only a resident's own stream, and only what she newly lived (an appended
-/// tail). Asked before her shadow is grown, attached or stepped, so a turn that may not learn costs and keeps nothing.
-fn learns(stream: Option<continuum_base::mind_room::Stream>, start: Option<crate::inference::engine_turn::Start>) -> bool {
-    stream.is_some_and(|stream| !stream.is_private()) && matches!(start, Some(crate::inference::engine_turn::Start::Append))
-}
-
 /// Where a turn stands.
 #[derive(Clone, Copy)]
 pub(super) enum Phase {
@@ -114,24 +101,3 @@ pub(super) enum Advanced {
     Done { tokens_generated: usize, end: super::super::TurnEnd, held: usize },
 }
 
-
-#[cfg(test)]
-mod tests {
-    use super::learns;
-    use crate::inference::engine_turn::Start;
-    use continuum_base::mind_room::Stream;
-
-    // what this catches: her private thinking training a shadow (PRIVACY-OF-THOUGHT §5; the M5 to 2026-12-19: three
-    // minds' mind-room streams grew and committed one each), a one-off's rows learning, or history she re-prefills
-    // after a rewind learned a second time.
-    #[test]
-    fn only_a_residents_own_appended_rows_learn() {
-        let her = uuid::Uuid::from_u128(7);
-        let (own, private) = (Stream::of(her, uuid::Uuid::from_u128(9)), Stream::of(her, continuum_base::mind_room::mind_room_id(her)));
-        assert!(learns(Some(own), Some(Start::Append)), "her own stream, appending");
-        assert!(!learns(Some(private), Some(Start::Append)), "her private stream never learns");
-        assert!(!learns(None, Some(Start::Append)), "a one-off is not hers");
-        assert!(!learns(Some(own), Some(Start::Rewind)), "re-prefilled history is not newly lived");
-        assert!(!learns(Some(own), None), "a start not decided yet");
-    }
-}

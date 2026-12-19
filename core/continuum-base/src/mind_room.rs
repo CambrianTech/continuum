@@ -26,7 +26,7 @@ pub fn is_private_room(persona: Uuid, room: Uuid) -> bool {
 
 /// One of her streams in the engine: whose it is, the id the engine keys its context by, and whether it is her
 /// private thinking. Made only by [`Stream::of`], so privacy is decided once, from her identity and the room, and
-/// every later reader (her learning first: PRIVACY-OF-THOUGHT §5, no private row trains without her consent) asks
+/// every later reader (what she learns from her own reflections stays sealed with her, PRIVACY-OF-THOUGHT §5) asks
 /// the stream, never compares ids again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Stream {
@@ -40,7 +40,7 @@ impl Stream {
     /// The engine keeps each stream's context whole and switches between them by pointer, so moving between
     /// thinking privately and acting in a room never prefills either again. A stream is continued only by a turn
     /// that names its room: a request made in her name with no room (a utility prompt, a command sent for her) is
-    /// not her thinking, has no stream, and so can neither replace the context she holds nor train her.
+    /// not her thinking, has no stream, and so can neither replace the context she holds nor be learned as hers.
     pub fn of(persona: Uuid, room: Uuid) -> Self {
         if is_private_room(persona, room) {
             Self { owner: persona, id: room, private: true }
@@ -59,7 +59,7 @@ impl Stream {
         self.id
     }
 
-    /// Her private thinking: never a training row.
+    /// Her private thinking: what it holds, and what she learns from it, is hers alone.
     pub fn is_private(&self) -> bool {
         self.private
     }
@@ -84,7 +84,7 @@ mod tests {
 
     // what this catches: her private thinking and her acting sharing one stream in the engine (each
     // move between them rewrote ~130k tokens on the M5, 2026-12-01), someone else's room taken for a
-    // private one, or a private stream that no longer says so (it would train: the M5, 2026-12-19).
+    // private one, or a private stream that no longer says so.
     #[test]
     fn a_turn_in_her_mind_room_continues_her_private_stream_and_any_other_her_own() {
         let kimi = Uuid::new_v4();

@@ -178,7 +178,7 @@ impl Driver<'_, '_> {
     pub(super) fn admit(&mut self, GenerationRequest { prompt, turn: mut req }: GenerationRequest, turns: &mut Vec<Turn>) {
         // The mind this turn continues is her stream: her persona's own, or her mind room's for
         // private thinking, each kept whole and switched by pointer. The stream says whose it is and
-        // whether it is private: a private stream is never trained on (PRIVACY-OF-THOUGHT §5).
+        // whether it is private; a request that names no stream of hers is a one-off.
         let (id, one_off) = match req.stream {
             Some(stream) => (PersonaId(stream.id()), false),
             None => (PersonaId(Uuid::new_v4()), true),

@@ -3,7 +3,7 @@
 use continuum_base::mind_room::Stream;
 
 /// An id a request carried that is not one. The request is refused: a room that cannot be read would otherwise be
-/// taken for no room, and a turn of her private thinking would continue, and train, her own stream.
+/// taken for no room, and a turn of her private thinking would continue her own stream, in the open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(super) enum Unread {
     #[error("the request's persona_id is not an id")]
@@ -28,7 +28,7 @@ mod tests {
     use super::*;
 
     // what this catches: a room id that does not parse read as no room, so a turn of her private thinking continues
-    // (and trains) her own stream; a persona id that does not parse run as a one-off, her context silently dropped; or
+    // her own stream; a persona id that does not parse run as a one-off, her context silently dropped; or
     // a prompt sent in her name with no room replacing the context her stream holds.
     #[test]
     fn an_id_that_is_not_one_refuses_the_request_and_an_absent_one_is_named() {
