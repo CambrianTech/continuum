@@ -287,6 +287,17 @@ pub(super) mod tests {
         }
     }
 
+    /// `request` as the engine renders it on `template`: the one place these tests serialize a request for the boundary.
+    fn rendered(model: &llama::Model, template: &str, request: &TextGenerationRequest) -> llama::ChatRender {
+        match (llama::ChatTemplates::new(model, Some(template)), thinking_request(request, true)) {
+            (Ok(templates), Ok(body)) => match templates.render(&body.to_string(), llama::ReasoningFormat::Auto) {
+                Ok(render) => render,
+                Err(refused) => panic!("the request does not render: {refused:?}"),
+            },
+            (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
+        }
+    }
+
     pub(in crate::inference::llamacpp_adapter) fn recorded() -> Recorded {
         match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
             Ok(recorded) => recorded,
@@ -304,16 +315,10 @@ pub(super) mod tests {
             Ok(model) => model,
             Err(refused) => panic!("{}: {refused}", vocab.display()),
         };
-        let templates = llama::ChatTemplates::new(&model, Some(include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja")));
-        let body = thinking_request(&recorded.request, true);
-        let render = match (templates, body) {
-            (Ok(templates), Ok(body)) => templates.render(&body.to_string(), llama::ReasoningFormat::Auto),
-            (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
-        };
-        let ids = model.tokenize(&recorded.written, false, true);
-        let turn = match (render, ids) {
-            (Ok(render), Ok(ids)) => parse_turn(render, llama::Said::new(&recorded.written, &ids), GenerationEnd::Finished),
-            (render, ids) => panic!("render {:?}, ids {:?}", render.err(), ids.err()),
+        let render = rendered(&model, include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"), &recorded.request);
+        let turn = match model.tokenize(&recorded.written, false, true) {
+            Ok(ids) => parse_turn(render, llama::Said::new(&recorded.written, &ids), GenerationEnd::Finished),
+            Err(refused) => panic!("her words do not tokenize: {refused}"),
         };
         let Ok(ParsedTurn { text, reasoning, tool_calls: Some(calls) }) = turn else { panic!("no native call read: {:?}", turn.err()) };
         assert!(matches!(calls.as_slice(), [call] if call.name == "code_edit" && call.input["edit_mode"].is_object()), "{calls:?}");
@@ -381,7 +386,7 @@ pub(super) mod tests {
             Ok(model) => model,
             Err(refused) => panic!("{}: {refused}", vocab.display()),
         };
-        let mut with_tail = recorded.request.clone();
+        let mut with_tail = self::recorded().request;
         with_tail.tail_tools = Some(vec![spec("late_verb")].into());
         let written = "<tool_call>\n<function=late_verb>\n</function>\n</tool_call>";
         let ids = match model.tokenize(written, false, true) {
@@ -392,14 +397,7 @@ pub(super) mod tests {
             include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"),
             include_str!("../../../fixtures/chat_turn/qwen4-35b-a3b.chat_template.jinja"),
         ] {
-            let render = |request: &TextGenerationRequest| match (llama::ChatTemplates::new(&model, Some(template)), thinking_request(request, true)) {
-                (Ok(templates), Ok(body)) => match templates.render(&body.to_string(), llama::ReasoningFormat::Auto) {
-                    Ok(render) => render,
-                    Err(refused) => panic!("the request does not render: {refused}"),
-                },
-                (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
-            };
-            let (plain, tailed) = (render(&recorded.request), render(&with_tail));
+            let (plain, tailed) = (rendered(&model, template, &recorded.request), rendered(&model, template, &with_tail));
             assert!(!plain.prompt().contains("late_verb"), "the recorded request already names the verb");
             assert_eq!(plain.prompt(), tailed.prompt(), "a tail verb changed the prompt her engine holds");
             let called = |render| match parse_turn(render, llama::Said::new(written, &ids), GenerationEnd::Finished) {
