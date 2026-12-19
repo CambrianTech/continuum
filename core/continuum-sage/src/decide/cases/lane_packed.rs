@@ -1,11 +1,11 @@
 //! The lane's decisions as a fixed binary layout (decide::packed; Joel, 2026-11-29: no costly encoding on the thread the
 //! GPU waits on). The lane decides at every Core step, so its log is the largest a node writes: in MessagePack about
-//! 1,350 bytes a decision, walked field by field. Here a mind is 128 fixed bytes, a situation a 16-byte head and its
-//! minds, an outcome 56 bytes; four minds come to 528.
+//! 1,350 bytes a decision, walked field by field. Here a mind is 136 fixed bytes, a situation a 16-byte head and its
+//! minds, an outcome 56 bytes; four minds come to 560.
 //!
 //! A mind: its key (16 bytes), urgency, phase, a flag byte saying which of her four facts that may be absent are present,
 //! a pad byte, a basis word (two bits for each of the six costs her history answered: hers, this Core's, or the
-//! initial), two pad bytes, then thirteen 8-byte fields. An outcome with no bounded mind waiting is its own flag.
+//! initial), two pad bytes, then fourteen 8-byte fields. An outcome with no bounded mind waiting is its own flag.
 
 use std::fmt::Debug;
 use std::time::Duration;
@@ -279,9 +279,10 @@ mod tests {
         <Lane<Key> as Packed>::pack_situation(&offer, &mut bytes).expect("finite test offer");
         let back = <Lane<Key> as Packed>::unpack_situation(&mut Bytes::new(&bytes)).expect("packed above");
         assert_eq!(back, offer);
-        assert_eq!(lane::Batch::With(302).members(&back), [300, 302]);
-        assert_eq!(lane::Batch::Peers.members(&back), [300, 301]);
-        assert!(lane::Batch::With(299).members(&back).is_empty());
+        let mut slots = Vec::new();
+        assert_eq!(lane::Batch::With(302).members(&back, &mut slots), [300, 302]);
+        assert_eq!(lane::Batch::Peers.members(&back, &mut slots), [300, 301]);
+        assert!(lane::Batch::With(299).members(&back, &mut slots).is_empty());
     }
 
     fn mind(n: u8, phase: Phase, measured: bool) -> Mind<Key> {

@@ -122,6 +122,7 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
     let mut since = Duration::ZERO;
     let mut standing_since = Some(Duration::ZERO);
     let mut served_background = Duration::ZERO;
+    let mut slots = Vec::new();
     while at < horizon && loads.iter().any(|l| l.done.is_none()) {
         // the situation in slot order: `ready[slot]` is `order[slot]`
         let order: Vec<usize> = (0..loads.len()).filter(|&i| loads[i].done.is_none() && Some(i) != running).collect();
@@ -158,7 +159,7 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
                 since = at;
                 (vec![next], switch)
             }
-            Action::Batch(plan) => (running.into_iter().chain(plan.members(&situation).into_iter().map(|slot| order[slot])).collect(), Duration::ZERO),
+            Action::Batch(plan) => (running.into_iter().chain(plan.members(&situation, &mut slots).iter().copied().map(|slot| order[slot])).collect(), Duration::ZERO),
         };
         // a prefill step moves her prompt, no decoded token: her first token is the decode step after it
         let prefilled = match stepped.as_slice() {

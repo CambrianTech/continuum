@@ -593,8 +593,10 @@ mod tests {
         assert!(decider.outcome(b, served(Measured::Unmeasured)).is_some());
         frames.seal(Instant::now());
         assert!(decider.outcome(a, served(Measured::Value(0.0))).is_some(), "A closes after the first window ended");
-        assert!(crate::capture_log::roll_open() >= 1, "the log rotates to a new generation mid-recording");
+        // A concurrent pool may already have rolled this writer. Verify the generations of this owner.
+        crate::capture_log::roll_open();
         frames.seal(Instant::now());
+        assert!(crate::capture_log::generations(&class.owned_by(owner)).expect("test: generations").len() >= 2); // expect: fixture directory
         let Decided::Act(c, _) = decider.decide(&s, &[]) else { return };
         frames.lose();
         assert!(decider.outcome(c, served(Measured::Value(0.0))).is_some());
@@ -711,8 +713,12 @@ mod tests {
         assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome && issue.policy.name == lane::SERVING), "{standings:?}");
         let mut sizes = Vec::new();
         crate::capture_log::scan(&class.owned_by(owner), |_, frame| if let Some(run) = frame.runs.first() { sizes.push((frame.kind, run.len())) }).expect("test: the log scans"); // expect: written above
-        // an issue carries the minds present (at most its declared size), an outcome its fixed size
-        assert!(matches!(sizes.as_slice(), [(FrameKind::PackedIssued, a), (FrameKind::PackedIssued, b), (FrameKind::PackedTerminal, t)] if a == b && *a <= issue_bytes::<Chunk>() && *t == terminal_bytes::<Chunk>()), "{sizes:?}");
+        // Four records grow past the initial one-mind buffer. Check the exact encoded length.
+        use continuum_sage::decide::packed::Packed;
+        let mut situation = Vec::new();
+        Chunk::pack_situation(&warm, &mut situation).expect("test: warm offer"); // expect: same offer captured above
+        let issued = issue_bytes::<Chunk>() - Chunk::SITUATION + situation.len();
+        assert!(matches!(sizes.as_slice(), [(FrameKind::PackedIssued, a), (FrameKind::PackedIssued, b), (FrameKind::PackedTerminal, t)] if a == b && *a == issued && *t == terminal_bytes::<Chunk>()), "{sizes:?}");
         assert!(matches!(read::<lane::Situation<continuum_persona_engine::persona::PersonaId>, lane::Action, lane::Outcome>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
     }
 

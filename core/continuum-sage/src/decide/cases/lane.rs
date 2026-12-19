@@ -33,23 +33,24 @@ pub enum Batch {
 
 impl Batch {
     /// Materialize the selected slots for replay. The decision path needs only the descriptor.
-    pub fn members<K>(self, situation: &Situation<K>) -> Vec<Slot> {
-        let Some(running) = situation.running.as_ref().filter(|m| matches!(m.phase, Phase::Decode)) else { return Vec::new() };
+    pub fn members<'a, K>(self, situation: &Situation<K>, slots: &'a mut Vec<Slot>) -> &'a [Slot] {
+        slots.clear();
+        let Some(running) = situation.running.as_ref().filter(|m| matches!(m.phase, Phase::Decode)) else { return slots };
         let width = situation.batch_width.saturating_sub(1) as usize;
         let decoders = situation.ready.iter().enumerate().filter(|(_, m)| matches!(m.phase, Phase::Decode));
         match self {
-            Self::Peers => decoders.filter(|(_, m)| m.urgency == running.urgency).take(width).map(|(slot, _)| slot).collect(),
+            Self::Peers => slots.extend(decoders.filter(|(_, m)| m.urgency == running.urgency).take(width).map(|(slot, _)| slot)),
             Self::With(first) => {
                 if batch_with(situation, first).is_none() {
-                    return Vec::new();
+                    return slots;
                 }
-                let mut slots: Vec<_> = decoders.map(|(slot, _)| slot).collect();
+                slots.extend(decoders.map(|(slot, _)| slot));
                 slots.sort_unstable_by_key(|&slot| (slot != first, situation.ready[slot].pressed(), slot));
                 slots.truncate(width);
                 slots.sort_unstable();
-                slots
             }
         }
+        slots
     }
 }
 

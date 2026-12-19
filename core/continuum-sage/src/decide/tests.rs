@@ -824,7 +824,7 @@ fn a_crowd_at_the_bound_is_served_by_one_batch_when_the_streams_hold_it() {
     for (width, expected) in [(4, vec![0, 1, 2]), (3, vec![0, 1])] {
         let situation = crowd(width);
         let Gate::Forced(lane::Action::Batch(batch)) = envelope::<Lane<u8>>(&situation).0 else { panic!("expected batch") };
-        assert_eq!(batch.members(&situation), expected);
+        assert_eq!(batch.members(&situation, &mut Vec::new()), expected);
     }
     assert_eq!(envelope::<Lane<u8>>(&crowd(1)).0, Gate::Forced(lane::Action::Switch(0)), "one stream: a switch, as before");
     let prefilling = Mind { phase: Phase::Prefill { remaining: 4_000, at: 0 }, ..mind(2, 950) };
