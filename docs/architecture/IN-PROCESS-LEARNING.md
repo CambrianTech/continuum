@@ -210,6 +210,39 @@ owed only when the queue's room holds one job). Over the ten hours before, that 
 lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
 `learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
 
+**One shadow for all of her streams** (Fable and Codex, 2026-12-19; proposal, not built). Her shadow is a part of
+her genome (above), so it is one per mind. The engine does not keep it that way: her in-work shadow lives in each
+engine stream's unit (`driver.rs`: `PersonaUnit<.., InWork, ..>`), and its optimizer block and kept pair are keyed
+by the stream's id. With two streams a mind (her own and her mind room's) that is two optimizer histories, and what
+she learns thinking privately never reaches her acting (the M5, probes kept to 2026-12-19 02:40Z:
+`learning.in_work.committed` 54, 90 and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own).
+With a stream per activity (THE-WHOLE-MIND §7, "Order of work" step 2) it would be one history per activity.
+
+The rule: everything she lives is hers to learn from, her private reflection included (Joel, 2026-12-19: "Having a
+mind room learn is ideal"), and what she learns is hers in every activity.
+
+- *Owner and stream are different keys.* A stream (`continuum_base::mind_room::Stream`) says whose it is. Her K/V,
+  held view, seam, continuation, checkpoints and what is in flight stay keyed by stream. Her shadow, its optimizer
+  block, its pace and its kept pair are keyed by owner, in one table the driver holds; the unit's learning slot
+  goes. At a prefill step the driver attaches her one shadow to whichever stream of hers is bound.
+- *A seated lesson* binds a stream of hers that holds the lesson's context (`lesson_stream::place_of` decides, as
+  today, over her bound streams), otherwise the lesson's own stream. It never creates a stream under her persona
+  id to learn on, and "the stream she last used" is not evidence that it holds the context.
+- *Provenance rides with what is learned.* Each committed step records the stream it came from and whether that
+  stream was private. The record commits atomically with the kept pair, and follows everything derived from it:
+  moments, checkpoints, snapshots, generations.
+- *Private learning is sealed, and sharing is her act* (PRIVACY-OF-THOUGHT §5). A generation whose provenance
+  holds a private step is never exported, published to a catalog or offered to another mind unless she chose to
+  share that generation. Selection (what she learns, at what weight) is her memory's and her parts', by SAGE
+  events; replay deduplication and attribution are separate from it.
+- *The shadows already kept under mind-room ids* stay where they are, isolated: not resumed into her one shadow,
+  not exported, not deleted, until she can choose.
+- *Fairness and service are charged to the owner* (the lane; Codex), so more streams buy no priority.
+
+Checked before a resident gets it: a lesson learned in her private stream changes her answer in another activity
+after a restart; another mind's answers are unchanged; no artifact with private provenance appears in a published
+catalog; one optimizer history per owner across A, B, A and a restart.
+
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
 
