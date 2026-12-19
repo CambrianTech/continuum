@@ -85,6 +85,14 @@ policy, and a new policy is tried on recorded history without changing the produ
   events belong to the same moment, and the time says how long each took and how far apart they were, which is
   every rate, wait and latency the system steers by. One clock, read once where the event is made, never a second
   reading taken later by whoever logs it.
+  **Shared time, independent execution, continuous feedback** (Codex, 2026-12-19; "time is part of the
+  architecture"). Three signals on every event, each answering a different question: its *frame* (what was
+  happening across the mind when it originated), its *monotonic time* (how long it took, waited or stayed relevant),
+  and its *causal id* (which perception, decision or request produced it, even many frames later). With them a part
+  knows what the others were doing when something happened without waiting on any of them: Hippocampus can tie an
+  experience to the attention change before it, a predictor can forecast the demand that is coming, the lane can
+  learn which prefetches prevented a stall, and she can learn whether turning her attention to something improved
+  what followed. The same histories are the observability record and the training data; there is no second log.
   What the tag is, exactly (Codex's review of this paragraph, 2026-12-19):
   - *Scope.* `Frame` counts mind-steps in one incarnation of one node's engine. It stands still through a long
     prefill and advances several at once in a batched step, so it is scoped by node and incarnation, and it orders
