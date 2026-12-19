@@ -57,6 +57,49 @@ pub(super) fn fold_id(source: &str, first: &str, last: &str) -> SourceId {
     key(source, &format!("{FOLD_KEY}{first}..{last}"))
 }
 
+/// A cache decision reaches her log: an entry whose item the decision pinned (`level_of`) below the level it is logged
+/// at is written there again at that level, and an item with no text at that level leaves. That entry is the cut the
+/// decision priced. Only a re-lay does this (`View::relay`); a start from grants lays her log down as it stands.
+/// Before this the re-lay skipped every logged item, so a collapse of items logged at their summary freed nothing and
+/// was decided again at her next act (Aris, the M5, 2026-12-19 18:00:38Z and 18:08:34Z: 305 then 284 lowered,
+/// 84,398 tokens predicted freed, her view 434,593 to 343,298 chars, 505 blocks kept from a cut at 5).
+pub(super) fn lower<T: Block>(log: &mut Vec<Logged<T>>, arranged: &Arranged<'_, T>, level_of: &dyn Fn(&SourceId) -> Level) {
+    let at: HashMap<SourceId, usize> = log.iter().enumerate().filter(|(_, entry)| entry.covers.is_empty()).map(|(index, entry)| (entry.id.clone(), index)).collect();
+    let mut gone: HashSet<usize> = HashSet::new();
+    for (source, items) in arranged.sources.iter().zip(&arranged.items) {
+        for item in items {
+            let id = key(source.name(), &item.key);
+            let Some(&index) = at.get(&id) else { continue };
+            let level = level_of(&id);
+            if level.detail() >= log[index].level.detail() {
+                continue;
+            }
+            let text = match level {
+                Level::Summary => item.summary.as_ref(),
+                Level::Pointer => item.pointer.as_ref(),
+                // A fold is its source's block over a run, decided at a start from grants; the rest are not below a logged level.
+                Level::Folded | Level::Full | Level::Repeat { .. } | Level::Page => continue,
+            };
+            match text {
+                Some(text) => {
+                    log[index].level = level;
+                    log[index].text = text.clone();
+                }
+                None => {
+                    gone.insert(index);
+                }
+            }
+        }
+    }
+    if !gone.is_empty() {
+        let mut index = 0;
+        log.retain(|_| {
+            index += 1;
+            !gone.contains(&(index - 1))
+        });
+    }
+}
+
 /// A start's sources in their measured order, each with its items, its claim (the log's share of it
 /// counted as fixed, her logged items' floor being their log entries), and where her log stands.
 pub(super) struct Arranged<'a, T> {

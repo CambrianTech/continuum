@@ -117,6 +117,7 @@ impl LlmDeliberationFaculty {
                 decided_us,
                 epoch = relaid.start.epoch,
                 start_chars = relaid.start.chars,
+                held_after = view.render().map(|block| continuum_context::cost::Estimate::block(&cost, block)).sum::<usize>(),
                 hold = ?pricing.hold.and_then(|hold| hold.at(situation.held())),
                 hold_after = ?pricing.hold.and_then(|hold| hold.at(situation.held().saturating_sub(predicted.frees))),
                 lines = ?pricing.hold,

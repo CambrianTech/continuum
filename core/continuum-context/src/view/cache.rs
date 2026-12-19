@@ -95,6 +95,7 @@ impl<T: Block> View<T> {
             *occurrences.entry(&event.source).or_insert(0) += 1;
         }
         let rereads = self.motion.rereads();
+        let logged = super::log::logged_ids(&self.log);
         let relaid_from = self.relaid_from(cost, sources)?;
         let mut items = Vec::with_capacity(events.len());
         let mut slots = Vec::with_capacity(events.len());
@@ -112,8 +113,9 @@ impl<T: Block> View<T> {
             });
             // An occurrence no source offers (it ended, or its source was shed) is gone at any re-lay: it frees its
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
-            // again by her actions) only moves: no saving.
-            if event.element.is_some_and(|element| !offered.contains(&element)) {
+            // again by her actions) only moves: no saving. One standing in her log is laid down again with her log
+            // (`log::arrange` keeps every entry of a source this start supplies): it frees nothing.
+            if event.element.is_some_and(|element| !offered.contains(&element)) && !logged.contains(&event.source) {
                 items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), guard: Guard::Open, standing });
                 slots.push(None);
                 continue;
@@ -200,6 +202,33 @@ mod tests {
         let settled = fit.settled();
         assert_eq!(settled.action, Action::Fit);
         assert!(fit.lowers(&settled.lowered).len() >= 2);
+        Ok(())
+    }
+
+    // what this catches: an item standing in her log at its summary, priced as lowerable to its pointer while the
+    // re-lay laid her log down as it stood, so the collapse freed nothing and was decided again at her next act (Aris,
+    // the M5, 2026-12-19 18:00:38Z and 18:08:34Z: 305 then 284 lowered, 505 blocks kept from a cut at 5).
+    #[test]
+    fn a_relay_lowers_an_item_standing_in_her_log() -> Result<(), GrantMismatch> {
+        let mut results = Fake::shaped("results", 0);
+        results.push("b", &format!("Compiling a\n{}error[E0308]: mismatched types\n", "   building step\n".repeat(200)));
+        results.push("c", &"c".repeat(1_000));
+        let all = |claims: &[super::super::Claim]| claims.iter().map(|claim| claim.full).collect();
+        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], all)?;
+        view.sent();
+        let b = key("results", "b");
+        view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(b.clone(), Level::Summary)]))?;
+        assert!(view.log.iter().any(|entry| entry.id == b && entry.level == Level::Summary), "her oldest collapsed item stands in her log at its summary");
+        let summarized = view.chars();
+        view.sent();
+        let relaid = view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(b.clone(), Level::Pointer)]))?;
+        assert!(view.render().any(|text| text.starts_with("[b:")), "the logged item is at its pointer");
+        assert!(view.render().all(|text| !text.contains("lines between")), "its summary is gone from her view");
+        assert!(view.chars() < summarized, "the collapse freed what it priced: {} of {summarized}", view.chars());
+        assert_eq!(relaid.kept_blocks, 0, "the cut is at the lowered entry");
+        // Priced again, nothing is left to lower: the decision cannot repeat.
+        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None, life: None })?;
+        assert!(cached.lowers(&cached.settled().lowered).get(&b).is_none(), "an item at its pointer is not lowered again");
         Ok(())
     }
 }
