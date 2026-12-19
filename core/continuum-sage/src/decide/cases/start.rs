@@ -329,6 +329,44 @@ mod tests {
         assert_eq!(relaid.priced(2).reprefills, 30_000 + 300 + 200, "the 30k she holds whole re-prefills too");
     }
 
+    /// `situation` as it stands after `Collapse { from }` was carried out and sent: each collapsed item at its collapsed
+    /// size with nothing further to free, every item held by the engine.
+    fn after(situation: &Situation, from: Slot) -> Situation {
+        let collapsed = situation.collapses(from);
+        let items = situation
+            .items
+            .iter()
+            .enumerate()
+            .map(|(slot, item)| {
+                let tokens = if collapsed.contains(&(slot as Slot)) { item.collapsed } else { item.tokens };
+                Held { tokens, collapsed: if collapsed.contains(&(slot as Slot)) { tokens } else { item.collapsed }, standing: Standing::Sent, ..*item }
+            })
+            .collect();
+        Situation { items, relaid_from: situation.items.len() as Slot, ..situation.clone() }
+    }
+
+    // what this catches: a collapse that is not final. Atlas, the M5, 2026-12-19: Collapse{from: 5} at 13:06:38Z cost a
+    // 2,965 s turn re-prefilling 380,790 tokens, and his next act (13:56:04Z) collapsed again to 66,731; Aiko the same at
+    // 14:03:14Z and 14:06:29Z. With every input held as it was, the situation a collapse leaves must decide Keep (the
+    // control); the price of holding read again at the smaller context it leaves (`continuum_context::depth::Hold::of`
+    // divides by prefill seconds per token AT the context held) must not find a second cut the first decision could
+    // have made; and a budget that genuinely shrank must still cut.
+    #[test]
+    fn a_collapse_leaves_a_situation_that_keeps() {
+        let before = aiko(Some(0.066));
+        let Action::Collapse { from } = choose(&before) else { panic!("test: the receipt's situation collapses") }; // panic: the test's own precondition
+        let left = after(&before, from);
+        assert_eq!(choose(&left), Action::Keep, "the same inputs: one collapse is final");
+        // Holding priced again at the context the cut left: 0.066 at 459k held is 0.066 x 459/53 at 53k when prefill
+        // seconds per token scale with context (a line through the origin, the worst case for this).
+        let rise = before.held() as f64 / left.held() as f64;
+        let repriced = Situation { hold: before.hold.map(|hold| hold * rise), ..left.clone() };
+        assert_eq!(choose(&repriced), Action::Keep, "a cut the price after it would make belongs to the first decision: never a second re-prefill");
+        // Codex's case: what she may hold really fell below what the collapse left.
+        let squeezed = Situation { allowed: (left.held() / 2) as u32, ..left };
+        assert!(matches!(choose(&squeezed), Action::Collapse { .. } | Action::Fit), "a changed budget still cuts");
+    }
+
     // what this catches: admission and eviction deciding apart (a result admitted whole, then collapsed at the next
     // start: one re-prefill for nothing). An unsent arrival collapses at no re-prefill, so a cold oversized arrival is
     // admitted collapsed the act it arrives.
