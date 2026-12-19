@@ -82,7 +82,7 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 **The mind**
 - **[Mind](docs/architecture/THE-WHOLE-MIND.md)**: one citizen, many activities, all her faculties running at once.
 - **[Faculties](docs/architecture/MIND-PARTS.md)**: senses, memory, attention, reflection: independent parts.
-- **[Context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)**: append-only, so each step processes only what is new.
+- **[Context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)**: append-only, so each step reuses what was already processed.
 
 **Learning**
 - **[Learning in place](docs/architecture/IN-PROCESS-LEARNING.md)**: lessons from her own life, trained between her steps.
@@ -95,7 +95,7 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 - **[Inference](docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork, in-process and fast.
 - **[Models](docs/architecture/CONTINUUM-ENGINE.md#8-engine-configuration)**: each node picks the best model its hardware can serve. Nobody downloads by hand.
 - **[Efficiency](docs/architecture/CONTINUUM-ENGINE.md#2-the-efficiency-law)**: many minds [share one GPU](docs/architecture/THE-LANE-ON-SAGE.md), each step
-  processes only what is new, and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Each
+  reuses what was already processed, and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Each
   optimization and where it stands: [How it is fast](#how-it-is-fast).
 
 **Underneath**
@@ -206,7 +206,9 @@ Some of these run as separate components today, some still run inline in her act
 part its identity, subscriptions, worker and queue, resource accounting, observability and lifecycle. What she
 attends to, what she works on, when she rests and what she learns are hers. Nothing outside her dispatches her, and
 no single part decides for her: her amygdala turns her head when a build breaks or someone says her name, her
-curiosity pulls her toward what surprised her, and what she does emerges from all of them.
+curiosity pulls her toward what surprised her, and what she does emerges from all of them. This is the design the
+code is held to, and it is not finished: in places the runtime still decides for her what reaches her, and each
+such place is a defect we are removing.
 
 **Many activities, one mind.** Each activity has [its own context](docs/architecture/THE-WHOLE-MIND.md#7-many-activities-one-mind) that stays whole while her attention is elsewhere.
 She moves between them the way a person moves through a working day, and one history records what caused what
@@ -233,9 +235,9 @@ Each line says where it stands: **running** on our nodes, **building**, or **des
 
 | | What it does | |
 |---|---|---|
-| [Append-only context](docs/architecture/CONTINUUM-ENGINE.md#the-governing-law-a-context-is-a-fifo) | The start never changes and the middle only grows, so the engine reuses what it already processed and reads only what is new. | running |
-| [Levels of detail](docs/architecture/CONTINUUM-ENGINE.md#one-codec-for-every-layer) | What she is working on is whole; what she finished shrinks to a summary, then to a pointer she can expand. Her newest result is never cut. | running |
-| A priced collapse | Shrinking her context forces a re-read, so it happens only when holding costs more than re-reading, and it settles in one pass. | running |
+| [Append-only context](docs/architecture/CONTINUUM-ENGINE.md#the-governing-law-a-context-is-a-fifo) | The start never changes and the middle only grows, so the engine reuses what it already processed. On our nodes most of each prompt is reused, not all of it. | running |
+| [Levels of detail](docs/architecture/CONTINUUM-ENGINE.md#one-codec-for-every-layer) | What she is working on is whole; what she finished shrinks to a summary, then to a pointer she can expand. Oldest first, her newest last. | running |
+| A priced collapse | Shrinking her context forces a re-read, so while she fits her window it happens only when holding is priced above re-reading. When she no longer fits, the oldest gives way first. | running |
 | A restart is a swap | Her context survives a restart of the core exactly as it survives a switch to another mind. | running |
 | [Shared prefixes](docs/architecture/CONTINUUM-ENGINE.md#shared-prefixes-across-minds-found-automatically-held-once-s5) | What several minds have in common is held once and referenced, never processed per mind. | designed |
 
@@ -244,33 +246,34 @@ Each line says where it stands: **running** on our nodes, **building**, or **des
 | | What it does | |
 |---|---|---|
 | [One Core, a learned lane](docs/architecture/THE-LANE-ON-SAGE.md) | Minds outnumber the GPU. A lane chooses who steps next at every step, from each mind's need and measured cost, and learns from the result. | running |
-| [A switch is a pointer](docs/architecture/UNIFIED-PAGING.md#where-it-stands) | On unified memory, changing minds exchanges pointers and moves no bytes (her recurrent state: 3.16 ms to 0.01 ms on Qwen3.6-35B-A3B). | running |
-| A switch on a discrete GPU | A transfer on pinned memory, overlapped with decoding. | designed |
-| Batched steps | Several minds' next tokens in one step, with prompt reading filling the rest, so a long prompt never holds everyone else. | building |
+| [A switch is a pointer](docs/architecture/UNIFIED-PAGING.md#where-it-stands) | On unified memory her recurrent state changes minds by exchanging pointers, moving no bytes (measured 3.16 ms to 0.01 ms on Qwen3.6-35B-A3B). | running |
+| The same for her whole cache, on every kind of memory | Zero bytes moved on unified memory; on a discrete GPU a transfer on pinned memory, overlapped with decoding. | designed |
+| Batched steps | Several minds' next tokens in one step, with prompt reading filling the rest. | building |
 | The GPU never waits on the CPU | The next step's inputs are prepared while the current one runs. | designed |
 
 **Memory: tiers, never a failure**
 
 | | What it does | |
 |---|---|---|
-| [One block layer](docs/architecture/UNIFIED-PAGING.md) | GPU memory, pinned memory, RAM and flash are tiers of one store. A pager moves blocks by need, and when to start a move is learned. | running |
+| [One block layer](docs/architecture/UNIFIED-PAGING.md) | GPU memory, pinned memory, RAM and flash are tiers of one store, and a pager moves blocks between them by need. | running |
+| Learned prefetch | When to start bringing a block back, learned from what was needed. Runs in the simulator. | building |
 | [Drives are cache levels](docs/architecture/UNIFIED-PAGING.md#drives-are-cache-levels-every-file-is-a-block-joel-2026-12-11) | Every file the system keeps is a block with a life; slower and colder drives are further tiers, so nobody manages disk by hand. | building |
 | Saved state is the same lifecycle | Stop, pause, restart and paging are one mechanism, declared once per kind of state. | designed |
 | A compact parked form | A resting mind's cache held in 4 bits, so more minds stay warm in RAM. | designed |
 
-**Learning at almost no cost**
+**Learning beside serving**
 
 | | What it does | |
 |---|---|---|
-| [Learning in place](docs/architecture/IN-PROCESS-LEARNING.md) | Her lessons are rows in the same batch on the same loaded weights, between her own steps. No second copy of the model, no separate training run. | building |
+| [Learning in place](docs/architecture/IN-PROCESS-LEARNING.md) | Her lessons train on the same loaded weights that serve her, interleaved with serving by the lane. No second copy of the model. | building |
 | Genes and experts paged like memory | The skills she is using are resident; the rest come in when her work calls for them. | designed |
 
 **Decisions are learned, not tuned**
 
 Who steps next, when to fetch, when to collapse: each is one [decision](docs/architecture/THE-LANE-ON-SAGE.md#the-decision) with a stated situation, action and
 measured outcome. Algorithms plug in by name, every decision is [captured and replayable](docs/architecture/OBSERVABILITY-AS-SUBSTRATE.md), and a setting that
-steps down under pressure is also tested upward. The lane and the pager's prefetch run this way today; the collapse
-decision is moving onto it.
+steps down under pressure is also tested upward. The lane runs this way today; prefetch does in the simulator, and
+the collapse decision is moving onto it.
 
 **How a change proves itself.** A slowdown seen live is recorded, replayed on a [simulator](docs/architecture/CONTINUUM-ENGINE.md#11-measurement-and-simulation) until it is fixed,
 then confirmed on real residents in a fixed window, before and after. CI ratchets refuse new copies, parses and
