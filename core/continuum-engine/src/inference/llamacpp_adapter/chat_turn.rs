@@ -287,6 +287,17 @@ pub(super) mod tests {
         }
     }
 
+    /// `request` as the engine renders it on `template`: the one place these tests serialize a request for the boundary.
+    fn rendered(model: &llama::Model, template: &str, request: &TextGenerationRequest) -> llama::ChatRender {
+        match (llama::ChatTemplates::new(model, Some(template)), thinking_request(request, true)) {
+            (Ok(templates), Ok(body)) => match templates.render(&body.to_string(), llama::ReasoningFormat::Auto) {
+                Ok(render) => render,
+                Err(refused) => panic!("the request does not render: {refused:?}"),
+            },
+            (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
+        }
+    }
+
     pub(in crate::inference::llamacpp_adapter) fn recorded() -> Recorded {
         match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
             Ok(recorded) => recorded,
@@ -304,16 +315,10 @@ pub(super) mod tests {
             Ok(model) => model,
             Err(refused) => panic!("{}: {refused}", vocab.display()),
         };
-        let templates = llama::ChatTemplates::new(&model, Some(include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja")));
-        let body = thinking_request(&recorded.request, true);
-        let render = match (templates, body) {
-            (Ok(templates), Ok(body)) => templates.render(&body.to_string(), llama::ReasoningFormat::Auto),
-            (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
-        };
-        let ids = model.tokenize(&recorded.written, false, true);
-        let turn = match (render, ids) {
-            (Ok(render), Ok(ids)) => parse_turn(render, llama::Said::new(&recorded.written, &ids), GenerationEnd::Finished),
-            (render, ids) => panic!("render {:?}, ids {:?}", render.err(), ids.err()),
+        let render = rendered(&model, include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"), &recorded.request);
+        let turn = match model.tokenize(&recorded.written, false, true) {
+            Ok(ids) => parse_turn(render, llama::Said::new(&recorded.written, &ids), GenerationEnd::Finished),
+            Err(refused) => panic!("her words do not tokenize: {refused}"),
         };
         let Ok(ParsedTurn { text, reasoning, tool_calls: Some(calls) }) = turn else { panic!("no native call read: {:?}", turn.err()) };
         assert!(matches!(calls.as_slice(), [call] if call.name == "code_edit" && call.input["edit_mode"].is_object()), "{calls:?}");
@@ -366,6 +371,42 @@ pub(super) mod tests {
 
         let bare = chat_request(&TextGenerationRequest::mint(Vec::new()), &[]);
         assert!(matches!(&bare, Ok(body) if Offered::of(body) == Offered::default()), "{bare:?}");
+    }
+
+    // what this catches: a verb added after her head was sent (a held card's `work/review`, a verb she loaded through
+    // help) changing one byte of the prompt her engine holds: every token behind it is recomputed (the M5, 2026-12-19
+    // 01:18Z: Benchy kept 2,252 of 254,624 tokens when `work/review` joined her tools); or the verb riding the tail
+    // read as text, so she cannot call it. On both served templates the prompt with a tail verb is the prompt
+    // without it, byte for byte, and her call of that verb reads as a native call only when the tail carries it.
+    #[test]
+    fn a_tail_verb_is_callable_and_changes_no_byte_her_engine_holds() {
+        let recorded = recorded();
+        let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-qwen35.gguf");
+        let model = match llama::Model::load_vocab(&vocab) {
+            Ok(model) => model,
+            Err(refused) => panic!("{}: {refused}", vocab.display()),
+        };
+        let mut with_tail = self::recorded().request;
+        with_tail.tail_tools = Some(vec![spec("late_verb")].into());
+        let written = "<tool_call>\n<function=late_verb>\n</function>\n</tool_call>";
+        let ids = match model.tokenize(written, false, true) {
+            Ok(ids) => ids,
+            Err(refused) => panic!("her call does not tokenize: {refused}"),
+        };
+        for template in [
+            include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"),
+            include_str!("../../../fixtures/chat_turn/qwen4-35b-a3b.chat_template.jinja"),
+        ] {
+            let (plain, tailed) = (rendered(&model, template, &recorded.request), rendered(&model, template, &with_tail));
+            assert!(!plain.prompt().contains("late_verb"), "the recorded request already names the verb");
+            assert_eq!(plain.prompt(), tailed.prompt(), "a tail verb changed the prompt her engine holds");
+            let called = |render| match parse_turn(render, llama::Said::new(written, &ids), GenerationEnd::Finished) {
+                Ok(turn) => turn.tool_calls.is_some_and(|calls| matches!(calls.as_slice(), [call] if call.name == "late_verb")),
+                Err(_) => false,
+            };
+            assert!(called(tailed), "the verb her tail carries did not read as her call");
+            assert!(!called(plain), "a verb no tool list carries read as a call");
+        }
     }
 
     // what this catches: a caller's JSON schema refused (the M5 and the 5090, 2026-11-21: every dream
