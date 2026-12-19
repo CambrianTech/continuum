@@ -339,6 +339,16 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub settled_messages: Option<u32>,
+    /// What this prompt shows her for the first time, each occurrence with the messages that render it
+    /// (`continuum_context::view::Shown`): the engine maps them to tokens, so a rewound prefill tells her new tokens
+    /// from her history laid down again. `None` when the prompt has no view; an empty list is a view that shows
+    /// nothing new.
+    /// Never on the wire in either direction: no caller can supply it, and a recorded request replayed carries none,
+    /// so nothing is taught twice from a capture. An engine on another node receives none.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub shown: Option<continuum_context::view::Shown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,
@@ -418,6 +428,7 @@ impl TextGenerationRequest {
             tail_tools: None,
             view_messages: None,
             settled_messages: None,
+            shown: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,

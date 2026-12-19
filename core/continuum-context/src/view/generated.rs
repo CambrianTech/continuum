@@ -45,6 +45,7 @@ impl<T: Block> View<T> {
         let generation = id.key().to_owned();
         self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level: Level::Full, text, visibility });
         self.sent_events = self.epoch.events().len();
+        self.served.generated(self.epoch.events().len());
         self.generated = Some(Placed { epoch: self.epoch.id(), at: self.epoch.events().len().saturating_sub(1), element, generation, written_under });
     }
 

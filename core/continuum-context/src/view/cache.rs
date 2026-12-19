@@ -66,7 +66,8 @@ pub struct Relaid {
     pub kept_blocks: usize,
 }
 
-fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
+/// One block's bytes under its item: what a re-lay and a start compare by (`view/shown.rs` too).
+pub(super) fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut hasher);
     text.hash(&mut hasher);

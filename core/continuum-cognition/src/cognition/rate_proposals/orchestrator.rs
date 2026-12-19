@@ -108,6 +108,7 @@ pub async fn rate_proposals_with_ai(
         tail_tools: None,
         view_messages: None,
         settled_messages: None,
+        shown: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,

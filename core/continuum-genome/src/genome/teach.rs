@@ -136,6 +136,7 @@ pub async fn teacher_generate(
         tail_tools: None,
         view_messages: None,
         settled_messages: None,
+        shown: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
