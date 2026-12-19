@@ -315,6 +315,31 @@ impl ExperienceRecipe {
 mod tests {
     use super::*;
 
+    /// Every shipped recipe file parses as strict JSON.
+    // what this catches: trailing data past the object — a shell fragment left inside a
+    // generated file (the benchmark-team-round send-back, card 854c1200) — is inert to
+    // every test that never reads recipes/, and fatal at first adoption when
+    // Recipe::from_json's serde_json::from_str refuses it. The loader is strict; the
+    // directory must be too.
+    #[test]
+    fn every_shipped_recipe_file_is_strict_json() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/experience/recipes");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).expect("the recipes directory is readable") {
+            let path = entry.expect("a dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let contents = std::fs::read_to_string(&path).expect("a recipe file is readable");
+            match serde_json::from_str::<serde_json::Value>(&contents) {
+                Ok(_) => {}
+                Err(e) => panic!("{} is not strict JSON: {e}", path.display()),
+            }
+            checked += 1;
+        }
+        assert!(checked >= 1, "no recipe files found under {}", dir.display());
+    }
+
     #[test]
     fn an_activity_recipe_carries_a_pipeline_of_ordinary_commands() {
         // what this catches: before S0 an activity recipe could describe a room and
