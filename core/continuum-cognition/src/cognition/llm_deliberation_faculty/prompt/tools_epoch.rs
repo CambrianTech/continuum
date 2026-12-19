@@ -105,8 +105,8 @@ pub(in super::super) struct Hands {
     kept: bool,
     moves: Vec<String>,
     adopt: Option<SelectedSurface>,
-    /// The verbs her moves added to the tail this epoch, exactly as the request carries them.
-    riding: Vec<crate::ai::types::NativeToolSpec>,
+    /// How many verbs her moves added to the tail this epoch: the last of `surface.tail`, read where the request carries them.
+    riding: usize,
     /// The levels her held head shows its verbs at.
     levels: Option<Vec<usize>>,
 }
@@ -114,11 +114,12 @@ pub(in super::super) struct Hands {
 impl Hands {
     /// The verbs riding her tail, as her view's block ([`TAIL_MOVES`]); `None` when none ride it.
     pub(in super::super) fn said(&self) -> Option<String> {
-        if self.riding.is_empty() {
+        let riding = &self.surface.tail[self.surface.tail.len() - self.riding..];
+        if riding.is_empty() {
             return None;
         }
-        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now, and you call them exactly as you call the ones listed there:");
-        for spec in &self.riding {
+        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now, and you call them exactly as you call the ones listed there:"); // cold: only while a held card's verb rides her tail, until her head's next epoch lists it
+        for spec in riding {
             say_tool(&mut said, spec);
         }
         Some(said)
@@ -210,7 +211,7 @@ impl LlmDeliberationFaculty {
         // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
         // resumed warm).
         let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
-        let mut riding = Vec::new();
+        let mut riding = 0;
         let (surface, kept, adopt) = match held.as_ref() {
             // A move needs a verb her head lacks and the server takes no tail: it would reach her
             // only at her head's next epoch, hours away on a long context (Atlas on the M5,
@@ -259,8 +260,13 @@ impl LlmDeliberationFaculty {
                     let head = self.surface.names_of(&sent);
                     let added = self.surface.names_of(&fresh).into_iter().filter(|name| !head.contains(name)).collect::<Vec<_>>();
                     let added = self.surface.retained(&added, fresh.reason, None).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
-                    riding = added.into_iter().filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name)).collect();
-                    sent.tail.extend(riding.iter().cloned());
+                    let loaded = sent.tail.len();
+                    for spec in added {
+                        if !sent.tail[..loaded].iter().any(|held| held.name == spec.name) {
+                            sent.tail.push(spec);
+                        }
+                    }
+                    riding = sent.tail.len() - loaded;
                 }
                 // Her next epoch renders this build's text, whether her moves or the build changed it.
                 if changed || sent_head.as_ref().is_some_and(|sent| self.head_is_stale(held, sent)) {
@@ -271,7 +277,7 @@ impl LlmDeliberationFaculty {
             None => (fresh, false, None),
         };
         if !tail_rides {
-            riding.clear(); // a server that takes no tail makes none of them callable: nothing to say
+            riding = 0; // a server that takes no tail makes none of them callable: nothing to say
         }
         Hands { surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
     }
