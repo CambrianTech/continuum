@@ -203,7 +203,7 @@ impl Driver<'_, '_> {
         // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
-        let lived = !turn.one_off && turn.seam.is_some() && matches!(turn.spent.start, Some(crate::inference::engine_turn::Start::Append));
+        let lived = !turn.one_off && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
         let learns = match turn.owner() {
             Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
             Some(_) | None => None,
