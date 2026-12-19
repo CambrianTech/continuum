@@ -147,7 +147,7 @@ impl Driver<'_, '_> {
             }
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
-        let (epoch, parts) = (her.epoch().0, her.into_parts());
+        let (epoch, mut parts) = (her.epoch().0, her.into_parts());
         // Every cooled rung comes back into memory once for her handover (card ef91d28c): the manifest borrows
         // &PersonaCheckpoint. A parked mind's ladder is files by now — one read per rung at its stop, then the
         // existing handover carries them as ever. A rung whose file cannot be read stays cold: it leaves with neither
