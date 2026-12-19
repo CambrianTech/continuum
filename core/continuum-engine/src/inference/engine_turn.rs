@@ -49,6 +49,16 @@ pub enum Start {
     Restart(Miss),
 }
 
+impl Start {
+    /// Whether what this start prefills is what she newly lived: only a tail appended to a generation of hers
+    /// (`follows_generation`: the act named her last generated turn and she still held through it). A rewind or a
+    /// restart prefills history again; so does a whole prompt that extends what she holds, which is a re-read a stop
+    /// interrupted and her checkpoint continues.
+    pub fn lived(self, follows_generation: bool) -> bool {
+        follows_generation && self == Self::Append
+    }
+}
+
 /// One finished turn: the request it served, so its completion joins its transitions by identity, and what serving
 /// it cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,4 +233,23 @@ pub struct Around<'w> {
     pub before: &'w str,
     pub held_after: &'w str,
     pub prompt_after: &'w str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches: history learned as if she had just lived it. The M5, 2026-12-19 04:29-04:46Z, build
+    // 1178bd3bf1: a re-read a stop interrupted resumed as an append of a whole prompt and learned 365 updates
+    // while no other turn ended. A whole prompt that extends her blocks does not learn, whether it is that re-read
+    // or new text (the cost stated: such an act's new tail waits for her next follow); a follow of her own
+    // generation does; no rewind or restart does, followed or not.
+    #[test]
+    fn only_an_append_that_follows_her_generation_is_lived() {
+        assert!(Start::Append.lived(true), "her act's tail after her own generation");
+        assert!(!Start::Append.lived(false), "a whole prompt extending what she holds: an interrupted re-read, or new text sent whole");
+        for start in [Start::Rewind, Start::RewindRefused, Start::Restart(Miss::Cold), Start::Restart(Miss::Diverged), Start::Restart(Miss::Basis), Start::Restart(Miss::NoCheckpoint)] {
+            assert!(!start.lived(true) && !start.lived(false), "{start:?} prefills history");
+        }
+    }
 }

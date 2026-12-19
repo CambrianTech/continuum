@@ -199,8 +199,15 @@ impl Driver<'_, '_> {
         // Only what she newly lived learns: an appended tail. A rewind or a restart re-prefills history she already
         // lived (the M5 08:09-08:24Z, a2cab54f1a: learning on post-restart re-prefill took 399 s of 900, 1 act against
         // 21), and a one-off turn is not hers: a request in her name with no room is one (`turn_stream`).
-        let lived = !turn.one_off && matches!(turn.spent.start, Some(crate::inference::engine_turn::Start::Append));
-        let learns = if !lived || (end - pos == 1 && end == turn.prompt.len()) { None } else { self.in_work_learns(turn.id) };
+        // An append is lived only when it follows a generation of hers (`seam`): a whole prompt that extends what she
+        // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
+        // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
+        // in 17 min at 190 tok/s of prefill while no other turn ended).
+        let lived = !turn.one_off && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
+        let learns = match turn.owner() {
+            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
+            Some(_) | None => None,
+        };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
         // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
         let end = if learns.is_some() && end == turn.prompt.len() { end - 1 } else { end };
@@ -252,7 +259,9 @@ impl Driver<'_, '_> {
         // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
         // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
         self.engine.settle()?;
-        self.in_work_stepped(turn.id, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
+        if let Some(hers) = turn.req.stream {
+            self.in_work_stepped(hers, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
+        }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         self.report_footprint(turn.id, turn.one_off);
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
@@ -263,7 +272,9 @@ impl Driver<'_, '_> {
     /// Once a chunk short of her prompt's end landed (alone or riding a batch): her rows are hers, her checkpoint or
     /// rung is kept where due, and she stands at `end`.
     pub(super) fn chunk_landed(&mut self, turn: &mut Turn, pos: usize, end: usize, labelled: Option<NonZeroU32>, took: Duration) -> Result<(), TurnError> {
-        self.in_work_stepped(turn.id, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
+        if let Some(hers) = turn.req.stream {
+            self.in_work_stepped(hers, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
+        }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         let prefilled = turn.spent.prefill + took;
         if let Some(kind) = turn.boundaries.at(end) {
