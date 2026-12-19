@@ -328,6 +328,43 @@ mod tests {
         PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
     }
 
+    // what this catches (Codex on #6472): a stop whose publish and cleanup both succeed losing the room its blocks
+    // served, the room of one generation read for another after the reopen, or cleanup sweeping the record.
+    #[test]
+    fn a_published_stop_reads_back_each_streams_room_for_its_own_generation() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let (her, a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        let entry = |generation: Generation| PreservedMind { generation: generation.number(), ..mind(1, &generation.record(her)) };
+        let first = Generation::fresh();
+        std::fs::write(preserved.path(&first.record(her)), b"one").expect("test: write"); // expect: the test's own precondition
+        preserved.rooms.served(her, a);
+        let unremoved = preserved.publish(&served, &[entry(first)]).expect("test: publish"); // expect: the test's own precondition
+        assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
+
+        // the next life resumes generation one in room A, works in room B, and its stop publishes and cleans up
+        let mut next = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        next.remember(&[entry(first)]);
+        assert_eq!(next.rooms.room(her), Some(a), "her resumed blocks are in the room they were published with");
+        let second = Generation::fresh();
+        std::fs::write(next.path(&second.record(her)), b"two").expect("test: write"); // expect: the test's own precondition
+        next.rooms.served(her, b);
+        let unremoved = next.publish(&served, &[entry(second)]).expect("test: publish"); // expect: the test's own precondition
+        assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
+        assert!(!next.path(&first.record(her)).exists(), "the first generation's blocks were swept");
+
+        let mut last = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        let loaded = last.store.load(&Singleton, &served);
+        assert!(matches!(loaded, Loaded::Matched(_)), "the manifest loads: {}", loaded.describe());
+        let Loaded::Matched(loaded) = loaded else { return };
+        last.remember(&loaded.0);
+        assert_eq!((loaded.0[0].generation, last.rooms.room(her)), (second.number(), Some(b)), "the published generation, joined to its own room");
+        // the swept generation's entry is gone with it: it names no room any more
+        last.remember(&[entry(first)]);
+        assert_eq!(last.rooms.room(her), None, "a generation no manifest names reads no room");
+    }
+
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
     // pairing the old manifest's token histories with newer blocks. The new generation's file never
     // has the old one's name, so the published manifest still names blocks that are its own.

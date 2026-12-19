@@ -110,19 +110,19 @@ mod tests {
     // generation's room so her blocks could never be moved to their activity.
     #[test]
     fn a_stop_that_never_publishes_leaves_the_standing_generations_room() {
-        let dir = tempfile::tempdir().expect("a temp dir");
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let (her, a, b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut rooms = ServedRooms::at(dir.path().to_path_buf());
         rooms.served(her, a);
         let first = mind(her, 1);
-        rooms.keep(std::slice::from_ref(&first), &[]).expect("the first stop's record saves");
+        rooms.keep(std::slice::from_ref(&first), &[]).expect("test: the first stop's record saves"); // expect: the test's own precondition
 
         // the next life: resumed from generation 1, she works in room B, and its stop dies before the manifest
         let mut next = ServedRooms::at(dir.path().to_path_buf());
         next.resume(std::slice::from_ref(&first));
         assert_eq!(next.room(her), Some(a), "her resumed blocks are in the room they were preserved with");
         next.served(her, b);
-        next.keep(&[mind(her, 2)], &[&first]).expect("the second stop's record saves");
+        next.keep(&[mind(her, 2)], &[&first]).expect("test: the second stop's record saves"); // expect: the test's own precondition
 
         // generation 1 still stands: it reads as A; had generation 2 been published it would read as B
         let mut after = ServedRooms::at(dir.path().to_path_buf());
@@ -139,16 +139,16 @@ mod tests {
     // over again under a new generation), or a stream whose room was never known being given one.
     #[test]
     fn an_untouched_resumed_stream_keeps_its_room_and_an_unknown_one_gets_none() {
-        let dir = tempfile::tempdir().expect("a temp dir");
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let (her, other, a) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut rooms = ServedRooms::at(dir.path().to_path_buf());
         rooms.served(her, a);
         let first = [mind(her, 1), mind(other, 1)];
-        rooms.keep(&first, &[]).expect("saves");
+        rooms.keep(&first, &[]).expect("test: saves"); // expect: the test's own precondition
         let mut next = ServedRooms::at(dir.path().to_path_buf());
         next.resume(&first);
         let second = [mind(her, 2), mind(other, 2)];
-        next.keep(&second, &[&first[0], &first[1]]).expect("saves");
+        next.keep(&second, &[&first[0], &first[1]]).expect("test: saves"); // expect: the test's own precondition
         let mut after = ServedRooms::at(dir.path().to_path_buf());
         after.resume(&second);
         assert_eq!((after.room(her), after.room(other)), (Some(a), None));
