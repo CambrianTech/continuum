@@ -104,7 +104,8 @@ impl<T: Block> View<T> {
             let tokens = cost.block(&event.text);
             let standing = if at < self.sent_events { Standing::Sent } else { Standing::Arriving };
             let item = event.element.and_then(|_| by_id.get(&event.source));
-            // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
+            // A version superseded later in her view: a re-lay lays down only the latest, so this one is gone with
+            // the next branch. Only its latest occurrence is priced for lowering.
             let again = latest.get(&event.source).is_some_and(|last: &usize| *last != at);
             // The next level down is the item's provider's to say (`Source::ladder`).
             let priced = item.filter(|_| !event.retired && !again).and_then(|(source, item, protected)| {
@@ -116,7 +117,10 @@ impl<T: Block> View<T> {
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
             // again by her actions) only moves: no saving. One standing in her log is laid down again with her log
             // (`log::arrange` keeps every entry of a source this start supplies): it frees nothing.
-            if event.element.is_some_and(|element| !offered.contains(&element)) && !logged.contains(&event.source) {
+            // A superseded version is gone the same way (Codex on 6f44fc83b2: charged whole and protected, a 42k view
+            // was predicted to hold 21,061 after a collapse that left 1,061, and `Fit` lowered her newest for nothing).
+            let unoffered = event.element.is_some_and(|element| !offered.contains(&element));
+            if (unoffered || again) && !logged.contains(&event.source) {
                 items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), guard: Guard::Open, standing });
                 slots.push(None);
                 continue;
@@ -236,25 +240,38 @@ mod tests {
         Ok(())
     }
 
-    // what this catches: an item shown twice (a newer version after an older one) priced as not lowerable at either
-    // occurrence, so a collapse left it whole, the re-lay dropped the older version, and the very next act collapsed
-    // again from the same cut to lower it (Atlas, the M5, 2026-12-19 18:57:50Z then 19:04:19Z: 209 lowered, then 76
-    // more from cut 329 one act later; 58.6k then 27.5k tokens read again).
+    // what this catches: an older version of an item, superseded later in her view, charged as held whole and never
+    // freed. The decision then predicted twice what a re-lay left, lowered items it had no need to (her newest under
+    // `Fit`), and left the latest version unpriced, so the next act collapsed again from the same cut (Atlas, the M5,
+    // 2026-12-19 18:57:50Z then 19:04:19Z: 209 lowered, then 76 more from cut 329; Codex's fixture on 6f44fc83b2:
+    // predicted 21,061 against 1,061 realized).
     #[test]
-    fn the_latest_version_of_an_item_lowers_in_the_same_decision() -> Result<(), GrantMismatch> {
-        let mut results = Fake::new("results", 0);
-        results.push("a", &"a".repeat(1_000));
-        results.push("b", &"b".repeat(20_000));
-        results.push("c", &"c".repeat(1_000));
-        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], all)?;
-        view.sent();
-        results.push("b", &"B".repeat(20_000));
-        view.advance(&[&results]);
-        view.sent();
-        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 30_000, hold: None, life: None })?;
-        let settled = cached.settled();
-        assert!(matches!(settled.action, Action::Collapse { .. }), "lowering her latest version fits her: {:?}", settled.action);
-        assert!(cached.lowers(&settled.lowered).contains_key(&key("results", "b")), "the version she holds now is the one a collapse lowers");
+    fn a_superseded_version_is_freed_by_the_re_lay_that_drops_it() -> Result<(), GrantMismatch> {
+        for allowed in [30_000, 10_000] {
+            let mut results = Fake::new("results", 0);
+            results.push("a", &"a".repeat(1_000));
+            results.push("b", &"b".repeat(20_000));
+            results.push("c", &"c".repeat(1_000));
+            let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], all)?;
+            view.sent();
+            results.push("b", &"B".repeat(20_000));
+            view.advance(&[&results]);
+            view.sent();
+            let held = view.chars();
+            let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None, life: None })?;
+            let settled = cached.settled();
+            view.relay(&crate::cost::Chars, &[&results], &cached.lowers(&settled.lowered))?;
+            assert_eq!(view.chars(), held - settled.cost.frees as usize, "at {allowed}: her view holds what the decision predicted");
+            assert!(view.render().any(|text| text.len() == 1_000 && text.starts_with('c')), "at {allowed}: her newest is not lowered for room the old version gave back");
+            let whole = view.render().any(|text| text.len() == 20_000);
+            if allowed == 30_000 {
+                // Dropping the old version alone fits her: nothing is lowered.
+                assert!(settled.lowered.is_empty() && whole, "the superseded version going is enough: {:?}", settled.lowered);
+            } else {
+                // Past that, the latest version is the one lowered, in the same decision.
+                assert!(!whole, "the version she holds now is the one a collapse lowers");
+            }
+        }
         Ok(())
     }
 
