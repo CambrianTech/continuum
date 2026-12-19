@@ -233,6 +233,26 @@ depth. What is worth testing against ours, each a validator before any adoption:
   the learning acceptance test, never their table.
 Not on either page: batching, scheduling, several minds, adapters or learning. That remains our ground.
 
+Their repo read the same day (a shallow clone, read by a sonnet agent, nothing built; citations are its): it is a
+Python wrapper. The kernels, the 4-bit K/V attention, the drafter and the batching worker are in the ExecuTorch
+submodule (`examples/models/muse-glimmer/helion_kernels/{m5_max,m4_max}_offgraph_{bf16,q4}_kernels.cpp`, generated
+per chip) and a prebuilt worker, not read yet. What the wrapper does show:
+- prefill in fixed-shape steps 4,096 tokens wide (512 before), with the note that narrower steps "let concurrent
+  sessions decode sooner": the same trade our lane makes per step, set by them as one constant;
+- linears as 4-bit weights with 8-bit dynamic activations ("8da4w"), and per-chip generated kernels beside them;
+- K/V off the compiled graph, in 4 bits for the full-attention layers only ("about a third of the memory"; the name
+  `q4_gs32_zpf16` reads as groups of 32 with an fp16 zero point: an inference), attention kernels generated for the
+  4-bit form, so it is probably read without expanding (an inference from file names);
+- a worker that batches: 4 sessions and decode sequences by default, 8 in-memory prefix snapshots, a `cell` layout
+  that is one shared pool of token cells, idle sessions evicted; nothing saved to disk; the drafter verified as one
+  block of up to 16 rows across sessions, and switched OFF in their high-concurrency profile because it "costs more
+  than it saves";
+- weights as `.pte`/`.ptn` only for 1.5. A GGUF exists only for Glimmer 1.0
+  (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M, 16.76 GB), which contradicts the blog's "supported on llama.cpp" for
+  1.5 until a 1.5 GGUF is found.
+Next read, if we pursue it: the M5 kernel sources in ExecuTorch (open source) for the prefill gap, and the 1.0 GGUF
+on our fork with the core down as the first trial of the model.
+
 ## Control both ways (10-26)
 
 A controller that can only step down ratchets to its lowest number. Every adaptive decision here
