@@ -23,9 +23,17 @@ fn tool(name: &str) -> String {
     format!(r#"{{"type":"function","function":{{"name":"{name}","description":"{name} does one thing","parameters":{{"type":"object","properties":{{}}}}}}}}"#)
 }
 
-/// How far the sampler of a render with `head` and `tail` tools admits her writing a call of `verb`: `Ok` when every
-/// token is admitted, else the index of the first token refused and the stage's words.
-fn admits(model: &Model, head: &[String], tail: &[String], thinking: bool, verb: &str) -> Result<(), (usize, String)> {
+/// A turn's tools and whether its template thinks.
+struct Offer<'t> {
+    head: &'t [String],
+    tail: &'t [String],
+    thinking: bool,
+}
+
+/// How far the sampler of `offer`'s render admits her writing a call of `verb`: `Ok` when every token is admitted,
+/// else the index of the first token refused and the stage's words.
+fn admits(model: &Model, offer: Offer<'_>, verb: &str) -> Result<(), (usize, String)> {
+    let Offer { head, tail, thinking } = offer;
     let template = include_str!("../../../../continuum-engine/fixtures/chat_turn/qwen4-35b-a3b.chat_template.jinja");
     let request = format!(
         r#"{{"messages":[{{"role":"user","content":"review it"}}],"tools":[{}],"tail_tools":[{}],"tool_choice":"auto","enable_thinking":{thinking}}}"#,
@@ -67,10 +75,10 @@ fn the_sampler_admits_a_tail_verbs_call_as_it_does_a_head_verbs() {
     let with_review: Vec<String> = head.iter().cloned().chain([tool("work_review")]).collect();
     let tail = [tool("work_review")];
     for thinking in [false, true] {
-        assert_eq!(admits(&model, &with_review, &[], thinking, "work_review"), Ok(()), "a head verb's call, thinking {thinking}");
-        assert_eq!(admits(&model, &head, &tail, thinking, "work_review"), Ok(()), "a tail verb's call, thinking {thinking}");
-        assert_eq!(admits(&model, &head, &tail, thinking, "head_verb_7"), Ok(()), "a head verb's call beside a tail, thinking {thinking}");
-        let undeclared = admits(&model, &head, &tail, thinking, "work_revoke");
+        assert_eq!(admits(&model, Offer { head: &with_review, tail: &[], thinking }, "work_review"), Ok(()), "a head verb's call, thinking {thinking}");
+        assert_eq!(admits(&model, Offer { head: &head, tail: &tail, thinking }, "work_review"), Ok(()), "a tail verb's call, thinking {thinking}");
+        assert_eq!(admits(&model, Offer { head: &head, tail: &tail, thinking }, "head_verb_7"), Ok(()), "a head verb's call beside a tail, thinking {thinking}");
+        let undeclared = admits(&model, Offer { head: &head, tail: &tail, thinking }, "work_revoke");
         assert!(undeclared.is_err(), "a verb no list carries was admitted: the grammar constrains nothing, thinking {thinking}");
     }
 }
