@@ -118,7 +118,7 @@ impl Hands {
         if riding.is_empty() {
             return None;
         }
-        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now, and you call them exactly as you call the ones listed there:"); // cold: only while a held card's verb rides her tail, until her head's next epoch lists it
+        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now: each line below is a function signature like the ones listed there, and you call it in exactly the same format:"); // cold: only while a held card's verb rides her tail, until her head's next epoch lists it
         for spec in riding {
             say_tool(&mut said, spec);
         }
@@ -467,14 +467,15 @@ impl LlmDeliberationFaculty {
     }
 }
 
-/// One tool as her view names it: its name, what it does, and its parameters as the list at the top shows them.
+/// One tool as her view names it: its function signature, the JSON line the list at the top shows for a tool.
+/// The M5, 2026-12-19 05:31-05:46Z, 321a4257b4: told as `name: description` and `parameters:` prose, a tail verb
+/// was callable (the sampler admits its call, #6468) and no mind opened a call of one in 18 turns that carried
+/// one: a model calls what it reads as a signature.
 fn say_tool(said: &mut String, tool: &crate::ai::types::NativeToolSpec) {
-    // boundary: her prompt reads a schema as JSON, as the list at the top shows it
-    let parameters = tool.input_schema.properties.to_string(); // cold: only for a tool her head does not show as it is now, said once into her view
-    said.push_str(&format!("\n{}: {}\nparameters: {parameters}", tool.name, tool.description));
-    if let Some(required) = tool.input_schema.required.as_ref().filter(|required| !required.is_empty()) {
-        said.push_str(&format!("\nrequired: {}", required.join(", ")));
-    }
+    // boundary: her prompt reads a tool as this JSON, as the list at the top shows it
+    let signature = serde_json::json!({ "type": "function", "function": { "name": tool.name, "description": tool.description, "parameters": tool.input_schema } }); // cold: only for a tool her head does not show as it is now, said once into her view
+    said.push('\n');
+    said.push_str(&signature.to_string()); // cold: as above
 }
 
 #[cfg(test)]
