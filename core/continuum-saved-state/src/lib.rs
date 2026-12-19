@@ -54,6 +54,7 @@ mod envelope;
 mod kind;
 mod loaded;
 mod memory;
+pub mod moved;
 mod provenance;
 mod store;
 
