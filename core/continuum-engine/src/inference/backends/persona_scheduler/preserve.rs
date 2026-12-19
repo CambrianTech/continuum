@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 mod mind_files;
+pub(super) mod served_rooms;
 pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
 
 /// Why preserved minds cannot be opened or published. Each leaves the last complete generation
@@ -221,6 +222,8 @@ pub(super) struct Preserved {
     /// swept, and a core that can read one resumes her from it (the M5, 2026-12-12 14:02Z: a build that refused four
     /// minds' 300-800k-token state served them cold, and its next stop deleted that state as unnamed).
     held: Vec<PreservedMind>,
+    /// The room each stream's blocks last served, saved with each stop before its manifest (preserve/served_rooms.rs).
+    pub rooms: served_rooms::ServedRooms,
 }
 
 impl Preserved {
@@ -235,12 +238,13 @@ impl Preserved {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
+        Ok(Self { store: Store::at(dir.to_path_buf()), rooms: served_rooms::ServedRooms::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
     }
 
     /// The last complete generation, as loaded at start.
     pub(super) fn remember(&mut self, minds: &[PreservedMind]) {
         self.last = minds.to_vec();
+        self.rooms.resume(minds);
     }
 
     pub(super) fn last(&self) -> &[PreservedMind] {
@@ -291,6 +295,13 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
+        // the rooms first: a stop that dies before the manifest leaves entries no manifest names, and the standing
+        // generation's are carried in the same save (preserve/served_rooms.rs)
+        let standing: Vec<&PreservedMind> = self.last.iter().chain(&self.held).collect(); // cold: once per stop
+        // not saved: this generation's blocks are in no known room, which moves nothing later; her context is still published
+        if let Err(why) = self.rooms.keep(manifest, &standing) {
+            continuum_base::probe!(class = "persona.engine.served_rooms_not_saved", why = %why, "the rooms this stop's streams served were not saved: its blocks stay keyed as they are");
+        }
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
