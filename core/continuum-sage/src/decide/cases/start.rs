@@ -215,7 +215,7 @@ impl Situation {
     /// next size below it (nothing further to free where it has none), every item held by the engine, every item
     /// laid down again as it stands.
     fn lowered(&self, lowered: &[Lowered], further: &dyn Fn(Slot, u8) -> Option<u32>) -> Situation {
-        let items = self
+        let items: Vec<Held> = self
             .items
             .iter()
             .enumerate()
@@ -224,7 +224,7 @@ impl Situation {
                 None => Held { standing: Standing::Sent, ..*item },
             })
             .collect();
-        let now = items.iter().map(|item: &Held| u64::from(item.tokens)).sum();
+        let now = items.iter().map(|item| u64::from(item.tokens)).sum();
         Situation { items, now, relaid_from: Slot::try_from(self.items.len()).unwrap_or(Slot::MAX), ..self.clone() } // unwrap_or: past u32 items every item lays down again
     }
 
@@ -552,7 +552,7 @@ mod tests {
         // cut after a slot leaves a view priced higher, whose next decision cuts BEFORE it; in the second the two cuts
         // are not the items of any single `from`. Both settle in one cut.
         let forced = |items: Vec<Held>, allowed, life, per_token_s| Situation {
-            now: items.iter().map(|item| u64::from(item.tokens)).sum(),
+            now: items.iter().map(|item: &Held| u64::from(item.tokens)).sum(),
             items,
             hold: Some(Holding { per_token_s, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }),
             life: Some(life),
