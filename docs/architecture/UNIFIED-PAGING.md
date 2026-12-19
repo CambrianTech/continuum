@@ -875,6 +875,21 @@ reviews submitted under no persona, so nothing was ever reused; a view switch th
 tokens; a collapse priced before the cut and paid twice. A miss class with no count is a hole in the cache, and the
 fix is always that the information gets an owner and a declaration, never a wait made shorter.
 
+**The requirements are the floor; the cache is learned, per mind** (Joel, 2026-12-19: "the intelligence makes it work
+for the minds not just the information requirements. There is a learning based cache system here"). What to keep
+close, lower or fetch ahead is decided by policies that learn from her own use, on the one owner we already have for
+that: a `decide` use case (`continuum-sage` `decide/`: a typed situation, an envelope, a policy chosen by name, the
+decision recorded, its outcome returned, and learners over those records: `linear_ucb`, `ridge`, `selection`,
+`replay`, `surprise`). Already learned from her own receipts: her re-read chance by age (`motion.rereads`), her
+epoch life, her act-time lines, the pager's start. **Found the same day: her view's collapse decision is not on that
+loop.** The lane decides through the decider (an algorithm by name, every decision captured); the collapse calls
+`Start::priced` with one policy wired in, records nothing, and its `Outcome` type has no producer. So when its
+prediction was wrong on the M5 (Aris, 16:47:50Z: 90,543 held predicted after the cut, 174,317 measured) nothing
+learned from it; an agent read a probe. Moving it onto the decider, with the measured outcome (re-prefilled, held
+after, re-reads, act seconds) returned for every decision, is the first step of "The 2026-12-19 audit" order that
+touches her view, and the same move applies to residency and to every later cache choice: a hand formula is the
+policy a learner must beat on her own records, never the last word.
+
 **The one shape.** An object that needs state declares it once, on its type; nothing else in the object mentions
 disk, a path, a save or a load:
 - *identity*: its typed key, and its parent in the tree (a mind's state under her; a node's under the node);
