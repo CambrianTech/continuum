@@ -319,6 +319,50 @@ The node keeps no trainer. The trainer's journal holds accepted examples not yet
 code/owner on the 5090). Each pending row migrates once into a capture and is offered by a course-room source, with
 the count per mind shown to Joel before the journal is deleted.
 
+### The dreamer is her part, and its only clock is her own events (first cut, 2026-12-19)
+
+Joel, 2026-12-19: "minds not being attached and in charge of their own destiny is insane"; "timers are bush league.
+Use the architecture we built. It's meant for this signaling." Slice 4 below already deletes
+`DreamConsolidationRegion`; this is the part of it that can land first, because it is what stalls serving today.
+
+Today (`continuum-academy` `dream_consolidation/`, read 2026-12-19 at 9e7bf008d6):
+- `consolidate.rs:217` hand-spawns the pass with `tokio::spawn`;
+- a card-boundary pass is wrapped in `tokio::time::timeout(CARD_BOUNDARY_PASS_SECS = 90)` (`region.rs:215`). When it
+  fires the pass's future is dropped, so every response it was waiting on loses its receiver while its request
+  stays queued in the engine, and the boundary is retried at the next tick;
+- `distiller.rs:417-425` sends each review with `persona_id: None` and `room_id: None` (a November workaround for a
+  dream overwriting her conversation's cache), so every review is a one-off on a stream nothing ever reuses.
+The M5, 14:35 to 15:47Z on 542554ce12: 109 dream admissions at a median 30.8 s apart, 416,486 prompt tokens, none
+served, queue depth 23 to 132, 109 `dream.review_boundary_retry timed_out=true`. The 5090 the same day: six reviews
+at 107k to 118k fresh tokens each, zero reused (Codex).
+
+The shape, all of it existing owners:
+- **A `MindPart` of hers** (`continuum-sage` `mind.rs`), her hippocampus's dreamer. It hears her card settling and
+  her own rest on her bus; it says the spans it offers (`LabelSource`, above) and the engrams it writes. No tick,
+  no region, no spawned task: the engine gives it its worker and queue.
+- **Its thinking is a turn of hers in her dream activity**, a room like any other (THE-WHOLE-MIND §7), with a stable
+  stream of its own (`continuum_base::mind_room::Stream`: one more arm, keyed by her and that room; it changes no
+  existing stream's id, so no cache goes cold and Codex's conditions for the per-room change do not bind it). Her
+  conversation's cache is untouched because it is a different stream, which is what the November workaround was
+  for; consecutive reviews share their head and are reused, which the workaround threw away.
+- **No timer and no retry.** A boundary is durable state that stays pending until its clusters are reviewed. The
+  part offers the work; the lane decides when it fits (THE-LANE-ON-SAGE.md: "The mind decides what to learn. The
+  lane decides when it fits"), in the background class with aging, so it is never starved and never holds a waiting
+  turn. Results arrive as a stream it hears. If she turns to something else, the part closes its channel and the
+  driver releases the request (Codex's release of closed callers); nothing is dropped behind a queue.
+- **What she may learn from it** follows "One shadow for all of her streams" above: a dream is hers, and what it
+  teaches is hers in every activity.
+
+Deleted with it: the spawn and its permit, `CARD_BOUNDARY_PASS_SECS`, `dream.review_boundary_retry`, the idle wait
+and its test hook, the persona-less submit, `REVIEW_RECOVERY_IO_BUDGET`. Owners: Fable (the part, the stream arm, the
+distiller), Codex (the lane's background share, the release of closed callers).
+
+Gate, the M5, matched 15-minute windows before and after: dream reviews served above zero with none admitted as a
+one-off; their reuse measured (zero today); no boundary older than the window with clusters unreviewed while the
+lane had background share to give; residents' turn p50 and p90 not worse. Open, to answer from the code before it
+is built: whether a review's prompt carries whole nested transcripts (Codex's question from the 5090's 107k to 118k
+reviews), which decides how much of each review is shared head.
+
 ### Teaching as an activity
 
 Kimi can learn directly from work she perceives, an authoritative correction, an existing course target or a dream.
