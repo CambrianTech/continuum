@@ -121,7 +121,7 @@ impl<T: Block> View<T> {
             // was predicted to hold 21,061 after a collapse that left 1,061, and `Fit` lowered her newest for nothing).
             let unoffered = event.element.is_some_and(|element| !offered.contains(&element));
             if (unoffered || again) && !logged.contains(&event.source) {
-                items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), guard: Guard::Open, standing });
+                items.push(Held { tokens: rung(tokens), collapsed: 0, hazard: Some(0.0), guard: Guard::Gone, standing });
                 slots.push(None);
                 continue;
             }
@@ -260,13 +260,14 @@ mod tests {
             let held = view.chars();
             let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None, life: None })?;
             let settled = cached.settled();
-            view.relay(&crate::cost::Chars, &[&results], &cached.lowers(&settled.lowered))?;
+            let lowers = cached.lowers(&settled.lowered);
+            view.relay(&crate::cost::Chars, &[&results], &lowers)?;
             assert_eq!(view.chars(), held - settled.cost.frees as usize, "at {allowed}: her view holds what the decision predicted");
             assert!(view.render().any(|text| text.len() == 1_000 && text.starts_with('c')), "at {allowed}: her newest is not lowered for room the old version gave back");
             let whole = view.render().any(|text| text.len() == 20_000);
             if allowed == 30_000 {
                 // Dropping the old version alone fits her: nothing is lowered.
-                assert!(settled.lowered.is_empty() && whole, "the superseded version going is enough: {:?}", settled.lowered);
+                assert!(lowers.is_empty() && whole, "the superseded version going is enough: {:?}", settled.lowered);
             } else {
                 // Past that, the latest version is the one lowered, in the same decision.
                 assert!(!whole, "the version she holds now is the one a collapse lowers");

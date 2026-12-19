@@ -45,6 +45,9 @@ pub enum Guard {
     Protected,
     /// A collapse may take it, when it pays or her view must fit.
     Open,
+    /// Any re-lay from a cut at or before it drops it: nothing offers it any more, or a later version superseded it.
+    /// Never a choice, so a cut takes it before it weighs anything else.
+    Gone,
 }
 
 /// Whether the engine already holds an item.
@@ -115,8 +118,11 @@ impl Situation {
     /// its whole. A missing measurement (unpriced holding, no epoch life, no re-read chance at its age) shows nothing:
     /// never a default that decides for her (Joel, 2026-12-13: "It's usually missing information or defaulting").
     fn worth(&self, item: &Held, hold: Option<f64>) -> bool {
-        if item.guard == Guard::Protected || item.frees() == 0 {
-            return false;
+        match item.guard {
+            Guard::Protected => return false,
+            Guard::Gone => return item.frees() > 0,
+            Guard::Open if item.frees() == 0 => return false,
+            Guard::Open => {}
         }
         // each measurement it needs, named: one missing shows nothing
         let Some(hold) = hold else { return false };
@@ -551,6 +557,21 @@ mod tests {
         situation.items.push(Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), guard: Guard::Protected, standing: Standing::Arriving });
         assert_eq!(situation.priced(2).reprefills, 0);
         assert_eq!(choose(&situation), Action::Collapse { from: 2 });
+    }
+
+    // what this catches: a cut lowering her oldest item for room that an item already gone gives back by itself
+    // (Codex's fixture on e89e28ae49: 1k, a superseded 20k, its latest 20k and her newest 1k under 30k allowed lowered
+    // the 1k first, oldest first, when dropping the superseded version alone fits her).
+    #[test]
+    fn what_a_re_lay_drops_anyway_is_taken_before_anything_is_lowered() {
+        let open = |tokens| Held { tokens, collapsed: 30, hazard: None, guard: Guard::Open, standing: Standing::Sent };
+        let gone = Held { tokens: 20_000, collapsed: 0, hazard: Some(0.0), guard: Guard::Gone, standing: Standing::Sent };
+        let newest = Held { tokens: 1_000, collapsed: 1_000, hazard: None, guard: Guard::Protected, standing: Standing::Sent };
+        let situation = |allowed| Situation { items: vec![open(1_000), gone, open(20_000), newest], hold: None, life: None, allowed, relaid_from: 4 };
+        let settled = Start::settled(&situation(30_000), &|_, _| None);
+        assert_eq!((settled.action, settled.lowered.as_slice()), (Action::Collapse { from: 1 }, &[Lowered { slot: 1, rungs: 1, tokens: 0 }][..]));
+        let settled = Start::settled(&situation(10_000), &|_, _| None);
+        assert_eq!(settled.lowered.iter().map(|lowered| lowered.slot).collect::<Vec<_>>(), vec![0, 1, 2], "past what it gives back, unpriced, oldest first as before: {:?}", settled.action);
     }
 
     // what this catches: a view over what she may hold kept, cut where the cut does not bring it under, or refused.
