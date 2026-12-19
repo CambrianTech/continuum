@@ -628,6 +628,8 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
         .find(|(name, spec)| {
             surface.hands().iter().any(|hand| hand.name == spec.name)
                 && !head.contains(name)
+                // a card's deciding move turns her head over at once (`deciding_verb_missing`): this is any other
+                && !["work/review", "work/submit"].contains(&name.as_str())
                 && surface.names_of(&surface.select(&ws.room_affordances, std::slice::from_ref(*name))).contains(name)
         })
         .map(|(name, _)| &*Box::leak(name.clone().into_boxed_str())) // a held card's moves are static names

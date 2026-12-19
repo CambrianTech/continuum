@@ -29,9 +29,10 @@
 //!   window now holds them at more detail (the allocation's rise: both ways, no collapse is
 //!   permanent), at the next start of her view that funds what the new head adds, never mid-epoch:
 //!   a card's transition is a new epoch of her hands, one cached prefix (STATE-DRIVEN-SURFACE.md);
-//!   on a server that takes no `tail_tools`, at once when a card's deciding move (`work/review`,
-//!   `work/submit`) names a verb the head lacks (`delib.tools.epoch_turned_for_moves`): with no
-//!   tail to carry it she could not do the card's work at all; her other moves wait for the epoch;
+//!   at once when a card's deciding move (`work/review`, `work/submit`) names a verb the head lacks
+//!   (`delib.tools.epoch_turned_for_moves`): a verb outside the list at the top is one she may never
+//!   call, and without it she cannot do the card's work at all; her other moves ride the tail
+//!   until the epoch, where the server takes one;
 //! - when her surface is rebuilt (`rebuild_tool_surface` clears it).
 //!
 //! # The template puts her hands at the head
@@ -208,18 +209,24 @@ impl LlmDeliberationFaculty {
         let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
         let mut riding = 0;
         let (surface, kept, adopt) = match held.as_ref() {
-            // A move needs a verb her head lacks and the server takes no tail: it would reach her
-            // only at her head's next epoch, hours away on a long context (Atlas on the M5,
-            // 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
-            // no way to give her verdict). A move she cannot make costs more than one cold prefill,
-            // so her head turns over now.
-            Some(held) if missing && !tail_rides => {
+            // A card's deciding move needs a verb her head lacks: it would be in the list she reads as
+            // her functions only at her head's next epoch, hours away on a long context (Atlas on the
+            // M5, 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
+            // no way to give her verdict). Riding the tail did not replace that: the verb was callable
+            // (the sampler admits it, the parser reads it) and told in her view as a signature, and
+            // Benchy, holding a review verdict from 2026-12-19 03:17Z, named it in turn after turn and
+            // never opened its call (the M5, 864d8ed171 and before: 0 of her turns, against one mind's
+            // two calls of another tail verb in about 110), reporting the verb absent from her function
+            // surface. A move she does not make costs more than one cold prefill, so her head turns
+            // over now, whether or not the server takes a tail.
+            Some(held) if missing => {
                 continuum_base::probe!(
                     class = "delib.tools.epoch_turned_for_moves",
                     persona = %self.persona_name,
                     held_moves = %held.moves.join(","),
                     moves = %moves.join(","),
-                    "her held card's moves changed on a server that takes no tail tools: her head adopts the set they select now"
+                    tail_rides = tail_rides,
+                    "her held card's deciding move names a verb her head lacks: her head adopts the set her moves select now"
                 );
                 (fresh, false, None)
             }
