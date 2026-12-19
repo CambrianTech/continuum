@@ -84,11 +84,26 @@ policy, and a new policy is tried on recorded history without changing the produ
   extraordinarily important in an event based rtos, it's how the orchestra keeps rhythm"): the frame says which
   events belong to the same moment, and the time says how long each took and how far apart they were, which is
   every rate, wait and latency the system steers by. One clock, read once where the event is made, never a second
-  reading taken later by whoever logs it; a part's history is a queue of its events in frame order; a
-  decision's situation reads other parts' histories at the same frame, and its outcome is found by frame, never by
-  a time window. This is also how the system understands the minds in it: what she perceived, what she was
+  reading taken later by whoever logs it.
+  What the tag is, exactly (Codex's review of this paragraph, 2026-12-19):
+  - *Scope.* `Frame` counts mind-steps in one incarnation of one node's engine. It stands still through a long
+    prefill and advances several at once in a batched step, so it is scoped by node and incarnation, and it orders
+    moments; it never measures duration. Across nodes events are correlated by UTC.
+  - *Three stamps.* An event carries the frame it originated in, kept unchanged through every queue and fan-out,
+    and the frame and monotonic time at which it was published, taken into service and completed.
+  - *Identity joins, the frame aligns.* An outcome is matched to its decision by the request or decision id it
+    already carries, never by frame or by a time window; a retry is a distinct attempt linked to the original. The
+    frame and the times place that pair on the timeline beside everything else that happened then.
+  - *No barrier.* A decision records the topic revisions it actually read (`InputRevision`) and runs; it never
+    waits for every part to reach the same frame.
+  - *Its tests:* two events in one frame, a completion in a later frame than its request, a restart (a new
+    incarnation), and a late arrival.
+  First use: the dream pass's timeout probe carries the engine request id it gave up on, so a retry is told from
+  the request it follows (22 of each could not be, the M5, 18:26 to 18:41Z). A part's history is a queue of its
+  events in frame order, and a decision's situation reads other parts' histories at the frames it observed. This
+  is also how the system understands the minds in it: what she perceived, what she was
   weighing, what she held and who stepped are one timeline. Built: `Frame`, the lane's history on it, provenance
-  and revisions per topic. Not built: the frame on emits and probes, and histories other than the lane's kept on it.
+  and revisions per topic. Not built: the stamps on emits and probes, and histories other than the lane's kept on it.
 - **The only serial work is a queue insert or a state read.** Expensive work runs on the worker that owns it and is
   published when done; assembling a turn's context is a pass of reads of finished frames.
 - **The engine's step is the only serial work in a mind's life.** Everything else (her perception, tools, memory,
