@@ -87,14 +87,15 @@ impl LlmDeliberationFaculty {
             let Some(view) = held.as_mut() else { return Ok(None) };
             let decided_at = std::time::Instant::now();
             let cached = continuum_base::time_sync!("delib.view.cache.price", view.cached(&cost, &sources, pricing))?;
-            let action = Start::priced(&cached.situation);
+            // Carried to its end here, before anything is sent: one cut, one re-prefill (`Start::settled`).
+            let settled = Start::settled(&cached.situation);
             let situation = &cached.situation;
-            let (from, predicted) = match action {
+            let (action, predicted) = (settled.action, settled.cost);
+            let (from, lowered) = match action {
                 Action::Keep => return Ok(None),
-                Action::Collapse { from } => (from, situation.priced(from)),
-                Action::Fit => (0, situation.priced(0)),
+                Action::Collapse { from } => (from, cached.lowers(&settled.slots)),
+                Action::Fit => (0, cached.lowered(action)),
             };
-            let lowered = cached.lowered(action);
             let priced_us = decided_at.elapsed().as_micros();
             let relaid = continuum_base::time_sync!("delib.view.cache.relay", view.relay(&cost, &sources, &lowered))?;
             let decided_us = decided_at.elapsed().as_micros();

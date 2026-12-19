@@ -44,9 +44,14 @@ impl Cached {
         let slot = |slot: Slot| self.slots.get(slot as usize).and_then(Option::as_ref).map(|(id, level)| (id.clone(), *level));
         match action {
             Action::Keep => HashMap::new(),
-            Action::Collapse { from } => self.situation.collapses(from).into_iter().filter_map(slot).collect(),
+            Action::Collapse { from } => self.lowers(&self.situation.collapses(from)),
             Action::Fit => self.slots.iter().flatten().map(|(id, level)| (id.clone(), *level)).collect(),
         }
+    }
+
+    /// Exactly `slots` lowered, each to the level it was priced at: a settled decision's items (`Start::settled`).
+    pub fn lowers(&self, slots: &[Slot]) -> HashMap<SourceId, Level> {
+        slots.iter().filter_map(|slot| self.slots.get(*slot as usize).and_then(Option::as_ref)).map(|(id, level)| (id.clone(), *level)).collect()
     }
 }
 

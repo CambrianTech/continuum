@@ -106,6 +106,11 @@ impl Situation {
         self.items.iter().map(|item| u64::from(item.tokens)).sum()
     }
 
+    /// Every item's slot.
+    fn every(&self) -> Vec<Slot> {
+        (0..Slot::try_from(self.items.len()).unwrap_or(Slot::MAX)).collect() // unwrap_or: past u32 items, the first u32
+    }
+
     /// Whether her view holds more than she may hold.
     pub fn over(&self) -> bool {
         self.held() > u64::from(self.allowed)
@@ -172,7 +177,11 @@ impl Situation {
     /// What `Collapse { from }` frees and re-prefills, in tokens: the first collapsed item and every sent item after it,
     /// at the level each will then be.
     pub fn priced(&self, from: Slot) -> Collapsing {
-        let collapsing = self.collapses(from);
+        self.priced_slots(&self.collapses(from))
+    }
+
+    /// What collapsing exactly `collapsing` (in view order) frees and re-prefills.
+    pub fn priced_slots(&self, collapsing: &[Slot]) -> Collapsing {
         let Some(&first) = collapsing.first() else {
             return Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) };
         };
@@ -193,10 +202,9 @@ impl Situation {
         Collapsing { frees, reprefills, rereads }
     }
 
-    /// Her view once `Collapse { from }` is carried out and sent: each collapsed item at its collapsed size with nothing
-    /// further to free, every item held by the engine, every item laid down again as it stands.
-    pub fn after(&self, from: Slot) -> Situation {
-        let collapsed = self.collapses(from);
+    /// Her view once exactly `collapsed` are collapsed and sent: each at its collapsed size with nothing further to
+    /// free, every item held by the engine, every item laid down again as it stands.
+    pub fn lowered(&self, collapsed: &[Slot]) -> Situation {
         let items = self
             .items
             .iter()
@@ -256,37 +264,9 @@ pub struct Outcome {
 pub struct Start;
 
 impl Start {
-    /// The priced policy's action in `situation`, through the envelope: what her view does this act. It never defers:
-    /// with nothing admissible the envelope forces [`Action::Fit`].
-    ///
-    /// A cut is final: the view it leaves decides `Keep` on the same inputs. [`Situation::collapses`] settles the items
-    /// at or after a cut, but a cut also raises the price of holding for the items BEFORE it, which a later decision
-    /// is free to take (Codex's case, 2026-12-19: a forced cut from slot 2 left a view whose next decision cut from
-    /// slot 0). So the cut the view it leaves would make next is made now, as one cut from the earlier slot and one
-    /// re-prefill; where her view fits and the two together save nothing, she keeps appending. Each pass moves the
-    /// cut strictly earlier, so it ends within one pass an item.
+    /// The priced policy's action in `situation`, through the envelope: one decision. It never defers: with nothing
+    /// admissible the envelope forces [`Action::Fit`].
     pub fn priced(situation: &Situation) -> Action {
-        let mut action = Self::once(situation);
-        for _ in 0..situation.items.len() {
-            let Action::Collapse { from } = action else { break };
-            let Action::Collapse { from: earlier } = Self::once(&situation.after(from)) else { break };
-            // Only a cut the envelope offers here is taken: it names cuts by the first item each collapses, and over
-            // what she may hold offers only those that fit.
-            let mut offered = Vec::new();
-            let open = Self::envelope(situation, &mut offered) == Gate::Choose;
-            if earlier >= from || !open || !offered.contains(&Action::Collapse { from: earlier }) {
-                break;
-            }
-            if !situation.over() && situation.saving(earlier).is_some_and(|saving| saving <= 0.0) {
-                return Action::Keep;
-            }
-            action = Action::Collapse { from: earlier };
-        }
-        action
-    }
-
-    /// One decision in `situation`, not yet checked against the view it leaves.
-    fn once(situation: &Situation) -> Action {
         let mut admissible = Vec::new();
         match Self::envelope(situation, &mut admissible) {
             Gate::Choose => match admissible.get(Priced.choose(situation, &admissible).index) {
@@ -297,6 +277,48 @@ impl Start {
             Gate::Defer(_) => Action::Fit,
         }
     }
+
+    /// The decision carried to its end, which is what her view does this act: decide, lower what was chosen on a
+    /// working copy, decide again on what that leaves, until it keeps. A cut makes her context smaller, a smaller
+    /// context prices holding higher, and the next decision can then cut items the first left whole, before the
+    /// first cut as well as after it (Codex's cases, 2026-12-19: a cut from slot 2 then one from slot 0; a cut from
+    /// slot 3 then one from slot 0, which no single `from` reconstructs). Every one of those cuts is made now, as
+    /// their union, at one re-prefill; the view it leaves keeps by construction. Each pass lowers at least one item
+    /// that then has nothing more to free, so it ends within one pass an item.
+    pub fn settled(situation: &Situation) -> Settled {
+        let mut slots: Vec<Slot> = Vec::new();
+        let mut view = situation.clone();
+        for _ in 0..=situation.items.len() {
+            let taken = match Self::priced(&view) {
+                Action::Keep => break,
+                Action::Collapse { from } => view.collapses(from),
+                // Fit lowers every item, her newest and her work in hand included: nothing is left to decide.
+                Action::Fit => return Settled { action: Action::Fit, slots: Vec::new(), cost: situation.priced_slots(&situation.every()) },
+            };
+            let added: Vec<Slot> = taken.into_iter().filter(|slot| !slots.contains(slot)).collect();
+            if added.is_empty() {
+                break;
+            }
+            slots.extend(added);
+            slots.sort_unstable();
+            view = situation.lowered(&slots);
+        }
+        match slots.first() {
+            Some(&from) => Settled { action: Action::Collapse { from }, cost: situation.priced_slots(&slots), slots },
+            None => Settled { action: Action::Keep, slots, cost: Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) } },
+        }
+    }
+}
+
+/// A decision carried to its end ([`Start::settled`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settled {
+    /// `Keep`, `Collapse` from the first slot it lowers, or `Fit`.
+    pub action: Action,
+    /// Exactly the items a `Collapse` lowers, in view order; empty for `Keep` and for `Fit` (which lowers every item).
+    pub slots: Vec<Slot>,
+    /// What it frees and re-prefills, against her view as it stood.
+    pub cost: Collapsing,
 }
 
 impl UseCase for Start {
@@ -427,39 +449,44 @@ mod tests {
 
     // what this catches: a collapse that is not final. Atlas, the M5, 2026-12-19: Collapse{from: 5} at 13:06:38Z cost a
     // 2,965 s turn re-prefilling 380,790 tokens, and his next act (13:56:04Z) collapsed again to 66,731; Aiko the same at
-    // 14:03:14Z and 14:06:29Z. With every input held as it was, the situation a collapse leaves must decide Keep (the
-    // control); the price of holding read again at the smaller context it leaves (`continuum_context::depth::Hold::of`
-    // divides by prefill seconds per token AT the context held) must not find a second cut the first decision could
-    // have made; and a budget that genuinely shrank must still cut.
+    // 14:03:14Z and 14:06:29Z. Whatever her lines, the view a settled decision leaves decides Keep on the same inputs,
+    // and a budget that genuinely shrank still cuts.
     #[test]
-    fn a_collapse_leaves_a_situation_that_keeps() {
+    fn a_settled_collapse_leaves_a_view_that_keeps() {
+        let left = |situation: &Situation| {
+            let settled = Start::settled(situation);
+            assert!(matches!(settled.action, Action::Collapse { .. }), "it collapses: {settled:?}");
+            situation.lowered(&settled.slots)
+        };
         // Control: holding at one price whatever the context.
         let before = aiko(Some(0.066));
-        let Action::Collapse { from } = choose(&before) else { panic!("test: the receipt's situation collapses") }; // panic: the test's own precondition
-        assert_eq!(choose(&before.after(from)), Action::Keep, "the same inputs: one collapse is final");
+        assert_eq!(choose(&left(&before)), Action::Keep, "the same inputs: one collapse is final");
         // Her lines: prefill seconds per token in proportion to the context held (a line through the origin, where a
         // cut moves the price most), 0.066 at the 459k she holds.
         let context = before.held() as f64;
         let lines = Situation { hold: Some(Holding { per_token_s: 0.066 * context, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), ..before };
-        let Action::Collapse { from } = choose(&lines) else { panic!("test: priced by her lines it collapses") }; // panic: the test's own precondition
-        assert!(lines.collapses(from).contains(&1), "the 30k she re-reads at 0.1 an act goes in the SAME cut: at the context it leaves, holding it costs more than re-reading it");
-        let left = lines.after(from);
-        assert_eq!(choose(&left), Action::Keep, "the price at what the cut left finds nothing more: never a second re-prefill");
-        // Codex's case: what she may hold really fell below what the collapse left.
-        let squeezed = Situation { allowed: (left.held() / 2) as u32, ..left };
+        assert!(Start::settled(&lines).slots.contains(&1), "the 30k she re-reads at 0.1 an act goes in the SAME cut: at the context it leaves, holding it costs more than re-reading it");
+        let kept = left(&lines);
+        assert_eq!(choose(&kept), Action::Keep, "the price at what the cut left finds nothing more: never a second re-prefill");
+        // What she may hold really fell below what the collapse left.
+        let squeezed = Situation { allowed: (kept.held() / 2) as u32, ..kept };
         assert!(matches!(choose(&squeezed), Action::Collapse { .. } | Action::Fit), "a changed budget still cuts");
-        // Codex's counterexample (2026-12-19, review of 7fe05dd6d5): over what she may hold, the cut that fits from
-        // slot 2 leaves 43 held, where holding is priced higher and the next decision cuts from slot 0. Settling the
-        // items after a cut is not enough: the cut it would lead to is taken now, once.
-        let forced = Situation {
-            items: vec![held(11, 2, 0.4), held(24, 2, 0.4), held(28, 6, 0.2), held(29, 2, 0.6)],
-            hold: Some(Holding { per_token_s: 19.0, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }),
-            life: Some(2.0),
-            allowed: 53,
+        // Codex's counterexamples (2026-12-19, reviews of 7fe05dd6d5 and 5bd987fbdd): over what she may hold, a forced
+        // cut after a slot leaves a view priced higher, whose next decision cuts BEFORE it; in the second the two cuts
+        // are not the items of any single `from`. Both settle in one cut.
+        let forced = |items: Vec<Held>, allowed, life, per_token_s| Situation {
+            items,
+            hold: Some(Holding { per_token_s, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }),
+            life: Some(life),
+            allowed,
             relaid_from: 4,
         };
-        let Action::Collapse { from } = choose(&forced) else { panic!("test: over what she may hold, it cuts") }; // panic: the test's own precondition
-        assert_eq!(choose(&forced.after(from)), Action::Keep, "a forced cut is final too: it never unlocks an earlier one on the next act");
+        let first = forced(vec![held(11, 2, 0.4), held(24, 2, 0.4), held(28, 6, 0.2), held(29, 2, 0.6)], 53, 2.0, 19.0);
+        assert_eq!(choose(&left(&first)), Action::Keep, "a forced cut never unlocks an earlier one on the next act");
+        let second = forced(vec![held(11, 6, 0.3), held(13, 2, 0.4), held(19, 6, 0.6), held(14, 1, 0.7)], 52, 7.0, 27.0);
+        let kept = left(&second);
+        assert_eq!(choose(&kept), Action::Keep, "the union of both cuts is made at once");
+        assert!(!kept.over(), "and she fits");
     }
 
     // what this catches: admission and eviction deciding apart (a result admitted whole, then collapsed at the next
