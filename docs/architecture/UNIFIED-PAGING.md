@@ -477,9 +477,16 @@ of those same blocks:
     rung's end and the reason. A position that comes back misaligned (`pos + 1 != end`) is refused as today.
   - *Carried from #6451.* The measurement, the misaligned-position refusal and the thinning rule. The `.ckpr` file
     kind, `rung_cooling.rs` and the stop's warm-all loop are deleted by this slice.
-  - *Open, for the fork's owner.* Whether a take can capture straight into a caller's region (today
-    `PersonaCheckpoint::new` allocates its own buffer); without that the take costs one copy into her slab, which is
-    then the only copy. Whether the recurrent rows of the two kept view ends can live in the same slab as the rungs.
+  - *The take captures straight into her extent* (answered by Codex, the fork's owner, 2026-12-19 23:51Z; a fork
+    change, not exposed today). `PersonaCheckpoint::new` makes the handle; at a take
+    `llama-memory-recurrent.cpp` reserves owned row buffers (`persona_reserve(out.rs.rows, ...)`, ~:710) and its
+    commit reads each tensor into them (`ggml_backend_tensor_get` into `dst.data() + g * row`, ~:714). The change
+    binds those destinations to validated, disjoint, aligned, pinned slices of her extent before the commit and keeps
+    the capture allocation-free after its checks: no intermediate checkpoint copy. It is still one transfer from the
+    live state to the extent, not zero device traffic. Owner, epoch, lineage, mark and the fences stay.
+  - *One slab per stream.* All five of `History::kept` (two view ends, two learned prefixes, settled) and that
+    stream's rungs lie in the same slab as distinct extents. Aging moves a handle, never bytes; a handle of a stale
+    generation is refused; an extent is not reused while it is leased.
   - *Gate.* Peak host memory including the transition, and urgent-frame latency while a cool and a warm run beside a
     serving step, on the M5 and the 5090, against the 5.6 GB that started this; a parked mind's rungs cost no
     anonymous memory.
