@@ -106,9 +106,9 @@ impl Situation {
         self.items.iter().map(|item| u64::from(item.tokens)).sum()
     }
 
-    /// Every item's slot.
-    fn every(&self) -> Vec<Slot> {
-        (0..Slot::try_from(self.items.len()).unwrap_or(Slot::MAX)).collect() // unwrap_or: past u32 items, the first u32
+    /// Every item at the level its `collapsed` names.
+    fn every(&self) -> Vec<Lowered> {
+        self.items.iter().zip(0..).map(|(item, slot)| Lowered { slot, rungs: 1, tokens: item.collapsed }).collect()
     }
 
     /// Whether her view holds more than she may hold.
@@ -177,41 +177,43 @@ impl Situation {
     /// What `Collapse { from }` frees and re-prefills, in tokens: the first collapsed item and every sent item after it,
     /// at the level each will then be.
     pub fn priced(&self, from: Slot) -> Collapsing {
-        self.priced_slots(&self.collapses(from))
+        let lowered: Vec<Lowered> = self.collapses(from).into_iter().map(|slot| Lowered { slot, rungs: 1, tokens: self.items[slot as usize].collapsed }).collect();
+        self.priced_at(&lowered)
     }
 
-    /// What collapsing exactly `collapsing` (in view order) frees and re-prefills.
-    pub fn priced_slots(&self, collapsing: &[Slot]) -> Collapsing {
-        let Some(&first) = collapsing.first() else {
+    /// What lowering exactly `lowered` (in view order), each to the size it names, frees and re-prefills.
+    pub fn priced_at(&self, lowered: &[Lowered]) -> Collapsing {
+        let Some(first) = lowered.first() else {
             return Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) };
         };
         let mut frees = 0u64;
         let mut rereads = Some(0.0);
         let mut reprefills = 0u64;
-        for (slot, item) in self.items.iter().enumerate().skip(first.min(self.relaid_from) as usize) {
-            let collapsed = collapsing.contains(&(slot as Slot));
-            if collapsed {
-                frees += u64::from(item.frees());
+        for (slot, item) in self.items.iter().enumerate().skip(first.slot.min(self.relaid_from) as usize) {
+            let to = lowered.iter().find(|lowered| lowered.slot as usize == slot).map(|lowered| lowered.tokens);
+            if let Some(to) = to {
+                frees += u64::from(item.tokens.saturating_sub(to));
                 // An unmeasured re-read chance leaves the re-reads unknown, never zero.
                 rereads = rereads.zip(item.hazard).map(|(sum, hazard)| sum + hazard * f64::from(item.tokens));
             }
             if item.standing == Standing::Sent {
-                reprefills += u64::from(if collapsed { item.collapsed } else { item.tokens });
+                reprefills += u64::from(to.unwrap_or(item.tokens)); // unwrap_or: an item not lowered re-prefills whole
             }
         }
         Collapsing { frees, reprefills, rereads }
     }
 
-    /// Her view once exactly `collapsed` are collapsed and sent: each at its collapsed size with nothing further to
-    /// free, every item held by the engine, every item laid down again as it stands.
-    pub fn lowered(&self, collapsed: &[Slot]) -> Situation {
+    /// Her view once exactly `lowered` are lowered and sent: each at the size it names, able to go on to `further`'s
+    /// next size below it (nothing further to free where it has none), every item held by the engine, every item
+    /// laid down again as it stands.
+    fn lowered(&self, lowered: &[Lowered], further: &dyn Fn(Slot, u8) -> Option<u32>) -> Situation {
         let items = self
             .items
             .iter()
             .enumerate()
-            .map(|(slot, item)| match collapsed.contains(&(slot as Slot)) {
-                true => Held { tokens: item.collapsed, standing: Standing::Sent, ..*item },
-                false => Held { standing: Standing::Sent, ..*item },
+            .map(|(slot, item)| match lowered.iter().find(|lowered| lowered.slot as usize == slot) {
+                Some(at) => Held { tokens: at.tokens, collapsed: further(at.slot, at.rungs).map_or(at.tokens, |next| next.min(at.tokens)), standing: Standing::Sent, ..*item }, // map_or: at its last level it stays as it is
+                None => Held { standing: Standing::Sent, ..*item },
             })
             .collect();
         Situation { items, relaid_from: Slot::try_from(self.items.len()).unwrap_or(Slot::MAX), ..self.clone() } // unwrap_or: past u32 items every item lays down again
@@ -281,33 +283,54 @@ impl Start {
     /// The decision carried to its end, which is what her view does this act: decide, lower what was chosen on a
     /// working copy, decide again on what that leaves, until it keeps. A cut makes her context smaller, a smaller
     /// context prices holding higher, and the next decision can then cut items the first left whole, before the
-    /// first cut as well as after it (Codex's cases, 2026-12-19: a cut from slot 2 then one from slot 0; a cut from
-    /// slot 3 then one from slot 0, which no single `from` reconstructs). Every one of those cuts is made now, as
-    /// their union, at one re-prefill; the view it leaves keeps by construction. Each pass lowers at least one item
-    /// that then has nothing more to free, so it ends within one pass an item.
-    pub fn settled(situation: &Situation) -> Settled {
-        let mut slots: Vec<Slot> = Vec::new();
+    /// first cut as well as after it (Codex's cases, 2026-12-19), or take an item it already lowered down to its
+    /// NEXT level (Aris, the M5, 2026-12-19: 305 items lowered at 16:47:50Z, 321 again on her next act at
+    /// 16:53:57Z; an item priced only at the level below the one it holds has another below that). Every one of
+    /// those is made now, at one re-prefill. `further(slot, n)` is what the item costs `n` levels below the one its
+    /// `collapsed` names, `None` past its last. Each pass makes at least one item strictly smaller, so it ends.
+    pub fn settled(situation: &Situation, further: &dyn Fn(Slot, u8) -> Option<u32>) -> Settled {
+        let mut lowered: Vec<Lowered> = Vec::new();
         let mut view = situation.clone();
-        for _ in 0..=situation.items.len() {
+        loop {
             let taken = match Self::priced(&view) {
                 Action::Keep => break,
                 Action::Collapse { from } => view.collapses(from),
                 // Fit lowers every item, her newest and her work in hand included: nothing is left to decide.
-                Action::Fit => return Settled { action: Action::Fit, slots: Vec::new(), cost: situation.priced_slots(&situation.every()) },
+                Action::Fit => return Settled { action: Action::Fit, lowered: Vec::new(), cost: situation.priced_at(&situation.every()) },
             };
-            let added: Vec<Slot> = taken.into_iter().filter(|slot| !slots.contains(slot)).collect();
-            if added.is_empty() {
+            let mut smaller = false;
+            for slot in taken {
+                let (held, to) = (view.items[slot as usize].tokens, view.items[slot as usize].collapsed);
+                if to >= held {
+                    continue;
+                }
+                smaller = true;
+                match lowered.iter_mut().find(|lowered| lowered.slot == slot) {
+                    Some(at) => (at.rungs, at.tokens) = (at.rungs.saturating_add(1), to),
+                    None => lowered.push(Lowered { slot, rungs: 1, tokens: to }),
+                }
+            }
+            if !smaller {
                 break;
             }
-            slots.extend(added);
-            slots.sort_unstable();
-            view = situation.lowered(&slots);
+            lowered.sort_unstable_by_key(|lowered| lowered.slot);
+            view = situation.lowered(&lowered, further);
         }
-        match slots.first() {
-            Some(&from) => Settled { action: Action::Collapse { from }, cost: situation.priced_slots(&slots), slots },
-            None => Settled { action: Action::Keep, slots, cost: Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) } },
+        match lowered.first() {
+            Some(first) => Settled { action: Action::Collapse { from: first.slot }, cost: situation.priced_at(&lowered), lowered },
+            None => Settled { action: Action::Keep, lowered, cost: Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) } },
         }
     }
+}
+
+/// One item a settled decision lowers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lowered {
+    pub slot: Slot,
+    /// How many levels down from the one it holds: 1 is the level its `collapsed` names.
+    pub rungs: u8,
+    /// What it costs there.
+    pub tokens: u32,
 }
 
 /// A decision carried to its end ([`Start::settled`]).
@@ -316,7 +339,7 @@ pub struct Settled {
     /// `Keep`, `Collapse` from the first slot it lowers, or `Fit`.
     pub action: Action,
     /// Exactly the items a `Collapse` lowers, in view order; empty for `Keep` and for `Fit` (which lowers every item).
-    pub slots: Vec<Slot>,
+    pub lowered: Vec<Lowered>,
     /// What it frees and re-prefills, against her view as it stood.
     pub cost: Collapsing,
 }
@@ -453,10 +476,11 @@ mod tests {
     // and a budget that genuinely shrank still cuts.
     #[test]
     fn a_settled_collapse_leaves_a_view_that_keeps() {
+        let last = |_: Slot, _: u8| None;
         let left = |situation: &Situation| {
-            let settled = Start::settled(situation);
+            let settled = Start::settled(situation, &last);
             assert!(matches!(settled.action, Action::Collapse { .. }), "it collapses: {settled:?}");
-            situation.lowered(&settled.slots)
+            situation.lowered(&settled.lowered, &last)
         };
         // Control: holding at one price whatever the context.
         let before = aiko(Some(0.066));
@@ -465,7 +489,7 @@ mod tests {
         // cut moves the price most), 0.066 at the 459k she holds.
         let context = before.held() as f64;
         let lines = Situation { hold: Some(Holding { per_token_s: 0.066 * context, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), ..before };
-        assert!(Start::settled(&lines).slots.contains(&1), "the 30k she re-reads at 0.1 an act goes in the SAME cut: at the context it leaves, holding it costs more than re-reading it");
+        assert!(Start::settled(&lines, &last).lowered.iter().any(|lowered| lowered.slot == 1), "the 30k she re-reads at 0.1 an act goes in the SAME cut: at the context it leaves, holding it costs more than re-reading it");
         let kept = left(&lines);
         assert_eq!(choose(&kept), Action::Keep, "the price at what the cut left finds nothing more: never a second re-prefill");
         // What she may hold really fell below what the collapse left.
@@ -487,6 +511,13 @@ mod tests {
         let kept = left(&second);
         assert_eq!(choose(&kept), Action::Keep, "the union of both cuts is made at once");
         assert!(!kept.over(), "and she fits");
+        // Aris's case: an item holds a level below its summary. Lowered to its summary, the smaller context prices
+        // holding it there higher than re-reading it, so it goes on to its pointer in the SAME decision, and the view
+        // that leaves keeps with that level known.
+        let pointer = |slot: Slot, below: u8| (slot == 1 && below == 1).then_some(20);
+        let settled = Start::settled(&lines, &pointer);
+        assert_eq!(settled.lowered.iter().find(|lowered| lowered.slot == 1), Some(&Lowered { slot: 1, rungs: 2, tokens: 20 }), "summary then pointer, at once");
+        assert_eq!(choose(&lines.lowered(&settled.lowered, &pointer)), Action::Keep, "nothing left for her next act to lower");
     }
 
     // what this catches: admission and eviction deciding apart (a result admitted whole, then collapsed at the next

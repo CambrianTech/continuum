@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use continuum_sage::decide::cases::start::{Action, Guard, Held, Situation, Slot, Standing};
+use continuum_sage::decide::cases::start::{Action, Guard, Held, Lowered, Settled, Situation, Slot, Standing};
 
 use super::{key, GrantMismatch, Level, SourceId, Start, View};
 use crate::cost::Estimate;
@@ -33,30 +33,40 @@ pub struct Pricing {
 #[derive(Debug)]
 pub struct Cached {
     pub situation: Situation,
-    /// Per slot, the item a collapse lowers and the level it was priced at; `None` for a block nothing lowers.
-    slots: Vec<Option<(SourceId, Level)>>,
+    /// Per slot, the item a collapse lowers and every level below the one it holds with what it costs there, nearest
+    /// first (the first is the one the situation prices); `None` for a block nothing lowers.
+    slots: Vec<Option<(SourceId, Vec<(Level, u32)>)>>,
 }
 
 impl Cached {
     /// The items `action` lowers, each to the level it was priced at. `Fit` lowers every one, her newest and her work in
     /// hand included (goal 7's one exception: at its summary with a handle she can expand).
     pub fn lowered(&self, action: Action) -> HashMap<SourceId, Level> {
+        let first = |slot: Slot| Lowered { slot, rungs: 1, tokens: 0 };
         match action {
             Action::Keep => HashMap::new(),
-            Action::Collapse { from } => self.lowers(&self.situation.collapses(from)),
-            Action::Fit => levels(self.slots.iter().flatten()),
+            Action::Collapse { from } => self.lowers(&self.situation.collapses(from).into_iter().map(first).collect::<Vec<_>>()), // cold: tests and Fit only; the live path lowers a settled set
+            Action::Fit => self.lowers(&(0..rung(self.slots.len())).map(first).collect::<Vec<_>>()), // cold: the forced fit, once
         }
     }
 
-    /// Exactly `slots` lowered, each to the level it was priced at: a settled decision's items (`Start::settled`).
-    pub fn lowers(&self, slots: &[Slot]) -> HashMap<SourceId, Level> {
-        levels(slots.iter().filter_map(|slot| self.slots.get(*slot as usize).and_then(Option::as_ref)))
+    /// The decision carried to its end over every level each item has.
+    pub fn settled(&self) -> Settled {
+        continuum_sage::decide::cases::start::Start::settled(&self.situation, &|slot, below| self.below(slot, usize::from(below)).map(|(_, cost)| cost))
     }
-}
 
-/// Each named item with the level it is lowered to.
-fn levels<'a>(held: impl Iterator<Item = &'a (SourceId, Level)>) -> HashMap<SourceId, Level> {
-    held.map(|(id, level)| (id.clone(), *level)).collect()
+    /// Exactly `lowered`, each at the level it was taken down to.
+    pub fn lowers(&self, lowered: &[Lowered]) -> HashMap<SourceId, Level> {
+        lowered
+            .iter()
+            .filter_map(|at| Some((self.slots.get(at.slot as usize)?.as_ref()?.0.clone(), self.below(at.slot, usize::from(at.rungs).checked_sub(1)?)?.0)))
+            .collect()
+    }
+
+    /// The level `below` levels under the one slot `slot`'s item is priced at, and what it costs there.
+    fn below(&self, slot: Slot, below: usize) -> Option<(Level, u32)> {
+        self.slots.get(slot as usize)?.as_ref()?.1.get(below).copied()
+    }
 }
 
 /// What a re-lay did: the start, and how many of the epoch's blocks it laid down again byte for byte (the engine
@@ -106,9 +116,11 @@ impl<T: Block> View<T> {
             // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
             let again = occurrences.get(&event.source).is_some_and(|count: &usize| *count > 1);
             // The next level down is the item's provider's to say (`Source::ladder`).
-            let priced = item
-                .filter(|_| !event.retired && !again)
-                .and_then(|(source, item, protected)| source.ladder(item, cost).below(event.level).map(|lowered| (*item, *protected, lowered)));
+            let priced = item.filter(|_| !event.retired && !again).and_then(|(source, item, protected)| {
+                let ladder = source.ladder(item, cost);
+                let below: Vec<(Level, u32)> = std::iter::successors(ladder.below(event.level), |(level, _)| ladder.below(*level)).collect();
+                (!below.is_empty()).then_some((*item, *protected, below))
+            });
             // An occurrence no source offers (it ended, or its source was shed) is gone at any re-lay: it frees its
             // whole and is never asked for again here. One a source offers under another key (her served tail, shown
             // again by her actions) only moves: no saving.
@@ -118,9 +130,10 @@ impl<T: Block> View<T> {
                 continue;
             }
             match priced {
-                Some((item, protected, (level, collapsed))) => {
+                Some((item, protected, below)) => {
+                    let collapsed = below[0].1;
                     items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), guard: if protected { Guard::Protected } else { Guard::Open }, standing });
-                    slots.push(Some((event.source.clone(), level)));
+                    slots.push(Some((event.source.clone(), below)));
                 }
                 None => {
                     items.push(Held { tokens: rung(tokens), collapsed: rung(tokens), hazard: None, guard: Guard::Protected, standing });
