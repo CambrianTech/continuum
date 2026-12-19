@@ -357,6 +357,11 @@ Deleted with it: the spawn and its permit, `CARD_BOUNDARY_PASS_SECS`, `dream.rev
 and its test hook, the persona-less submit, `REVIEW_RECOVERY_IO_BUDGET`. Owners: Fable (the part, the stream arm, the
 distiller), Codex (the lane's background share, the release of closed callers).
 
+Checked before it is deployed (Codex, 2026-12-19): the dream stream's id is the same after a restart and resumes
+its saved context (a round trip of the persistent id); and the dreamer still hears her rest and new boundaries
+while a review is outstanding, which holds only if its subscriber never awaits a lane reply: a review's result is
+an event it hears, never a future it waits on.
+
 Gate, the M5, matched 15-minute windows before and after: dream reviews served above zero with none admitted as a
 one-off; their reuse measured (zero today); no boundary older than the window with clusters unreviewed while the
 lane had background share to give; residents' turn p50 and p90 not worse. Open, to answer from the code before it
