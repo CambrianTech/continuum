@@ -90,9 +90,10 @@ impl<T: Block> View<T> {
             .collect();
         let offered: std::collections::HashSet<crate::cause::ElementId> = by_id.values().map(|(_, item, _)| item.id()).collect();
         let events = self.epoch.events();
-        let mut occurrences: HashMap<&SourceId, usize> = HashMap::new();
-        for event in events {
-            *occurrences.entry(&event.source).or_insert(0) += 1;
+        // Where each item last occurs in her view: an earlier occurrence is a version a later one superseded.
+        let mut latest: HashMap<&SourceId, usize> = HashMap::new();
+        for (at, event) in events.iter().enumerate() {
+            latest.insert(&event.source, at);
         }
         let rereads = self.motion.rereads();
         let logged = super::log::logged_ids(&self.log);
@@ -104,7 +105,7 @@ impl<T: Block> View<T> {
             let standing = if at < self.sent_events { Standing::Sent } else { Standing::Arriving };
             let item = event.element.and_then(|_| by_id.get(&event.source));
             // A version superseded later in her view is priced at nothing: only its latest occurrence lowers.
-            let again = occurrences.get(&event.source).is_some_and(|count: &usize| *count > 1);
+            let again = latest.get(&event.source).is_some_and(|last: &usize| *last != at);
             // The next level down is the item's provider's to say (`Source::ladder`).
             let priced = item.filter(|_| !event.retired && !again).and_then(|(source, item, protected)| {
                 let ladder = source.ladder(item, cost);
@@ -232,6 +233,28 @@ mod tests {
         // Priced again, nothing is left to lower: the decision cannot repeat.
         let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None, life: None })?;
         assert!(cached.lowers(&cached.settled().lowered).get(&b).is_none(), "an item at its pointer is not lowered again");
+        Ok(())
+    }
+
+    // what this catches: an item shown twice (a newer version after an older one) priced as not lowerable at either
+    // occurrence, so a collapse left it whole, the re-lay dropped the older version, and the very next act collapsed
+    // again from the same cut to lower it (Atlas, the M5, 2026-12-19 18:57:50Z then 19:04:19Z: 209 lowered, then 76
+    // more from cut 329 one act later; 58.6k then 27.5k tokens read again).
+    #[test]
+    fn the_latest_version_of_an_item_lowers_in_the_same_decision() -> Result<(), GrantMismatch> {
+        let mut results = Fake::new("results", 0);
+        results.push("a", &"a".repeat(1_000));
+        results.push("b", &"b".repeat(20_000));
+        results.push("c", &"c".repeat(1_000));
+        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], all)?;
+        view.sent();
+        results.push("b", &"B".repeat(20_000));
+        view.advance(&[&results]);
+        view.sent();
+        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 30_000, hold: None, life: None })?;
+        let settled = cached.settled();
+        assert!(matches!(settled.action, Action::Collapse { .. }), "lowering her latest version fits her: {:?}", settled.action);
+        assert!(cached.lowers(&settled.lowered).contains_key(&key("results", "b")), "the version she holds now is the one a collapse lowers");
         Ok(())
     }
 
