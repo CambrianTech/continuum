@@ -1,0 +1,42 @@
+//! Which stream of a mind a request continues, read from the ids its wire form carries.
+
+use continuum_base::mind_room::Stream;
+
+/// An id a request carried that is not one. The request is refused: a room that cannot be read would otherwise be
+/// taken for no room, and a turn of her private thinking would continue, and train, her own stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum Unread {
+    #[error("the request's persona_id is not an id")]
+    Persona,
+    #[error("the request's room_id is not an id")]
+    Room,
+}
+
+/// The stream a request continues: her mind room's for a turn there (her private thinking, PRIVACY-OF-THOUGHT §4-5),
+/// else her own; each is kept whole and switched by pointer (the M5, 2026-12-01: her two views on one stream rewrote
+/// ~130k tokens at each move). A request naming no persona is a one-off (`None`): nothing of hers is continued or
+/// learned. Decided here for every turn, whoever sent it.
+pub(super) fn turn_stream(persona_id: Option<&str>, room_id: Option<&str>) -> Result<Option<Stream>, Unread> {
+    let id = |text: Option<&str>, unread: Unread| text.map(uuid::Uuid::parse_str).transpose().map_err(|_| unread);
+    let room = id(room_id, Unread::Room)?;
+    Ok(id(persona_id, Unread::Persona)?.map(|persona| Stream::of(persona, room)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches: a room id that does not parse read as no room, so a turn of her private thinking continues
+    // (and trains) her own stream; or a persona id that does not parse run as a one-off, her context silently dropped.
+    #[test]
+    fn an_id_that_is_not_one_refuses_the_request_and_an_absent_one_is_named() {
+        let her = uuid::Uuid::from_u128(7);
+        let (persona, mind_room) = (her.to_string(), continuum_base::mind_room::mind_room_id(her).to_string());
+        assert_eq!(turn_stream(Some(&persona), Some("not-a-room")), Err(Unread::Room));
+        assert_eq!(turn_stream(Some("not-her"), None), Err(Unread::Persona));
+        assert_eq!(turn_stream(None, Some("not-a-room")), Err(Unread::Room), "refused whoever asked");
+        assert_eq!(turn_stream(None, None), Ok(None), "no persona: a one-off");
+        assert_eq!(turn_stream(Some(&persona), None), Ok(Some(Stream::of(her, None))), "no room: her own stream");
+        assert!(turn_stream(Some(&persona), Some(&mind_room)).is_ok_and(|stream| stream.is_some_and(|stream| stream.is_private())), "her mind room: private");
+    }
+}

@@ -179,9 +179,9 @@ impl Driver<'_, '_> {
         // The mind this turn continues is her stream: her persona's own, or her mind room's for
         // private thinking, each kept whole and switched by pointer. The stream says whose it is and
         // whether it is private: a private stream is never trained on (PRIVACY-OF-THOUGHT §5).
-        let (id, private, one_off) = match req.stream {
-            Some(stream) => (PersonaId(stream.id()), stream.is_private(), false),
-            None => (PersonaId(Uuid::new_v4()), false, true),
+        let (id, one_off) = match req.stream {
+            Some(stream) => (PersonaId(stream.id()), false),
+            None => (PersonaId(Uuid::new_v4()), true),
         };
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
@@ -231,7 +231,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, private, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
+        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

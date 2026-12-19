@@ -431,14 +431,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
-        // The stream this turn continues: her mind room's for a turn there (her private thinking,
-        // PRIVACY-OF-THOUGHT §4-5), else her own. Each is kept whole and switched by pointer, so moving
-        // between thinking privately and acting in a room never prefills either again (the M5,
-        // 2026-12-01: her two views on one stream rewrote ~130k tokens from her shared prefix at each
-        // move). Decided here for every turn, whoever sent it; a request naming no persona, or one that
-        // is not an id, is a one-off: nothing of hers is continued or learned.
-        let room: Option<uuid::Uuid> = request.room_id.as_deref().and_then(|s| uuid::Uuid::parse_str(s).ok());
-        let stream = request.persona_id.as_deref().and_then(|s| uuid::Uuid::parse_str(s).ok()).map(|persona| continuum_base::mind_room::Stream::of(persona, room));
+        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref()).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the

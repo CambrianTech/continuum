@@ -8,8 +8,6 @@ use super::*;
 pub(super) struct Turn {
     pub(super) req: TurnRequest,
     pub(super) id: PersonaId,
-    /// Her private thinking (her mind room's stream): none of its rows learn.
-    pub(super) private: bool,
     pub(super) one_off: bool,
     pub(super) prompt: std::sync::Arc<[i32]>,
     /// Where her blocks ended when this act followed a generation of hers: she must still hold through it when bound.
@@ -36,14 +34,14 @@ pub(super) struct Turn {
 impl Turn {
     /// Whether this turn's prefill rows are hers to learn from (`Driver::in_work_learns`): see [`learns`].
     pub(super) fn learns(&self) -> bool {
-        learns(self.one_off, self.private, self.spent.start)
+        learns(self.req.stream, self.spent.start)
     }
 }
 
 /// Whether a turn's prefill rows may learn: only a resident's own stream, and only what she newly lived (an appended
 /// tail). Asked before her shadow is grown, attached or stepped, so a turn that may not learn costs and keeps nothing.
-fn learns(one_off: bool, private: bool, start: Option<crate::inference::engine_turn::Start>) -> bool {
-    !one_off && !private && matches!(start, Some(crate::inference::engine_turn::Start::Append))
+fn learns(stream: Option<continuum_base::mind_room::Stream>, start: Option<crate::inference::engine_turn::Start>) -> bool {
+    stream.is_some_and(|stream| !stream.is_private()) && matches!(start, Some(crate::inference::engine_turn::Start::Append))
 }
 
 /// Where a turn stands.
@@ -121,16 +119,19 @@ pub(super) enum Advanced {
 mod tests {
     use super::learns;
     use crate::inference::engine_turn::Start;
+    use continuum_base::mind_room::Stream;
 
     // what this catches: her private thinking training a shadow (PRIVACY-OF-THOUGHT §5; the M5 to 2026-12-19: three
     // minds' mind-room streams grew and committed one each), a one-off's rows learning, or history she re-prefills
     // after a rewind learned a second time.
     #[test]
     fn only_a_residents_own_appended_rows_learn() {
-        assert!(learns(false, false, Some(Start::Append)), "her own stream, appending");
-        assert!(!learns(false, true, Some(Start::Append)), "her private stream never learns");
-        assert!(!learns(true, false, Some(Start::Append)), "a one-off is not hers");
-        assert!(!learns(false, false, Some(Start::Rewind)), "re-prefilled history is not newly lived");
-        assert!(!learns(false, false, None), "a start not decided yet");
+        let her = uuid::Uuid::from_u128(7);
+        let (own, private) = (Stream::of(her, None), Stream::of(her, Some(continuum_base::mind_room::mind_room_id(her))));
+        assert!(learns(Some(own), Some(Start::Append)), "her own stream, appending");
+        assert!(!learns(Some(private), Some(Start::Append)), "her private stream never learns");
+        assert!(!learns(None, Some(Start::Append)), "a one-off is not hers");
+        assert!(!learns(Some(own), Some(Start::Rewind)), "re-prefilled history is not newly lived");
+        assert!(!learns(Some(own), None), "a start not decided yet");
     }
 }
