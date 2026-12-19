@@ -887,6 +887,14 @@ byte for byte before its old writer goes):
 Gate for each: the kind's round trip, a restart on the M5 and the 5090 that reads `Matched` for every key it had,
 and the old path's writer and reader gone in the same change.
 
+Conditions every move keeps (Codex, 2026-12-19):
+- a reused value keeps the model, device and geometry it was measured under in its contract: a footprint or rate
+  from another geometry reads as a mismatch, never as this one's;
+- a stopped or suspended writer, or a second live one, can never overwrite a newer generation: the commit is
+  refused by generation, not by arrival order;
+- decision history moves after the rebuildable stores, and its ordered evidence is retained until restore and
+  replay give the same result as before the move, including a crash in the middle of a demotion.
+
 ### Her K/V blocks on the lifecycle (Cormac, 2026-12-09; Fable accepted 18:23Z)
 
 **Inherits, adds no new root.**
