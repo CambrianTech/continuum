@@ -587,6 +587,8 @@ impl DataState {
         collection: &str,
     ) -> Result<VectorCacheInvalidation, String> {
         require_public_collection(collection)?;
+        // `resolve_handle` returns this state's binding, pinned at first resolution (cards b52c14ed/20b8245a):
+        // invalidating under a moved home must remove the open store's cell, not another file's.
         let scope = self.resolve_handle(handle)?;
         let removed = self.vector_cache.invalidate(&scope, collection);
 
