@@ -368,6 +368,49 @@ pub(super) mod tests {
         assert!(matches!(&bare, Ok(body) if Offered::of(body) == Offered::default()), "{bare:?}");
     }
 
+    // what this catches: a verb added after her head was sent (a held card's `work/review`, a verb she loaded through
+    // help) changing one byte of the prompt her engine holds: every token behind it is recomputed (the M5, 2026-12-19
+    // 01:18Z: Benchy kept 2,252 of 254,624 tokens when `work/review` joined her tools); or the verb riding the tail
+    // read as text, so she cannot call it. On both served templates the prompt with a tail verb is the prompt
+    // without it, byte for byte, and her call of that verb reads as a native call only when the tail carries it.
+    #[test]
+    fn a_tail_verb_is_callable_and_changes_no_byte_her_engine_holds() {
+        let recorded = recorded();
+        let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-qwen35.gguf");
+        let model = match llama::Model::load_vocab(&vocab) {
+            Ok(model) => model,
+            Err(refused) => panic!("{}: {refused}", vocab.display()),
+        };
+        let mut with_tail = recorded.request.clone();
+        with_tail.tail_tools = Some(vec![spec("late_verb")].into());
+        let written = "<tool_call>\n<function=late_verb>\n</function>\n</tool_call>";
+        let ids = match model.tokenize(written, false, true) {
+            Ok(ids) => ids,
+            Err(refused) => panic!("her call does not tokenize: {refused}"),
+        };
+        for template in [
+            include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja"),
+            include_str!("../../../fixtures/chat_turn/qwen4-35b-a3b.chat_template.jinja"),
+        ] {
+            let render = |request: &TextGenerationRequest| match (llama::ChatTemplates::new(&model, Some(template)), thinking_request(request, true)) {
+                (Ok(templates), Ok(body)) => match templates.render(&body.to_string(), llama::ReasoningFormat::Auto) {
+                    Ok(render) => render,
+                    Err(refused) => panic!("the request does not render: {refused}"),
+                },
+                (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
+            };
+            let (plain, tailed) = (render(&recorded.request), render(&with_tail));
+            assert!(!plain.prompt().contains("late_verb"), "the recorded request already names the verb");
+            assert_eq!(plain.prompt(), tailed.prompt(), "a tail verb changed the prompt her engine holds");
+            let called = |render| match parse_turn(render, llama::Said::new(written, &ids), GenerationEnd::Finished) {
+                Ok(turn) => turn.tool_calls.is_some_and(|calls| matches!(calls.as_slice(), [call] if call.name == "late_verb")),
+                Err(_) => false,
+            };
+            assert!(called(tailed), "the verb her tail carries did not read as her call");
+            assert!(!called(plain), "a verb no tool list carries read as a call");
+        }
+    }
+
     // what this catches: a caller's JSON schema refused (the M5 and the 5090, 2026-11-21: every dream
     // review pass refused FormatUnenforceable) or dropped, while the template already turns one into
     // the turn's grammar. The schema reaches the render whole; a request without one carries none.
