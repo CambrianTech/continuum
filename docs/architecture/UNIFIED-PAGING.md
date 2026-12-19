@@ -458,8 +458,9 @@ of those same blocks:
     (`PagerAct::Hold`). The ladder (`driver/history/rungs.rs`) keeps its rule and holds the extent's handle and the
     rung's end; it holds no bytes and names no file. Her two newest view ends are the same kind of block with a higher
     worth, so "kept in memory because they rewind every act" is the pager's ranking, not a second storage kind.
-  - *Cool is not a write the driver makes.* A take lands in her mapped region where the device can read it; from then
-    on it is clean cache. Letting it leave memory is the `Mapping` link's demote (its dirty pages written back by the
+  - *Cool is not a write the driver makes.* A take lands in her mapped region where the device can read it. Its
+    pages are dirty until the OS has written them back: a rung no reader can change is not thereby durable, and only
+    after writeback is it clean cache. Letting it leave memory is the `Mapping` link's demote (its dirty pages written back by the
     OS, then dropped), started by relief when memory is wanted, least worth first. The driver's step never waits on
     it: a move answers at once with its `Transfer` and its `Completion` lands as `PagerAct::Landed`.
   - *Warm is the rewind's demand.* A rewind names the rung it will read; that is an expected read on its block
@@ -470,6 +471,9 @@ of those same blocks:
     slab, hand the ladder the handle. Rewind: expect, then read on `Landed`. Stop: nothing is read back; the saved
     generation is published once every transfer of that generation has settled (the manifest's gate is "all
     completions for this generation settled", never "the files exist"), so a completion cannot land mid-publish.
+    Settled includes failed and cancelled: only an extent whose transfer succeeded and whose contents validate enters
+    the manifest, and the failure of one the generation requires prevents its publication.
+  - *Pins are short.* An extent is pinned while a transfer or a read is using it, never across its time cold.
   - *What a consumer never does.* Name a tier, choose when a rung leaves memory, write or read a file, or hold a
     second copy while a move is in flight (a block's source stays valid until its move lands).
   - *Refusals are typed and counted.* `PageRefusal` (no link, pinned, not mapped, the OS's error, no room) reaches the
