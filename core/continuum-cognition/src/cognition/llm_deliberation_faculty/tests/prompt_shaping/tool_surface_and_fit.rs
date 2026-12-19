@@ -407,7 +407,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     use continuum_context::allocation::{allocate, id, ActClaims, Head, Span};
     use continuum_context::ladder::Leveled;
     let charge = |tokens: usize| tokens as u32;
-    let offer = faculty.tools_offer(ws, &charge);
+    let offer = faculty.offer_of(faculty.hands(ws), &charge);
     let held_menu = faculty.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
     let framing = faculty.framing_offer(ws, offer.names(), held_menu.as_ref(), &charge);
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
@@ -580,7 +580,7 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
     assert_eq!(probe.sent.tokens, first.tools.tokens, "precondition: an ample window holds her verbs whole");
     let floor = {
         let charge = |tokens: usize| tokens as u32;
-        let offer = faculty.tools_offer(&ws, &charge);
+        let offer = faculty.offer_of(faculty.hands(&ws), &charge);
         let framing = faculty.framing_offer(&ws, offer.names(), None, &charge);
         offer.head().leveled.hard_limit() + framing.leveled.want()
     };
@@ -606,6 +606,7 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
 // 2026-11-06 17:04Z and 19:04Z; her list went 39 -> 30 verbs at 19:21Z) re-prefilled every token
 // behind the change. Mid-epoch her head holds and the verbs her new moves add ride the tail,
 // callable at once; the act that starts her view's next epoch adopts the set her moves select.
+// Also: a tail verb she is never told of, so she cannot use it.
 #[test]
 fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then() {
     use continuum_context::source::Source;
@@ -641,6 +642,16 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
     assert_eq!(wire(&second.tools), wire(&first.tools), "her head holds mid-epoch");
     assert!(second.tools.tail.iter().any(|spec| spec.name == wire_name), "the move's verb rides the tail, callable now: {:?}", second.tools.tail);
+    // A tail verb is callable and never rendered, so her view names it: unsaid, she cannot know it is hers (the M5,
+    // 2026-12-19 03:17Z: Benchy, holding a review card, reported `work_review` absent and went to the shell).
+    let named = |view: &DeliberationPromptView| view.messages.iter().any(|m| { let text = m.content_text(); text.contains("[More tools]") && text.contains(&format!("\n{wire_name}: ")) });
+    assert!(!named(&first) && named(&second), "her view names the verb her head does not list, with its parameters");
+    // what is said is what is callable: every spec the request's tail carries (she loaded none herself), and no other
+    let said = faculty.hands(&moved).said().expect("her moves added a verb");
+    for spec in second.tools.tail.iter() {
+        assert!(said.contains(&format!("\n{}: {}\nparameters: {}", spec.name, spec.description, spec.input_schema.properties)), "{said}");
+    }
+    assert_eq!(said.matches("\nparameters: ").count(), second.tools.tail.len(), "nothing said that is not offered");
 
     // The act that starts her view's next epoch adopts the set her moves select.
     let (choice, _) = tools_within(&faculty, &moved, 200_000);
@@ -651,6 +662,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert!(surface.names_of(&adopted).iter().any(|name| name == verb), "the start adopts the set her moves select");
     let next = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(wire(&next.tools), wire(&adopted), "and holds it");
+    assert_eq!(faculty.hands(&moved).said(), None, "her head lists it now: nothing is left to say");
 }
 
 // what this catches (the M5, 2026-12-15 02:34Z on 0e6f524bf2): a rebuild that registered one verb (`sage/observe`)
