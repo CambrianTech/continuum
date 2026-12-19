@@ -5,6 +5,8 @@
 //! the prefix kept only to message 44). A view over what she may hold still starts from grants (`fit_view`), where each
 //! source keeps its newest first.
 
+use std::collections::HashMap;
+
 use continuum_context::view::Pricing;
 use continuum_sage::decide::cases::start::Action;
 
@@ -93,6 +95,7 @@ impl LlmDeliberationFaculty {
             let (action, predicted) = (settled.action, settled.cost);
             let (from, lowered) = match action {
                 Action::Keep => return Ok(None),
+                Action::Relay => (situation.relaid_from, HashMap::new()),
                 Action::Collapse { from } => (from, cached.lowers(&settled.lowered)),
                 Action::Fit => (0, cached.lowers(&settled.lowered)),
             };
@@ -108,6 +111,8 @@ impl LlmDeliberationFaculty {
                 lowered = lowered.len(),
                 deeper = settled.lowered.iter().filter(|lowered| lowered.rungs > 1).count(),
                 held_tokens = situation.held(),
+                relaid_tokens = situation.relaid(),
+                predicted_holds = predicted.holds,
                 allowed = pricing.allowed,
                 predicted_frees = predicted.frees,
                 predicted_reprefills = predicted.reprefills,
@@ -119,7 +124,7 @@ impl LlmDeliberationFaculty {
                 start_chars = relaid.start.chars,
                 held_after = view.render().map(|block| continuum_context::cost::Estimate::block(&cost, block)).sum::<usize>(),
                 hold = ?pricing.hold.and_then(|hold| hold.at(situation.held())),
-                hold_after = ?pricing.hold.and_then(|hold| hold.at(situation.held().saturating_sub(predicted.frees))),
+                hold_after = ?pricing.hold.and_then(|hold| hold.at(predicted.holds)),
                 lines = ?pricing.hold,
                 life = ?pricing.life,
                 "her view collapsed from one cut, every block before it laid down again as the engine holds it"

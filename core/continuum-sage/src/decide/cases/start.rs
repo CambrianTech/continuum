@@ -23,10 +23,10 @@ use super::super::use_case::{Gate, UseCase, Violation};
 /// An item's index in [`Situation::items`], in view order (oldest first).
 pub type Slot = u32;
 
-/// One item her view holds or is about to append, sized in the caller's tokens.
+/// One item of her view as a re-lay lays it down, sized in the caller's tokens.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Held {
-    /// Its whole.
+    /// What it holds once laid down again at the level her view holds it.
     pub tokens: u32,
     /// What it costs collapsed (its summary, else its pointer); equal to `tokens` when it cannot collapse.
     pub collapsed: u32,
@@ -45,9 +45,6 @@ pub enum Guard {
     Protected,
     /// A collapse may take it, when it pays or her view must fit.
     Open,
-    /// Any re-lay from a cut at or before it drops it: nothing offers it any more, or a later version superseded it.
-    /// Never a choice, so a cut takes it before it weighs anything else.
-    Gone,
 }
 
 /// Whether the engine already holds an item.
@@ -88,10 +85,17 @@ impl Holding {
     }
 }
 
-/// Her view at one act.
+/// Her view at one act, as two measured pictures: what she holds now, and what a re-lay lowering nothing would lay
+/// down (`items`). They differ, and only the second is what any collapse starts from: a re-lay drops what nothing
+/// offers any more and every superseded version, and lays a repeat or a paged read down as its whole (Aiko, the M5,
+/// 2026-12-19 19:52:17Z: a collapse predicted to leave 66,595 tokens of a 156,689-token view left 193,329, because
+/// the items were priced as she held them).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Situation {
+    /// What a re-lay lowering nothing lays down, in its order.
     pub items: Vec<Held>,
+    /// What her view holds now, this act's arrivals included: what `Keep` holds.
+    pub now: u64,
     /// What holding costs her, by the context held (her act-time lines); `None` when unpriced.
     pub hold: Option<Holding>,
     /// Her measured epoch life in acts; `None` before one was measured.
@@ -104,8 +108,13 @@ pub struct Situation {
 }
 
 impl Situation {
-    /// What her view holds now, every item whole as it stands.
+    /// What her view holds now: what `Keep` holds.
     pub fn held(&self) -> u64 {
+        self.now
+    }
+
+    /// What a re-lay lowering nothing holds.
+    pub fn relaid(&self) -> u64 {
         self.items.iter().map(|item| u64::from(item.tokens)).sum()
     }
 
@@ -118,11 +127,8 @@ impl Situation {
     /// its whole. A missing measurement (unpriced holding, no epoch life, no re-read chance at its age) shows nothing:
     /// never a default that decides for her (Joel, 2026-12-13: "It's usually missing information or defaulting").
     fn worth(&self, item: &Held, hold: Option<f64>) -> bool {
-        match item.guard {
-            Guard::Protected => return false,
-            Guard::Gone => return item.frees() > 0,
-            Guard::Open if item.frees() == 0 => return false,
-            Guard::Open => {}
+        if item.guard == Guard::Protected || item.frees() == 0 {
+            return false;
         }
         // each measurement it needs, named: one missing shows nothing
         let Some(hold) = hold else { return false };
@@ -140,7 +146,7 @@ impl Situation {
         // each pass only adds items: at most one pass an item, ending when a pass adds none.
         let mut chosen = self.collapses_at(from, self.hold.and_then(|hold| hold.at(self.held())), &[]);
         for _ in 0..self.items.len() {
-            let left = self.held() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
+            let left = self.relaid() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
             let next = self.collapses_at(from, self.hold.and_then(|hold| hold.at(left)), &chosen);
             if next.len() == chosen.len() {
                 break;
@@ -153,7 +159,7 @@ impl Situation {
     /// The price of holding at the context `Collapse { from }` leaves.
     fn hold_after(&self, from: Slot) -> Option<f64> {
         let frees: u64 = self.collapses(from).iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum();
-        self.hold?.at(self.held() - frees)
+        self.hold?.at(self.relaid() - frees)
     }
 
     /// One pass of [`Self::collapses`] with holding priced at `hold`: `already` and every item at or after `from` worth
@@ -161,7 +167,7 @@ impl Situation {
     fn collapses_at(&self, from: Slot, hold: Option<f64>, already: &[Slot]) -> Vec<Slot> {
         let after = || self.items.iter().enumerate().skip(from as usize);
         let mut chosen: Vec<Slot> = after().filter(|(slot, item)| already.contains(&(*slot as Slot)) || self.worth(item, hold)).map(|(slot, _)| slot as Slot).collect();
-        let mut held = self.held() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
+        let mut held = self.relaid() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
         for (slot, item) in after() {
             if held <= u64::from(self.allowed) {
                 break;
@@ -182,26 +188,27 @@ impl Situation {
         self.priced_at(&lowered)
     }
 
-    /// What lowering exactly `lowered` (in view order), each to the size it names, frees and re-prefills.
+    /// What a re-lay lowering exactly `lowered` (in view order; none is a re-lay as it stands), each to the size it
+    /// names, holds and re-prefills: every sent item from the first lowered one, or from the first block a re-lay
+    /// cannot lay down as it stood, at the size it then has.
     pub fn priced_at(&self, lowered: &[Lowered]) -> Collapsing {
-        let Some(first) = lowered.first() else {
-            return Collapsing { frees: 0, reprefills: 0, rereads: Some(0.0) };
-        };
-        let mut frees = 0u64;
+        let from = lowered.first().map_or(self.relaid_from, |first| first.slot.min(self.relaid_from)); // map_or: lowering nothing, the re-lay changes her view from where it stops matching
+        let mut holds = 0u64;
         let mut rereads = Some(0.0);
         let mut reprefills = 0u64;
-        for (slot, item) in self.items.iter().enumerate().skip(first.slot.min(self.relaid_from) as usize) {
+        for (slot, item) in self.items.iter().enumerate() {
             let to = lowered.iter().find(|lowered| lowered.slot as usize == slot).map(|lowered| lowered.tokens);
-            if let Some(to) = to {
-                frees += u64::from(item.tokens.saturating_sub(to));
+            let laid = to.unwrap_or(item.tokens); // unwrap_or: an item not lowered is laid down as it stands
+            holds += u64::from(laid);
+            if to.is_some() {
                 // An unmeasured re-read chance leaves the re-reads unknown, never zero.
                 rereads = rereads.zip(item.hazard).map(|(sum, hazard)| sum + hazard * f64::from(item.tokens));
             }
-            if item.standing == Standing::Sent {
-                reprefills += u64::from(to.unwrap_or(item.tokens)); // unwrap_or: an item not lowered re-prefills whole
+            if slot >= from as usize && item.standing == Standing::Sent {
+                reprefills += u64::from(laid);
             }
         }
-        Collapsing { frees, reprefills, rereads }
+        Collapsing { frees: self.now.saturating_sub(holds), holds, reprefills, rereads }
     }
 
     /// Her view once exactly `lowered` are lowered and sent: each at the size it names, able to go on to `further`'s
@@ -217,21 +224,33 @@ impl Situation {
                 None => Held { standing: Standing::Sent, ..*item },
             })
             .collect();
-        Situation { items, relaid_from: Slot::try_from(self.items.len()).unwrap_or(Slot::MAX), ..self.clone() } // unwrap_or: past u32 items every item lays down again
+        let now = items.iter().map(|item: &Held| u64::from(item.tokens)).sum();
+        Situation { items, now, relaid_from: Slot::try_from(self.items.len()).unwrap_or(Slot::MAX), ..self.clone() } // unwrap_or: past u32 items every item lays down again
     }
 
-    /// Net prefill tokens `Collapse { from }` saves over her epoch life; `None` unpriced or unmeasured.
+    /// Net prefill tokens `Collapse { from }` saves over her epoch life against keeping what she holds now; `None`
+    /// unpriced or unmeasured. Negative when the re-lay holds more than she does.
     pub fn saving(&self, from: Slot) -> Option<f64> {
-        let (hold, life) = (self.hold_after(from)?, self.life?);
-        let c = self.priced(from);
-        Some((hold * c.frees as f64 - c.rereads?) * life - c.reprefills as f64)
+        self.saves(self.hold_after(from)?, self.priced(from))
+    }
+
+    /// The same for a re-lay lowering nothing ([`Action::Relay`]).
+    pub fn relay_saving(&self) -> Option<f64> {
+        self.saves(self.hold?.at(self.relaid())?, self.priced_at(&[]))
+    }
+
+    fn saves(&self, hold: f64, c: Collapsing) -> Option<f64> {
+        Some((hold * (self.now as f64 - c.holds as f64) - c.rereads?) * self.life? - c.reprefills as f64)
     }
 }
 
 /// What one collapse frees and costs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Collapsing {
+    /// What she holds now less what the re-lay holds; zero when the re-lay holds more (`holds` says how much).
     pub frees: u64,
+    /// What her view holds after the re-lay.
+    pub holds: u64,
     /// Tokens re-prefilled once.
     pub reprefills: u64,
     /// Tokens she is expected to re-send per act by asking again; `None` when an item it collapses has no measured
@@ -243,6 +262,9 @@ pub struct Collapsing {
 pub enum Action {
     /// Keep appending.
     Keep,
+    /// Lay her view down again lowering nothing: what nothing offers any more and every superseded version go, at
+    /// one re-prefill from where the re-lay stops matching. Offered only when that holds less than she holds now.
+    Relay,
     /// Collapse every item at or after `from` worth collapsing ([`Situation::collapses`]).
     Collapse { from: Slot },
     /// Over what she may hold with no cut that fits: every item collapsible, her newest and her work in hand at their
@@ -306,9 +328,16 @@ impl Start {
         };
         let slots = || 0..Slot::try_from(situation.items.len()).unwrap_or(Slot::MAX); // unwrap_or: past u32 items, the first u32
         let mut fit = false;
+        let mut relay = false;
         loop {
             let taken = match Self::priced(&view) {
                 Action::Keep => break,
+                // What a re-lay drops is dropped; what that leaves is decided again, in the same re-lay.
+                Action::Relay => {
+                    relay = true;
+                    view = situation.lowered(&lowered, further);
+                    continue;
+                }
                 Action::Collapse { from } => view.collapses(from),
                 // No cut fits: every item goes to its next level, her newest and her work in hand included; then,
                 // while she is still over, her oldest open item one level further at a time until she fits or
@@ -334,7 +363,8 @@ impl Start {
         match (fit, lowered.first()) {
             (true, _) => Settled { action: Action::Fit, cost, lowered },
             (false, Some(first)) => Settled { action: Action::Collapse { from: first.slot }, cost, lowered },
-            (false, None) => Settled { action: Action::Keep, cost, lowered },
+            (false, None) if relay => Settled { action: Action::Relay, cost, lowered },
+            (false, None) => Settled { action: Action::Keep, cost: Collapsing { frees: 0, holds: situation.now, reprefills: 0, rereads: Some(0.0) }, lowered },
         }
     }
 }
@@ -352,7 +382,7 @@ pub struct Lowered {
 /// A decision carried to its end ([`Start::settled`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settled {
-    /// `Keep`, `Collapse` from the first slot it lowers, or `Fit`.
+    /// `Keep`, `Relay`, `Collapse` from the first slot it lowers, or `Fit`.
     pub action: Action,
     /// Exactly the items it lowers, in view order, each with how far; empty for `Keep`.
     pub lowered: Vec<Lowered>,
@@ -369,10 +399,14 @@ impl UseCase for Start {
     /// `Keep` while her view fits what she may hold; every cut point with something worth collapsing at or after it.
     /// Over what she may hold, only cuts that bring her under; none such forces [`Action::Fit`], never a deferral.
     fn envelope(situation: &Situation, admissible: &mut Vec<Action>) -> Gate<Action> {
-        let held = situation.held();
+        let relaid = situation.relaid();
         let over = situation.over();
         if !over {
             admissible.push(Action::Keep);
+        }
+        // Before any cut: what a re-lay drops by itself may be all she needs (Codex on e89e28ae49).
+        if relaid < situation.now && (!over || relaid <= u64::from(situation.allowed)) {
+            admissible.push(Action::Relay);
         }
         let named = Slot::try_from(situation.items.len()).unwrap_or(Slot::MAX); // unwrap_or: past u32 items, the first u32 are cut points
         let mut last_first = None;
@@ -383,7 +417,7 @@ impl UseCase for Start {
                 continue;
             }
             last_first = Some(first);
-            if !over || held - situation.priced(from).frees <= u64::from(situation.allowed) {
+            if !over || situation.priced(from).holds <= u64::from(situation.allowed) {
                 admissible.push(Action::Collapse { from: first });
             }
         }
@@ -400,7 +434,8 @@ impl UseCase for Start {
 }
 
 /// The priced policy: the admissible cut with the largest net saving over her epoch life; `Keep` when none saves.
-/// Unpriced or unmeasured, `Keep` where admissible, else the first cut: oldest first (goal 7).
+/// Unpriced or unmeasured, `Keep` where admissible, else the first offered: a re-lay that fits, then the first cut,
+/// oldest first (goal 7).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Priced;
 
@@ -415,6 +450,7 @@ impl Policy<Start> for Priced {
     fn choose(&mut self, situation: &Situation, admissible: &[Action]) -> Choice {
         let value = |action: &Action| match action {
             Action::Keep => Some(0.0),
+            Action::Relay => situation.relay_saving(),
             Action::Collapse { from } => situation.saving(*from),
             Action::Fit => None,
         };
@@ -463,6 +499,7 @@ mod tests {
                 held(6_000, 200, 0.05),
                 Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), guard: Guard::Protected, standing: Standing::Arriving },
             ],
+            now: 459_000,
             hold,
             life: Some(25.0),
             allowed: 1_000_000,
@@ -515,6 +552,7 @@ mod tests {
         // cut after a slot leaves a view priced higher, whose next decision cuts BEFORE it; in the second the two cuts
         // are not the items of any single `from`. Both settle in one cut.
         let forced = |items: Vec<Held>, allowed, life, per_token_s| Situation {
+            now: items.iter().map(|item| u64::from(item.tokens)).sum(),
             items,
             hold: Some(Holding { per_token_s, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }),
             life: Some(life),
@@ -536,7 +574,7 @@ mod tests {
         assert_eq!(choose(&lines.lowered(&settled.lowered, &pointer)), Action::Keep, "nothing left for her next act to lower");
         // Codex's fit case (review of 99e8f693a8): one sent item 100 -> 60 -> 10 under 30 allowed. No cut fits at its
         // first level, so the fit goes on down the item's levels until she fits, in the one relay.
-        let tight = Situation { items: vec![Held { tokens: 100, collapsed: 60, hazard: Some(0.0), guard: Guard::Open, standing: Standing::Sent }], hold: Some(Holding { per_token_s: 19.0, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), life: Some(2.0), allowed: 30, relaid_from: 1 };
+        let tight = Situation { now: 100, items: vec![Held { tokens: 100, collapsed: 60, hazard: Some(0.0), guard: Guard::Open, standing: Standing::Sent }], hold: Some(Holding { per_token_s: 19.0, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), life: Some(2.0), allowed: 30, relaid_from: 1 };
         let ten = |_: Slot, below: u8| (below == 1).then_some(10);
         let settled = Start::settled(&tight, &ten);
         assert_eq!((settled.action, settled.lowered.as_slice()), (Action::Fit, &[Lowered { slot: 0, rungs: 2, tokens: 10 }][..]));
@@ -555,23 +593,40 @@ mod tests {
         situation.items.truncate(2);
         situation.items.push(Held { standing: Standing::Arriving, ..held(400_000, 300, 0.001) });
         situation.items.push(Held { tokens: 3_000, collapsed: 100, hazard: Some(0.2), guard: Guard::Protected, standing: Standing::Arriving });
+        situation.now = situation.relaid();
         assert_eq!(situation.priced(2).reprefills, 0);
         assert_eq!(choose(&situation), Action::Collapse { from: 2 });
     }
 
-    // what this catches: a cut lowering her oldest item for room that an item already gone gives back by itself
-    // (Codex's fixture on e89e28ae49: 1k, a superseded 20k, its latest 20k and her newest 1k under 30k allowed lowered
-    // the 1k first, oldest first, when dropping the superseded version alone fits her).
+    // what this catches: a decision pricing her view as she holds it when a re-lay lays down something else. Two ways,
+    // one cause. What a re-lay drops by itself (a superseded version) was charged as held, so a cut lowered her oldest
+    // item for room the re-lay already gave back (Codex's fixture on e89e28ae49). And what a re-lay lays down larger
+    // (a repeat or a paged read becomes its whole) was priced at the little she held, so a collapse predicted to free
+    // 90,094 tokens grew her view by 36,640 (Aiko, the M5, 2026-12-19 19:52:17Z).
     #[test]
-    fn what_a_re_lay_drops_anyway_is_taken_before_anything_is_lowered() {
-        let open = |tokens| Held { tokens, collapsed: 30, hazard: None, guard: Guard::Open, standing: Standing::Sent };
-        let gone = Held { tokens: 20_000, collapsed: 0, hazard: Some(0.0), guard: Guard::Gone, standing: Standing::Sent };
+    fn a_decision_is_priced_on_what_a_re_lay_lays_down() {
+        let open = |tokens, collapsed| Held { tokens, collapsed, hazard: None, guard: Guard::Open, standing: Standing::Sent };
         let newest = Held { tokens: 1_000, collapsed: 1_000, hazard: None, guard: Guard::Protected, standing: Standing::Sent };
-        let situation = |allowed| Situation { items: vec![open(1_000), gone, open(20_000), newest], hold: None, life: None, allowed, relaid_from: 4 };
-        let settled = Start::settled(&situation(30_000), &|_, _| None);
-        assert_eq!((settled.action, settled.lowered.as_slice()), (Action::Collapse { from: 1 }, &[Lowered { slot: 1, rungs: 1, tokens: 0 }][..]));
-        let settled = Start::settled(&situation(10_000), &|_, _| None);
-        assert_eq!(settled.lowered.iter().map(|lowered| lowered.slot).collect::<Vec<_>>(), vec![0, 1, 2], "past what it gives back, unpriced, oldest first as before: {:?}", settled.action);
+        // She holds 42k: 1k, a superseded 20k, its latest 20k, her newest 1k. A re-lay lays down 22k of it.
+        let dropped = |allowed| Situation { items: vec![open(1_000, 30), open(20_000, 31), newest], now: 42_000, hold: None, life: None, allowed, relaid_from: 1 };
+        let settled = Start::settled(&dropped(30_000), &|_, _| None);
+        assert_eq!((settled.action, settled.lowered.len(), settled.cost.holds, settled.cost.frees), (Action::Relay, 0, 22_000, 20_000), "the re-lay alone fits her: nothing is lowered");
+        assert_eq!(settled.cost.reprefills, 21_000, "everything after the block that went is read again");
+        let settled = Start::settled(&dropped(10_000), &|_, _| None);
+        assert_eq!((settled.action, settled.cost.holds), (Action::Collapse { from: 0 }, 1_061), "past that, unpriced, oldest first");
+        // She holds 10k and fits: a 1k item, a paged read held at 2k whose whole is 9k, her newest 1k. A re-lay holds
+        // 11k. Priced so that lowering the read to its 100-token pointer would pay on the 9k, it does not on the 2k
+        // she holds: the re-lay would cost her 10k of prefill to free 1.9k.
+        let grown = Situation {
+            items: vec![open(1_000, 1_000), Held { hazard: Some(0.0), ..open(9_000, 100) }, newest],
+            now: 4_000,
+            hold: Some(Holding { per_token_s: 0.02, prefill_intercept_s: 1.0, prefill_slope_s: 0.0 }),
+            life: Some(25.0),
+            allowed: 1_000_000,
+            relaid_from: 1,
+        };
+        assert!(grown.relay_saving().is_some_and(|saving| saving < -13_000.0), "growth is a cost, never hidden: {:?}", grown.relay_saving());
+        assert_eq!(Start::settled(&grown, &|_, _| None).action, Action::Keep, "what she holds fits and nothing pays: her work is left alone");
     }
 
     // what this catches: a view over what she may hold kept, cut where the cut does not bring it under, or refused.
