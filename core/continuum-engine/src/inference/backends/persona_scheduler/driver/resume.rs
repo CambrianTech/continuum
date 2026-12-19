@@ -52,6 +52,10 @@ impl Driver<'_, '_> {
         };
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         her.parts_mut().tokens.cut(from);
+        // her blocks are this turn's from here: the room it runs in is the room they serve (preserve/served_rooms.rs)
+        if let (Some(stream), Some(store)) = (turn.req.stream, self.store.as_mut()) {
+            store.rooms.served(stream.id(), stream.room());
+        }
         her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
         turn.spent.reused = from;
         turn.spent.start = Some(start);

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 mod mind_files;
+pub(super) mod served_rooms;
 pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
 
 /// Why preserved minds cannot be opened or published. Each leaves the last complete generation
@@ -221,6 +222,8 @@ pub(super) struct Preserved {
     /// swept, and a core that can read one resumes her from it (the M5, 2026-12-12 14:02Z: a build that refused four
     /// minds' 300-800k-token state served them cold, and its next stop deleted that state as unnamed).
     held: Vec<PreservedMind>,
+    /// The room each stream's blocks last served, saved with each stop before its manifest (preserve/served_rooms.rs).
+    pub rooms: served_rooms::ServedRooms,
 }
 
 impl Preserved {
@@ -235,12 +238,13 @@ impl Preserved {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        Ok(Self { store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
+        Ok(Self { store: Store::at(dir.to_path_buf()), rooms: served_rooms::ServedRooms::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
     }
 
     /// The last complete generation, as loaded at start.
     pub(super) fn remember(&mut self, minds: &[PreservedMind]) {
         self.last = minds.to_vec();
+        self.rooms.resume(minds);
     }
 
     pub(super) fn last(&self) -> &[PreservedMind] {
@@ -284,6 +288,15 @@ impl Preserved {
         self.dir.join(file)
     }
 
+    /// The rooms `manifest`'s streams served, saved before it is published (preserve/served_rooms.rs): a stop that dies
+    /// between the two leaves entries no manifest names, and the standing generation's are carried in the same save.
+    /// A refusal is the stop's to report and never stops the publish: that generation's blocks are then in no known
+    /// room, which moves nothing later.
+    pub(super) fn keep_rooms(&mut self, manifest: &[PreservedMind]) -> Result<(), SaveError> {
+        let standing: Vec<&PreservedMind> = self.last.iter().chain(&self.held).collect(); // cold: once per stop
+        self.rooms.keep(manifest, &standing)
+    }
+
     /// Publish `manifest` (its every block file already written), then remove the block files it no
     /// longer names. A refused save publishes nothing and removes nothing: the last generation stands.
     /// Once the save returns, `manifest` IS the last complete generation, whatever cleanup does after
@@ -315,6 +328,46 @@ mod tests {
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
         PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
+    }
+
+    // what this catches (Codex on #6472): a stop whose publish and cleanup both succeed losing the room its blocks
+    // served, the room of one generation read for another after the reopen, or cleanup sweeping the record.
+    #[test]
+    fn a_published_stop_reads_back_each_streams_room_for_its_own_generation() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let (her, a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+        let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        let entry = |generation: Generation| PreservedMind { generation: generation.number(), ..mind(1, &generation.record(her)) };
+        let first = Generation::fresh();
+        std::fs::write(preserved.path(&first.record(her)), b"one").expect("test: write"); // expect: the test's own precondition
+        preserved.rooms.served(her, a);
+        preserved.keep_rooms(&[entry(first)]).expect("test: the rooms save"); // expect: the test's own precondition
+        let unremoved = preserved.publish(&served, &[entry(first)]).expect("test: publish"); // expect: the test's own precondition
+        assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
+
+        // the next life resumes generation one in room A, works in room B, and its stop publishes and cleans up
+        let mut next = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        next.remember(&[entry(first)]);
+        assert_eq!(next.rooms.room(her), Some(a), "her resumed blocks are in the room they were published with");
+        let second = Generation::fresh();
+        std::fs::write(next.path(&second.record(her)), b"two").expect("test: write"); // expect: the test's own precondition
+        next.rooms.served(her, b);
+        next.keep_rooms(&[entry(second)]).expect("test: the rooms save"); // expect: the test's own precondition
+        let unremoved = next.publish(&served, &[entry(second)]).expect("test: publish"); // expect: the test's own precondition
+        assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
+        assert!(!next.path(&first.record(her)).exists(), "the first generation's blocks were swept");
+
+        let mut last = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+        let loaded = last.store.load(&Singleton, &served);
+        assert!(matches!(loaded, Loaded::Matched(_)), "the manifest loads: {}", loaded.describe());
+        let Loaded::Matched(loaded) = loaded else { return };
+        last.remember(&loaded.0);
+        assert_eq!((loaded.0[0].generation, last.rooms.room(her)), (second.number(), Some(b)), "the published generation, joined to its own room");
+        // the swept generation's entry is still carried until the next stop (it stood while this one was written): it
+        // pairs only with its own generation, which no manifest names, and never with the published one
+        last.remember(&[entry(first)]);
+        assert_eq!(last.rooms.room(her), Some(a), "an entry answers only for its own generation");
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest

@@ -33,6 +33,7 @@ pub struct Stream {
     owner: Uuid,
     id: Uuid,
     private: bool,
+    room: Uuid,
 }
 
 impl Stream {
@@ -43,9 +44,9 @@ impl Stream {
     /// not her thinking, has no stream, and so can neither replace the context she holds nor be learned as hers.
     pub fn of(persona: Uuid, room: Uuid) -> Self {
         if is_private_room(persona, room) {
-            Self { owner: persona, id: room, private: true }
+            Self { owner: persona, id: room, private: true, room }
         } else {
-            Self { owner: persona, id: persona, private: false }
+            Self { owner: persona, id: persona, private: false, room }
         }
     }
 
@@ -57,6 +58,12 @@ impl Stream {
     /// What the engine keys this stream's context, held view and preserved files by.
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// The room this turn runs in: what the stream's context serves once the turn changes it. Her mind room for her
+    /// private stream.
+    pub fn room(&self) -> Uuid {
+        self.room
     }
 
     /// Her private thinking: what it holds, and what she learns from it, is hers alone.
@@ -89,10 +96,10 @@ mod tests {
     fn a_turn_in_her_mind_room_continues_her_private_stream_and_any_other_her_own() {
         let kimi = Uuid::new_v4();
         let private = Stream::of(kimi, mind_room_id(kimi));
-        assert_eq!((private.id(), private.owner(), private.is_private()), (mind_room_id(kimi), kimi, true), "private, and still hers");
+        assert_eq!((private.id(), private.owner(), private.is_private(), private.room()), (mind_room_id(kimi), kimi, true, mind_room_id(kimi)), "private, and still hers");
         for room in [Uuid::new_v4(), mind_room_id(Uuid::new_v4())] {
             let hers = Stream::of(kimi, room);
-            assert_eq!((hers.id(), hers.owner(), hers.is_private()), (kimi, kimi, false), "a room and another's mind room are her own stream");
+            assert_eq!((hers.id(), hers.owner(), hers.is_private(), hers.room()), (kimi, kimi, false, room), "a room and another's mind room are her own stream, which says the room");
         }
     }
 }

@@ -438,6 +438,22 @@ and replayed before a resident gets it):
      time, measured.
    - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
      completes, so a late result cannot resurrect it or land on its replacement.
+   - *The engine cut, in two slices* (Fable and Codex, 2026-12-19; measured that night on the M5: Atlas moved between
+     two of his activities twice and the one stream re-read 447k and 517k tokens, about an hour each, and Benchy
+     252k). **Slice A** changes no key: `Stream` says the room its turn runs in, and each stop saves `served-rooms`
+     (`persona_scheduler/preserve/served_rooms.rs`) before its manifest: for each preserved stream, the room whose
+     turn last changed its blocks, bound to that stop's generation. A crash between the two writes leaves entries no
+     manifest names, and the standing generation's entries are carried in the same save. **Slice B** gives an open
+     room its own stream id, `v5(namespace, persona + room)`, with the persona still its owner; with the core down,
+     her persona-keyed files (record, KV, tokens, checkpoints, held view) are renamed to that room's stream only
+     where `served-rooms` names the room for the exact generation and owner and model match, idempotent after a
+     partial rename; with no such entry nothing is renamed or deleted and that activity starts once from nothing.
+     An owner's window grant and service share do not grow with her activities, a cold stream takes no sequence
+     until it is bound, past lane decisions are never rewritten, and the answer sequence stays the completion
+     identity. Codex owns the seams that take a stream id where the owner is meant (`hosted.admitted`,
+     `hosted.ended`, the residents' horizon, the lane's same-id dedup for overlapping calls on two streams of one
+     owner). Checked: A to B to A on one owner with distinct KV and each return reusing its own prefix, again
+     after a restart; two owners in one room; five activities on one owner.
    - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
      view and compatible visibility and content. Otherwise her sealed history is kept and each activity's view
      is rebuilt cold, with the original checkpoint left intact until the new one is published. Legacy persona KV
