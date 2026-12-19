@@ -194,7 +194,8 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
         // `.ckpr` (card ef91d28c) is a runtime rung's file, never named by any manifest: every publish reclaims the
         // ones this run's ladder left and the ones dead runs left; what cleanup cannot do rides this function's own
-        // channel — named, never fatal.
+        // channel — named, never fatal. A copy of us stopping beside a serving core would sweep her live rungs with
+        // it too: her next rewind refuses by type — a depth lost, never corruption.
         let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".ckpr"].iter().any(|suffix| name.ends_with(suffix));
         if ours && !named.contains(name) {
             out.push(path);
