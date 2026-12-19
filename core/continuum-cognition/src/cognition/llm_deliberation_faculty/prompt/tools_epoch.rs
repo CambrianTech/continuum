@@ -294,10 +294,12 @@ impl LlmDeliberationFaculty {
         if !binding.adapter.accepts_tail_tools(binding.requested_model()) {
             return None;
         }
+        // exactly the verbs `tools_offer` puts in the tail for a moves change: what is said is what is callable
+        let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let added: Vec<String> = {
             let held = self.tools_epoch.lock();
-            let held = held.as_ref()?;
+            let held = held.as_ref().filter(|held| held.moves != moves)?;
             self.surface.names_of(&fresh).into_iter().filter(|name| !held.names.contains(name)).collect() // cold: only names her moves add to a held head
         };
         let riding = self.surface.retained(&added, fresh.reason, None);
