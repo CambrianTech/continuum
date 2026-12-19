@@ -28,8 +28,10 @@ mod held;
 mod log;
 mod repeat;
 mod settled;
+mod shown;
 mod tail;
 pub use generated::HerTurn;
+pub use shown::{NewOccurrence, Shown};
 pub use tail::Judged;
 
 use allot::allot;
@@ -212,6 +214,10 @@ pub struct View<T: Block> {
     /// engine has not received holds nothing a claim must keep ([`Claim::held`]).
     #[serde(default)]
     sent_events: usize,
+    /// What the engine has served of her, for naming what a prompt shows her for the first time (`view/shown.rs`).
+    /// Never saved: a restored view does not know, and says so.
+    #[serde(skip)]
+    served: shown::Served,
     /// The tail of the prompt handed to the engine and not yet answered (`view/tail.rs`, [`View::offer_tail`]): its
     /// order is fixed from the hand-over, so her next act holds it before anything new arrives. Saved, so a restart
     /// extends the prompt her saved page was prefilling. Absent in a view saved before it, which had none in flight.
@@ -339,7 +345,9 @@ impl<T: Block> View<T> {
                 start.restored_chars += event.text.chars();
             }
         }
+        let served = self.served.carried(self.epoch.events(), next.epoch.events());
         *self = next;
+        self.served = served;
         Ok(start)
     }
 
@@ -451,6 +459,7 @@ impl<T: Block> View<T> {
             act: None,
             submitted: None,
             sent_events: 0,
+            served: shown::Served::default(),
             offered: Vec::new(),
             last_by_source: Vec::new(),
             settled: 0,
@@ -689,6 +698,7 @@ impl<T: Block> View<T> {
     /// so nothing may rewind past it and [`View::readmit`] answers `None` until the next act.
     pub fn sent(&mut self) {
         self.sent_events = self.epoch.events().len();
+        self.served.through(self.epoch.events().len());
         self.act = None;
         self.submitted = Some(self.receipt());
     }

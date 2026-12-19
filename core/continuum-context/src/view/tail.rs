@@ -36,6 +36,11 @@ pub struct Judged<T> {
 }
 
 impl<T: Block> Judged<T> {
+    /// The item it shows.
+    pub fn id(&self) -> &SourceId {
+        &self.id
+    }
+
     /// Her tail with no view to judge it against (none could start, or her view is not placed
     /// yet): every item at `level`, as a view that holds nothing judges it (nothing is held, so
     /// nothing is a repeat or already shown).

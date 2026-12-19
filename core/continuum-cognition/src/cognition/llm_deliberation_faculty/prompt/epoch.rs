@@ -71,6 +71,23 @@ impl LlmDeliberationFaculty {
         })
     }
 
+    /// What `prompt` shows her for the first time (`View::shown`): her view's blocks the engine never served, then
+    /// her act's tail as sent. `None` before her view starts.
+    pub(in super::super) fn view_shown(&self, activity: continuum_persona_engine::protocol::ActivityId, prompt: &DeliberationPromptView) -> Option<continuum_context::view::Shown> {
+        self.views.with(activity, |held| {
+            let view = held.as_ref()?;
+            let mut shown = view.shown(prompt.refit.view_len);
+            let start = prompt.refit.grounding_at.min(prompt.messages.len());
+            for (at, (judged, exact)) in prompt.sent_tail().into_iter().enumerate() {
+                match u32::try_from(start + at) {
+                    Ok(message) => shown.tail(message, judged, exact),
+                    Err(_) => shown.uncovered += 1, // past u32 messages: not placed
+                }
+            }
+            Some(shown)
+        })
+    }
+
     /// Her view's sources as claims in the window's one allocation, each `view/<source>`, priced by
     /// the view's own claims ([`continuum_context::view::claims`]) at `cost`, the allocation estimate her view
     /// starts by ([`AllocationEstimate`]): floor = the source folded or collapsed, want = the source whole

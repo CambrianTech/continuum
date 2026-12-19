@@ -339,6 +339,14 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub settled_messages: Option<u32>,
+    /// What this prompt shows her for the first time, each occurrence with the messages that render it
+    /// (`continuum_context::view::Shown`): the engine maps them to tokens, so a rewound prefill tells her new tokens
+    /// from her history laid down again. `None` when the prompt has no view; an empty list is a view that shows
+    /// nothing new.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    #[schemars(skip)] // set by her own cognition from her view, never a caller's parameter
+    pub shown: Option<continuum_context::view::Shown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,
@@ -418,6 +426,7 @@ impl TextGenerationRequest {
             tail_tools: None,
             view_messages: None,
             settled_messages: None,
+            shown: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
