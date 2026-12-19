@@ -364,9 +364,10 @@ mod tests {
         let Loaded::Matched(loaded) = loaded else { return };
         last.remember(&loaded.0);
         assert_eq!((loaded.0[0].generation, last.rooms.room(her)), (second.number(), Some(b)), "the published generation, joined to its own room");
-        // the swept generation's entry is gone with it: it names no room any more
+        // the swept generation's entry is still carried until the next stop (it stood while this one was written): it
+        // pairs only with its own generation, which no manifest names, and never with the published one
         last.remember(&[entry(first)]);
-        assert_eq!(last.rooms.room(her), None, "a generation no manifest names reads no room");
+        assert_eq!(last.rooms.room(her), Some(a), "an entry answers only for its own generation");
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
