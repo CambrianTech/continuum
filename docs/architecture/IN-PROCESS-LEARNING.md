@@ -247,6 +247,9 @@ Checked before a resident gets it (the last three are Codex's, on 8ea21bd35d):
 - one optimizer history per owner across A, B, A and a restart;
 - two streams of one owner in the same step never update her block twice and never serve a half-updated
   generation: the update lands at the existing completion boundary, with no reservation;
+- her shadow is never attached for an update on one stream while a walk of hers on that adapter is parked on
+  another (the fork's park and resume tickets name the sequence): checked by A, B, A with a pause mid-walk, reading
+  steps, lease count and each stream's K/V;
 - a crash between the pair's write and its provenance's leaves a whole old generation or a whole new one; a pair
   whose provenance is missing is never publishable.
 
