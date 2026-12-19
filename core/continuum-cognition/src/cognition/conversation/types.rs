@@ -79,9 +79,7 @@ impl PartialOrd for InboxMessage {
 // Binary heap is max-heap - higher priority pops first
 impl Ord for InboxMessage {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority
-            .partial_cmp(&other.priority)
-            .unwrap_or(Ordering::Equal)
+        self.priority.total_cmp(&other.priority)
     }
 }
 
@@ -123,9 +121,7 @@ impl PartialOrd for InboxTask {
 
 impl Ord for InboxTask {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority
-            .partial_cmp(&other.priority)
-            .unwrap_or(Ordering::Equal)
+        self.priority.total_cmp(&other.priority)
     }
 }
 
@@ -177,9 +173,7 @@ impl PartialOrd for QueueItem {
 
 impl Ord for QueueItem {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority()
-            .partial_cmp(&other.priority())
-            .unwrap_or(Ordering::Equal)
+        self.priority().total_cmp(&other.priority())
     }
 }
 

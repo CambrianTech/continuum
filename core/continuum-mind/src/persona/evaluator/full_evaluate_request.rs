@@ -381,7 +381,8 @@ pub fn full_evaluate(
 /// items a second time.
 ///
 /// Per `[[cognition-batches-per-channel-adapter]]`: cognition's
-/// `analyze` fires ONCE per `Vec<CoherentInput>`, regardless of how many items each channel
+/// `analyze` fires ONCE per `Vec<CoherentInput>` from
+/// `service_cycle_batched`, regardless of how many items each channel
 /// drained. This struct is what that single call returns per channel.
 #[derive(Debug, Clone)]
 pub struct BurstEvaluateResult {

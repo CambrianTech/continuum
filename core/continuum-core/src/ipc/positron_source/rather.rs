@@ -127,7 +127,7 @@ pub(crate) const PERSONA_VITALS: &str = "persona:vitals";
 /// Typed `persona:vitals` payload — one persona's live cognition readouts.
 ///
 /// Design B of the roster-vitals build: a persona **radiates** its own
-/// readouts (normalized `0..=100`) on the bus,
+/// `PersonaState` (energy/attention/compute, normalized `0..=100`) on the bus,
 /// and this projection **folds** it into that member's [`RosterSlotView::vitals`]
 /// by id — the same emit/subscribe organism messages + presence already use, so
 /// the persona-agnostic presence emitter never learns about personas. `member_id`

@@ -132,9 +132,10 @@ pub fn module_path_to_category(module_path: &str) -> &'static str {
         return "modules/data";
     }
     // Strip the crate prefix
-    let path = module_path
-        .strip_prefix("continuum_core::")
-        .unwrap_or(module_path);
+    let path = match module_path.strip_prefix("continuum_core::") {
+        Some(inside) => inside,
+        None => module_path,
+    };
 
     // Match first segment to determine category
     if path.starts_with("modules::data") {
@@ -186,7 +187,10 @@ pub fn module_path_to_category(module_path: &str) -> &'static str {
 
 /// Extract component name from module path (last segment).
 pub fn extract_component(module_path: &str) -> &str {
-    module_path.rsplit("::").next().unwrap_or(module_path)
+    match module_path.rsplit("::").next() {
+        Some(last) => last,
+        None => module_path,
+    }
 }
 
 /// Log at debug level, routed to the category derived from the caller's module path.

@@ -8,12 +8,22 @@
 //!  1. **Persist** the [`SentinelExecutionResult`] into the `sentinels`
 //!     entity's execution history.
 //!  2. **Escalate** an [`InboxTaskRecord`] into the `tasks` collection
-//!     for its owner. NOTHING READS THAT ROW: the module that was to
-//!     poll it never ran for any mind and is deleted. Card 61918980
-//!     replaces the row with a typed event its owner hears.
+//!     so the owning persona's tick (`ChannelModule::tick`) picks it
+//!     up and routes it through `PersonaInbox`. Same path for online
+//!     and offline personas — channel.rs is the single rendezvous.
 //!  3. **Store** the terminal event as a [`SentinelMemoryRecord`] in
 //!     the persona's `memories` collection so it surfaces in
 //!     subsequent RAG recalls (engram pipeline).
+//!
+//! ## Why one path, not two
+//!
+//! The TS version branched on `getPersonaInbox(...)` — online personas
+//! got an in-memory `inbox.enqueue`, offline personas got a `DataCreate`.
+//! Two code paths, same outcome. The substrate-native version unifies
+//! on `data/create` because `ChannelModule::tick` (continuum-core `modules::channel`)
+//! polls the `tasks` collection on every tick and routes pending tasks
+//! into the live `PersonaInbox` per persona. The channel tick IS the
+//! online/offline rendezvous — escalation doesn't need to know.
 //!
 //! ## Why typed structs all the way down
 //!
@@ -146,8 +156,9 @@ struct SentinelExecutionResult {
     error: Option<String>,
 }
 
-/// One row in the `tasks` collection, with the sentinel-specific metadata bundle. Nothing
-/// reads it (card 61918980).
+/// One row in the `tasks` collection. Shape matches what
+/// `ChannelModule::data_to_task_queue_item` (continuum-core `modules::channel`)
+/// reads out, plus the sentinel-specific metadata bundle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InboxTaskRecord {
@@ -165,7 +176,8 @@ struct InboxTaskRecord {
     /// (the persona's subconscious sentinel created it).
     assignee_id: Uuid,
     created_by: Uuid,
-    /// `"sentinel"`: the row's domain.
+    /// `"sentinel"` so `ChannelModule::tick` (continuum-core `modules::channel`)
+    /// can filter by domain.
     domain: &'static str,
     /// `"sentinel-complete"` / `"sentinel-failed"` /
     /// `"sentinel-escalation"`.
@@ -182,7 +194,8 @@ struct InboxTaskRecord {
     /// Creation time (ms since UNIX epoch).
     timestamp: u64,
     /// Sentinel-specific fields the inbox UI surfaces. Kept as a
-    /// nested object.
+    /// nested object (matches TS shape) so the channel tick doesn't
+    /// flatten unrelated fields into its filter.
     metadata: SentinelInboxTaskMetadata,
 }
 
@@ -602,7 +615,9 @@ mod tests {
     }
 
     // what this catches: InboxTaskRecord -> JSON must roundtrip with
-    // camelCase field names, the shape the `tasks` collection stores.
+    // camelCase field names. ChannelModule::data_to_task_queue_item
+    // reads camelCase; a serde rename slip-up here silently breaks
+    // every sentinel escalation.
     #[test]
     fn inbox_task_record_serializes_camelcase() {
         let record = InboxTaskRecord {

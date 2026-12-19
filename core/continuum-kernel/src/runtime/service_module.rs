@@ -252,7 +252,8 @@ pub trait ServiceModule: Send + Sync + Any {
     /// The tick cadence the module wants NOW, when it differs from what
     /// [`ModuleConfig::tick_interval`] declared at registration. The runtime's tick loop
     /// reads THIS each iteration — never `config()`: rebuilding the whole `ModuleConfig`
-    /// per tick for every module (a persona at 250 ms) was one of the twenty re-derivations on card 948c30c2
+    /// per tick for every module (a persona at 250 ms; `ChannelModule` behind an
+    /// `RwLock` read + clone) was one of the twenty re-derivations on card 948c30c2
     /// (Joel: "rederiving = outrageously expensive CPU everywhere"). Default `None` =
     /// the registered cadence stands. A module whose cadence moves at runtime
     /// overrides this with the cheapest read it has.
