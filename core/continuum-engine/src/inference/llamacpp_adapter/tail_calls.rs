@@ -48,9 +48,7 @@ pub(super) struct TailCalls {
     pub head: usize,
     /// Verbs her tail carried.
     pub tail: usize,
-    /// Times her output contains a tail verb's wire name, wherever it stands: a call, prose, an argument, or
-    /// part of a longer name. An upper bound on her attempts, never a count of them.
-    pub mentions: usize,
+    pub mentions: Mentions,
     pub parse: Parse,
     /// Calls her turn settled on: the parser's, or those read from her text when it read none.
     pub settled: Calls,
@@ -60,13 +58,33 @@ fn tail_of(request: &TextGenerationRequest) -> impl Iterator<Item = &NativeToolS
     request.tail_tools.iter().flat_map(|tail| tail.iter())
 }
 
-/// Times `written` (her whole output, as the engine gave it) contains the wire name of a verb `request`'s tail carries.
-pub(super) fn mentions(request: &TextGenerationRequest, written: &str) -> usize {
-    tail_of(request).map(|verb| written.matches(verb.name.as_str()).count()).sum()
+/// Where her output (whole, as the engine gave it) names a verb her tail carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Mentions {
+    /// Times the wire name appears anywhere: a call, prose, an argument, or part of a longer name. An upper bound
+    /// on her attempts, never a count of them.
+    pub named: usize,
+    /// Of those, times the name directly follows `=` or `"`: the two ways a chat template opens a call by name
+    /// (`<function=name>`, `"name": "name"`). Diagnostic only, as `wrote_nothing`'s marker is: a mark in generated
+    /// text is never authority to dispatch a call. Marks with no parsed tail call say she opened one nothing read.
+    pub marked: usize,
+}
+
+pub(super) fn mentions(request: &TextGenerationRequest, written: &str) -> Mentions {
+    let mut found = Mentions::default();
+    for verb in tail_of(request) {
+        for (at, _) in written.match_indices(verb.name.as_str()) {
+            found.named += 1;
+            if written[..at].ends_with(['=', '"']) {
+                found.marked += 1;
+            }
+        }
+    }
+    found
 }
 
 impl TailCalls {
-    pub(super) fn of(request: &TextGenerationRequest, mentions: usize, parse: Parse, settled: Option<&[ToolCall]>) -> Self {
+    pub(super) fn of(request: &TextGenerationRequest, mentions: Mentions, parse: Parse, settled: Option<&[ToolCall]>) -> Self {
         Self { head: request.tools.iter().map(|head| head.len()).sum(), tail: tail_of(request).count(), mentions, parse, settled: Calls::of(request, settled) }
     }
 }
@@ -94,7 +112,8 @@ impl Exit<'_> {
             tok_per_sec = ?(seconds > 0.0).then(|| self.tokens as f64 / seconds),
             head = self.tail.head,
             tail = self.tail.tail,
-            tail_mentions = self.tail.mentions,
+            tail_named = self.tail.mentions.named,
+            tail_marked = self.tail.mentions.marked,
             parse = ?self.tail.parse,
             settled = self.tail.settled.all,
             settled_tail = self.tail.settled.tail,
@@ -129,23 +148,26 @@ mod tests {
         let (one_head, one_tail) = (Calls { all: 1, tail: 0 }, Calls { all: 1, tail: 1 });
 
         let never = read("<function=code_shell>", &shell, Some(&shell));
-        assert_eq!((never.mentions, never.parse, never.settled), (0, Parse::Read(one_head), one_head), "she never named it");
+        assert_eq!((never.mentions.named, never.parse, never.settled), (0, Parse::Read(one_head), one_head), "she never named it");
 
         // a head call whose arguments mention the tail verb: one call, none of the tail
         let mixed = read("<function=code_shell> echo work_review", &shell, Some(&shell));
-        assert_eq!((mixed.mentions, mixed.parse, mixed.settled), (1, Parse::Read(one_head), one_head), "a mention is not a call");
+        assert_eq!((mixed.mentions, mixed.parse, mixed.settled), (Mentions { named: 1, marked: 0 }, Parse::Read(one_head), one_head), "a mention is not a call");
 
         let called = read("<function=work_review>", &review, Some(&review));
-        assert_eq!((called.mentions, called.parse, called.settled, called.head, called.tail), (1, Parse::Read(one_tail), one_tail, 1, 1), "her call settled");
+        assert_eq!((called.mentions, called.parse, called.settled, called.head, called.tail), (Mentions { named: 1, marked: 1 }, Parse::Read(one_tail), one_tail, 1, 1), "her call settled");
 
         // read by the parser and gone at settle: apart from `mixed` only by the parsed tail count
         let dropped = read("<function=work_review>", &review, None);
         assert_eq!((dropped.parse, dropped.settled), (Parse::Read(one_tail), Calls::default()), "a parsed tail call that did not settle");
 
         let refused = TailCalls::of(&request, mentions(&request, "<function=work_review"), Parse::Refused, None);
-        assert_eq!((refused.parse, refused.mentions, refused.settled), (Parse::Refused, 1, Calls::default()), "a refusal is said, with what she named");
+        assert_eq!((refused.parse, refused.mentions.marked, refused.settled), (Parse::Refused, 1, Calls::default()), "a refusal is said, with what she named");
 
         // a longer name containing the verb's counts as a mention: an upper bound, said so in the field's doc
-        assert_eq!(mentions(&request, "work_review_all work_review"), 2);
+        assert_eq!(mentions(&request, "work_review_all work_review").named, 2);
+        // the JSON way of opening a call by name is marked too; she opened one and nothing read it
+        let unread = read(r#"I will {"name": "work_review"}"#, &shell, Some(&shell));
+        assert_eq!((unread.mentions.marked, unread.parse), (1, Parse::Read(one_head)), "a call she opened that the parser did not read");
     }
 }
