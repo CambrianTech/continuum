@@ -441,23 +441,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
-        // Parse the wire-format persona_id (Option<String> on the public
-        // request type) to Option<Uuid> for the typed scheduler API. A
-        // malformed UUID drops to None rather than failing the request —
-        // the request itself is still valid, we just can't attribute its
-        // KV bytes per-persona. The registry's drift-detection sanity
-        // check will surface this if it becomes systemic.
-        let persona_id: Option<uuid::Uuid> = request
-            .persona_id
-            .as_deref()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok());
-        // The stream this turn continues: her mind room's for a turn there (her private thinking,
-        // PRIVACY-OF-THOUGHT §4-5), else her own. Each is kept whole and switched by pointer, so moving
-        // between thinking privately and acting in a room never prefills either again (the M5,
-        // 2026-12-01: her two views on one stream rewrote ~130k tokens from her shared prefix at each
-        // move). Decided here for every turn, whoever sent it; learning stays with her own stream.
-        let room: Option<uuid::Uuid> = request.room_id.as_deref().and_then(|s| uuid::Uuid::parse_str(s).ok());
-        let stream: Option<uuid::Uuid> = persona_id.map(|persona| continuum_base::mind_room::stream_of(persona, room));
+        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref()).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the
@@ -501,7 +485,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         .map(|gene| backend_for_blocking.wear_gene(gene))
                         .collect::<Result<Vec<_>, _>>()?;
                     backend_for_blocking.submit_for_persona(
-                        allocation, persona_id, stream,
+                        allocation, stream,
                         crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
                             Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? }, // cold: the refusal's text, only when a render refuses
                             None => match spliced_for_blocking.as_deref() {

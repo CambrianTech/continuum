@@ -130,7 +130,7 @@
         let turn = |text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
             let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
-            { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, Some(her), Some(her), prompt, tokens, sampler, &[], Vec::new()).expect("test: the turn submits") } // expect: the test's own precondition
+            { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, Some(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), prompt, tokens, sampler, &[], Vec::new()).expect("test: the turn submits") } // expect: the test's own precondition
         };
         let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
         long.until_first_token().await; // her turn is running: the next turn arrives while she decodes
@@ -228,7 +228,7 @@
             let her = uuid::Uuid::new_v4();
             let turn = |text: &'static str| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
+                backend.submit_for_persona(allocation, Some(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
             };
             let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
@@ -357,7 +357,7 @@
                 let turn = |who: uuid::Uuid, text: &str| {
                     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
                     let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
-                    backend.submit_for_persona(allocation, Some(who), Some(who), prompt, 16, sampler, &[], vec![served.clone()]).expect("test: the turn submits")
+                    backend.submit_for_persona(allocation, Some(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 16, sampler, &[], vec![served.clone()]).expect("test: the turn submits")
                 };
                 let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
                 let ask = |history: &str, said: &str, question: &str| format!("{history}{said}<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n");
@@ -567,7 +567,7 @@
             let submit = |who: uuid::Uuid, text: &str, stable: Option<&str>, max: usize| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
                 let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
-                backend.submit_for_persona(allocation, Some(who), Some(who), turn, max, sampler, &[], Vec::new()).expect("test: the turn submits")
+                backend.submit_for_persona(allocation, Some(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), turn, max, sampler, &[], Vec::new()).expect("test: the turn submits")
             };
             // BENCH_COLD=1: the last mind skips the warm-up, so her measured turn prefills her whole depth while the others
             // decode: the shape a mixed step serves (a prefilling mind's chunk with each decoding mind's token beside it)
