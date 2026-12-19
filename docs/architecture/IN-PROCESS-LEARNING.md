@@ -344,7 +344,8 @@ The shape, all of it existing owners:
   stream of its own (`continuum_base::mind_room::Stream`: one more arm, keyed by her and that room; it changes no
   existing stream's id, so no cache goes cold and Codex's conditions for the per-room change do not bind it). Her
   conversation's cache is untouched because it is a different stream, which is what the November workaround was
-  for; consecutive reviews share their head and are reused, which the workaround threw away.
+  for. What a stable stream alone reuses is small (see the answer below): only the lens's system prompt is common
+  to two reviews.
 - **No timer and no retry.** A boundary is durable state that stays pending until its clusters are reviewed. The
   part offers the work; the lane decides when it fits (THE-LANE-ON-SAGE.md: "The mind decides what to learn. The
   lane decides when it fits"), in the background class with aging, so it is never starved and never holds a waiting
@@ -364,9 +365,20 @@ an event it hears, never a future it waits on.
 
 Gate, the M5, matched 15-minute windows before and after: dream reviews served above zero with none admitted as a
 one-off; their reuse measured (zero today); no boundary older than the window with clusters unreviewed while the
-lane had background share to give; residents' turn p50 and p90 not worse. Open, to answer from the code before it
-is built: whether a review's prompt carries whole nested transcripts (Codex's question from the 5090's 107k to 118k
-reviews), which decides how much of each review is shared head.
+lane had background share to give; residents' turn p50 and p90 not worse.
+
+**What a review's prompt is** (read at `distiller.rs:218-300` and `:459-472`, answering Codex): the lens's system
+prompt, then ONE user message: the cluster's engrams, each whole and numbered, up to a character budget, then her
+prior beliefs under the same budget. Two things follow:
+- the first engram always goes in whole, whatever its size (`observations_block`: "Always includes at least the
+  first engram"), so one engram that holds a transcript is a review of that transcript's size. Whether that is what
+  made the 5090's 107k to 118k reviews is read from the engram sizes of those clusters, not yet done;
+- nothing but the system prompt is common to two reviews, so every review is almost all fresh tokens on any stream.
+So the stream fixes the starvation and the timer, and the cost needs the chapter's own form: a dream's spans are
+rows she already holds (`LabelSource`, "from an exact checkpoint or prefilled from the engram"), named by handle,
+and a review reads them where they are instead of re-rendering her memories as text into a new prompt. Until then,
+an engram enters a review at the level its size allows (its summary with a handle, `continuum-context` `levels`),
+never whole past the review's room.
 
 ### Teaching as an activity
 
