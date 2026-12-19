@@ -545,8 +545,7 @@ impl LlamaCppBackend {
     pub fn submit_for_persona(
         &self,
         allocation: GenerationAllocation,
-        persona_id: Option<uuid::Uuid>,
-        stream: Option<uuid::Uuid>,
+        stream: Option<continuum_base::mind_room::Stream>,
         turn: TurnPrompt<'_>,
         max_tokens: usize,
         sampler: llama::TurnSampler,
@@ -563,7 +562,7 @@ impl LlamaCppBackend {
         let prompt = match turn.text {
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
-                let (tokens, seams) = self.held_views.prepare(&self.model, stream, whole)?;
+                let (tokens, seams) = self.held_views.prepare(&self.model, stream.map(|stream| stream.id()), whole)?;
                 Prompt::Whole { tokens, seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
@@ -575,7 +574,7 @@ impl LlamaCppBackend {
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks()?;
-                let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?;
+                let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.map(|stream| stream.id()), parts, frame)?;
                 Prompt::Whole { tokens, seams }
             }
         };
@@ -589,7 +588,6 @@ impl LlamaCppBackend {
             stop_sequences: stop_sequences.iter().map(|s| s.to_string()).collect(),
             active_loras: worn,
             response_tx,
-            persona_id,
             stream,
             urgency: turn.urgency,
             request: turn.request,

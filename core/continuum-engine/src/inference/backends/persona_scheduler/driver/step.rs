@@ -198,9 +198,10 @@ impl Driver<'_, '_> {
         // only row is the one she samples from has nothing to learn.
         // Only what she newly lived learns: an appended tail. A rewind or a restart re-prefills history she already
         // lived (the M5 08:09-08:24Z, a2cab54f1a: learning on post-restart re-prefill took 399 s of 900, 1 act against
-        // 21), and a one-off turn is not hers.
-        let lived = !turn.one_off && matches!(turn.spent.start, Some(crate::inference::engine_turn::Start::Append));
-        let learns = if !lived || (end - pos == 1 && end == turn.prompt.len()) { None } else { self.in_work_learns(turn.id) };
+        // 21), and a one-off turn is not hers. Her private thinking never learns: no shadow is grown, attached or
+        // stepped for it (PRIVACY-OF-THOUGHT §5; the M5 to 2026-12-19: three minds' mind-room streams each grew and
+        // committed a shadow of their own, 54, 90 and 7 commits in the probes kept).
+        let learns = if !turn.learns() || (end - pos == 1 && end == turn.prompt.len()) { None } else { self.in_work_learns(turn.id) };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
         // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
         let end = if learns.is_some() && end == turn.prompt.len() { end - 1 } else { end };

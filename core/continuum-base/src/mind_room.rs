@@ -24,14 +24,41 @@ pub fn is_private_room(persona: Uuid, room: Uuid) -> bool {
     room == mind_room_id(persona)
 }
 
-/// The stream of hers a turn in `room` continues: her mind room's for a turn there, her own otherwise.
-/// The engine keeps each stream's context whole and switches between them by pointer, so moving
-/// between thinking privately and acting in a room never prefills either again; learning stays with
-/// her own stream, so private thinking is never trained on (PRIVACY-OF-THOUGHT §5).
-pub fn stream_of(persona: Uuid, room: Option<Uuid>) -> Uuid {
-    match room {
-        Some(room) if is_private_room(persona, room) => room,
-        _ => persona,
+/// One of her streams in the engine: whose it is, the id the engine keys its context by, and whether it is her
+/// private thinking. Made only by [`Stream::of`], so privacy is decided once, from her identity and the room, and
+/// every later reader (her learning first: PRIVACY-OF-THOUGHT §5, no private row trains without her consent) asks
+/// the stream, never compares ids again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stream {
+    owner: Uuid,
+    id: Uuid,
+    private: bool,
+}
+
+impl Stream {
+    /// The stream of `persona`'s a turn in `room` continues: her mind room's for a turn there, her own otherwise.
+    /// The engine keeps each stream's context whole and switches between them by pointer, so moving between
+    /// thinking privately and acting in a room never prefills either again.
+    pub fn of(persona: Uuid, room: Option<Uuid>) -> Self {
+        match room {
+            Some(room) if is_private_room(persona, room) => Self { owner: persona, id: room, private: true },
+            _ => Self { owner: persona, id: persona, private: false },
+        }
+    }
+
+    /// Whose stream it is: who she is for learning, fairness and resources, whichever stream of hers runs.
+    pub fn owner(&self) -> Uuid {
+        self.owner
+    }
+
+    /// What the engine keys this stream's context, held view and preserved files by.
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    /// Her private thinking: never a training row.
+    pub fn is_private(&self) -> bool {
+        self.private
     }
 }
 
@@ -53,14 +80,16 @@ mod tests {
     }
 
     // what this catches: her private thinking and her acting sharing one stream in the engine (each
-    // move between them rewrote ~130k tokens on the M5, 2026-12-01), or someone else's room taken
-    // for a private one.
+    // move between them rewrote ~130k tokens on the M5, 2026-12-01), someone else's room taken for a
+    // private one, or a private stream that no longer says so (it would train: the M5, 2026-12-19).
     #[test]
     fn a_turn_in_her_mind_room_continues_her_private_stream_and_any_other_her_own() {
         let kimi = Uuid::new_v4();
-        assert_eq!(stream_of(kimi, Some(mind_room_id(kimi))), mind_room_id(kimi), "private");
-        assert_eq!(stream_of(kimi, Some(Uuid::new_v4())), kimi, "a room is hers");
-        assert_eq!(stream_of(kimi, None), kimi, "no room is hers");
-        assert_eq!(stream_of(kimi, Some(mind_room_id(Uuid::new_v4()))), kimi, "another's mind room is not private for her");
+        let private = Stream::of(kimi, Some(mind_room_id(kimi)));
+        assert_eq!((private.id(), private.owner(), private.is_private()), (mind_room_id(kimi), kimi, true), "private, and still hers");
+        for room in [Some(Uuid::new_v4()), None, Some(mind_room_id(Uuid::new_v4()))] {
+            let hers = Stream::of(kimi, room);
+            assert_eq!((hers.id(), hers.owner(), hers.is_private()), (kimi, kimi, false), "a room, no room and another's mind room are her own stream");
+        }
     }
 }
