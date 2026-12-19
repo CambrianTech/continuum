@@ -113,6 +113,14 @@ policy, and a new policy is tried on recorded history without changing the produ
   of cancellation: no timeout around a request, no retry on a timer. Work that cannot run now waits its turn
   with its need stated; a timeout that abandons it and a tick that submits it again grow the queue by one each
   time (the same M5 window: queue depth 23 to 132).
+- **Everything done for a mind is done by her, attached to her** (Joel, 2026-12-19: "minds not being attached
+  and in charge of their own destiny is insane. You're managing an event based mind with outside ratchets too
+  much"). Dreaming, review, recall, learning and rest are her own parts on her own bus, woken by her own events,
+  with her identity on every request they make and their need folded into hers. The substrate does two things
+  only: it shares the Core among minds by the need they state, and it moves their memory. It never launches work
+  about her from outside, never ends, drops or re-plans her act by a budget, count or timer of its own, and never
+  decides when she thinks. A check outside her that can stop her is listed in the audit below until it is
+  deleted or becomes a fact she perceives and acts on herself.
 - **A ready mind waits only for the Core.** Anything else on a turn's path that can refuse, defer, hold or end
   it is a defect with a file and a line until this chapter or [THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md) names
   why it must exist. The step loop's thread never writes a file or waits on another stage's reply.
