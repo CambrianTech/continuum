@@ -6,7 +6,7 @@
 //! source keeps its newest first.
 
 use continuum_context::view::Pricing;
-use continuum_sage::decide::cases::start::{Action, Start};
+use continuum_sage::decide::cases::start::Action;
 
 use super::*;
 
