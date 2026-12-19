@@ -186,7 +186,7 @@ impl<'a> ChatBurst<'a> {
 /// Per `[[no-fallbacks-ever]]`: this view is responsible ONLY for the
 /// Chat domain, and its input type says so: it takes a [`ChatBurst`],
 /// which only [`ChatBurst::of`] builds from a `CoherentUnit::Chat`. The
-/// dispatch layer (`ChannelRegistry::interpret_for_domain`) routes every
+/// dispatch layer routes every
 /// other unit to the typed `CoherentInput::Other` construction inline.
 /// (This view used to take any unit and panic on a non-Chat one; silent
 /// fallthrough to `Other` before that was flagged as a fallback that

@@ -9,8 +9,8 @@
 //! ([[grid-distributed-cognition]]). Mirrors the own-task + `interval` + bus
 //! shape of [`crate::ipc::positron_presence::spawn_presence_emitter`].
 //!
-//! **Vitals = what the living brain actually computes** (NOT a service_loop-era
-//! `PersonaState.energy` the `WorkspaceCycle` never tracks):
+//! **Vitals = what the living brain actually computes** (never an energy or tiredness
+//! counter: no mind has one):
 //! - `activity` — the `cycle_count()` DELTA over the interval, the true
 //!   "thinking-right-now" pulse (idle = 0, busy = high).
 //! - `queue`    — the persona's staged UNREAD depth summed across its

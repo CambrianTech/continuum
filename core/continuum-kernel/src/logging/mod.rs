@@ -155,8 +155,6 @@ pub fn module_path_to_category(module_path: &str) -> &'static str {
         "modules/rag"
     } else if path.starts_with("modules::cognition") {
         "modules/cognition"
-    } else if path.starts_with("modules::channel") {
-        "modules/channel"
     } else if path.starts_with("modules::health") {
         "modules/health"
     } else if path.starts_with("modules::models") {

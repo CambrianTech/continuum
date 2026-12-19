@@ -106,9 +106,7 @@ pub fn start_server(
     // The trainer resolves every submission's base on the same live catalog `models/*` mutates, so a
     // model pulled after boot is learnable at once (card 2948758f).
     let trainer_models = Arc::clone(&model_catalog);
-    let cognition_modules::CognitionHandles {
-        channel_registries,
-    } = cognition_modules::register_cognition_and_memory_modules(
+    cognition_modules::register_cognition_and_memory_modules(
         &runtime,
         &gpu_manager,
         &memory_manager,
@@ -269,7 +267,6 @@ pub fn start_server(
         rt_handle,
         memory_manager,
         runtime,
-        channel_registries,
         call_plane.voice_service,
         audio_pool,
         file_engines,
