@@ -576,6 +576,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
         // is its text.
         let end = facts.end.generation_end();
+        let tail_written = super::tail_calls::written(&request, &written);
         let (text, reasoning, tool_calls) = match chat_render {
             Some(render) => match super::chat_turn::parse_turn(render, llama::Said::new(&written, &ids), end) {
                 Ok(turn) => {
@@ -587,7 +588,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
             },
             None => (written, None, None),
         };
+        let parsed = tool_calls.as_ref().map_or(0, Vec::len);
         let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
+        super::tail_calls::probe(&request, tail_written, parsed, tool_calls.as_deref());
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());
 
