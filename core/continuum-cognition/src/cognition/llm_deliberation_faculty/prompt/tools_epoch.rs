@@ -95,6 +95,36 @@ pub(in super::super) struct ToolsOffer {
     adopt: Option<SelectedSurface>,
 }
 
+/// This act's hands before they are priced: the surface it sends, selected once an act, and the verbs her held
+/// cards' moves add to its tail. The tail is callable and never rendered (the engine's parser and grammar accept
+/// it; her prompt is her head), so what rides it is said in her view or she cannot know it is hers (the M5,
+/// 2026-12-19 03:17Z, build 2b75c83685: Benchy held a review card whose `work/review` had ridden her tail since
+/// 02:26Z, reported the verb absent, and went to the shell).
+pub(in super::super) struct Hands {
+    surface: SelectedSurface,
+    kept: bool,
+    moves: Vec<String>,
+    adopt: Option<SelectedSurface>,
+    /// The verbs her moves added to the tail this epoch, exactly as the request carries them.
+    riding: Vec<crate::ai::types::NativeToolSpec>,
+    /// The levels her held head shows its verbs at.
+    levels: Option<Vec<usize>>,
+}
+
+impl Hands {
+    /// The verbs riding her tail, as her view's block ([`TAIL_MOVES`]); `None` when none ride it.
+    pub(in super::super) fn said(&self) -> Option<String> {
+        if self.riding.is_empty() {
+            return None;
+        }
+        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now, and you call them exactly as you call the ones listed there:");
+        for spec in &self.riding {
+            say_tool(&mut said, spec);
+        }
+        Some(said)
+    }
+}
+
 impl ToolsOffer {
     /// Her hands as the allocation's head part: what she acts through, so a price choice never shows
     /// a verb below its summary (`continuum_context::ladder::Consumer::Actionable`).
@@ -160,6 +190,11 @@ impl LlmDeliberationFaculty {
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
     pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
+        self.offer_of(self.hands(ws), charge)
+    }
+
+    /// This act's hands, selected once: the surface it sends and the verbs her moves add to its tail.
+    pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
         self.resume_head();
         let held = self.tools_epoch.lock().clone();
         let sent_head = self.sent_head_handles();
@@ -175,6 +210,7 @@ impl LlmDeliberationFaculty {
         // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
         // resumed warm).
         let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
+        let mut riding = Vec::new();
         let (surface, kept, adopt) = match held.as_ref() {
             // A move needs a verb her head lacks and the server takes no tail: it would reach her
             // only at her head's next epoch, hours away on a long context (Atlas on the M5,
@@ -222,9 +258,9 @@ impl LlmDeliberationFaculty {
                     // The verbs her new moves add that the held head lacks ride the tail now.
                     let head = self.surface.names_of(&sent);
                     let added = self.surface.names_of(&fresh).into_iter().filter(|name| !head.contains(name)).collect::<Vec<_>>();
-                    let riding = self.surface.retained(&added, fresh.reason, None).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
-                    let riding: Vec<_> = riding.into_iter().filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name)).collect();
-                    sent.tail.extend(riding);
+                    let added = self.surface.retained(&added, fresh.reason, None).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
+                    riding = added.into_iter().filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name)).collect();
+                    sent.tail.extend(riding.iter().cloned());
                 }
                 // Her next epoch renders this build's text, whether her moves or the build changed it.
                 if changed || sent_head.as_ref().is_some_and(|sent| self.head_is_stale(held, sent)) {
@@ -234,9 +270,18 @@ impl LlmDeliberationFaculty {
             }
             None => (fresh, false, None),
         };
+        if !tail_rides {
+            riding.clear(); // a server that takes no tail makes none of them callable: nothing to say
+        }
+        Hands { surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
+    }
+
+    /// `hands` as the allocation's consumer, its verbs leveled at this act's price.
+    pub(in super::super) fn offer_of(&self, hands: Hands, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
+        let Hands { surface, kept, moves, adopt, levels, .. } = hands;
         let set = self.tool_set_of(&surface, &moves);
         let leveled = set.leveled(charge);
-        let held = held.as_ref().and_then(|held| set.rungs_of(&leveled, &held.levels));
+        let held = levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels));
         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
     }
 
@@ -279,34 +324,6 @@ impl LlmDeliberationFaculty {
                 VerbChange::Changed { now } => say_tool(&mut said, now),
                 VerbChange::Withdrawn { verb } => said.push_str(&format!("\n{verb}: no longer available")),
             }
-        }
-        Some(said)
-    }
-
-    /// The verbs her held cards' moves need that the head she holds does not list, said as her view's block; `None`
-    /// when her head lists them all, or when her server takes no tail (her head turns over for them instead). They
-    /// ride the request's tail, where the engine's parser and grammar accept them without rendering them: callable,
-    /// and invisible to her unless said (the M5, 2026-12-19 03:17Z, build 2b75c83685: Benchy held a review
-    /// card whose `work/review` had ridden her tail since 02:26Z, reported the verb absent, and went to the shell).
-    pub(in super::super) fn tail_moves(&self, ws: &Workspace) -> Option<String> {
-        self.resume_head();
-        let binding = self.binding.load();
-        if !binding.adapter.accepts_tail_tools(binding.requested_model()) {
-            return None;
-        }
-        // exactly the verbs `tools_offer` puts in the tail for a moves change: what is said is what is callable
-        let moves = ws.held.move_commands();
-        let fresh = self.select_tool_surface(ws);
-        let added: Vec<String> = {
-            let held = self.tools_epoch.lock();
-            let held = held.as_ref().filter(|held| held.moves != moves)?;
-            self.surface.names_of(&fresh).into_iter().filter(|name| !held.names.contains(name)).collect() // cold: only names her moves add to a held head
-        };
-        let riding = self.surface.retained(&added, fresh.reason, None);
-        let riding = riding.specs.as_deref().filter(|specs| !specs.is_empty())?;
-        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now, and you call them exactly as you call the ones listed there:");
-        for spec in riding {
-            say_tool(&mut said, spec);
         }
         Some(said)
     }

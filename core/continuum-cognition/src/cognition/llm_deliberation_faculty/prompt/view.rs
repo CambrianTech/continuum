@@ -235,7 +235,8 @@ impl LlmDeliberationFaculty {
             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::HEAD_CHANGES, changes)
         }));
         // The verbs her held cards need that her head does not list: they ride the tail, callable and unseen unless said.
-        all_messages.streams.blocks.extend(self.tail_moves(ws).map(|more| {
+        let hands = self.hands(ws);
+        all_messages.streams.blocks.extend(hands.said().map(|more| {
             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::TAIL_MOVES, more)
         }));
         // Her view leads the history: this act appends to it, and everything after it (the clock,
@@ -291,7 +292,7 @@ impl LlmDeliberationFaculty {
         let newest = self.newest_result_claim(&all_messages);
         // Her hands and her framing (the head of her prompt), and her grounding: each a consumer
         // whose levels come from its items' shapes and whose hard limit is derived from them.
-        let tools_offer = self.tools_offer(ws, &claim);
+        let tools_offer = self.offer_of(hands, &claim);
         let held_menu = self.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
         let framing_offer = self.framing_offer(ws, tools_offer.names(), held_menu.as_ref(), &claim);
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
