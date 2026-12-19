@@ -671,3 +671,23 @@ build the counterfactual prompt; a capture that holds only the rendered prompt c
 this section, 2026-12-19). Gate: at a start, the kept prefix under "order preserved" is at least today's, and
 reaches the first source whose rendered tokens changed. Live: re-processed tokens per act against appended tokens
 (the FIFO health number), and no `diverged` whose `shared_tokens` ends inside the head.
+
+### Can a genome gene be a list of weight page swaps? (Joel + Codex, 2026-12-19)
+
+- **Learn a different view of frozen weights.** [PTE tuning](https://github.com/alesha-pro/weird-silicon/tree/main/02-pte-tuning)
+  learns which pairs of 4 KiB pages to exchange in eight Qwen3-8B BF16 MLP gate projections. Each page
+  holds half a row. Linux can give each process its own view of the same read-only weights, so the usual
+  matrix multiply runs without an extra adapter multiply. The authors report 18–23 KiB per adapter and
+  lower exact-match scores than rank-8 LoRA on both tasks. That size describes the swap list alone.
+  Could a mind fetch a small specialization from the global gene pool, try it on her work, and share an
+  improved descendant? Bind the list to the exact base digest, tensor layout and precision. A permutation
+  changes which weights act together. It cannot introduce new values.
+  **First test.** Compare frozen, shuffled swaps with the same budget, learned swaps, LoRA and swaps plus
+  a small LoRA correction on the same unseen tasks after reload. Verify the mapped result against an
+  explicit permutation, exact restoration of the base and an unchanged neighbouring mind. Concurrent
+  minds in one process need separate views. Never remap a shared address under an in-flight request.
+  **Hardware test.** Probe legal mapping sizes on the 5090 and M5. The authors measured 2 MiB CUDA
+  granularity on a 3090. Check our quantized block boundaries and scales before trying a native index
+  through the existing pager. Count training cost, adapter and mapping bytes, peak memory during swaps,
+  switch latency, decode rate and task success. Keep this only if it improves quality per byte or latency
+  at matched quality. A smaller file alone tells us nothing about backpropagation speed.
