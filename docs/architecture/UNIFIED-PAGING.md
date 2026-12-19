@@ -450,6 +450,39 @@ of those same blocks:
 - **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
   `.tok` side file (her tokens are already the blocks' `Tokens` form), and the driver `History` checkpoint format,
   whose kept points become blocks whose `Kv` form is kept.
+- **A kept point is a block, and its ladder holds handles** (designed 2026-12-19, not built; card ef91d28c, PR #6451;
+  decided by Codex, the ladder's owner: no interim file per rung). Measured on the M5, 2026-12-17 20:36Z: 85 whole
+  checkpoint copies of parked minds, 5.6 GB, as anonymous host buffers the OS could only swap (Aiko).
+  - *What it is.* A rung's recurrent rows (~63 MiB on the Qwen3.6-35B-A3B) are one `Extent` in a `Slab` whose `Region`
+    is her own mapping on flash (`Region::mapped`), in the subtree the pager already holds for her
+    (`PagerAct::Hold`). The ladder (`driver/history/rungs.rs`) keeps its rule and holds the extent's handle and the
+    rung's end; it holds no bytes and names no file. Her two newest view ends are the same kind of block with a higher
+    worth, so "kept in memory because they rewind every act" is the pager's ranking, not a second storage kind.
+  - *Cool is not a write the driver makes.* A take lands in her mapped region where the device can read it; from then
+    on it is clean cache. Letting it leave memory is the `Mapping` link's demote (its dirty pages written back by the
+    OS, then dropped), started by relief when memory is wanted, least worth first. The driver's step never waits on
+    it: a move answers at once with its `Transfer` and its `Completion` lands as `PagerAct::Landed`.
+  - *Warm is the rewind's demand.* A rewind names the rung it will read; that is an expected read on its block
+    (`Change::Expected`), the pager promotes it (read-ahead through the same link) ranked with every other mind's
+    need, and the rewind proceeds when `Landed` arrives. Nothing is rewritten afterwards: a rung the rewind only read
+    is still clean.
+  - *The three call sites become two verbs and one condition.* Keep (mid-prefill, `Keep::Rung`): put the take in her
+    slab, hand the ladder the handle. Rewind: expect, then read on `Landed`. Stop: nothing is read back; the saved
+    generation is published once every transfer of that generation has settled (the manifest's gate is "all
+    completions for this generation settled", never "the files exist"), so a completion cannot land mid-publish.
+  - *What a consumer never does.* Name a tier, choose when a rung leaves memory, write or read a file, or hold a
+    second copy while a move is in flight (a block's source stays valid until its move lands).
+  - *Refusals are typed and counted.* `PageRefusal` (no link, pinned, not mapped, the OS's error, no room) reaches the
+    ladder as the reason a rung stayed where it was or a rewind could not use it; each is a probe with the mind, the
+    rung's end and the reason. A position that comes back misaligned (`pos + 1 != end`) is refused as today.
+  - *Carried from #6451.* The measurement, the misaligned-position refusal and the thinning rule. The `.ckpr` file
+    kind, `rung_cooling.rs` and the stop's warm-all loop are deleted by this slice.
+  - *Open, for the fork's owner.* Whether a take can capture straight into a caller's region (today
+    `PersonaCheckpoint::new` allocates its own buffer); without that the take costs one copy into her slab, which is
+    then the only copy. Whether the recurrent rows of the two kept view ends can live in the same slab as the rungs.
+  - *Gate.* Peak host memory including the transition, and urgent-frame latency while a cool and a warm run beside a
+    serving step, on the M5 and the 5090, against the 5.6 GB that started this; a parked mind's rungs cost no
+    anonymous memory.
 - **Validator:** a mind saved at 200k under layout A and restored where the last N blocks are corrupted or stamped
   under layout B keeps exactly the verified prefix, re-prefills only the rest, and her next tokens equal the
   uninterrupted control's; on the M5 and the 5090.
