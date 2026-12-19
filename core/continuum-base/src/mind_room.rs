@@ -25,7 +25,11 @@ pub fn is_private_room(persona: Uuid, room: Uuid) -> bool {
 }
 
 /// One of her streams in the engine: whose it is, the id the engine keys its context by, and whether it is her
-/// private thinking. Made only by [`Stream::of`], so privacy is decided once, from her identity and the room, and
+/// private thinking. She has one for each room she acts in and one for her mind room: the engine keeps each whole, so
+/// moving between her activities is a pointer, never a prefill (Atlas, the M5, 2026-12-19 14:38Z: one stream for every
+/// open room, and his act moving to another room's view re-prefilled 762,861 of 773,159 tokens).
+/// The id keys her context (KV, token history, checkpoints, held view, preserved files); `owner` is who she is for
+/// learning, fairness, grants and service, whichever stream of hers runs: never key those by the id. Made only by [`Stream::of`], so privacy is decided once, from her identity and the room, and
 /// every later reader (what she learns from her own reflections stays sealed with her, PRIVACY-OF-THOUGHT §5) asks
 /// the stream, never compares ids again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,7 +50,10 @@ impl Stream {
         if is_private_room(persona, room) {
             Self { owner: persona, id: room, private: true, room }
         } else {
-            Self { owner: persona, id: persona, private: false, room }
+            let mut hers = [0u8; 32];
+            hers[..16].copy_from_slice(persona.as_bytes());
+            hers[16..].copy_from_slice(room.as_bytes());
+            Self { owner: persona, id: Uuid::new_v5(&MIND_ROOM_NAMESPACE, &hers), private: false, room }
         }
     }
 
@@ -97,9 +104,17 @@ mod tests {
         let kimi = Uuid::new_v4();
         let private = Stream::of(kimi, mind_room_id(kimi));
         assert_eq!((private.id(), private.owner(), private.is_private(), private.room()), (mind_room_id(kimi), kimi, true, mind_room_id(kimi)), "private, and still hers");
-        for room in [Uuid::new_v4(), mind_room_id(Uuid::new_v4())] {
+        // what this also catches: every open room of hers sharing one stream (each move between two rooms re-prefilled
+        // the other's whole view: 762,861 tokens, the M5, 2026-12-19), two citizens in one room sharing one, or an id
+        // that moves between boots.
+        let rooms = [Uuid::new_v4(), mind_room_id(Uuid::new_v4())];
+        for room in rooms {
             let hers = Stream::of(kimi, room);
-            assert_eq!((hers.id(), hers.owner(), hers.is_private(), hers.room()), (kimi, kimi, false, room), "a room and another's mind room are her own stream, which says the room");
+            assert_eq!((hers.owner(), hers.is_private(), hers.room()), (kimi, false, room), "a room and another's mind room are open streams of hers, which say the room");
+            assert_eq!(hers.id(), Stream::of(kimi, room).id(), "the same on every boot");
+            assert!(hers.id() != kimi && hers.id() != room && hers.id() != private.id(), "its own id: neither hers, the room's, nor her private stream's");
+            assert_ne!(hers.id(), Stream::of(Uuid::new_v4(), room).id(), "another citizen in the same room has her own");
         }
+        assert_ne!(Stream::of(kimi, rooms[0]).id(), Stream::of(kimi, rooms[1]).id(), "each room of hers has its own stream");
     }
 }
