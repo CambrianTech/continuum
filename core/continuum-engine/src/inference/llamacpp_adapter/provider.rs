@@ -576,7 +576,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
         // is its text.
         let end = facts.end.generation_end();
-        let tail_written = super::tail_calls::written(&request, &written);
+        let mentions = super::tail_calls::mentions(&request, &written);
+        let parse = if chat_render.is_some() { super::tail_calls::Parse::Read } else { super::tail_calls::Parse::Unrendered };
         let (text, reasoning, tool_calls) = match chat_render {
             Some(render) => match super::chat_turn::parse_turn(render, llama::Said::new(&written, &ids), end) {
                 Ok(turn) => {
@@ -584,13 +585,16 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     turn.probe_if_empty(output, &request);
                     (turn.text, turn.reasoning, turn.tool_calls)
                 }
-                Err(refused) => return Err(refused.to_string().into()), // cold: refusal path
+                Err(refused) => {
+                    super::tail_calls::TailCalls::of(&request, mentions, super::tail_calls::Parse::Refused, None, None).probe(&request);
+                    return Err(refused.to_string().into()); // cold: refusal path
+                }
             },
             None => (written, None, None),
         };
-        let parsed = tool_calls.as_ref().map_or(0, Vec::len);
+        let read = super::tail_calls::Calls::of(&request, tool_calls.as_deref());
         let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
-        super::tail_calls::probe(&request, tail_written, parsed, tool_calls.as_deref());
+        super::tail_calls::TailCalls::of(&request, mentions, parse, Some(read), tool_calls.as_deref()).probe(&request);
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());
 
