@@ -606,6 +606,7 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
 // 2026-11-06 17:04Z and 19:04Z; her list went 39 -> 30 verbs at 19:21Z) re-prefilled every token
 // behind the change. Mid-epoch her head holds and the verbs her new moves add ride the tail,
 // callable at once; the act that starts her view's next epoch adopts the set her moves select.
+// Also: a tail verb she is never told of, so she cannot use it.
 #[test]
 fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then() {
     use continuum_context::source::Source;
@@ -641,6 +642,10 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
     assert_eq!(wire(&second.tools), wire(&first.tools), "her head holds mid-epoch");
     assert!(second.tools.tail.iter().any(|spec| spec.name == wire_name), "the move's verb rides the tail, callable now: {:?}", second.tools.tail);
+    // A tail verb is callable and never rendered, so her view names it: unsaid, she cannot know it is hers (the M5,
+    // 2026-12-19 03:16Z: two residents holding review cards did not find `work_review` and went to the shell).
+    let named = |view: &DeliberationPromptView| view.messages.iter().any(|m| { let text = m.content_text(); text.contains("[More tools]") && text.contains(&format!("\n{wire_name}: ")) });
+    assert!(!named(&first) && named(&second), "her view names the verb her head does not list, with its parameters");
 
     // The act that starts her view's next epoch adopts the set her moves select.
     let (choice, _) = tools_within(&faculty, &moved, 200_000);
@@ -651,6 +656,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert!(surface.names_of(&adopted).iter().any(|name| name == verb), "the start adopts the set her moves select");
     let next = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(wire(&next.tools), wire(&adopted), "and holds it");
+    assert_eq!(faculty.tail_moves(&moved), None, "her head lists it now: nothing is left to say");
 }
 
 // what this catches (the M5, 2026-12-15 02:34Z on 0e6f524bf2): a rebuild that registered one verb (`sage/observe`)

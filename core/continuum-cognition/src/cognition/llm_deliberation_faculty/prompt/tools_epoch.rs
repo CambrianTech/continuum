@@ -122,6 +122,8 @@ pub(in super::super) struct NextHead {
 
 /// The block of her view that says what a build changed of the head she holds.
 pub(in super::super) const HEAD_CHANGES: &str = "Changed tools";
+/// The block of her view that names the verbs her held cards' moves need and her head does not list.
+pub(in super::super) const TAIL_MOVES: &str = "More tools";
 
 /// Her head as an act sends it, published once the act is accepted ([`LlmDeliberationFaculty::commit_tools`]): what
 /// it holds and the text it was sent with.
@@ -274,16 +276,35 @@ impl LlmDeliberationFaculty {
         let mut said = String::from("The tool list at the top is the one your context began with. These are different now; use them as they are here:");
         for change in &changes {
             match change {
-                VerbChange::Changed { now } => {
-                    // boundary: her prompt reads a schema as JSON, as the list at the top shows it
-                    let parameters = now.input_schema.properties.to_string(); // cold: only when this build changed a held tool's schema, said once into her view
-                    said.push_str(&format!("\n{}: {}\nparameters: {parameters}", now.name, now.description));
-                    if let Some(required) = now.input_schema.required.as_ref().filter(|required| !required.is_empty()) {
-                        said.push_str(&format!("\nrequired: {}", required.join(", ")));
-                    }
-                }
+                VerbChange::Changed { now } => say_tool(&mut said, now),
                 VerbChange::Withdrawn { verb } => said.push_str(&format!("\n{verb}: no longer available")),
             }
+        }
+        Some(said)
+    }
+
+    /// The verbs her held cards' moves need that the head she holds does not list, said as her view's block; `None`
+    /// when her head lists them all, or when her server takes no tail (her head turns over for them instead). They
+    /// ride the request's tail, where the engine's parser and grammar accept them without rendering them: callable,
+    /// and invisible to her unless said (the M5, 2026-12-19 03:16Z, build 2b75c83685: Benchy and Atlas each held a
+    /// review card, did not find `work_review` in their tool list, and went to the shell to file a verdict).
+    pub(in super::super) fn tail_moves(&self, ws: &Workspace) -> Option<String> {
+        self.resume_head();
+        let binding = self.binding.load();
+        if !binding.adapter.accepts_tail_tools(binding.requested_model()) {
+            return None;
+        }
+        let fresh = self.select_tool_surface(ws);
+        let added: Vec<String> = {
+            let held = self.tools_epoch.lock();
+            let held = held.as_ref()?;
+            self.surface.names_of(&fresh).into_iter().filter(|name| !held.names.contains(name)).collect() // cold: only names her moves add to a held head
+        };
+        let riding = self.surface.retained(&added, fresh.reason, None);
+        let riding = riding.specs.as_deref().filter(|specs| !specs.is_empty())?;
+        let mut said = String::from("These tools are not in the list at the top, which is the one your context began with. They are yours now, and you call them exactly as you call the ones listed there:");
+        for spec in riding {
+            say_tool(&mut said, spec);
         }
         Some(said)
     }
@@ -426,6 +447,15 @@ impl LlmDeliberationFaculty {
     }
 }
 
+/// One tool as her view names it: its name, what it does, and its parameters as the list at the top shows them.
+fn say_tool(said: &mut String, tool: &crate::ai::types::NativeToolSpec) {
+    // boundary: her prompt reads a schema as JSON, as the list at the top shows it
+    let parameters = tool.input_schema.properties.to_string(); // cold: only for a tool her head does not show as it is now, said once into her view
+    said.push_str(&format!("\n{}: {}\nparameters: {parameters}", tool.name, tool.description));
+    if let Some(required) = tool.input_schema.required.as_ref().filter(|required| !required.is_empty()) {
+        said.push_str(&format!("\nrequired: {}", required.join(", ")));
+    }
+}
 
 #[cfg(test)]
 mod review_growth_tests {

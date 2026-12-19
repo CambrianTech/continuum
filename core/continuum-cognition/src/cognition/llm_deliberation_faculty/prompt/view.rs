@@ -234,6 +234,10 @@ impl LlmDeliberationFaculty {
         all_messages.streams.blocks.extend(self.head_changes().map(|changes| {
             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::HEAD_CHANGES, changes)
         }));
+        // The verbs her held cards need that her head does not list: they ride the tail, callable and unseen unless said.
+        all_messages.streams.blocks.extend(self.tail_moves(ws).map(|more| {
+            crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::TAIL_MOVES, more)
+        }));
         // Her view leads the history: this act appends to it, and everything after it (the clock,
         // the ask, her newest act) is this act's tail, judged by her view now (what the allocation
         // prices) and joining it once served.
