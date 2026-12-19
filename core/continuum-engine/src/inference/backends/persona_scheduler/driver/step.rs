@@ -199,7 +199,11 @@ impl Driver<'_, '_> {
         // Only what she newly lived learns: an appended tail. A rewind or a restart re-prefills history she already
         // lived (the M5 08:09-08:24Z, a2cab54f1a: learning on post-restart re-prefill took 399 s of 900, 1 act against
         // 21), and a one-off turn is not hers: a request in her name with no room is one (`turn_stream`).
-        let lived = !turn.one_off && matches!(turn.spent.start, Some(crate::inference::engine_turn::Start::Append));
+        // An append is lived only when it follows a generation of hers (`seam`): a whole prompt that extends what she
+        // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
+        // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
+        // in 17 min at 190 tok/s of prefill while no other turn ended).
+        let lived = !turn.one_off && turn.seam.is_some() && matches!(turn.spent.start, Some(crate::inference::engine_turn::Start::Append));
         let learns = match turn.owner() {
             Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
             Some(_) | None => None,
