@@ -210,6 +210,29 @@ Our specific integration goal (what we have to prove, not a claim about others):
 minds with senses sharing one engine, each with her own memory paged across GPU, RAM and disk;
 learning on the weights being served; one budget and scheduler across a grid of misfit hardware.
 
+### Muse Glimmer 1.5 and muse-inference (Joel, 2026-12-19; read secondhand through a fetch of the blog post and the README, nothing run here)
+
+A 30B DENSE multimodal model, Apache 2.0, weights on Hugging Face (full, INT4, NVFP4, drafters), said to run on
+llama.cpp; its engine (`meta-models/muse-inference`) is PyTorch, ExecuTorch and Helion kernels, Metal, CUDA and ROCm.
+Their numbers, batch 1, their hardware, no baseline engine named: decode with their drafter 45.8 to 55.6 tok/s on an
+M5 Max and 162 to 272 on a 5090; prefill 0.8K to 1.5K tok/s on the M5 Max and 5.4K to 12.9K on the 5090, falling with
+depth. What is worth testing against ours, each a validator before any adoption:
+- **4-bit K/V.** They hold a million tokens of context in 32 GB by quantizing the cache (`--native-kv-storage q4_1`).
+  For us that is a FORM of a K/V block below the device tier (UNIFIED-PAGING.md, "Compact below, native on the
+  device"), and on the device only behind the quality gate the serving contract requires (a mind is never attended
+  over a degraded copy of her own K/V unless a gate shows it changes nothing she says). Measure: bytes per token and
+  next-token agreement against the native cache on our captured sessions.
+- **A drafter shipped with the model**, verified 8 tokens a step on the Mac and 16 elsewhere. Our draft work is plan
+  line 11; the question for us is the accept rate on residents' traces with thinking on, and whether a verify step of
+  several tokens composes with the lane's batch of minds.
+- **Quantized activations and int4 x int8 kernels** in prefill. A fork kernel question; their 5090 prefill is the
+  number to compare ours with at the same depth.
+- **A dense base learns without the hybrid problem.** Card 90e2038d (the fork refuses row gradients through Qwen4's
+  indexed hybrid cache) does not arise on a dense model. If their coding numbers hold on our own tasks (they claim
+  74.1 against 63.0 for Qwen4-35B-A3B on one benchmark), it is a candidate base; the test is our residents' work and
+  the learning acceptance test, never their table.
+Not on either page: batching, scheduling, several minds, adapters or learning. That remains our ground.
+
 ## Control both ways (10-26)
 
 A controller that can only step down ratchets to its lowest number. Every adaptive decision here
