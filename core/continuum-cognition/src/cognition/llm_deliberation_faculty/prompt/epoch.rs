@@ -79,10 +79,7 @@ impl LlmDeliberationFaculty {
             let mut shown = view.shown(prompt.refit.view_len);
             let start = prompt.refit.grounding_at.min(prompt.messages.len());
             for (at, (judged, exact)) in prompt.sent_tail().into_iter().enumerate() {
-                match u32::try_from(start + at) {
-                    Ok(message) => shown.tail(message, judged, exact),
-                    Err(_) => shown.uncovered += 1, // past u32 messages: not placed
-                }
+                shown.tail(start + at, judged, exact);
             }
             Some(shown)
         })

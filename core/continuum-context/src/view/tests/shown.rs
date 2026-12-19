@@ -79,6 +79,8 @@ fn her_tail_is_named_once_and_never_widened() -> Result<(), GrantMismatch> {
     shown.tail(5, &judged[0], true);
     shown.tail(6, &judged[1], false);
     assert_eq!((listed(&shown), shown.uncovered), (vec![(5, 6, id("a1"))], 1));
+    shown.tail(u32::MAX as usize, &judged[0], true);
+    assert_eq!((shown.new.len(), shown.uncovered), (1, 2), "a message whose end does not fit the index is not placed, never wrapped");
     view.append_tail(judged);
     view.sent();
     assert!(view.shown(messages(&view)).new.is_empty(), "in her view now, as served");

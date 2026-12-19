@@ -98,6 +98,12 @@ impl Served {
     }
 }
 
+/// The one message at `at` as a range; `None` when its end does not fit the index (never a wrapped range).
+fn one(at: usize) -> Option<Range<u32>> {
+    let start = u32::try_from(at).ok()?;
+    Some(start..start.checked_add(1)?)
+}
+
 /// Whether a block at `level` can be an occurrence shown for the first time: a repeat and a page are not.
 fn listed(level: &Level) -> bool {
     !matches!(level, Level::Repeat { .. } | Level::Page | Level::Folded)
@@ -127,9 +133,9 @@ impl<T: Block> View<T> {
             if before.bytes.contains(&fingerprint(&event.source, &event.text)) {
                 continue; // laid down again as it was served
             }
-            let message = u32::try_from(head + at).ok().filter(|_| placed && !before.occurrences.contains(&element));
-            match message {
-                Some(message) => shown.new.push(NewOccurrence { messages: message..message + 1, source: event.source.clone(), element, version: event.version }),
+            let messages = one(head + at).filter(|_| placed && !before.occurrences.contains(&element));
+            match messages {
+                Some(messages) => shown.new.push(NewOccurrence { messages, source: event.source.clone(), element, version: event.version }),
                 None => shown.uncovered += 1,
             }
         }
@@ -140,14 +146,13 @@ impl<T: Block> View<T> {
 impl Shown {
     /// Her act's tail as sent, after her view: `message` is the request message showing `judged`, `exact` whether it
     /// shows exactly that (attachments riding her result make it more). Called in prompt order.
-    pub fn tail<T: Block>(&mut self, message: u32, judged: &Judged<T>, exact: bool) {
+    pub fn tail<T: Block>(&mut self, message: usize, judged: &Judged<T>, exact: bool) {
         if !listed(&judged.level()) {
             return;
         }
-        if exact {
-            self.new.push(NewOccurrence { messages: message..message + 1, source: judged.id().clone(), element: judged.element(), version: 0 });
-        } else {
-            self.uncovered += 1;
+        match one(message).filter(|_| exact) {
+            Some(messages) => self.new.push(NewOccurrence { messages, source: judged.id().clone(), element: judged.element(), version: 0 }),
+            None => self.uncovered += 1,
         }
     }
 }

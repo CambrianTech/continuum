@@ -343,9 +343,11 @@ pub struct TextGenerationRequest {
     /// (`continuum_context::view::Shown`): the engine maps them to tokens, so a rewound prefill tells her new tokens
     /// from her history laid down again. `None` when the prompt has no view; an empty list is a view that shows
     /// nothing new.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Never on the wire in either direction: no caller can supply it, and a recorded request replayed carries none,
+    /// so nothing is taught twice from a capture. An engine on another node receives none.
+    #[serde(skip)]
     #[ts(skip)]
-    #[schemars(skip)] // set by her own cognition from her view, never a caller's parameter
+    #[schemars(skip)]
     pub shown: Option<continuum_context::view::Shown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
