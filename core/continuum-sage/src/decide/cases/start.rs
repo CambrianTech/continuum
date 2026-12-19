@@ -62,12 +62,35 @@ impl Held {
     }
 }
 
+/// What holding one token costs her an act, as her measured act-time lines give it at any context: the seconds one held
+/// token adds to an act, over the seconds one prefill token costs at the context held. A cut changes the context it
+/// is priced at, so the decision reads the price at what each cut leaves, never once before it (Atlas, the M5,
+/// 2026-12-19: a collapse priced at 653k held re-prefilled 380,790 tokens in 2,965 s, and the next act, priced at what
+/// it left, collapsed again to 66,731).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Holding {
+    /// Seconds one held token adds to one act.
+    pub per_token_s: f64,
+    /// Prefill seconds per token by context held: `intercept + slope x context`.
+    pub prefill_intercept_s: f64,
+    pub prefill_slope_s: f64,
+}
+
+impl Holding {
+    /// Prefill tokens one held token costs an act at `held` tokens of context; `None` where her lines price a prefill
+    /// token at no time or holding at none: no trade was measured there.
+    pub fn at(&self, held: u64) -> Option<f64> {
+        let prefill = self.prefill_intercept_s + self.prefill_slope_s * held as f64;
+        (prefill > 0.0 && self.per_token_s > 0.0).then(|| self.per_token_s / prefill)
+    }
+}
+
 /// Her view at one act.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Situation {
     pub items: Vec<Held>,
-    /// Prefill tokens one held token costs one act (her act-time lines); `None` when unpriced.
-    pub hold: Option<f64>,
+    /// What holding costs her, by the context held (her act-time lines); `None` when unpriced.
+    pub hold: Option<Holding>,
     /// Her measured epoch life in acts; `None` before one was measured.
     pub life: Option<f64>,
     /// The most her view may hold this act (her grants and the room no claim took).
@@ -91,12 +114,12 @@ impl Situation {
     /// Whether collapsing `item` is shown to pay over her epoch life: holding what it frees costs more than re-reading
     /// its whole. A missing measurement (unpriced holding, no epoch life, no re-read chance at its age) shows nothing:
     /// never a default that decides for her (Joel, 2026-12-13: "It's usually missing information or defaulting").
-    fn worth(&self, item: &Held) -> bool {
+    fn worth(&self, item: &Held, hold: Option<f64>) -> bool {
         if item.guard == Guard::Protected || item.frees() == 0 {
             return false;
         }
         // each measurement it needs, named: one missing shows nothing
-        let Some(hold) = self.hold else { return false };
+        let Some(hold) = hold else { return false };
         let Some(life) = self.life else { return false };
         let Some(hazard) = item.hazard else { return false };
         hold * f64::from(item.frees()) * life > hazard * f64::from(item.tokens) * life
@@ -107,8 +130,31 @@ impl Situation {
     /// oldest first, her newest last). Everything after the cut re-prefills either way; which of it collapses is what she
     /// keeps whole.
     pub fn collapses(&self, from: Slot) -> Vec<Slot> {
+        // Holding is priced at the context the cut leaves. A smaller context prices holding no lower on her lines, so
+        // each pass only adds items: at most one pass an item, ending when a pass adds none.
+        let mut chosen = self.collapses_at(from, self.hold.and_then(|hold| hold.at(self.held())), &[]);
+        for _ in 0..self.items.len() {
+            let left = self.held() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
+            let next = self.collapses_at(from, self.hold.and_then(|hold| hold.at(left)), &chosen);
+            if next.len() == chosen.len() {
+                break;
+            }
+            chosen = next;
+        }
+        chosen
+    }
+
+    /// The price of holding at the context `Collapse { from }` leaves.
+    fn hold_after(&self, from: Slot) -> Option<f64> {
+        let frees: u64 = self.collapses(from).iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum();
+        self.hold?.at(self.held() - frees)
+    }
+
+    /// One pass of [`Self::collapses`] with holding priced at `hold`: `already` and every item at or after `from` worth
+    /// collapsing at that price, then the oldest of the rest until her view fits.
+    fn collapses_at(&self, from: Slot, hold: Option<f64>, already: &[Slot]) -> Vec<Slot> {
         let after = || self.items.iter().enumerate().skip(from as usize);
-        let mut chosen: Vec<Slot> = after().filter(|(_, item)| self.worth(item)).map(|(slot, _)| slot as Slot).collect();
+        let mut chosen: Vec<Slot> = after().filter(|(slot, item)| already.contains(&(*slot as Slot)) || self.worth(item, hold)).map(|(slot, _)| slot as Slot).collect();
         let mut held = self.held() - chosen.iter().map(|slot| u64::from(self.items[*slot as usize].frees())).sum::<u64>();
         for (slot, item) in after() {
             if held <= u64::from(self.allowed) {
@@ -149,7 +195,7 @@ impl Situation {
 
     /// Net prefill tokens `Collapse { from }` saves over her epoch life; `None` unpriced or unmeasured.
     pub fn saving(&self, from: Slot) -> Option<f64> {
-        let (hold, life) = (self.hold?, self.life?);
+        let (hold, life) = (self.hold_after(from)?, self.life?);
         let c = self.priced(from);
         Some((hold * c.frees as f64 - c.rereads?) * life - c.reprefills as f64)
     }
@@ -297,7 +343,13 @@ mod tests {
 
     /// Aiko's #general view on the M5, 2026-12-13: her head, older work, a 400k-token pr-checks result she stopped
     /// reading, the acts after it, her newest. Held at 0.066 prefill tokens a held token an act, over a 25-act epoch.
+    /// Holding at one price whatever the context: a prefill token at one second, flat.
+    fn flat(rate: f64) -> Holding {
+        Holding { per_token_s: rate, prefill_intercept_s: 1.0, prefill_slope_s: 0.0 }
+    }
+
     fn aiko(hold: Option<f64>) -> Situation {
+        let hold = hold.map(flat);
         Situation {
             items: vec![
                 Held { tokens: 20_000, collapsed: 20_000, hazard: None, guard: Guard::Open, standing: Standing::Sent },
@@ -353,15 +405,18 @@ mod tests {
     // have made; and a budget that genuinely shrank must still cut.
     #[test]
     fn a_collapse_leaves_a_situation_that_keeps() {
+        // Control: holding at one price whatever the context.
         let before = aiko(Some(0.066));
         let Action::Collapse { from } = choose(&before) else { panic!("test: the receipt's situation collapses") }; // panic: the test's own precondition
-        let left = after(&before, from);
-        assert_eq!(choose(&left), Action::Keep, "the same inputs: one collapse is final");
-        // Holding priced again at the context the cut left: 0.066 at 459k held is 0.066 x 459/53 at 53k when prefill
-        // seconds per token scale with context (a line through the origin, the worst case for this).
-        let rise = before.held() as f64 / left.held() as f64;
-        let repriced = Situation { hold: before.hold.map(|hold| hold * rise), ..left.clone() };
-        assert_eq!(choose(&repriced), Action::Keep, "a cut the price after it would make belongs to the first decision: never a second re-prefill");
+        assert_eq!(choose(&after(&before, from)), Action::Keep, "the same inputs: one collapse is final");
+        // Her lines: prefill seconds per token in proportion to the context held (a line through the origin, where a
+        // cut moves the price most), 0.066 at the 459k she holds.
+        let held = before.held() as f64;
+        let lines = Situation { hold: Some(Holding { per_token_s: 0.066 * held, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), ..before };
+        let Action::Collapse { from } = choose(&lines) else { panic!("test: priced by her lines it collapses") }; // panic: the test's own precondition
+        assert!(lines.collapses(from).contains(&1), "the 30k she re-reads at 0.1 an act goes in the SAME cut: at the context it leaves, holding it costs more than re-reading it");
+        let left = after(&lines, from);
+        assert_eq!(choose(&left), Action::Keep, "the price at what the cut left finds nothing more: never a second re-prefill");
         // Codex's case: what she may hold really fell below what the collapse left.
         let squeezed = Situation { allowed: (left.held() / 2) as u32, ..left };
         assert!(matches!(choose(&squeezed), Action::Collapse { .. } | Action::Fit), "a changed budget still cuts");

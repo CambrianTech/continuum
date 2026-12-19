@@ -94,16 +94,20 @@ impl Hold {
     /// The hold price of her act at `context` held tokens when each act appends `appended` (her measured tail), from her
     /// measured act-time lines ([`crate::price::ActTime::seconds_per_held_token`]): unpriced while either is unmeasured.
     pub fn of(price: &crate::price::ContextPrice, context: usize, appended: Option<usize>) -> Self {
-        let (crate::price::ContextPrice::Measured(time), Some(appended)) = (price, appended) else {
-            return Self::Unpriced;
-        };
-        let context = context as f64;
-        let prefill = time.prefill.at(context);
-        match time.seconds_per_held_token(appended as f64) {
-            // A line that prices a prefill token at no time, or holding at none or less, measured no trade to make.
-            Some(per_token) if prefill > 0.0 && per_token > 0.0 => Self::PerAct(per_token / prefill),
-            _ => Self::Unpriced,
+        match Self::by_context(price, appended).and_then(|holding| holding.at(context as u64)) {
+            Some(rate) => Self::PerAct(rate),
+            None => Self::Unpriced,
         }
+    }
+
+    /// The same price as her lines give it at any context: what a decision that changes the context prices each cut
+    /// with (`continuum_sage::decide::cases::start`). `None` while her act time or her tail is unmeasured.
+    pub fn by_context(price: &crate::price::ContextPrice, appended: Option<usize>) -> Option<continuum_sage::decide::cases::start::Holding> {
+        let (crate::price::ContextPrice::Measured(time), Some(appended)) = (price, appended) else {
+            return None;
+        };
+        let per_token_s = time.seconds_per_held_token(appended as f64)?;
+        Some(continuum_sage::decide::cases::start::Holding { per_token_s, prefill_intercept_s: time.prefill.intercept, prefill_slope_s: time.prefill.slope })
     }
 
     /// What holding `tokens` costs one act, in prefill tokens.

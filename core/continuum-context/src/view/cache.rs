@@ -23,8 +23,8 @@ use crate::source::{Item, Source};
 pub struct Pricing {
     /// What her grants and the room no claim took give her view, in the caller's cost.
     pub allowed: usize,
-    /// Prefill tokens one held token costs her an act; `None` unpriced.
-    pub hold: Option<f64>,
+    /// What holding costs her, by the context held; `None` unpriced.
+    pub hold: Option<continuum_sage::decide::cases::start::Holding>,
     /// Her measured epoch life in acts; `None` before one was measured.
     pub life: Option<f64>,
 }

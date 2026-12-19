@@ -115,7 +115,9 @@ impl LlmDeliberationFaculty {
                 decided_us,
                 epoch = relaid.start.epoch,
                 start_chars = relaid.start.chars,
-                hold = ?pricing.hold,
+                hold = ?pricing.hold.and_then(|hold| hold.at(situation.held())),
+                hold_after = ?pricing.hold.and_then(|hold| hold.at(situation.held().saturating_sub(predicted.frees))),
+                lines = ?pricing.hold,
                 life = ?pricing.life,
                 "her view collapsed from one cut, every block before it laid down again as the engine holds it"
             );
