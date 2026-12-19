@@ -631,3 +631,37 @@ what changed in a view to rewrite 125k tokens mid-session.
 **Limits.** The reward is the system's cost, never a score on a mind. A switch on unified memory moves no bytes,
 so on the M5 the same decision is priced in host memory held and re-prefill, not copies. Whether the lane's
 horizon is long enough to predict a return after a multi-minute tool call is not known; the trace answers it.
+
+### A start is a defrag: prevent the fragmentation, keep order, spread the pause (Joel + Fable, 2026-12-19)
+
+Joel: "It's a sequential memory problem isn't it?"; "you preserve order and your data structures maintain this
+consistency, optimize it"; "It's like defrag or data approaches to prevent fragmentation in the first place."
+
+**Measured (the M5, build 64e17a61e1, `persona.engine.diverged`, 2026-12-19).** Within an epoch a mind appends and
+reuses nearly everything: Benchy's prompt grew 486,723 -> 505,866 tokens over seven turns, 700-4,400 fresh each.
+At her start (00:13Z) the context went 506,275 held -> a 164,794-token prompt and 9,739 tokens matched: 6% kept,
+155 k re-prefilled, 220 s holding the Core. Aiko's start (00:07Z): 1,041,102 held -> 61,444, 10,526 matched, 17%.
+Both breaks sit right behind the fixed opening, where the first movable blocks were laid in another order than
+the epoch before (`[Presence]` and `[awareness]` exchanged places in Benchy's). Card 0d51e724.
+
+**Why.** A mind's KV is positional: a token's state depends on every token before it. Her context is a sequence,
+never a set of blocks, so one moved or changed item costs everything after it. `continuum_context::motion` re-ranks
+her sources at every start to keep more of the next start; these two starts kept 6% and 17%.
+
+**The frame: a start is a compaction, and the cure is the allocator's, as in a file system or a collector.**
+- *Segregate by lifetime.* Immortal at the head, long-lived next, short-lived at the tail. A short-lived item is
+  never laid among long-lived ones: its removal is a hole, and a hole costs everything behind it.
+- *Order is the structure's, kept across starts.* A source's place is fixed when it first appears and is a field
+  of her view, never re-sorted by a caller or at a start. Measurement may move a source tailward only (where a
+  move costs nothing behind it), and only at a start that is rewriting that region anyway.
+- *Compaction is stable.* A start shortens items; the survivors keep their relative order, so the engine reuses
+  the prompt up to the first shortened item. Fewer, larger folds placed as late as the budget allows beat many
+  small ones early.
+- *No stop-the-world.* The compacted layout can be prefilled in the background (during her tool call or her idle
+  time, on a second sequence, `seq_cp` for the shared head) and swapped in, as an incremental collector does.
+  Idea only; not checked against the engine's sequence capacity.
+
+**Validator first** (the context replay, any machine, seconds): over captured consecutive prompts across a start,
+tokens kept with "the previous epoch's order" against today's re-rank, per mind. Gate: a start keeps at least the
+head plus every source whose bytes did not change; live, no `diverged` with `shared_tokens` below the head's
+length. Then the live receipt: re-processed tokens per act against appended tokens (the FIFO health number).
