@@ -37,6 +37,12 @@ impl Provenance {
     /// A shadow grown now: nothing learned yet, and everything it learns counted.
     pub(super) const FRESH: Self = Self { open_steps: 0, private_steps: 0, complete: true };
 
+    /// This lineage with its history before now not recorded: what an offline move from a record without provenance
+    /// writes, and it never becomes complete again.
+    pub(in crate::inference::backends::persona_scheduler) fn unrecorded(self) -> Self {
+        Self { complete: false, ..self }
+    }
+
     /// `steps` optimizer steps were committed, `private` when any gradient in them came from her private stream.
     pub(super) fn stepped(&mut self, steps: u64, private: bool) {
         let counted = if private { &mut self.private_steps } else { &mut self.open_steps };
@@ -262,7 +268,7 @@ mod tests {
         assert_eq!((resumed, pair.steps), (Provenance { open_steps: 4, private_steps: 2, complete: true }, Some(6)), "what a restart reads is what was kept, and where counting resumes");
         resumed.stepped(100, false);
         assert!(resumed.sealed(), "open steps after a private one do not unseal her lineage");
-        let mut migrated = Provenance { open_steps: 0, private_steps: 0, complete: false };
+        let mut migrated = Provenance::FRESH.unrecorded();
         migrated.stepped(100, false);
         assert!(migrated.sealed(), "a lineage whose history was not recorded stays sealed whatever it learns after");
     }

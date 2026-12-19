@@ -47,8 +47,10 @@ enum Growth {
 struct Lineage {
     provenance: kept::Provenance,
     private_pending: bool,
-    /// Her optimizer's step count at the last commit counted. `None` for a pair moved from a record that never held
-    /// it: her first commit sets it, and counts as the one step it is known to be at least.
+    /// Her optimizer's step count at the last commit counted. `None` only for a pair moved from a record that never
+    /// held it whose restored count could not be read either: her first commit sets it and adds nothing, because how
+    /// many steps that interval held is not known (her lineage is already marked incomplete, so its counts are those
+    /// known since).
     counted: Option<u64>,
 }
 
@@ -67,7 +69,7 @@ impl Lineage {
     fn committed(&mut self, steps: u64) {
         let added = match self.counted {
             Some(counted) => steps.saturating_sub(counted),
-            None => 1,
+            None => 0,
         };
         self.counted = Some(steps);
         self.provenance.stepped(added, std::mem::take(&mut self.private_pending));
@@ -133,7 +135,7 @@ impl Driver<'_, '_> {
     pub(super) fn in_work_learns(&mut self, stream: PersonaId, owner: PersonaId) -> Option<continuum_persona_llama::Learns> {
         let policy = Arc::clone(self.in_work.as_ref()?);
         let allowed = self.lane.slack_beside(stream); // a learning step holds the Core: it fits every other mind's slack
-        self.engine.active_mut().filter(|her| her.id() == stream)?;
+        let epoch = self.engine.active_mut().filter(|her| her.id() == stream).map(|her| her.epoch())?;
         let ungrown = match self.shadows.entry(owner).or_default().now {
             Growth::Ungrown { shrink } => Some(shrink),
             Growth::Learning { .. } => None,
@@ -143,9 +145,13 @@ impl Driver<'_, '_> {
             let now = match self.grow(&policy, rank, owner) {
                 Ok(Grown { shadow, provenance, steps }) => {
                     let ceiling = self.ceiling();
+                    // a record that never held her optimizer's count: read it as restored, before anything accumulates
+                    let steps = steps.or_else(|| self.engine.shadow_committed(MindId { persona: stream, epoch }, &shadow).ok());
                     continuum_base::probe!(class = "learning.in_work.grown", persona = %owner.0, ceiling = ceiling.get(), sealed = provenance.sealed(),
                         "her shadow learns: her prefill trains it, at most this many rows a step");
-                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0, lineage: Lineage::resumed(provenance, steps) }
+                    // said and kept start where her pair stands: a stop keeps a pair only for steps since
+                    let at = steps.unwrap_or(0); // unwrap_or: unread, her first commit says her count and is kept
+                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: at, kept: at, lineage: Lineage::resumed(provenance, steps) }
                 }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
@@ -320,4 +326,62 @@ impl llama::OptimizerLease for InPlace {
     }
 
     fn release(&self, _slot: llama::Slot, _bytes: u64) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counts(lineage: &Lineage) -> (kept::Provenance, bool) {
+        (lineage.provenance, lineage.provenance.sealed())
+    }
+
+    // what this catches: provenance counted from calls or rows instead of her optimizer's own count, and a private row
+    // lost when the commit that carries its gradient lands on an open stream. Steps are the count's delta; a private
+    // row marks the next commit, whichever stream it lands on, and only that one.
+    #[test]
+    fn a_commit_counts_the_optimizers_steps_and_carries_a_private_row_labelled_before_it() {
+        let mut lineage = Lineage::resumed(kept::Provenance::FRESH, Some(0));
+        lineage.labelled(false);
+        lineage.committed(3); // one commit of three steps
+        assert!(!counts(&lineage).1, "open steps alone do not seal her lineage");
+        lineage.labelled(true); // a row of her private stream, no commit yet
+        lineage.labelled(false); // then her open stream, where the commit lands
+        lineage.committed(5);
+        lineage.labelled(false);
+        lineage.committed(6);
+        let mut expected = kept::Provenance::FRESH;
+        expected.stepped(3, false);
+        expected.stepped(2, true);
+        expected.stepped(1, false);
+        assert_eq!(counts(&lineage), (expected, true), "three open, two carrying a private row, one open after: sealed for good");
+        lineage.committed(6); // her count did not move
+        assert_eq!(lineage.provenance, expected, "a commit that added no step adds none");
+    }
+
+    // what this catches (Codex, 2026-12-19): a pair moved from a record without her optimizer's count counting its
+    // first commit as one step. With the count read as restored, the first commit adds its true delta, many steps or
+    // none; unread, that interval stays unknown and counting starts at the commit after.
+    #[test]
+    fn a_moved_pairs_first_commit_counts_its_true_steps_or_none() {
+        let moved = kept::Provenance::FRESH.unrecorded();
+        let mut read = Lineage::resumed(moved, Some(560)); // her count as restored
+        read.labelled(false);
+        read.committed(564);
+        let mut four = moved;
+        four.stepped(4, false);
+        assert_eq!(read.provenance, four, "a first commit of four steps counts four");
+        read.committed(564);
+        assert_eq!(read.provenance, four, "and one that moved nothing counts none");
+
+        let mut unread = Lineage::resumed(moved, None);
+        unread.labelled(false);
+        unread.committed(564);
+        assert_eq!(unread.provenance, moved, "an interval of unknown length adds no invented step");
+        unread.labelled(false);
+        unread.committed(566);
+        let mut two = moved;
+        two.stepped(2, false);
+        assert_eq!(counts(&unread), (two, true), "counting starts at the next commit; her lineage stays sealed");
+    }
 }
