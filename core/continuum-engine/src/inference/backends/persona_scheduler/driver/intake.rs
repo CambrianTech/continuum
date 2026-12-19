@@ -105,6 +105,9 @@ impl Driver<'_, '_> {
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
         let served = preserve::ServedModel { model: self.model_id.clone() }; // cold: once, at a stop
+        if let Err(why) = store.keep_rooms(&manifest) {
+            retained.push((Uuid::nil(), format!("the rooms this stop's streams served were not saved, so its blocks stay keyed as they are: {why}"))); // cold: once, at a stop
+        }
         match store.publish(&served, &manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),

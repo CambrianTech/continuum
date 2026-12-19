@@ -4,7 +4,7 @@
 //! go to that room's stream only if this record names it for the exact generation the manifest holds; with no such
 //! entry they stay where they are and that activity starts once from nothing.
 //!
-//! **Bound by generation, saved before the manifest.** An entry is (stream, generation, room). A stop saves this
+//! **Bound by generation, saved before the manifest** (`Preserved::keep_rooms`, then `publish`, at the one stop). An entry is (stream, generation, room). A stop saves this
 //! record first and publishes the manifest after: a crash between the two leaves entries for a generation no manifest
 //! names, which match nothing, and the entries of the generation that still stands are carried in the same save, so
 //! the old pairing resolves as before (Codex, 2026-12-19).

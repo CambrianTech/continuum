@@ -288,6 +288,15 @@ impl Preserved {
         self.dir.join(file)
     }
 
+    /// The rooms `manifest`'s streams served, saved before it is published (preserve/served_rooms.rs): a stop that dies
+    /// between the two leaves entries no manifest names, and the standing generation's are carried in the same save.
+    /// A refusal is the stop's to report and never stops the publish: that generation's blocks are then in no known
+    /// room, which moves nothing later.
+    pub(super) fn keep_rooms(&mut self, manifest: &[PreservedMind]) -> Result<(), SaveError> {
+        let standing: Vec<&PreservedMind> = self.last.iter().chain(&self.held).collect(); // cold: once per stop
+        self.rooms.keep(manifest, &standing)
+    }
+
     /// Publish `manifest` (its every block file already written), then remove the block files it no
     /// longer names. A refused save publishes nothing and removes nothing: the last generation stands.
     /// Once the save returns, `manifest` IS the last complete generation, whatever cleanup does after
@@ -295,13 +304,6 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
-        // the rooms first: a stop that dies before the manifest leaves entries no manifest names, and the standing
-        // generation's are carried in the same save (preserve/served_rooms.rs)
-        let standing: Vec<&PreservedMind> = self.last.iter().chain(&self.held).collect(); // cold: once per stop
-        // not saved: this generation's blocks are in no known room, which moves nothing later; her context is still published
-        if let Err(why) = self.rooms.keep(manifest, &standing) {
-            continuum_base::probe!(class = "persona.engine.served_rooms_not_saved", why = %why, "the rooms this stop's streams served were not saved: its blocks stay keyed as they are");
-        }
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
@@ -340,6 +342,7 @@ mod tests {
         let first = Generation::fresh();
         std::fs::write(preserved.path(&first.record(her)), b"one").expect("test: write"); // expect: the test's own precondition
         preserved.rooms.served(her, a);
+        preserved.keep_rooms(&[entry(first)]).expect("test: the rooms save"); // expect: the test's own precondition
         let unremoved = preserved.publish(&served, &[entry(first)]).expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
 
@@ -350,6 +353,7 @@ mod tests {
         let second = Generation::fresh();
         std::fs::write(next.path(&second.record(her)), b"two").expect("test: write"); // expect: the test's own precondition
         next.rooms.served(her, b);
+        next.keep_rooms(&[entry(second)]).expect("test: the rooms save"); // expect: the test's own precondition
         let unremoved = next.publish(&served, &[entry(second)]).expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
         assert!(!next.path(&first.record(her)).exists(), "the first generation's blocks were swept");
