@@ -286,8 +286,8 @@ impl LlmDeliberationFaculty {
     /// The verbs her held cards' moves need that the head she holds does not list, said as her view's block; `None`
     /// when her head lists them all, or when her server takes no tail (her head turns over for them instead). They
     /// ride the request's tail, where the engine's parser and grammar accept them without rendering them: callable,
-    /// and invisible to her unless said (the M5, 2026-12-19 03:16Z, build 2b75c83685: Benchy and Atlas each held a
-    /// review card, did not find `work_review` in their tool list, and went to the shell to file a verdict).
+    /// and invisible to her unless said (the M5, 2026-12-19 03:17Z, build 2b75c83685: Benchy held a review
+    /// card whose `work/review` had ridden her tail since 02:26Z, reported the verb absent, and went to the shell).
     pub(in super::super) fn tail_moves(&self, ws: &Workspace) -> Option<String> {
         self.resume_head();
         let binding = self.binding.load();

@@ -643,7 +643,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     assert_eq!(wire(&second.tools), wire(&first.tools), "her head holds mid-epoch");
     assert!(second.tools.tail.iter().any(|spec| spec.name == wire_name), "the move's verb rides the tail, callable now: {:?}", second.tools.tail);
     // A tail verb is callable and never rendered, so her view names it: unsaid, she cannot know it is hers (the M5,
-    // 2026-12-19 03:16Z: two residents holding review cards did not find `work_review` and went to the shell).
+    // 2026-12-19 03:17Z: Benchy, holding a review card, reported `work_review` absent and went to the shell).
     let named = |view: &DeliberationPromptView| view.messages.iter().any(|m| { let text = m.content_text(); text.contains("[More tools]") && text.contains(&format!("\n{wire_name}: ")) });
     assert!(!named(&first) && named(&second), "her view names the verb her head does not list, with its parameters");
 
