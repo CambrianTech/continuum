@@ -187,14 +187,9 @@ fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
 }
 
 impl LlmDeliberationFaculty {
-    /// This act's hands as a consumer: her held set while her head holds one (the verbs her new
+    /// This act's hands, selected once: her held set while her head holds one (the verbs her new
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
-    pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
-        self.offer_of(self.hands(ws), charge)
-    }
-
-    /// This act's hands, selected once: the surface it sends and the verbs her moves add to its tail.
     pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
         self.resume_head();
         let held = self.tools_epoch.lock().clone();
@@ -517,7 +512,7 @@ mod review_growth_tests {
         let faculty = LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "Asha", "You are Asha.", adapter).with_tools(tools);
         let ws = Workspace::new("what changed on the board?");
         let charge = |tokens: usize| tokens as u32;
-        let offer = faculty.tools_offer(&ws, &charge);
+        let offer = faculty.offer_of(faculty.hands(&ws), &charge);
         let framing = faculty.framing_offer(&ws, offer.names(), None, &charge);
         let floor = framing.leveled.at_limit();
         assert!(floor.cost < framing.leveled.want(), "fixture: menu can rise");
