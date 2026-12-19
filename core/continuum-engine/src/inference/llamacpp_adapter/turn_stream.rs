@@ -31,12 +31,14 @@ mod tests {
     #[test]
     fn an_id_that_is_not_one_refuses_the_request_and_an_absent_one_is_named() {
         let her = uuid::Uuid::from_u128(7);
-        let (persona, mind_room) = (her.to_string(), continuum_base::mind_room::mind_room_id(her).to_string());
-        assert_eq!(turn_stream(Some(&persona), Some("not-a-room")), Err(Unread::Room));
+        let (mut persona, mut mind_room) = ([0u8; uuid::fmt::Hyphenated::LENGTH], [0u8; uuid::fmt::Hyphenated::LENGTH]);
+        let persona: &str = her.hyphenated().encode_lower(&mut persona);
+        let mind_room: &str = continuum_base::mind_room::mind_room_id(her).hyphenated().encode_lower(&mut mind_room);
+        assert_eq!(turn_stream(Some(persona), Some("not-a-room")), Err(Unread::Room));
         assert_eq!(turn_stream(Some("not-her"), None), Err(Unread::Persona));
         assert_eq!(turn_stream(None, Some("not-a-room")), Err(Unread::Room), "refused whoever asked");
         assert_eq!(turn_stream(None, None), Ok(None), "no persona: a one-off");
-        assert_eq!(turn_stream(Some(&persona), None), Ok(Some(Stream::of(her, None))), "no room: her own stream");
-        assert!(turn_stream(Some(&persona), Some(&mind_room)).is_ok_and(|stream| stream.is_some_and(|stream| stream.is_private())), "her mind room: private");
+        assert_eq!(turn_stream(Some(persona), None), Ok(Some(Stream::of(her, None))), "no room: her own stream");
+        assert!(turn_stream(Some(persona), Some(mind_room)).is_ok_and(|stream| stream.is_some_and(|stream| stream.is_private())), "her mind room: private");
     }
 }
