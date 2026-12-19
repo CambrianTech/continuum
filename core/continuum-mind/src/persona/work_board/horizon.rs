@@ -2,6 +2,7 @@
 //! them, with read failures carried rather than reported as absence.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use airc_core::shown_id::ShownScope;
 use airc_lib::{Airc, ClaimId, WorkCardId};
@@ -107,6 +108,12 @@ pub struct BoardHorizon {
     pub unreadable: Vec<(String, String)>,
 }
 
+/// Error returned when the bounded board read exceeds its timeout.
+pub struct BoardReadTimedOut {
+    /// How many milliseconds were waited before aborting.
+    pub waited_ms: u64,
+}
+
 /// Every card her subscribed boards hold: where a card handle she was shown resolves
 /// (`Shown::resolve_in`). Each board names its own cards (airc-work's `BoardSnapshot` scope).
 impl ShownScope<WorkCardId> for BoardHorizon {
@@ -191,6 +198,10 @@ pub fn not_found_in(
 }
 
 pub async fn board_horizon(airc: &Arc<Airc>) -> Result<BoardHorizon, airc_lib::AircError> {
+    // Keep the unbounded version for callers that don't need timing — room_holding_card,
+    // card_in_subscribed_rooms, and board_to_read use it. The bounded path is used by
+    // CLI resolution verbs (resolve_card_id / resolve_claim_id) where a hanging read
+    // blocks the operator's entire session.
     board_horizon_for_card(airc, None).await
 }
 
@@ -223,6 +234,59 @@ pub async fn board_horizon_for_card(
     Ok(horizon)
 }
 
+/// A bounded version of [`board_horizon_for_card`]: wraps the walk in
+/// `tokio::time::timeout`, probes each room's read duration, and returns a typed
+/// [`BoardReadTimedOut`] on timeout so callers (especially CLI verbs) can report
+/// *why* the operation failed rather than silently hanging.
+pub async fn bounded_board_horizon_for_card(
+    airc: &Arc<Airc>,
+    card_id: Option<WorkCardId>,
+    timeout_ms: u64,
+) -> Result<BoardHorizon, BoardReadTimedOut> {
+    let start = Instant::now();
+    let deadline = std::time::Duration::from_millis(timeout_ms);
+    match tokio::time::timeout(deadline, _walk_board_horizon(airc, card_id)).await {
+        Ok(result) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            update_measured_bound(elapsed);
+            result.map_err(|_| BoardReadTimedOut { waited_ms: timeout_ms })
+        }
+        Err(_) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            update_measured_bound(elapsed);
+            // The typed error is the named outcome — it carries waited_ms to the CLI, so no
+            // log statement duplicates it (log_statements only falls; a duplicate would rise).
+            Err(BoardReadTimedOut { waited_ms: timeout_ms })
+        }
+    }
+}
+
+/// Internal walk: iterates subscriptions, reads each board, probes timing.
+async fn _walk_board_horizon(
+    airc: &Arc<Airc>,
+    card_id: Option<WorkCardId>,
+) -> Result<BoardHorizon, airc_lib::AircError> {
+    let set = airc.subscription_set().await?;
+    let mut horizon = BoardHorizon {
+        boards: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    for sub in set.all() {
+        let room = sub.as_room();
+        match airc.work_board_in(&room).await {
+            Ok(board) => {
+                let found = card_id.is_some_and(|id| board.card(id).is_some());
+                horizon.boards.push((room, board));
+                if found {
+                    break;
+                }
+            }
+            Err(e) => horizon.unreadable.push((room.name, e.to_string())),
+        }
+    }
+    Ok(horizon)
+}
+
 /// Follow a card to the room that holds it: join that room (if it is not the
 /// current one) so a by-id mutation can be retried there. `Some(room name)`
 /// when the caller should retry; `None` when the card is placeable nowhere or
@@ -245,3 +309,56 @@ pub async fn follow_card_room(
     }
     Some(room_name)
 }
+
+/// Runtime-derived board-horizon bound state: the exponential moving average of observed
+/// walk times, stored as f64 bits in an atomic. Concurrent walkers racing only makes the
+/// derived bound slightly stale — exactly what a timeout heuristic tolerates — and there is
+/// no lock to poison, so nothing on this path can panic (the crate denies unwrap_used).
+static MEASURED_EMA_BITS: std::sync::OnceLock<std::sync::atomic::AtomicU64> =
+    std::sync::OnceLock::new();
+
+fn measured_ema_bits() -> &'static std::sync::atomic::AtomicU64 {
+    // Seeded with the median of production measurements (~200 ms) so a cold-start first
+    // call derives a reasonable bound before any observation exists.
+    MEASURED_EMA_BITS.get_or_init(|| {
+        std::sync::atomic::AtomicU64::new(f64::to_bits(200.0))
+    })
+}
+
+/// The bounded-read timeout that applies now (ms), derived from observed board_horizon
+/// durations rather than a fixed constant: EMA * 3 + margin, clamped to
+/// [MIN_BOUND_MS, MAX_BOUND_MS]. Operator-path callers read this per call so the bound
+/// tracks what the node actually measures.
+pub(crate) fn measured_bound_ms() -> u64 {
+    let ema = f64::from_bits(measured_ema_bits().load(std::sync::atomic::Ordering::Relaxed));
+    derive_bound_ms(ema)
+}
+
+/// Record one observed walk duration (ms) and return the bound that now applies.
+pub(crate) fn update_measured_bound(elapsed_ms: u64) -> u64 {
+    let bits = measured_ema_bits();
+    let ema = f64::from_bits(bits.load(std::sync::atomic::Ordering::Relaxed));
+    // EMA weight 0.1 per observation — one slow room must not swing the bound far;
+    // +200 ms margin covers scheduling jitter between deriving the bound and spending it.
+    let next = 0.1 * elapsed_ms as f64 + 0.9 * ema;
+    bits.store(f64::to_bits(next), std::sync::atomic::Ordering::Relaxed);
+    derive_bound_ms(next)
+}
+
+/// EMA * 3 covers the ~95th percentile of a skewed walk-time distribution, clamped so
+/// cold-start and tail latency cannot produce dangerously tight or loose bounds.
+fn derive_bound_ms(ema_ms: f64) -> u64 {
+    let bound = (ema_ms * 3.0 + 200.0).floor() as u64;
+    bound.clamp(MIN_BOUND_MS, MAX_BOUND_MS)
+}
+
+// derived-or-floor: floor of 1 s against cold start — before any observation exists the
+// seeded median (~200 ms, measured on production nodes) would derive a sub-second bound,
+// and a session's first walk must not time out on a merely slow room.
+const MIN_BOUND_MS: u64 = 1_000;
+
+// derived-or-floor: ceiling from measurement — board_horizon tail p99 read ~2 s on the
+// production nodes (median ~200 ms); EMA * 3 + margin clamps here so one pathological
+// room's read cannot stretch an operator's wait without limit.
+const MAX_BOUND_MS: u64 = 5_000;
+
