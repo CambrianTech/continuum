@@ -270,7 +270,11 @@ impl Start {
         for _ in 0..situation.items.len() {
             let Action::Collapse { from } = action else { break };
             let Action::Collapse { from: earlier } = Self::once(&situation.after(from)) else { break };
-            if earlier >= from {
+            // Only a cut the envelope offers here is taken: it names cuts by the first item each collapses, and over
+            // what she may hold offers only those that fit.
+            let mut offered = Vec::new();
+            let open = Self::envelope(situation, &mut offered) == Gate::Choose;
+            if earlier >= from || !open || !offered.contains(&Action::Collapse { from: earlier }) {
                 break;
             }
             if !situation.over() && situation.saving(earlier).is_some_and(|saving| saving <= 0.0) {
@@ -435,8 +439,8 @@ mod tests {
         assert_eq!(choose(&before.after(from)), Action::Keep, "the same inputs: one collapse is final");
         // Her lines: prefill seconds per token in proportion to the context held (a line through the origin, where a
         // cut moves the price most), 0.066 at the 459k she holds.
-        let held = before.held() as f64;
-        let lines = Situation { hold: Some(Holding { per_token_s: 0.066 * held, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), ..before };
+        let context = before.held() as f64;
+        let lines = Situation { hold: Some(Holding { per_token_s: 0.066 * context, prefill_intercept_s: 0.0, prefill_slope_s: 1.0 }), ..before };
         let Action::Collapse { from } = choose(&lines) else { panic!("test: priced by her lines it collapses") }; // panic: the test's own precondition
         assert!(lines.collapses(from).contains(&1), "the 30k she re-reads at 0.1 an act goes in the SAME cut: at the context it leaves, holding it costs more than re-reading it");
         let left = lines.after(from);
