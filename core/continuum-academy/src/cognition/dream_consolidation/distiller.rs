@@ -334,6 +334,23 @@ impl SemanticDistiller {
         // cec2c526). A cut inside the think is recorded (it raises her think bound) but not
         // retried here: a thinking model fills whatever room it is given, so growth comes only
         // from lessons she ends or a cut in the answer, as for acts (`EmissionStop::CutMidThought`).
+        // What each half of this review's one message weighs, in bytes and counts only (never her text): whether her
+        // observations or her prior beliefs make a review large (the 5090, 2026-12-19: reviews of 146k and 151k tokens
+        // from blocks of 749,163 and 785,451 bytes, a first omitted belief alone 57,340 to 145,947 bytes).
+        let sized = |engrams: &[Engram]| engrams.iter().map(|engram| engram.content.trim().len()).fold((0usize, 0usize), |(sum, max), bytes| (sum + bytes, max.max(bytes)));
+        let ((observation_bytes, observation_max), (belief_bytes, belief_max)) = (sized(kept), sized(&prior_beliefs[..listed]));
+        continuum_base::probe!(
+            class = "dream.review.sized",
+            observations = kept.len(),
+            observation_bytes,
+            observation_max,
+            beliefs = listed,
+            belief_bytes,
+            belief_max,
+            block_bytes = block.len(),
+            budget_bytes = self.max_observation_chars,
+            "what a dream review's message holds, by half"
+        );
         let format = DistilledLesson::format(listed)?;
         let prompt = LessonPrompt { lens: &lens, block: &block, format: &format };
         let mut room = LessonRoom::for_mind(persona_id)?;
