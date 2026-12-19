@@ -93,6 +93,13 @@ policy, and a new policy is tried on recorded history without changing the produ
   experience to the attention change before it, a predictor can forecast the demand that is coming, the lane can
   learn which prefetches prevented a stall, and she can learn whether turning her attention to something improved
   what followed. The same histories are the observability record and the training data; there is no second log.
+  **Where it lives, so nothing is written twice** (Joel: "then you can code it more conveniently, into reusable by
+  extension or inheritance"). The stamp is made in the parent, once: `component::Ctx::emit` and `publish`, which
+  already stamp provenance, and the probe macro reading the same context. `Component` gets it, so `MindPart` and
+  every part below inherit it and declare nothing. A part's history is one generic type over its event (a queue in
+  frame order with the three stamps, bounded by its declared window), and a decision's capture is that same type,
+  so the lane's history, a pager's, Attention's and a learner's are instances, never four implementations. A part
+  that needs more extends the event it stores; it never re-implements the stamping, the ordering or the join.
   What the tag is, exactly (Codex's review of this paragraph, 2026-12-19):
   - *Scope.* `Frame` counts mind-steps in one incarnation of one node's engine. It stands still through a long
     prefill and advances several at once in a batched step, so it is scoped by node and incarnation, and it orders
