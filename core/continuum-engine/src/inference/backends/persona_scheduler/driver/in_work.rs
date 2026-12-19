@@ -34,6 +34,9 @@ enum Growth {
     /// `shrink` times (never below 1). A growth that fails is said and tried again at her next prefill one step smaller:
     /// her learning fits what the engine can hold, and is never switched off.
     Ungrown { shrink: u32 },
+    /// Her record holds something that is not a pair this build can resume. It is kept as it is, and she does not
+    /// learn this run: a fresh shadow kept over it would replace what she learned (said once, when found).
+    Withheld,
     /// Her shadow, her pace within its row bound, the optimizer steps last said, the steps her kept pair holds
     /// (written at a commit, so a stop writes a pair only for steps since), and where her lineage's steps came from.
     Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64, kept: u64, lineage: Lineage },
@@ -97,11 +100,17 @@ enum Ungrowable {
     Load(llama::LearnRefusal),
     /// The context already holds a shadow under her adapter's key.
     Retained,
+    /// What she learned before is there and cannot be resumed.
+    Kept(Unresumable),
 }
 
 /// Why her kept pair could not be resumed: she grows a fresh shadow instead.
 #[derive(Debug, thiserror::Error)]
 enum Unresumable {
+    #[error("her record is not one this build resumes: {0}")]
+    Record(continuum_saved_state::Loaded<std::convert::Infallible>),
+    #[error("her record names a pair file that is not there: {0}")]
+    PairMissing(std::path::PathBuf),
     #[error("her kept moments could not be copied into her block: {0}")]
     Moments(std::io::Error),
     #[error("her kept weights could not be loaded: {0}")]
@@ -114,6 +123,7 @@ impl std::fmt::Display for Ungrowable {
             Self::Write(refusal) => write!(f, "her fresh shadow could not be written: {refusal}"),
             Self::Load(why) => write!(f, "her fresh shadow could not be loaded: {why}"),
             Self::Retained => f.write_str("the context already holds a shadow under her adapter's key"),
+            Self::Kept(why) => write!(f, "what she learned before cannot be resumed: {why}"),
         }
     }
 }
@@ -138,7 +148,7 @@ impl Driver<'_, '_> {
         let epoch = self.engine.active_mut().filter(|her| her.id() == stream).map(|her| her.epoch())?;
         let ungrown = match self.shadows.entry(owner).or_default().now {
             Growth::Ungrown { shrink } => Some(shrink),
-            Growth::Learning { .. } => None,
+            Growth::Learning { .. } | Growth::Withheld => None,
         };
         if let Some(shrink) = ungrown {
             let rank = halved(policy.rank, shrink);
@@ -153,6 +163,11 @@ impl Driver<'_, '_> {
                     let at = steps.unwrap_or(0); // unwrap_or: unread, her first commit says her count and is kept
                     Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: at, kept: at, lineage: Lineage::resumed(provenance, steps) }
                 }
+                Err(Ungrowable::Kept(why)) => {
+                    continuum_base::probe!(class = "learning.in_work.kept_unresumable", persona = %owner.0, why = %why,
+                        "DEFECT: what she learned before is there and cannot be resumed: it is kept as it is and she does not learn this run, never over it");
+                    Growth::Withheld
+                }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
                     continuum_base::probe!(class = "learning.in_work.ungrown", persona = %owner.0, reason = %why, rank, next_rank = halved(policy.rank, next),
@@ -164,7 +179,7 @@ impl Driver<'_, '_> {
         }
         match &mut self.shadows.get_mut(&owner)?.now {
             Growth::Learning { shadow, pace, .. } => pace.this_step(allowed).map(|newest| continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest }),
-            Growth::Ungrown { .. } => None,
+            Growth::Ungrown { .. } | Growth::Withheld => None,
         }
     }
 
@@ -212,16 +227,12 @@ impl Driver<'_, '_> {
     /// grows a fresh one.
     fn grow(&mut self, policy: &InWorkPolicy, rank: u32, persona: PersonaId) -> Result<Grown, Ungrowable> {
         let block = self.block_path(persona);
+        // only a record never written lets her grow fresh: anything else there is what she learned
         let resumed = match self.kept.last(persona.0) {
-            Some(pair) => match self.resume_kept(persona, &block, pair) {
-                Ok(resumed) => Some(resumed),
-                Err(why) => {
-                    continuum_base::probe!(class = "learning.in_work.kept_unreadable", persona = %persona.0, why = %why,
-                        "her kept shadow could not be read: she grows a fresh one and learns from here");
-                    None
-                }
-            },
-            None => None,
+            kept::Last::Pair(pair) => Some(self.resume_kept(persona, &block, pair).map_err(Ungrowable::Kept)?),
+            kept::Last::Nothing => None,
+            kept::Last::Unread(found) => return Err(Ungrowable::Kept(Unresumable::Record(found))),
+            kept::Last::PairMissing(file) => return Err(Ungrowable::Kept(Unresumable::PairMissing(file))),
         };
         let (adapter, gene, provenance, steps) = match resumed {
             Some(resumed) => resumed,

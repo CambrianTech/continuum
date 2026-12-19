@@ -91,6 +91,18 @@ pub(super) struct PairPaths {
     pub(super) steps: Option<u64>,
 }
 
+/// What her record says of her last commit. Only `Nothing` lets her grow a fresh shadow: anything else that is not a
+/// whole pair is evidence of what she learned, kept as it is, and she does not learn over it (Codex, 2026-12-19).
+pub(super) enum Last {
+    /// Nothing was ever kept for her under this model.
+    Nothing,
+    Pair(PairPaths),
+    /// Her record is there and is not one this build can resume: an older or newer format, another contract, corrupt.
+    Unread(Loaded<std::convert::Infallible>),
+    /// Her record names a pair, and a file of it is not there.
+    PairMissing(PathBuf),
+}
+
 /// What a commit keeps beside her weights: her optimizer's live block and her lineage's provenance at this commit.
 pub(super) struct Lived<'b> {
     pub(super) block: &'b Path,
@@ -135,11 +147,18 @@ impl KeptShadows {
         Uuid::new_v5(&persona, self.served.model.as_bytes())
     }
 
-    /// Her last commit's pair; `None` when her record names none (the store has probed what it found).
-    pub(super) fn last(&self, persona: Uuid) -> Option<PairPaths> {
-        match self.store.load(&self.key(persona), &self.served) {
-            Loaded::Matched(Positional(Kept { pair, provenance, steps })) => Some(PairPaths { weights: self.dir.join(&pair.adapter), moments: self.dir.join(&pair.optimizer), provenance, steps }),
-            _ => None, // every other verdict is the store's probe: she has no pair this build can read
+    /// Her last commit's pair, or why there is none to resume (the store has probed what it found).
+    pub(super) fn last(&self, persona: Uuid) -> Last {
+        let kept = match Loaded::clone(&self.store.load(&self.key(persona), &self.served)).matched() {
+            Ok(kept) => kept,
+            Err(Loaded::Absent) => return Last::Nothing,
+            Err(unread) => return Last::Unread(unread),
+        };
+        let Kept { pair, provenance, steps } = &kept.0;
+        let paths = PairPaths { weights: self.dir.join(&pair.adapter), moments: self.dir.join(&pair.optimizer), provenance: *provenance, steps: *steps };
+        match [&paths.weights, &paths.moments].into_iter().find(|file| !file.is_file()) {
+            Some(missing) => Last::PairMissing(missing.clone()), // cold: only for a record whose pair is gone, a defect
+            None => Last::Pair(paths),
         }
     }
 
@@ -211,7 +230,7 @@ mod tests {
     /// What a core started after this one reads as hers: weights, then moments.
     fn next_start(home: &Path, model: &str, persona: Uuid) -> Option<(Vec<u8>, Vec<u8>)> {
         continuum_saved_state::round_trip::restart(home);
-        let pair = KeptShadows::at(home, model).last(persona)?;
+        let Last::Pair(pair) = KeptShadows::at(home, model).last(persona) else { return None };
         Some((std::fs::read(pair.weights).ok()?, std::fs::read(pair.moments).ok()?))
     }
 
@@ -227,7 +246,7 @@ mod tests {
     fn the_last_commit_is_hers_at_the_next_start_with_no_stop_and_no_saved_context() {
         let home = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let kept = KeptShadows::at(home.path(), "m");
-        assert!(kept.last(HER).is_none(), "nothing learned yet");
+        assert!(matches!(kept.last(HER), Last::Nothing), "nothing learned yet");
         commit(&kept, home.path(), HER, b"one").expect("test: kept"); // expect: the test's own precondition
         commit(&kept, home.path(), HER, b"two").expect("test: kept"); // expect: the test's own precondition
         assert_eq!(next_start(home.path(), "m", HER).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((&b"two"[..], &b"two"[..])));
@@ -245,7 +264,7 @@ mod tests {
         assert!(matches!(no_block, Err(Unkept::Durable(_))), "{no_block:?}");
         assert_eq!(next_start(home.path(), "m", HER).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((&b"one"[..], &b"one"[..])));
         assert_eq!(pair_files(home.path()), 2, "the half it wrote is gone");
-        assert_eq!(KeptShadows::at(home.path(), "m").last(HER).map(|pair| pair.provenance), Some(Provenance::FRESH), "and the provenance it carried was not kept either");
+        assert!(matches!(KeptShadows::at(home.path(), "m").last(HER), Last::Pair(pair) if pair.provenance == Provenance::FRESH), "and the provenance it carried was not kept either");
     }
 
     // what this catches: a pair resumed without where its steps came from, so a lineage that learned in her private
@@ -263,7 +282,7 @@ mod tests {
         lineage.stepped(2, true);
         commit_of(&kept, home.path(), HER, b"one", lineage).expect("test: kept"); // expect: the test's own precondition
         continuum_saved_state::round_trip::restart(home.path());
-        let pair = KeptShadows::at(home.path(), "m").last(HER).expect("test: her pair"); // expect: the test's own precondition
+        let Last::Pair(pair) = KeptShadows::at(home.path(), "m").last(HER) else { panic!("test: her pair") }; // panic: the test's own precondition
         let mut resumed = pair.provenance;
         assert_eq!((resumed, pair.steps), (Provenance { open_steps: 4, private_steps: 2, complete: true }, Some(6)), "what a restart reads is what was kept, and where counting resumes");
         resumed.stepped(100, false);
@@ -285,6 +304,25 @@ mod tests {
         for (model, persona, learned) in [("m", HER, &b"hers"[..]), ("m", peer, b"a peer's"), ("n", HER, b"on another model")] {
             assert_eq!(next_start(home.path(), model, persona).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((learned, learned)), "{model} {persona}");
         }
+    }
+
+    // what this catches (Codex, 2026-12-19): a mind growing a fresh shadow over what she learned because her record
+    // could not be resumed. Only a record that was never written reads as nothing; a record whose pair file is gone,
+    // or one this build cannot read, is said as what it is and left where it is.
+    #[test]
+    fn only_a_record_never_written_reads_as_nothing() {
+        let home = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let kept = KeptShadows::at(home.path(), "m");
+        assert!(matches!(kept.last(HER), Last::Nothing));
+        commit(&kept, home.path(), HER, b"one").expect("test: kept"); // expect: the test's own precondition
+        let Last::Pair(pair) = kept.last(HER) else { panic!("test: her pair") }; // panic: the test's own precondition
+        std::fs::remove_file(&pair.moments).expect("test: remove her moments"); // expect: the test's own precondition
+        assert!(matches!(kept.last(HER), Last::PairMissing(file) if file == pair.moments), "a pair with a file gone is not nothing");
+        let record = home.path().join(KeptShadow::KIND).join(format!("{}.state", kept.key(HER)));
+        std::fs::write(&record, b"not an envelope").expect("test: damage her record"); // expect: the test's own precondition
+        continuum_saved_state::round_trip::restart(home.path());
+        assert!(matches!(KeptShadows::at(home.path(), "m").last(HER), Last::Unread(Loaded::Corrupt { .. })), "a damaged record is not nothing");
+        assert!(record.exists() && pair.weights.exists(), "and what is there stays there");
     }
 
     // what this catches: the kind's record misreading what it saved, or another model's read as hers.
