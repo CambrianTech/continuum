@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use continuum_sage::decide::cases::start::{Action, Guard, Held, Lowered, Settled, Situation, Slot, Standing};
+use continuum_sage::decide::cases::start::{Guard, Held, Lowered, Settled, Situation, Slot, Standing};
 
 use super::{key, GrantMismatch, Level, SourceId, Start, View};
 use crate::cost::Estimate;
@@ -166,6 +166,7 @@ impl<T: Block> View<T> {
 mod tests {
     use super::*;
     use crate::fixtures::Fake;
+    use continuum_sage::decide::cases::start::Action;
 
     // what this catches: a view over what she may hold re-rendered from grants, so items before the one that had to go
     // changed level and the engine re-prefilled everything after the first (Aiko, the M5, 2026-12-13: 458k collapsed to

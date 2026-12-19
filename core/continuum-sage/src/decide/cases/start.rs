@@ -312,7 +312,7 @@ impl Start {
                     fit = true;
                     slots().collect()
                 }
-                Action::Fit => slots().filter(|slot| view.items[*slot as usize].guard == Guard::Open && view.items[*slot as usize].frees() > 0).take(1).collect(),
+                Action::Fit => slots().find(|slot| view.items[*slot as usize].guard == Guard::Open && view.items[*slot as usize].frees() > 0).into_iter().collect(),
             };
             let mut smaller = false;
             for slot in taken {
