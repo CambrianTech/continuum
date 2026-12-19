@@ -577,7 +577,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // is its text.
         let end = facts.end.generation_end();
         let mentions = super::tail_calls::mentions(&request, &written);
-        let parse = if chat_render.is_some() { super::tail_calls::Parse::Read } else { super::tail_calls::Parse::Unrendered };
+        let rendered = chat_render.is_some();
         let (text, reasoning, tool_calls) = match chat_render {
             Some(render) => match super::chat_turn::parse_turn(render, llama::Said::new(&written, &ids), end) {
                 Ok(turn) => {
@@ -586,15 +586,16 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     (turn.text, turn.reasoning, turn.tool_calls)
                 }
                 Err(refused) => {
-                    super::tail_calls::TailCalls::of(&request, mentions, super::tail_calls::Parse::Refused, None, None).probe(&request);
+                    let tail = super::tail_calls::TailCalls::of(&request, mentions, super::tail_calls::Parse::Refused, None);
+                    super::tail_calls::Exit { model: backend.model_id(), tokens, text_len: 0, elapsed: gen_start.elapsed(), tail }.said();
                     return Err(refused.to_string().into()); // cold: refusal path
                 }
             },
             None => (written, None, None),
         };
-        let read = super::tail_calls::Calls::of(&request, tool_calls.as_deref());
+        let parse = if rendered { super::tail_calls::Parse::Read(super::tail_calls::Calls::of(&request, tool_calls.as_deref())) } else { super::tail_calls::Parse::Unrendered };
         let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
-        super::tail_calls::TailCalls::of(&request, mentions, parse, Some(read), tool_calls.as_deref()).probe(&request);
+        let tail = super::tail_calls::TailCalls::of(&request, mentions, parse, tool_calls.as_deref());
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());
 
@@ -618,15 +619,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         if tokens > 0 {
             crate::inference::llama_server::note_real_decode();
         }
-        continuum_base::probe!(
-            class = "inference.generate.exit",
-            model = backend.model_id(),
-            tokens_out = tokens,
-            text_len = text.len(),
-            duration_ms = elapsed.as_millis() as u64,
-            tok_per_sec = tok_per_sec,
-            "generate_text exit"
-        );
+        super::tail_calls::Exit { model: backend.model_id(), tokens, text_len: text.len(), elapsed, tail }.said();
 
         // No tail-strip. Previously this hand-rolled `text.rfind(stop)` and
         // truncated — only existed to clean up the special tokens that
