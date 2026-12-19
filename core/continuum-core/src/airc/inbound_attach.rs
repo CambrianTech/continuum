@@ -25,7 +25,6 @@ use continuum_mind::chat::import_watermark::ImportWatermark;
 use continuum_mind::chat::line_store::{LineImporter, PostedLine};
 use crate::ipc::positron_wall_source::WALL_CHANGED;
 use crate::runtime::MessageBus;
-use std::collections::HashSet;
 
 
 
