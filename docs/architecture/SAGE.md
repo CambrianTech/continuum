@@ -113,6 +113,11 @@ policy, and a new policy is tried on recorded history without changing the produ
   of cancellation: no timeout around a request, no retry on a timer. Work that cannot run now waits its turn
   with its need stated; a timeout that abandons it and a tick that submits it again grow the queue by one each
   time (the same M5 window: queue depth 23 to 132).
+- **The mind owns her decisions. SAGE owns the mechanics of making them possible** (Codex's words, which Joel
+  made the rule, 2026-12-19). What to attend to, what to learn, which activity next and when to rest are decided
+  by her parts. What SAGE gives every part, so that no part writes it: her identity, its subscriptions, its worker
+  and queue, resource accounting, observability and lifecycle. Adding intelligence must get easier as this common
+  substrate improves; a part that had to build one of these for itself is a defect in the substrate.
 - **Everything done for a mind is done by her, attached to her** (Joel, 2026-12-19: "minds not being attached
   and in charge of their own destiny is insane. You're managing an event based mind with outside ratchets too
   much"). Dreaming, review, recall, learning and rest are her own parts on her own bus, woken by her own events,
