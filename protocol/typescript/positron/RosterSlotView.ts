@@ -68,11 +68,11 @@ availability?: string,
 last_seen_ms: number, 
 /**
  * Opaque per-member **vitals** — normalized `0..=100` percentage readouts a
- * source MAY attach for the app to draw as live meters (e.g. energy, attention,
- * compute). Transported, NOT interpreted — the same neutral discipline as
+ * source MAY attach for the app to draw as live meters (e.g. activity, queue).
+ * Transported, NOT interpreted — the same neutral discipline as
  * `integrations` and `availability`: positron carries whatever keys the source
  * reports; the app layer decides what each means and how to render it (a continuum
- * persona surfaces its `PersonaState`; a different adopter surfaces its own). `u8`
+ * persona surfaces what her cycle measures; a different adopter surfaces its own). `u8`
  * (0..=100) keeps the slot `Eq`/hashable and is display-precise. Empty = no vitals
  * reported — an honest unknown, never fabricated bars; `#[serde(default)]` so an
  * older slot folds as empty, never dropped.

@@ -449,14 +449,6 @@ name = "airc_remote_inference_end_to_end"
 required-features = ["test-fixtures"]
 
 [[test]]
-name = "architecture_demand_pull_cognition"
-required-features = ["test-fixtures"]
-
-[[test]]
-name = "architecture_killer_loop_burst_cognition"
-required-features = ["test-fixtures"]
-
-[[test]]
 name = "persona_command_inbound_pump"
 required-features = ["test-fixtures"]
 
