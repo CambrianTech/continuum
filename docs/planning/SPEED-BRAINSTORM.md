@@ -250,8 +250,31 @@ per chip) and a prebuilt worker, not read yet. What the wrapper does show:
 - weights as `.pte`/`.ptn` only for 1.5. A GGUF exists only for Glimmer 1.0
   (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M, 16.76 GB), which contradicts the blog's "supported on llama.cpp" for
   1.5 until a 1.5 GGUF is found.
-Next read, if we pursue it: the M5 kernel sources in ExecuTorch (open source) for the prefill gap, and the 1.0 GGUF
-on our fork with the core down as the first trial of the model.
+The ExecuTorch sources read the same day (sparse clone, a sonnet agent's read, nothing built or run; its citations,
+not yet checked by us; kept at `scratchpad/executorch-muse` for the session only):
+- **Their Apple kernels cover small row counts, not prefill.** The generated Metal attention is swept for 1 to 64
+  rows; "larger prefill chunks fall back to MLX" scaled-dot-product attention, and the pinned 4-bit-weight linears
+  cover 2 to 16 rows. So their M5 Max prefill (0.8K to 1.5K tok/s) is mostly MLX's stock path, and it is about what
+  our own fork's `llama-bench` does on the M5 Pro (932 to 1,247 tok/s to 64k depth, UNIFIED-PAGING.md). Different
+  chip and model, so not a comparison, but it says the gap to our live 300 to 415 tok/s is ours: what the engine
+  path does around the kernel, not a kernel we lack.
+- **Decode-first batches** (`extension/llm/batching/decode_first_scheduler.h`): every session's decode row goes in
+  first, then the rest of the batch (544 tokens by default) is filled with prefill, one 256-token chunk a session in
+  rotation, so a long prompt never holds the batch. This is our composed frame (THE-LANE-ON-SAGE.md open question 1;
+  IN-PROCESS-LEARNING.md "Composed frames") with constants where ours must be the cost model's choice. Codex's.
+- **A pool of token cells with owner bits** (`extension/llm/cache/cell_cache.h`): a cell holds one token's K/V and a
+  bit per sequence that owns it; a fork sets a second bit, so a prefix snapshot or a shared head costs nothing. It
+  is our shared blocks (S5) at token grain; worth reading before `MindStorage`'s shared form is built.
+- **4-bit K/V read in place** (`compressed_kv_attention_kernels.py`, `MLXKVCodec.h`): 8 codes a 32-bit word, a scale
+  and zero point per 32 values in fp16, written at append by one kernel, decoded in registers just before the
+  matmul; full-attention layers only. Decode attention is split over the keys into chunks sized by how many are
+  live, merged by their log-sum-exp.
+- **Linears**: activations quantized once per token to int8 with one scale, integer dot products per weight group
+  with the zero point folded in from per-group sums; on CUDA through int8 tensor cores.
+- **The drafter** reads the target's hidden states at five layers and proposes a block of 16; it has its own cache
+  to rewind. Heavy to adopt, and off in their own high-concurrency profile.
+- The Metal kernels use `MetalPerformancePrimitives` `matmul2d` (cooperative tensors); whether that is faster than
+  our fork's Metal matmul on the M5 Pro is a bench in the fork, not something to assume.
 
 ## Control both ways (10-26)
 
