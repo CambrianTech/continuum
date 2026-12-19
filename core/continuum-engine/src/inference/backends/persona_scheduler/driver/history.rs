@@ -48,18 +48,69 @@ const KEPT_SLOTS: [preserve::CheckpointSlot; 5] = [
     preserve::CheckpointSlot::Settled,
 ];
 
+/// One of her checkpoint bodies: rows she holds in memory, or a rung cooled to disk (card ef91d28c — parked minds'
+/// 85 whole copies were 5.6 GB of anonymous swap on the M5). A cold body owns exactly one file: written once at
+/// cooling under a generation no stop reuses, read back once at warming, and removed by its own Drop when the entry
+/// leaves the ladder (cut, thinning, replacement) — every drop path reclaims it, so nothing outlives its rung.
+pub(super) enum CheckpointBody {
+    Warm(llama::PersonaCheckpoint),
+    Cold(ColdRung),
+}
+
+impl CheckpointBody {
+    /// Her rows in memory now: `None` for a cooled body until the driver warms it (rung cooling).
+    pub(super) fn warm(&self) -> Option<&llama::PersonaCheckpoint> {
+        match self {
+            Self::Warm(blocks) => Some(blocks),
+            Self::Cold(_) => None,
+        }
+    }
+
+    /// The cooled body's file and generation, for the driver to read back.
+    pub(super) fn cold(&self) -> Option<&ColdRung> {
+        match self {
+            Self::Warm(_) => None,
+            Self::Cold(cold) => Some(cold),
+        }
+    }
+
+    /// This body as a reusable buffer: a cooled one has none, and the caller allocates (its bytes lie in its file).
+    pub(super) fn into_warm_or_none(self) -> Option<llama::PersonaCheckpoint> {
+        match self {
+            Self::Warm(blocks) => Some(blocks),
+            Self::Cold(_) => None,
+        }
+    }
+}
+
+/// A cooled rung's file: its name and the generation stamped inside it, passed back verbatim at warming. The stop's
+/// publish sweep reclaims files no manifest names (preserve.rs lists `.ckpr` among ours), so every rung that leaves
+/// the ladder — cut, thinned, replaced, or taken out and never put back — goes with the next stop, through the channel
+/// that already carries cleanup it could not do: named, never fatal. A crash between cooling and the sweep leaves one
+/// orphan per rung in the tracked persona-blocks dir: never read by anyone (a restart restores from stop-time files),
+/// disk-reported.
+#[derive(Debug)]
+pub(super) struct ColdRung {
+    pub(super) file: std::path::PathBuf,
+    pub(super) generation: u64,
+}
+
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
 /// taken, and nothing she holds below `end` has changed since (a cut below it drops it).
 struct KeptCheckpoint {
-    blocks: llama::PersonaCheckpoint,
+    body: CheckpointBody,
     end: usize,
     basis: Basis,
 }
 
-/// Her checkpoint holds her recurrent rows in host memory.
+/// Her checkpoint holds her recurrent rows in host memory while warm; a cooled rung holds none of it — its bytes lie
+/// in her file, weighed by the disk reporter where they are (card ef91d28c).
 impl Footprint for KeptCheckpoint {
     fn held(&self) -> Held {
-        Held::host(self.blocks.bytes() as u64)
+        match &self.body {
+            CheckpointBody::Warm(blocks) => Held::host(blocks.bytes() as u64),
+            CheckpointBody::Cold(_) => Held::NOTHING,
+        }
     }
 }
 
@@ -235,7 +286,9 @@ impl History {
             .filter_map(|(kept, slot)| Some((kept.as_ref()?, slot)))
             .chain(self.rungs.iter().map(|kept| (kept, preserve::CheckpointSlot::Rung)))
             .filter(|(kept, _)| &kept.basis == under)
-            .map(|(kept, slot)| preserve::LeavingCheckpoint { blocks: &kept.blocks, end: kept.end, slot })
+            // A cooled rung the stop's warm-all could not read back leaves with neither her blocks nor a handover:
+            // one lost rewind depth after the restart, probed by the caller that warmed it (never silent).
+            .filter_map(|(kept, slot)| Some(preserve::LeavingCheckpoint { blocks: kept.body.warm()?, end: kept.end, slot }))
             .collect() // cold: a mind handed over to disk at a stop or fault, never per step
     }
 
@@ -244,7 +297,7 @@ impl History {
     pub(super) fn with_checkpoints(mut self, restored: impl IntoIterator<Item = preserve::RestoredCheckpoint>, basis: &Basis) -> Self {
         let held = self.held.len();
         for checkpoint in restored {
-            let kept = KeptCheckpoint { blocks: checkpoint.blocks, end: checkpoint.end, basis: basis.clone() }; // cold: a restore from disk at engine start
+            let kept = KeptCheckpoint { body: CheckpointBody::Warm(checkpoint.blocks), end: checkpoint.end, basis: basis.clone() }; // cold: a restore from disk at engine start
             match KEPT_SLOTS.iter().position(|slot| *slot == checkpoint.slot) {
                 Some(at) => self.kept[at] = Some(kept),
                 None => self.rungs.put(kept, held),
@@ -302,7 +355,28 @@ impl History {
 
     /// Keep a rung taken at `end` under `basis`; what thinning drops is freed.
     pub(super) fn save_rung(&mut self, blocks: llama::PersonaCheckpoint, end: usize, basis: &Basis) {
-        self.rungs.put(KeptCheckpoint { blocks, end, basis: basis.clone() }, end);
+        self.rungs.put(KeptCheckpoint { body: CheckpointBody::Warm(blocks), end, basis: basis.clone() }, end);
+    }
+
+    /// Keep a rung whose bytes are already on disk (card ef91d28c): her ladder holds the file's name and generation,
+    /// not ~63 MiB of anonymous memory per rung — what parked minds' whole copies cost on the M5 (5.6 GB swapped).
+    pub(super) fn save_cold_rung(&mut self, cold: ColdRung, end: usize, basis: &Basis) {
+        self.rungs.put(KeptCheckpoint { body: CheckpointBody::Cold(cold), end, basis: basis.clone() }, end); // cold: a rung is kept at prefill boundaries, not per step
+    }
+
+    /// Every cooled rung's file and generation — what the stop path warms back into memory before her handover.
+    pub(super) fn cold_rung_files(&self) -> Vec<(usize, std::path::PathBuf, u64)> {
+        self.rungs
+            .iter()
+            .filter_map(|kept| kept.body.cold().map(|cold| (kept.end, cold.file.clone(), cold.generation))) // cold: stop-time enumeration only
+            .collect() // cold: the stop's warm-all list is built once per parked mind
+    }
+
+    /// Put warmed bytes back into the cooled rung at `end` (the stop path's warm-all): its file goes with its body.
+    pub(super) fn materialize_rung(&mut self, end: usize, blocks: llama::PersonaCheckpoint) -> bool {
+        let Some(kept) = self.rungs.iter_mut().find(|kept| kept.end == end) else { return false };
+        kept.body = CheckpointBody::Warm(blocks); // the cold body's Drop removes its file as it goes
+        true
     }
 
     /// What a take of her checkpoint cost, any kind: what her rungs are spaced by.
@@ -355,7 +429,7 @@ impl History {
         }
         self.slot(kind)
             .take()
-            .map(|s| s.blocks)
+            .and_then(|s| s.body.into_warm_or_none())
             .or_else(llama::PersonaCheckpoint::new)
     }
     pub(super) fn save(
@@ -366,7 +440,7 @@ impl History {
         basis: &Basis,
     ) {
         *self.slot(kind) = Some(KeptCheckpoint {
-            blocks,
+            body: CheckpointBody::Warm(blocks),
             end,
             basis: basis.clone(),
         });
@@ -383,8 +457,31 @@ enum Place {
     Rung,
 }
 impl Snapshot {
-    pub(super) fn blocks(&self) -> &llama::PersonaCheckpoint {
-        &self.checkpoint.blocks
+    /// Her checkpoint's rows in memory now. A cooled rung answers `None` until the driver warms it and calls
+    /// [`Snapshot::materialize`] — the engine rewinds from these bytes, so a cold body is never handed to it as one.
+    pub(super) fn blocks(&self) -> Option<&llama::PersonaCheckpoint> {
+        self.checkpoint.body.warm()
+    }
+
+    /// Whether this snapshot's checkpoint lies cooled in its file: the driver warms it before rewinding and cools
+    /// it again after, so her ladder holds the bytes once (card ef91d28c).
+    pub(super) fn is_cold(&self) -> bool {
+        self.checkpoint.body.cold().is_some()
+    }
+
+    /// A cooled body's file and stamped generation, for the driver to read back.
+    pub(super) fn cold_file(&self) -> Option<(&std::path::Path, u64)> {
+        self.checkpoint.body.cold().map(|cold| (cold.file.as_path(), cold.generation))
+    }
+
+    /// Put warmed bytes into this snapshot: the cooled body's Drop removes its file as it goes — read once.
+    pub(super) fn materialize(&mut self, blocks: llama::PersonaCheckpoint) {
+        self.checkpoint.body = CheckpointBody::Warm(blocks);
+    }
+
+    /// Cool this snapshot's checkpoint again after a rewind used it (card ef91d28c): the ladder holds the file.
+    pub(super) fn make_cold(&mut self, cold: ColdRung) {
+        self.checkpoint.body = CheckpointBody::Cold(cold);
     }
 }
 
@@ -600,5 +697,42 @@ mod tests {
         for changed in (0..end).step_by(277).chain([end - 277]) {
             assert_eq!(back.deepest_at_or_below(changed), history.deepest_at_or_below(changed), "a change at {changed} rewinds as before the stop");
         }
+    }
+
+    // what this catches (card ef91d28c — the M5's 5.6 GB of swapped anonymous memory): her footprint still counting
+    // bytes that lie in her file rather than in memory, and a cooled rung invisible to the stop's warm-all. A cold
+    // body counts NOTHING she holds; the files themselves are reclaimed by the publish sweep (preserve.rs).
+    // The warm half of the cycle (materialize/make_cold around real rows) needs the fork's take — proven on the node,
+    // never faked here.
+    #[test]
+    fn a_cooled_rung_counts_nothing_and_reclaims_its_file_on_every_exit() {
+        let dir = std::env::temp_dir().join(format!("ef91d28c-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir for her cooled files");
+        let basis = Basis::default();
+        let mut history = History::from(vec![0; 100]);
+
+        std::fs::write(dir.join("mind.40.ckpr"), b"rows").expect("her file written");
+        history.save_cold_rung(ColdRung { file: dir.join("mind.40.ckpr"), generation: 1 }, 40, &basis);
+        assert_eq!(history.rungs.ends().len(), 1, "the ladder holds the cooled rung");
+        let listed = history.cold_rung_files();
+        assert_eq!(listed.len(), 1, "one file named for its end and generation");
+        assert_eq!(listed[0].0, 40);
+        assert!(history.rungs.iter().next().expect("the cooled rung is on her ladder").held() == Held::NOTHING, "a cooled rung counts nothing she holds in memory");
+
+        history.cut(30);
+        assert_eq!(history.rungs.ends().len(), 0, "a cut below its end leaves the ladder");
+        // The rung left the ladder; her file waits for the stop's publish sweep — a ladder exit takes no deletion
+        // with it, and swallowed_errors counts none here either.
+        assert!(dir.join("mind.40.ckpr").exists(), "her file stands for the stop's sweep");
+
+        std::fs::write(dir.join("mind.50.a.ckpr"), b"a").expect("written");
+        std::fs::write(dir.join("mind.50.b.ckpr"), b"b").expect("written");
+        history.save_cold_rung(ColdRung { file: dir.join("mind.50.a.ckpr"), generation: 2 }, 50, &basis);
+        history.save_cold_rung(ColdRung { file: dir.join("mind.50.b.ckpr"), generation: 3 }, 50, &basis); // a rung already at its end is replaced
+        let listed = history.cold_rung_files();
+        assert_eq!(listed.len(), 1, "one rung stands at that end");
+        assert_eq!(listed[0].1, dir.join("mind.50.b.ckpr"), "the replacement's file is the one held");
+        assert!(dir.join("mind.50.a.ckpr").exists(), "the replaced body's file also stands for the sweep");
+        // Her temp files are left behind on purpose: uuid-named, and cleanup drops would be swallowed-error sites of their own.
     }
 }
