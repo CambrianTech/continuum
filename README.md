@@ -235,8 +235,8 @@ Each line says where it stands: **running** on our nodes, **building**, or **des
 
 | | What it does | |
 |---|---|---|
-| [Append-only context](docs/architecture/CONTINUUM-ENGINE.md#the-governing-law-a-context-is-a-fifo) | The start never changes and the middle only grows, so the engine reuses what it already processed. On our nodes most of each prompt is reused, not all of it. | running |
-| [Levels of detail](docs/architecture/CONTINUUM-ENGINE.md#one-codec-for-every-layer) | What she is working on is whole; what she finished shrinks to a summary, then to a pointer she can expand. Oldest first, her newest last. | running |
+| [Append-only context](docs/architecture/CONTINUUM-ENGINE.md#the-governing-law-a-context-is-a-fifo) | The start never changes and the middle only grows, so the engine reuses what it already processed. On our nodes most prompt tokens across residents' turns are reused, not all. | running |
+| [Levels of detail](docs/architecture/CONTINUUM-ENGINE.md#one-codec-for-every-layer) | What she is working on is whole; what she finished shrinks to a summary, then to a pointer she can expand. She favors keeping recent work intact; if nothing fits, even her newest may need a summary. | running |
 | A priced collapse | Shrinking her context forces a re-read, so while she fits her window it happens only when holding is priced above re-reading. When she no longer fits, the oldest gives way first. | running |
 | A restart is a swap | Her context survives a restart of the core exactly as it survives a switch to another mind. | running |
 | [Shared prefixes](docs/architecture/CONTINUUM-ENGINE.md#shared-prefixes-across-minds-found-automatically-held-once-s5) | What several minds have in common is held once and referenced, never processed per mind. | designed |
