@@ -20,30 +20,84 @@ pub(in crate::inference::backends::persona_scheduler) struct Pair {
     optimizer: String,
 }
 
-/// The kind: the pair of one mind's last commit under one model.
+/// Where the steps in a kept shadow came from: her open activities or her private stream (her mind room), counted in
+/// optimizer steps, for the whole lineage of the pair they are kept with (IN-PROCESS-LEARNING, "One shadow for all of
+/// her streams"). A lineage with a private step, or one whose history from its first step is not recorded, is sealed:
+/// hers alone until she chooses to share that generation (PRIVACY-OF-THOUGHT §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(in crate::inference::backends::persona_scheduler) struct Provenance {
+    open_steps: u64,
+    private_steps: u64,
+    /// Whether the counts cover every step of the lineage. A pair kept before provenance was recorded is migrated with
+    /// this false, and it stays false through every later commit: what came before is never known to be open.
+    complete: bool,
+}
+
+impl Provenance {
+    /// A shadow grown now: nothing learned yet, and everything it learns counted.
+    pub(super) const FRESH: Self = Self { open_steps: 0, private_steps: 0, complete: true };
+
+    /// `steps` optimizer steps were committed, `private` when any gradient in them came from her private stream.
+    pub(super) fn stepped(&mut self, steps: u64, private: bool) {
+        let counted = if private { &mut self.private_steps } else { &mut self.open_steps };
+        *counted = counted.saturating_add(steps);
+    }
+
+    /// Whether this lineage may leave her only by her choice.
+    pub(in crate::inference::backends::persona_scheduler) fn sealed(&self) -> bool {
+        !self.complete || self.private_steps > 0
+    }
+}
+
+/// What her record holds: the pair of her last commit and where its lineage's steps came from, one value, so neither
+/// is ever kept without the other.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    pair: Pair,
+    provenance: Provenance,
+    /// Her optimizer's step count at this commit: where counting resumes. `None` only in a record moved from format 1,
+    /// which never held it.
+    steps: Option<u64>,
+}
+
+/// The kind: the pair of one mind's last commit under one model, with its lineage's provenance.
 struct KeptShadow;
 
 impl SavedState for KeptShadow {
     const KIND: &'static str = "kept-shadows";
-    const FORMAT: u32 = 1;
+    /// 2: the pair with its provenance. A format-1 record is moved to this one offline, never read here.
+    const FORMAT: u32 = 2;
     const RETENTION: Retention = Retention::PerKey { bound: "one pair per mind and model: a commit removes the pair it replaced" };
     /// The mind and the model together ([`KeptShadows::key`]): what she learned on one model is never replaced by what
     /// she learns on another.
     type Key = Uuid;
     type Contract = ServedModel;
-    type Value = Positional<Pair>;
+    type Value = Positional<Kept>;
     type Medium = OwnedFile;
 }
 
-/// Where a kept pair's two files are.
+/// Where a kept pair's two files are, and where its lineage's steps came from.
 pub(super) struct PairPaths {
     pub(super) weights: PathBuf,
     pub(super) moments: PathBuf,
+    pub(super) provenance: Provenance,
+    /// Her optimizer's step count when this pair was kept, when its record holds it.
+    pub(super) steps: Option<u64>,
+}
+
+/// What a commit keeps beside her weights: her optimizer's live block and her lineage's provenance at this commit.
+pub(super) struct Lived<'b> {
+    pub(super) block: &'b Path,
+    pub(super) provenance: Provenance,
+    /// Her optimizer's step count at this commit.
+    pub(super) steps: u64,
 }
 
 /// Why a commit's pair was not kept. Her record names the pair it named before.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Unkept {
+    #[error("she has no shadow learning: there is no lineage to keep")]
+    NotLearning,
     #[error("another core holds her custody: {0}")]
     Custody(io::Error),
     #[error("her optimizer's block could not be flushed: {0}")]
@@ -78,15 +132,16 @@ impl KeptShadows {
     /// Her last commit's pair; `None` when her record names none (the store has probed what it found).
     pub(super) fn last(&self, persona: Uuid) -> Option<PairPaths> {
         match self.store.load(&self.key(persona), &self.served) {
-            Loaded::Matched(pair) => Some(PairPaths { weights: self.dir.join(&pair.0.adapter), moments: self.dir.join(&pair.0.optimizer) }),
+            Loaded::Matched(Positional(Kept { pair, provenance, steps })) => Some(PairPaths { weights: self.dir.join(&pair.adapter), moments: self.dir.join(&pair.optimizer), provenance, steps }),
             _ => None, // every other verdict is the store's probe: she has no pair this build can read
         }
     }
 
-    /// Keep one commit: her weights through `save`, then the block at `block` (her optimizer's, flushed first), both
-    /// durable before her record names them, and then the pair they replaced removed. The process may end between any
-    /// two of these: her record names a whole pair either way.
-    pub(super) fn keep(&self, persona: Uuid, block: &Path, flush: impl FnOnce() -> io::Result<()>, save: impl FnOnce(&Path) -> Result<(), llama::LearnRefusal>) -> Result<(), Unkept> {
+    /// Keep one commit: her weights through `save`, then her live block (her optimizer's, flushed first), both durable
+    /// before her record names them with their provenance in one save, and then the pair they replaced removed. The
+    /// process may end between any two of these: her record names a whole pair and its own provenance either way.
+    pub(super) fn keep(&self, persona: Uuid, lived: Lived<'_>, flush: impl FnOnce() -> io::Result<()>, save: impl FnOnce(&Path) -> Result<(), llama::LearnRefusal>) -> Result<(), Unkept> {
+        let Lived { block, provenance, steps } = lived;
         let (key, commit) = (self.key(persona), Uuid::now_v7());
         let pair = Pair { adapter: format!("{key}.{commit}.iwa"), optimizer: format!("{key}.{commit}.iwo") };
         let (weights, moments) = (self.dir.join(&pair.adapter), self.dir.join(&pair.optimizer));
@@ -97,7 +152,7 @@ impl KeptShadows {
             continuum_host::durable::fence_path(&weights).map_err(Unkept::Durable)?;
             // read, never cloned: Metal writes her moments through the block's mapping, and a clone carries none of them
             continuum_host::durable::copy_read_new(block, &moments).map_err(Unkept::Durable)?;
-            self.store.save(&key, &self.served, &Positional(pair.clone()))?; // cold: a durable commit of her learning, beside two fsyncs, never per step
+            self.store.save(&key, &self.served, &Positional(Kept { pair: pair.clone(), provenance, steps: Some(steps) }))?; // cold: a durable commit of her learning, beside two fsyncs, never per step
             Ok(())
         })();
         // kept: what her record no longer names goes. Not kept: her record stands, and what was just written goes
@@ -135,11 +190,16 @@ mod tests {
 
     const HER: Uuid = Uuid::from_u128(1);
 
-    /// A commit of `learned`, weights and moments alike.
-    fn commit(kept: &KeptShadows, home: &Path, persona: Uuid, learned: &[u8]) -> Result<(), Unkept> {
+    /// A commit of `learned`, weights and moments alike, of a lineage with `provenance`.
+    fn commit_of(kept: &KeptShadows, home: &Path, persona: Uuid, learned: &[u8], provenance: Provenance) -> Result<(), Unkept> {
         let block = home.join("live.opt");
         std::fs::write(&block, learned).expect("test: her live block"); // expect: the test's own precondition
-        kept.keep(persona, &block, || Ok(()), |path| { std::fs::write(path, learned).expect("test: weights"); Ok(()) }) // expect: the test's own precondition
+        kept.keep(persona, Lived { block: &block, provenance, steps: provenance.open_steps + provenance.private_steps }, || Ok(()), |path| { std::fs::write(path, learned).expect("test: weights"); Ok(()) }) // expect: the test's own precondition
+    }
+
+    /// A commit of `learned` of a fresh, open lineage.
+    fn commit(kept: &KeptShadows, home: &Path, persona: Uuid, learned: &[u8]) -> Result<(), Unkept> {
+        commit_of(kept, home, persona, learned, Provenance::FRESH)
     }
 
     /// What a core started after this one reads as hers: weights, then moments.
@@ -174,10 +234,37 @@ mod tests {
         let home = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let kept = KeptShadows::at(home.path(), "m");
         commit(&kept, home.path(), HER, b"one").expect("test: kept"); // expect: the test's own precondition
-        let no_block = kept.keep(HER, &home.path().join("gone.opt"), || Ok(()), |path| { std::fs::write(path, b"two").expect("test: weights"); Ok(()) }); // expect: the test's own precondition
+        let private = Provenance { open_steps: 0, private_steps: 3, complete: true };
+        let no_block = kept.keep(HER, Lived { block: &home.path().join("gone.opt"), provenance: private, steps: 3 }, || Ok(()), |path| { std::fs::write(path, b"two").expect("test: weights"); Ok(()) }); // expect: the test's own precondition
         assert!(matches!(no_block, Err(Unkept::Durable(_))), "{no_block:?}");
         assert_eq!(next_start(home.path(), "m", HER).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((&b"one"[..], &b"one"[..])));
         assert_eq!(pair_files(home.path()), 2, "the half it wrote is gone");
+        assert_eq!(KeptShadows::at(home.path(), "m").last(HER).map(|pair| pair.provenance), Some(Provenance::FRESH), "and the provenance it carried was not kept either");
+    }
+
+    // what this catches: a pair resumed without where its steps came from, so a lineage that learned in her private
+    // stream, or one whose history was never recorded, would read as open after a restart and could be shared
+    // without her choosing. Its provenance is kept in the same record as the pair and comes back with it; later open
+    // steps never unseal it.
+    #[test]
+    fn a_lineages_provenance_is_kept_with_its_pair_and_stays_sealed() {
+        let home = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let kept = KeptShadows::at(home.path(), "m");
+        let mut lineage = Provenance::FRESH;
+        assert!(!lineage.sealed(), "nothing learned, nothing private");
+        lineage.stepped(4, false);
+        assert!(!lineage.sealed(), "open steps alone are hers to share");
+        lineage.stepped(2, true);
+        commit_of(&kept, home.path(), HER, b"one", lineage).expect("test: kept"); // expect: the test's own precondition
+        continuum_saved_state::round_trip::restart(home.path());
+        let pair = KeptShadows::at(home.path(), "m").last(HER).expect("test: her pair"); // expect: the test's own precondition
+        let mut resumed = pair.provenance;
+        assert_eq!((resumed, pair.steps), (Provenance { open_steps: 4, private_steps: 2, complete: true }, Some(6)), "what a restart reads is what was kept, and where counting resumes");
+        resumed.stepped(100, false);
+        assert!(resumed.sealed(), "open steps after a private one do not unseal her lineage");
+        let mut migrated = Provenance { open_steps: 0, private_steps: 0, complete: false };
+        migrated.stepped(100, false);
+        assert!(migrated.sealed(), "a lineage whose history was not recorded stays sealed whatever it learns after");
     }
 
     // what this catches: one mind's commit, or another model's, replacing or sweeping a pair that is not its own.
@@ -198,7 +285,7 @@ mod tests {
     #[test]
     fn every_outcome_of_her_record() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let pair = Positional(Pair { adapter: "a.iwa".into(), optimizer: "a.iwo".into() });
+        let pair = Positional(Kept { pair: Pair { adapter: "a.iwa".into(), optimizer: "a.iwo".into() }, provenance: Provenance { open_steps: 5, private_steps: 1, complete: true }, steps: Some(6) });
         continuum_saved_state::round_trip::every_outcome::<KeptShadow>(dir.path(), HER, ServedModel { model: "m".into() }, Some(ServedModel { model: "n".into() }), pair);
     }
 }

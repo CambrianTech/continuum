@@ -34,9 +34,52 @@ enum Growth {
     /// `shrink` times (never below 1). A growth that fails is said and tried again at her next prefill one step smaller:
     /// her learning fits what the engine can hold, and is never switched off.
     Ungrown { shrink: u32 },
-    /// Her shadow, her pace within its row bound, the optimizer steps last said, and the steps her kept pair holds
-    /// (written at a commit, so a stop writes a pair only for steps since).
-    Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64, kept: u64 },
+    /// Her shadow, her pace within its row bound, the optimizer steps last said, the steps her kept pair holds
+    /// (written at a commit, so a stop writes a pair only for steps since), and where her lineage's steps came from.
+    Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64, kept: u64, lineage: Lineage },
+}
+
+/// Where her shadow's steps came from, as she learns: her lineage's provenance (kept with every pair, `kept.rs`), and
+/// whether a private row has been labelled since her last commit. Gradients accumulate across steps and across her
+/// streams until the optimizer commits, so a commit that lands on an open stream may carry private rows from before it:
+/// the mark holds until a commit takes it, and an update that is undone leaves it standing (nothing confirms the
+/// accumulation was discarded).
+struct Lineage {
+    provenance: kept::Provenance,
+    private_pending: bool,
+    /// Her optimizer's step count at the last commit counted. `None` for a pair moved from a record that never held
+    /// it: her first commit sets it, and counts as the one step it is known to be at least.
+    counted: Option<u64>,
+}
+
+impl Lineage {
+    fn resumed(provenance: kept::Provenance, steps: Option<u64>) -> Self {
+        Self { provenance, private_pending: false, counted: steps }
+    }
+
+    /// A step of hers labelled rows on a stream that is `private` or not.
+    fn labelled(&mut self, private: bool) {
+        self.private_pending |= private;
+    }
+
+    /// Her optimizer's count stands at `steps` after a commit: the steps since the last counted are hers from the
+    /// streams labelled since. Its own count, never rows or calls.
+    fn committed(&mut self, steps: u64) {
+        let added = match self.counted {
+            Some(counted) => steps.saturating_sub(counted),
+            None => 1,
+        };
+        self.counted = Some(steps);
+        self.provenance.stepped(added, std::mem::take(&mut self.private_pending));
+    }
+}
+
+/// A shadow grown or resumed, with the provenance its lineage carries.
+struct Grown {
+    shadow: Arc<Shadow>,
+    provenance: kept::Provenance,
+    /// Her optimizer's step count as resumed: 0 for a fresh shadow, `None` when her record never held it.
+    steps: Option<u64>,
 }
 
 impl Default for Growth {
@@ -97,12 +140,12 @@ impl Driver<'_, '_> {
         };
         if let Some(shrink) = ungrown {
             let rank = halved(policy.rank, shrink);
-            let grown = self.grow(&policy, rank, owner).map(|shadow| (shadow, self.ceiling()));
-            let now = match grown {
-                Ok((shadow, ceiling)) => {
-                    continuum_base::probe!(class = "learning.in_work.grown", persona = %owner.0, ceiling = ceiling.get(),
+            let now = match self.grow(&policy, rank, owner) {
+                Ok(Grown { shadow, provenance, steps }) => {
+                    let ceiling = self.ceiling();
+                    continuum_base::probe!(class = "learning.in_work.grown", persona = %owner.0, ceiling = ceiling.get(), sealed = provenance.sealed(),
                         "her shadow learns: her prefill trains it, at most this many rows a step");
-                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0 }
+                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0, lineage: Lineage::resumed(provenance, steps) }
                 }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
@@ -125,18 +168,20 @@ impl Driver<'_, '_> {
         let (stream, owner) = (PersonaId(hers.id()), PersonaId(hers.owner()));
         let Some(epoch) = self.engine.active_mut().filter(|her| her.id() == stream).map(|her| her.epoch()) else { return };
         let mind = MindId { persona: stream, epoch };
-        let Some(InWork { now: Growth::Learning { shadow, pace, said, .. } }) = self.shadows.get_mut(&owner) else { return };
+        let Some(InWork { now: Growth::Learning { shadow, pace, said, lineage, .. } }) = self.shadows.get_mut(&owner) else { return };
         let Some(labelled) = labelled else {
             pace.served(rows, took);
             return;
         };
+        lineage.labelled(hers.is_private());
         let added = pace.learned(rows, labelled.get().min(rows), took);
         let (shadow, said_before) = (Arc::clone(shadow), *said);
         // learning's share of the Core is the lane's to keep (its background class): what this step added is charged there
         self.lane.learned_in_work(added);
         match self.engine.shadow_committed(mind, &shadow) {
             Ok(steps) if steps > said_before => {
-                if let Some(InWork { now: Growth::Learning { said, .. } }) = self.shadows.get_mut(&owner) {
+                if let Some(InWork { now: Growth::Learning { said, lineage, .. } }) = self.shadows.get_mut(&owner) {
+                    lineage.committed(steps);
                     *said = steps;
                 }
                 continuum_base::probe!(class = "learning.in_work.committed", persona = %owner.0, stream = %stream.0, steps, rows, labelled = labelled.get(),
@@ -159,7 +204,7 @@ impl Driver<'_, '_> {
     /// Her shadow, retained on the context: grown from the pair of her last commit when she has one (her weights read
     /// from it, her block copied from it and restored), fresh otherwise. A kept pair that cannot be read is said and she
     /// grows a fresh one.
-    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, persona: PersonaId) -> Result<Arc<Shadow>, Ungrowable> {
+    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, persona: PersonaId) -> Result<Grown, Ungrowable> {
         let block = self.block_path(persona);
         let resumed = match self.kept.last(persona.0) {
             Some(pair) => match self.resume_kept(persona, &block, pair) {
@@ -172,7 +217,7 @@ impl Driver<'_, '_> {
             },
             None => None,
         };
-        let (adapter, gene) = match resumed {
+        let (adapter, gene, provenance, steps) = match resumed {
             Some(resumed) => resumed,
             None => {
                 let geometry = FreshGeometry { rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
@@ -183,24 +228,24 @@ impl Driver<'_, '_> {
                 if let Err(kept) = std::fs::remove_file(&path) {
                     continuum_base::probe!(class = "learning.shadow_file.kept", path = %path.display(), error = %kept, "her fresh shadow's scratch file stays in the live directory");
                 }
-                (loaded.map_err(Ungrowable::Load)?, continuum_persona_llama::GeneBlock::fresh(&block))
+                (loaded.map_err(Ungrowable::Load)?, continuum_persona_llama::GeneBlock::fresh(&block), kept::Provenance::FRESH, Some(0))
             }
         };
         let gene: Box<dyn llama::OptimizerStorage> = Box::new(gene);
         let shadow = Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: policy.optimizer, recompute: true, walk: Walk::default(), storage: Some(Box::new(std::sync::Mutex::new(gene))) });
         // the context holds her adapter while native code's optimizer names it, whatever becomes of her unit
         self.engine.retain_shadow(&shadow, Box::new(InPlace)).map_err(|_| Ungrowable::Retained)?;
-        Ok(shadow)
+        Ok(Grown { shadow, provenance, steps })
     }
 
     /// Her shadow from the pair of her last commit: her weights loaded, her moments copied into her block and restored.
-    fn resume_kept(&self, persona: PersonaId, block: &std::path::Path, pair: kept::PairPaths) -> Result<(llama::LoraAdapter, continuum_persona_llama::GeneBlock), Unresumable> {
-        let kept::PairPaths { weights, moments } = pair;
+    fn resume_kept(&self, persona: PersonaId, block: &std::path::Path, pair: kept::PairPaths) -> Result<(llama::LoraAdapter, continuum_persona_llama::GeneBlock, kept::Provenance, Option<u64>), Unresumable> {
+        let kept::PairPaths { weights, moments, provenance, steps } = pair;
         std::fs::copy(&moments, block).map_err(Unresumable::Moments)?;
         let adapter = self.model.load_shadow(&weights).map_err(Unresumable::Weights)?;
-        continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %weights.display(),
-            "her shadow resumes from her last commit: her weights and her moments of one generation");
-        Ok((adapter, continuum_persona_llama::GeneBlock::restore(block)))
+        continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %weights.display(), sealed = provenance.sealed(),
+            "her shadow resumes from her last commit: her weights, her moments and their provenance, of one generation");
+        Ok((adapter, continuum_persona_llama::GeneBlock::restore(block), provenance, steps))
     }
 
     /// At a stop: for every mind, the steps her last commit's pair does not hold yet are kept. One that could not be is
@@ -243,7 +288,10 @@ impl Driver<'_, '_> {
     /// replaces what she learned in the one that does.
     fn keep_pair(&self, persona: PersonaId, shadow: &Shadow, custody: &mut Preserved) -> Result<(), kept::Unkept> {
         custody.take_custody(persona.0).map_err(kept::Unkept::Custody)?;
-        self.kept.keep(persona.0, &self.block_path(persona), || flushed(shadow), |weights| shadow.adapter.save(weights))
+        // her lineage as counted now: a shadow that is being kept is one that is learning
+        let Some(InWork { now: Growth::Learning { lineage, said, .. } }) = self.shadows.get(&persona) else { return Err(kept::Unkept::NotLearning) };
+        let lived = kept::Lived { block: &self.block_path(persona), provenance: lineage.provenance, steps: *said };
+        self.kept.keep(persona.0, lived, || flushed(shadow), |weights| shadow.adapter.save(weights))
     }
 
     /// The most rows a step of hers labels: one ubatch, the engine's own step. Never memory: her pace sets the share.
