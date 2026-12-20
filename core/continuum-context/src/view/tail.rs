@@ -50,11 +50,11 @@ impl<T: Block> Judged<T> {
     }
 
     /// `item` of `tail` at `level`: a page is the item's summary (the page the act's allocation cut).
-    fn at(tail: &dyn Source<T>, item: Item<T>, level: Level) -> Self {
+    fn at(tail: &dyn Source<T>, mut item: Item<T>, level: Level) -> Self {
         let id = key(tail.name(), &item.key);
         let element = item.id();
         let visibility = item.visibility;
-        let attribution = crate::attribution::named(visibility, item.attribution.clone()); // cold: Some only on an item that names where it came from
+        let attribution = crate::attribution::named(visibility, item.attribution.take()); // moved: the judged item carries it
         let text = match level {
             Level::Page => item.summary.clone().unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
             _ => crate::source::whole(tail, item),

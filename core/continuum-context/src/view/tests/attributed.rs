@@ -14,8 +14,8 @@ fn placed(view: &View<String>) -> Vec<ShownAttribution> {
     }
 }
 
-fn exclusions_of(shown: &[ShownAttribution], attribution: Attribution) -> Vec<Vec<Exclusion>> {
-    shown.iter().filter(|entry| entry.attribution == attribution).map(|entry| entry.exclusions.clone()).collect() // cold: a test's read
+fn exclusions_of(shown: &[ShownAttribution], attribution: Attribution) -> Vec<&[Exclusion]> {
+    shown.iter().filter(|entry| entry.attribution == attribution).map(|entry| entry.exclusions.as_slice()).collect() // cold: a test's read
 }
 
 // what this catches: a learner unable to name the review a prompt showed except by reading its words, or naming the
