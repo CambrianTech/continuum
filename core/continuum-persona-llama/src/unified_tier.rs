@@ -21,6 +21,7 @@ use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fe
 use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
 mod kv_home;
+mod kept;
 mod batch;
 mod genes;
 
@@ -35,6 +36,7 @@ pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
+pub use kept::{KeptKey, KeptRefusal};
 pub use learn::LearnReply;
 
 
@@ -117,6 +119,8 @@ pub struct Blocks {
     paging: continuum_blocks::Paging,
     /// Her reached pages' bytes as she last parked: what her residency pins while parked (the KV pager, kv_pager.rs).
     reached: u64,
+    /// Her kept points' slabs (unified_tier/kept.rs): one `Blocks` is one stream, so these are that stream's.
+    kept: kept::KeptSlabs,
 }
 
 /// Why a stop could not hand a mind's blocks over (UNIFIED-PAGING slice 2). The manifest's last
@@ -130,6 +134,13 @@ pub enum HandOverRefusal {
 }
 
 impl Blocks {
+    /// Room for one kept point of this stream, lent to be written in place (UNIFIED-PAGING "A kept point is a
+    /// block"): `PersonaCheckpoint::take_into` writes her rows over `bytes_mut()`, and the caller commits it to the
+    /// extent its ladder entry holds, or drops it when the take is refused, is stateless or lands off its end.
+    pub fn reserve_kept(&mut self) -> Result<continuum_blocks::slab::Reserved<'_, KeptKey>, KeptRefusal> {
+        self.kept.reserve()
+    }
+
     /// Hand her blocks to the next start (UNIFIED-PAGING slice 2, custody by rename). Her record goes to
     /// `record`, stamped with the stop's `generation` and made durable. Then, where her storage is her
     /// mapped file: the fork's view of it released, every dirty page written and the file synced, the
@@ -401,7 +412,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
         memory.adopt(mind, files).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
-        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0 })
+        let kept = self.kept_for(mind);
+        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
@@ -467,10 +479,20 @@ impl Tier for UnifiedTier<'_, '_> {
     }
 
     /// New blocks for `mind`, stamped with her owner and epoch.
+    /// Her stream's kept points' home: beside her KV, mapped where her KV is and host memory where it is the fork's.
+    fn kept_for(&mut self, mind: MindId) -> kept::KeptSlabs {
+        let home = match &self.home {
+            KvHome::Mapped(files) => kept::KeptHome::Mapped(files.dir().to_path_buf()),
+            KvHome::Native => kept::KeptHome::Native,
+        };
+        kept::KeptSlabs::new(mind, home, PersonaCheckpoint::rows_bytes(self.ctx), PersonaCheckpoint::ROWS_ALIGN)
+    }
+
     fn blocks_for(&mut self, mind: MindId) -> Result<Blocks, TierRefusal> {
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;
-        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0 })
+        let kept = self.kept_for(mind);
+        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
     }
 
     fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Moved, TierRefusal> {

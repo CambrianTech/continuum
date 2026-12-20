@@ -73,14 +73,14 @@ impl KvMemory {
         matches!(self, Self::Mapped { .. })
     }
 
-    /// The bytes her mapping takes for `bytes` of storage: whole pages.
-    fn mapped_len(bytes: usize) -> usize {
-        bytes.div_ceil(MAPPING_GRANULE) * MAPPING_GRANULE
+    /// The bytes a mapping takes for `bytes` of storage: whole pages. `None` when that is past `usize`.
+    pub(super) fn mapped_len(bytes: usize) -> Option<usize> {
+        bytes.div_ceil(MAPPING_GRANULE).checked_mul(MAPPING_GRANULE)
     }
 
     /// A block over a new file at `path`, `bytes` rounded to whole pages, for `mind`; this core's.
     pub(super) fn mapped(mind: MindId, path: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
-        let len = Self::mapped_len(bytes);
+        let len = Self::mapped_len(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "her storage's mapping is past what this node can address"))?;
         let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?; // cold: refusal path of a mapping
         let at = region.as_ptr();
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), file: KvFile::ours(path) }, at, len))
@@ -89,7 +89,7 @@ impl KvMemory {
     /// Her memory over what the last stop left at `kept`, to run in `home`. A file that is not exactly the length `bytes`
     /// of storage maps (another layout, a torn one) is refused before it is taken. No byte is read until a page is touched.
     pub(super) fn restored(mind: MindId, kept: &Path, home: &LiveFiles, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
-        let len = Self::mapped_len(bytes);
+        let len = Self::mapped_len(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "her storage's mapping is past what this node can address"))?;
         let found = std::fs::metadata(kept)?.len();
         if found != len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", kept.display())));
