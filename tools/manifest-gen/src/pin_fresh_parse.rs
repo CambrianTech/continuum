@@ -2,9 +2,11 @@
 //!
 //! Parses Cargo.toml and Cargo.lock as TOML (the `toml` crate this tool already depends on)
 //! and prints exactly one line, PIN=<rev>, when the airc pins are well-formed:
-//!   * every git dependency whose URL is the airc repository is a pin — name- and
-//!     key-order-independent; an airc-* NAMED dep resolving from anywhere else (fork pointer,
-//!     registry shadow) fails loudly instead of being measured;
+//!   * every git dependency whose URL is the airc repository is a pin — name-, package- and
+//!     key-order-independent: Cargo resolves it to the PACKAGE named by `package =` (else the
+//!     dependency key), which is what Cargo.lock names it, so classification and lock matching
+//!     run on that resolved name; an airc-* NAMED dep resolving from anywhere else (fork
+//!     pointer, registry shadow) fails loudly instead of being measured;
 //!   * all pins resolve from ONE rev;
 //!   * every pin's Cargo.lock source agrees with the manifest: git+<airc-url>?rev=<the very
 //!     rev> AND its #fragment — the resolved commit. Real locks carry the full 40-hex one, so
@@ -156,11 +158,20 @@ fn main() {
     let mut pins: Vec<(String, String)> = Vec::new(); // (name, rev-lowercased)
     for (tname, table) in dep_tables(&man) {
         for (name, spec) in table.iter() {
+            // Cargo resolves a dependency to its PACKAGE — spec.package if present, else the key;
+            // that is the name Cargo.lock carries. Classification and lock matching must run on
+            // it, not the manifest key (Codex's third hold on #6412: a valid rename such as
+            // chat = { package = "airc-lib", ... } looked up as "chat" in the lock would fail).
+            let pkg_name = spec
+                .get("package")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| name.clone());
             if let Some(git) = spec.get("git").and_then(|v| v.as_str()) {
                 if norm(git) != cn {
-                    if name.starts_with("airc-") {
+                    if pkg_name.starts_with("airc-") {
                         fail(&format!(
-                            "[{tname}] {name} resolves from {git}, not the airc repository ({canonical}) — an airc-* named dependency must resolve from airc; re-pin it to canary tip or remove the fork pointer, this ratchet refuses to measure what it cannot see"
+                            "[{tname}] {name} (package {pkg_name}) resolves from {git}, not the airc repository ({canonical}) — an airc-* named dependency must resolve from airc; re-pin it to canary tip or remove the fork pointer, this ratchet refuses to measure what it cannot see"
                         ));
                     }
                     continue; // an unrelated git dependency: not an airc pin
@@ -176,11 +187,11 @@ fn main() {
                         "[{tname}] {name} is a git pin without rev = \"<sha>\" — branch/tag pinning is not what the single-rev contract allows (all pins resolve from one rev)"
                     ));
                 }
-                pins.push((name.clone(), rev));
-            } else if name.starts_with("airc-") && spec.is_str() {
+                pins.push((pkg_name, rev));
+            } else if pkg_name.starts_with("airc-") && spec.is_str() {
                 let v = spec.as_str().unwrap_or("");
                 fail(&format!(
-                    "[{tname}] {name} = \"{v}\" is a registry-sourced dependency with an airc-* name — the single-rev-from-airc-canary contract does not allow it (a published crate would shadow the git pin)"
+                    "[{tname}] {name} (package {pkg_name}) = \"{v}\" is a registry-sourced dependency with an airc-* package name — the single-rev-from-airc-canary contract does not allow it (a published crate would shadow the git pin)"
                 ));
             }
         }

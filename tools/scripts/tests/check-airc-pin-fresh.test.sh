@@ -30,6 +30,9 @@
 # the #fragment — the resolved commit, full 40-hex in real locks — is validated against the
 # rev rather than stripped; forkalias proves an airc-named lock entry at a fork URL fails
 # even when the manifest's own pins are clean.
+# Third-round hold (Codex on 0dc436c8/ace66b75) is a fixture too: renameok proves a valid
+# package = "airc-lib" rename resolves through the lock BY PACKAGE NAME; renamefork proves a
+# renamed fork pointer is classified by that resolved name and refused before any fetch.
 
 set -euo pipefail
 
@@ -134,6 +137,13 @@ manifest forkalias "$(airc_line core "$TIP_SHA")"                               
   printf '[[package]]\nname = "airc-lib"\nversion = "0.1.0"\nsource = "git+%s?rev=%s#%s"\n\n' \
     "$FORK_URL" "$TIP_SHA" "$TIP_SHA" >> "$TMP/forkalias.lock"; }                      # …but a lock alias resolves from a fork → exit 2
 
+# third-round hold (Codex on 0dc436c8/ace66b75): Cargo resolves a dependency to its PACKAGE,
+# which is what the lock names it — spec.package must be resolved before classification and
+# matching. A valid rename passes the full lock check; a renamed fork pointer is refused by name.
+manifest renameok  "chat = { package = \"airc-lib\", git = \"$REPO_URL\", rev = \"${TIP_SHA}\" }" # valid rename → fresh
+writelock renameok airc-lib="$TIP_SHA"                                                             # lock names it by its PACKAGE, not the key
+manifest renamefork "chat = { package = \"airc-lib\", git = \"$FORK_URL\", rev = \"${TIP_SHA}\" }"  # renamed fork pointer → exit 2, no fetch
+
 # ---- runner -------------------------------------------------------------------------------------
 FAILURES=0
 check() { # $1=label, $2=expected-exact-status ('any-nonzero' allowed), $3=manifest, $4+=substring that must appear in output
@@ -175,9 +185,11 @@ check "lock resolving a different rev fails loudly"       2 lockmismatch   "disa
 check "lock #fragment differing from the rev fails loudly" 2 badfrag      "#fragment" "differs from pinned rev"
 check "lock source with no #fragment fails loudly"        2 nofrag       "has no #fragment"
 check "airc-named lock alias at a fork URL fails loudly"  2 forkalias    "fork pointer at resolution level"
+check "valid package= rename resolves through the lock by package name" 0 renameok   "verdict=fresh"
+check "renamed fork pointer is refused by its resolved package name"     2 renamefork "not the airc repository"
 
 if [ "$FAILURES" != "0" ]; then
   echo "FAILED: $FAILURES check(s) on the airc-pin-freshness ratchet (card d892271b)" >&2
   exit 1
 fi
-echo "ok: check-airc-pin-fresh flags stale pins, sees reordered/renamed/forked pointers and lock mismatches, with no silent-pass paths (card d892271b)"
+echo "ok: check-airc-pin-fresh flags stale pins, sees reordered/renamed/forked pointers, resolves package= renames through the lock by name, and validates fragments — no silent-pass paths (card d892271b)"
