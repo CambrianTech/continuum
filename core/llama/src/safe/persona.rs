@@ -489,6 +489,20 @@ pub struct PersonaCheckpoint {
 // context it belongs to.
 unsafe impl Send for PersonaCheckpoint {}
 
+/// A taken checkpoint's header: whose it is, the recurrent layout it was taken under, where she was, and every
+/// recurrent field a rewind checks (the fork's `llama_persona_checkpoint_header`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointHeader {
+    pub owner: PersonaOwner,
+    pub layout: u64,
+    pub pos: i32,
+    pub rs_pos: i32,
+    pub rs_idx: u32,
+    pub rs_pend: u32,
+    pub rs_max: u32,
+    pub has_state: bool,
+}
+
 impl PersonaCheckpoint {
     /// An empty checkpoint (nothing taken). `None` when the allocation failed.
     pub fn new() -> Option<Self> {
@@ -554,6 +568,24 @@ impl PersonaCheckpoint {
     pub fn pos(&self) -> Option<u32> {
         // SAFETY: `self.ptr` is live for this handle.
         u32::try_from(unsafe { sys::llama_persona_checkpoint_pos(self.ptr.as_ptr()) }).ok()
+    }
+
+    /// What it says of itself, by value; `None` when nothing is taken. The same from the handle that took it and
+    /// from one read back from its file, so a kept point's rows are bound to it by a digest over these values.
+    pub fn header(&self) -> Option<CheckpointHeader> {
+        let mut out = sys::llama_persona_checkpoint_header { persona: 0, epoch: 0, layout: 0, pos: 0, rs_pos: 0, rs_idx: 0, rs_pend: 0, rs_max: 0, has_state: false };
+        // SAFETY: `self.ptr` is live for this handle and `out` is a whole struct the fork fills or leaves.
+        let said = unsafe { sys::llama_persona_checkpoint_header_of(self.ptr.as_ptr(), &mut out) };
+        status(said).ok().map(|()| CheckpointHeader {
+            owner: PersonaOwner { persona: out.persona, epoch: out.epoch },
+            layout: out.layout,
+            pos: out.pos,
+            rs_pos: out.rs_pos,
+            rs_idx: out.rs_idx,
+            rs_pend: out.rs_pend,
+            rs_max: out.rs_max,
+            has_state: out.has_state,
+        })
     }
 
     /// The bytes it holds (her recurrent rows): what the footprint registry is told.
