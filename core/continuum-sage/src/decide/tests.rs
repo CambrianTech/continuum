@@ -892,3 +892,27 @@ fn a_refused_challenger_leaves_the_incumbent_as_it_was() {
     race.save(&mut after);
     assert_eq!(after, before, "and the incumbent keeps its state (5), not the saved one (9)");
 }
+
+// what this catches: short labelled chunks teach every mind the optimizer cost as a fixed prefill cost.
+#[test]
+fn learning_counts_as_service_without_repricing_inference() {
+    use super::cases::lane_history::{LaneHistory, Observation, Views};
+    let mut history = LaneHistory::new(Views::default());
+    let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition
+    for tokens in [512, 48, 256, 16] {
+        history.observe(Observation::Stepped { mind: 1u8, took: Duration::from_millis(10 + tokens), tokens, at: 0, prefill: true, switched: false });
+    }
+    let prices = |history: &LaneHistory<u8>| [1, 2].map(|id| {
+        let mut view = seen(id);
+        view.phase = Phase::Prefill { remaining: 128, at: 0 };
+        let mind = history.mind(view, median);
+        (mind.step, mind.overhead, mind.depth)
+    });
+    let before = prices(&history);
+    history.observe(Observation::WithLearning { mind: 1, tokens: 2, prefill: true });
+    history.observe(Observation::WithLearning { mind: 3, tokens: 1, prefill: false });
+    assert_eq!(history.frame(), 6);
+    assert_eq!(history.unserved(&1), Measured::Value(1));
+    assert_eq!(history.unserved(&3), Measured::Value(0));
+    assert_eq!(prices(&history), before);
+}

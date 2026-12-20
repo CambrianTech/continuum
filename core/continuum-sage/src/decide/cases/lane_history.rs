@@ -20,6 +20,8 @@ pub enum Observation<K> {
     /// (the engine's reusable graph, rebuilt for her), beyond the bind `SwitchedIn` measured.
     /// `at`: the position her step began at (a prefill chunk's first token, or the decoded one), read when it moved tokens.
     Stepped { mind: K, took: Duration, tokens: u64, at: u64, prefill: bool, switched: bool },
+    /// The batch included a learning pass. Count service without fitting its cost as ordinary inference.
+    WithLearning { mind: K, tokens: u64, prefill: bool },
     /// She was brought onto the Core: how long the bind took.
     SwitchedIn { mind: K, took: Duration },
     /// Her turn ended after decoding this many tokens.
@@ -239,8 +241,23 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         matches!((account.served.mean(), account.arrived.mean()), (Measured::Value(served), Measured::Value(arrived)) if served < arrived)
     }
 
+    fn served(&mut self, mind: K, tokens: u64, prefill: bool) -> &mut Track<K> {
+        self.frame += 1;
+        let frame = self.frame;
+        let track = self.track(mind);
+        track.stepped_at = Measured::Value(frame);
+        if !prefill {
+            track.decoded += tokens;
+        }
+        track
+    }
+
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
+            Observation::WithLearning { mind, tokens, prefill } => {
+                self.moved = 0;
+                self.served(mind, tokens, prefill);
+            }
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
                 let phase = usize::from(!prefill);
                 let copied = std::mem::take(&mut self.moved);
@@ -250,13 +267,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                         self.chunks.observe(Chunk { tokens, at, took });
                     }
                 }
-                self.frame += 1;
-                let frame = self.frame;
-                let track = self.track(mind);
-                track.stepped_at = Measured::Value(frame);
-                if !prefill {
-                    track.decoded += tokens;
-                }
+                let track = self.served(mind, tokens, prefill);
                 if tokens == 0 {
                     return;
                 }

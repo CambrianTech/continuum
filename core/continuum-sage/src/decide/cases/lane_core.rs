@@ -229,7 +229,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     /// What the executor measured.
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
-            Observation::Stepped { tokens, .. } => self.moved += tokens,
+            Observation::Stepped { tokens, .. } | Observation::WithLearning { tokens, .. } => self.moved += tokens,
             // Growth alone cannot detect a steady backlog. A completed generation
             // gives one waiting job a slice. Several completions coalesce, and
             // the driver still owns the boundary and checks the live queue.
