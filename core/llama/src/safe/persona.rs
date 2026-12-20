@@ -467,6 +467,15 @@ impl Drop for PersonaBlocks {
     }
 }
 
+/// What [`PersonaCheckpoint::take_into`] left in the caller's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Every recurrent tensor's rows: the bytes are her kept point's and are committed.
+    Rows,
+    /// She holds no recurrent state: nothing was written, and the bytes go back to their slab.
+    Stateless,
+}
+
 /// A bound mind's state at one of her positions, taken WITHOUT moving her (the fork's
 /// `llama_persona_checkpoint_*`, CONTINUUM-ENGINE 4.15): her recurrent rows are copied out; her
 /// attention KV stays in place. [`Self::rewind`] writes the rows back and cuts what she holds past
@@ -480,6 +489,20 @@ pub struct PersonaCheckpoint {
 // context it belongs to.
 unsafe impl Send for PersonaCheckpoint {}
 
+/// A taken checkpoint's header: whose it is, the recurrent layout it was taken under, where she was, and every
+/// recurrent field a rewind checks (the fork's `llama_persona_checkpoint_header`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointHeader {
+    pub owner: PersonaOwner,
+    pub layout: u64,
+    pub pos: i32,
+    pub rs_pos: i32,
+    pub rs_idx: u32,
+    pub rs_pend: u32,
+    pub rs_max: u32,
+    pub has_state: bool,
+}
+
 impl PersonaCheckpoint {
     /// An empty checkpoint (nothing taken). `None` when the allocation failed.
     pub fn new() -> Option<Self> {
@@ -492,6 +515,36 @@ impl PersonaCheckpoint {
     pub fn take(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the fork reserves before copying and refuses whole.
         status(unsafe { sys::llama_persona_checkpoint_take(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
+    }
+
+    /// The exact bytes [`Self::take_into`] writes for this context: every recurrent tensor's rows, each at a
+    /// 64-byte boundary. Zero for a memory that keeps no recurrent rows.
+    pub fn rows_bytes(ctx: &mut Context<'_>) -> usize {
+        // SAFETY: the context is live; the fork reads its memory's layout only.
+        unsafe { sys::llama_persona_checkpoint_rows_bytes(ctx.as_ptr()) }
+    }
+
+    /// Take sequence `seq`'s state with her rows written straight into `dst` (an extent of her slab, UNIFIED-PAGING
+    /// "A kept point is a block") in place of buffers of this handle's own: `dst` is [`Self::rows_bytes`] long and
+    /// 64-byte aligned. The handle keeps her header and no pointer into `dst`. A refusal leaves no checkpoint and
+    /// `dst` not to be kept.
+    pub fn take_into(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner, dst: &mut [u8]) -> Result<Kept, PersonaRefusal> {
+        let mut written = 0usize;
+        // SAFETY: the pointers are live and `dst` is this call's alone for its length; the fork views it only until
+        // it returns, and reports rows written only once every tensor's rows lie in it.
+        status(unsafe {
+            sys::llama_persona_checkpoint_take_into(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr(), dst.as_mut_ptr(), dst.len(), &mut written)
+        })?;
+        Ok(if written == dst.len() && written > 0 { Kept::Rows } else { Kept::Stateless })
+    }
+
+    /// Put sequence `seq` back at [`Self::pos`], reading her rows from `src`: the bytes [`Self::take_into`] wrote,
+    /// held in place by the caller for this call. A refusal leaves her exactly as she was.
+    pub fn rewind_from(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner, src: &[u8]) -> Result<(), PersonaRefusal> {
+        // SAFETY: the pointers are live; the fork reads `src` only until it returns and checks before writing.
+        status(unsafe {
+            sys::llama_persona_checkpoint_rewind_from(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr(), src.as_ptr(), src.len())
+        })
     }
 
     /// Put sequence `seq` back at [`Self::pos`]: what she holds past it is cut. A refusal (nothing
@@ -515,6 +568,24 @@ impl PersonaCheckpoint {
     pub fn pos(&self) -> Option<u32> {
         // SAFETY: `self.ptr` is live for this handle.
         u32::try_from(unsafe { sys::llama_persona_checkpoint_pos(self.ptr.as_ptr()) }).ok()
+    }
+
+    /// What it says of itself, by value; `None` when nothing is taken. The same from the handle that took it and
+    /// from one read back from its file, so a kept point's rows are bound to it by a digest over these values.
+    pub fn header(&self) -> Option<CheckpointHeader> {
+        let mut out = sys::llama_persona_checkpoint_header { persona: 0, epoch: 0, layout: 0, pos: 0, rs_pos: 0, rs_idx: 0, rs_pend: 0, rs_max: 0, has_state: false };
+        // SAFETY: `self.ptr` is live for this handle and `out` is a whole struct the fork fills or leaves.
+        let said = unsafe { sys::llama_persona_checkpoint_header_of(self.ptr.as_ptr(), &mut out) };
+        status(said).ok().map(|()| CheckpointHeader {
+            owner: PersonaOwner { persona: out.persona, epoch: out.epoch },
+            layout: out.layout,
+            pos: out.pos,
+            rs_pos: out.rs_pos,
+            rs_idx: out.rs_idx,
+            rs_pend: out.rs_pend,
+            rs_max: out.rs_max,
+            has_state: out.has_state,
+        })
     }
 
     /// The bytes it holds (her recurrent rows): what the footprint registry is told.

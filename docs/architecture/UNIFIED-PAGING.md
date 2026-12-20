@@ -504,10 +504,23 @@ of those same blocks:
       `ggml_backend_tensor_get` loop is unchanged and writes there. The checkpoint handle then owns its header only
       (owner, epoch, lineage, mark, position, layout); its rows are borrowed, for a take and for a rewind alike, so a
       rewind reads the extent where it lies.
-    - *Rust:* `PersonaCheckpoint::take_into(ctx, seq, mind, &mut Reserved) -> Result<Taken, PersonaRefusal>` with
-      `Taken { pos }`. The caller (the ladder) refuses a take whose `pos + 1 != end` before it commits the
-      reservation, so a misaligned rung never becomes an extent; `holds_exactly` stays as the check at a stop and at
-      a restore.
+    - *Rust:* `PersonaCheckpoint::rows_bytes(ctx)` is the exact length to reserve;
+      `take_into(ctx, seq, owner, &mut [u8]) -> Result<Kept, PersonaRefusal>` writes there and
+      `rewind_from(ctx, seq, owner, &[u8])` reads it back; the position is `pos()` as today. The caller (the ladder)
+      refuses a take whose `pos + 1 != end` before it commits the reservation, so a misaligned rung never becomes an
+      extent; `holds_exactly` stays as the check at a stop and at a restore.
+    - *As built* (2026-12-20, fork `fable/borrowed-rows`, #6486 and #6488; Codex's review in it). The destination is
+      plain bytes, so `llama` does not depend on the block layer: the caller lends `Reserved::bytes_mut()` for a take
+      and the extent's bytes inside `Extent::read` for a rewind. Each tensor's rows start at a 64-byte boundary and
+      the bytes between them are written as zeros, so an extent saves and reads back byte for byte. The view lasts
+      one call: the fork binds the handle's rows to the destination, runs the ordinary take or rewind, proves after a
+      take that every tensor still views its span (a row that went to a buffer of its own is a refusal, never a
+      silent second copy), and unbinds before it returns. So the handle holds her header and no pointer into a slab
+      that may move, and each rewind is handed the extent again. `Kept::Rows` commits the reservation;
+      `Kept::Stateless` (a sequence that has decoded nothing holds no recurrent rows) wrote nothing, its run returns
+      to the slab, and that entry is a header with no extent: an entry's rows are optional and matched exhaustively,
+      and such a point rewinds from no bytes and refuses any. A reservation refuses a length or alignment no slab
+      can hold with every sum checked, and reads the region's base alignment under the guard that holds the run.
   - *Across a restart, in the saved format as it is.* `PreservedCheckpoint { file, end, slot }` (FORMAT 11) is not
     changed. A stream's slab is one mapped file with the same lifecycle as her KV file: at a stop it is synced,
     unmapped and renamed into the preserved directory under its generation's name, and a restore runs on a clone of
