@@ -284,6 +284,43 @@ At each safe tile boundary the existing lane owner considers ready work. Size th
 
 Exercise a stream of successive corrections during real short- and long-context turns. Compare matched 15-minute windows with learning idle and active under the same ceiling. Record arrivals, committed corrections, oldest pending lesson, replayed rows, paging bytes, peak joint memory, resident completions and ready-to-first-progress latency. A growing backlog exposes a throughput problem even when one correction fits. Compare the paged update to the uninterrupted whole-lesson reference. Interrupt and restart with a lesson pending, verify exactly one commit, then score unseen work without teacher assistance. Record changes in task quality alongside the cost of learning.
 
+### Does she improve: the unseen-task test
+
+The plan's goal 8 is met when a reviewed correction she learned improves her answers on tasks she has never seen, and still does after a restart. This test grades a gene, never her normal work. It runs rarely, by choice, on the node where her learning has the most steps.
+
+**Prospective, never retrofitted.** The correction is chosen first, then learned, then tested. Before it, her shadow is frozen at generation G0; she learns the reviewed, non-private correction; the commit that trained it carries a typed receipt naming the capture and rows it trained; her shadow after it is G1. Existing shadows cannot stand in: today a commit records only her id, step, row counts and time, so no reviewed correction can be traced into a generation (Codex, the 5090, 2026-12-20, Sahar's G375). Such a shadow serves a behavioural diagnostic, never this test.
+
+**Arms.** On one build, one base weights file and greedy decoding, each held-out prompt is answered in these arms:
+
+| Arm | Her learned layer | What it separates |
+|---|---|---|
+| Base | none | the model without her |
+| Before | her shadow at G0 | everything she learned except the correction |
+| Learned | her shadow at G1 | what the correction added |
+| Learned after restart | the same G1, after a full stop and start | whether it was kept |
+| Base again | none | determinism: on one build and weights under greedy decoding it is byte-identical to Base |
+| Another mind | that mind's own shadow | whether the effect is hers or any layer's |
+
+Every arm records the build SHA, the base model's sha256, the adapter's sha256 (none for the base arms) and the output. The two learned arms must name the same adapter sha256. Learning is off for every test turn, and those turns are never offered as lessons, so no arm teaches the next.
+
+**Determinism.** Base and Base again, and Learned and Learned after restart, are compared byte for byte. Under one build, one weights file and greedy decoding each pair is expected to be identical, so the noise floor is zero. Any difference is a finding: its cause (batching, the GPU's reduction order, a changed adapter) is recorded before any output is counted as changed.
+
+**Prompts.** At least 20. Each exercises the one correction, named by its commit receipt (capture, rows, `why = Correction`) from a stream that is not private. A lesson with private provenance is never read to write a prompt ("Private learning is sealed", above). Each prompt needs a verifiable outcome where the task allows one, such as a check that passes or a fact that holds.
+
+**Ceiling.** Base and Before run first. A prompt Before already passes on its verifiable check cannot show improvement: it is dropped, and the drop is recorded. The test needs at least 20 prompts that Before fails; prompts are written until it has them.
+
+**Regression set.** About 10 more prompts that do not exercise the correction, written, frozen and graded the same way. They show whether the correction broke unrelated work.
+
+**Never seen.** Each prompt is written after its lesson's commit, by someone other than her. It is stored outside every repository, room and corpus she reads, and its sha256 and the freeze time are recorded before the first arm runs. Before the run, the operator on her node checks each prompt against her captures and memory corpus for shared spans and drops any that overlap. Once run, a prompt has entered her context and is spent: it is never reused.
+
+**Grading.** A verifiable outcome is the grade where a prompt has one: the check runs, and graders judge only the prompts without one, so a check and a grader never disagree silently. Grading is pairwise and blind. For each prompt and each comparison (Before against Learned, Before against Another mind), the grader sees two outputs labelled A and B in random order, with every arm's identity hidden, Before's included, and records better A, better B or same. Two graders, a second mind and one of us, each file before either is unblinded. Outcomes are reported per prompt, never only as a mean. For a comparison, "better minus worse" is the count of prompts where the learned side won against the count where it lost, with a two-sided sign test over the prompts that differ: at 20 untied prompts, 15 to 5 is p = 0.041 and 14 to 6 is p = 0.115.
+
+**Done when**, on at least 20 prompts Before fails:
+- Learned beats Before, significant by the sign test (p < 0.05);
+- Learned after restart is byte-identical to Learned, or every difference has a recorded cause that is not the adapter;
+- Another mind's better minus worse against Before on the same prompts is below Learned's, and not significant by the same test;
+- on the regression set, Learned is worse than Before on no prompt beyond the noise floor.
+
 ## Where lessons come from
 
 One mechanism and three forms (THE-WHOLE-MIND §10), and each form is a part of her that offers spans of her own rows.
