@@ -106,6 +106,8 @@ impl LlmDeliberationFaculty {
             continuum_base::probe!(
                 class = "delib.view.cache",
                 persona = %self.persona_name,
+                mind = %self.persona_id,
+                activity = %streams.activity.0,
                 action = ?action,
                 from,
                 lowered = lowered.len(),

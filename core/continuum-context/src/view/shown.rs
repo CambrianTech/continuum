@@ -74,6 +74,14 @@ impl Served {
         }
     }
 
+    /// Whether the engine was served `event`'s occurrence before this epoch's start, in these bytes or others: her
+    /// history, which a start lays down again. `false` for an occurrence never served, a block with no occurrence,
+    /// and when what was served is unknown.
+    pub(super) fn served_before<T: Block>(&self, event: &Event<T>) -> bool {
+        let Self::Through { before, .. } = self else { return false };
+        event.element.is_some_and(|element| before.occurrences.contains(&element))
+    }
+
     /// What a start carries over: nothing of the new epoch is served yet, and what `old` served stands as served
     /// before it, kept only for the occurrences `next` still shows.
     pub(super) fn carried<T: Block>(&self, old: &[Event<T>], next: &[Event<T>]) -> Self {

@@ -388,6 +388,7 @@ pub fn build_response_generation_request(
         view_messages: None,
         settled_messages: None,
         shown: None,
+        fresh: None,
         tool_choice: None,
         // Local Qwen takes plain text; no JSON-mode constraint here.
         response_format: Some(ResponseFormat::Text),
