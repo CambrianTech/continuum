@@ -4,16 +4,14 @@ use super::*;
 use continuum_persona_llama::kv_pager::KvAct;
 
 impl Driver<'_, '_> {
-    /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
-    /// forgotten if she was a one-off), then her parked state comes back (or a new mind starts) into
-    /// the sequence the occupant emptied. The Core's context is one sequence, whole to whoever is in it,
-    /// so nobody moves in until the occupant is out: a switch is the active mind out, the next in.
+    /// Switch a bound stream in place. When full, release a quiet neighbour if
+    /// the turn queue identified one. Otherwise hand off the active sequence.
     ///
     /// A retirement a refused copy-out left behind is finished first, so it is retried rather than
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
     /// refused copy-out keeps the occupant's stream bound: the next mind waits, and the copy-out is
     /// retried at the start of the next turn.
-    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
+    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool, quiet: Option<PersonaId>) -> Result<(), TurnError> {
         self.retire_previous()?;
         self.release_finished_one_off()?;
         if self.engine.active() == Some(id) {
@@ -23,6 +21,14 @@ impl Driver<'_, '_> {
         if self.engine.beside().any(|bound| bound == id) {
             self.engine.swap_active(id)?;
             return Ok(());
+        }
+        // A finished one-off may already have made space. Complete any copy-out
+        // before removing the incoming state so refusal leaves it in custody.
+        if let Some(leaving) = quiet.filter(|_| self.bound() >= self.streams) {
+            self.retire_beside(leaving)?;
+            self.retire_previous()?;
+            continuum_base::probe!(class = "persona.engine.quiet_left", persona = %leaving.0, coming = %id.0,
+                "a quiet neighbour made room for another runnable stream");
         }
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,

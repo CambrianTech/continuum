@@ -586,7 +586,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
         // making room is part of her step: what it refuses, a failed device included, is answered where a step's is
         let advanced = match driver.make_room(&turns[index], &turns) {
-            Ok(arrival::Admit::Go) => driver.step(&mut turns[index]),
+            Ok(arrival::Admit::Go) => {
+                let quiet = driver.quiet_for(turns[index].id, &turns);
+                driver.step(&mut turns[index], quiet)
+            }
             Ok(arrival::Admit::Waits) => continue,
             Err(refused) => Err(refused),
         };
