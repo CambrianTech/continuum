@@ -131,7 +131,7 @@ fn a_reserved_run_is_written_in_place_and_returns_its_space_when_given_up() {
     let Ok(_lead) = slab.put(b"x", 1) else { panic!("test: one byte fits") };
     let Ok(mut reserved) = slab.reserve(12, 4) else { panic!("test: twelve bytes fit") };
     reserved.bytes_mut().copy_from_slice(bytemuck::cast_slice(&[7i32, 8, 9]));
-    let Some(kept) = reserved.commit() else { panic!("test: a live reservation commits") };
+    let kept = reserved.commit();
     assert_eq!(kept.run.at % 4, 0);
     assert_eq!(kept.read(|bytes| bytemuck::cast_slice::<u8, i32>(bytes).to_vec()), vec![7, 8, 9]);
     let free = slab.space.lock().free_bytes();
