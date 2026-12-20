@@ -146,9 +146,11 @@ impl RoomProbe {
         }
     }
 
-    /// The room whose read was still in flight — what the timeout handler names.
+    /// The room whose read was still in flight — what the timeout handler names. The name is
+    /// taken out of the probe, so a second call reports `None`; the timeout path reads it once.
     fn blocked_room(&self) -> Option<String> {
-        self.in_flight.lock().ok().and_then(|in_flight| in_flight.clone())
+        let mut in_flight = self.in_flight.lock().ok()?;
+        in_flight.take()
     }
 }
 
