@@ -116,6 +116,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
             },
             Closed::Undecided => panic!("undecided"),
         };
+        let cap = lane::prefill_limit(core.situation(), &(next as u8)).map(u64::from).unwrap_or(BATCH);
         let switched = active != Some(next);
         if switched {
             (active, held) = (Some(next), Duration::ZERO);
@@ -126,7 +127,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
         let mind = &mut minds[next];
         mind.worst = mind.worst.max(now - mind.ready_since);
         let prefilling = mind.prefill > 0;
-        let (tokens, took) = if prefilling { (mind.prefill.min(BATCH), prefill) } else { (1, decode) };
+        let (tokens, took) = if prefilling { (mind.prefill.min(cap), prefill.mul_f64(cap as f64 / BATCH as f64)) } else { (1, decode) };
         core.observe(Observation::Stepped { mind: next as u8, took, tokens, at: mind.at, prefill: prefilling, switched });
         (now, held, mind.at) = (now + took, held + took, mind.at + tokens);
         if prefilling { mind.prefill -= tokens } else { mind.decode -= 1 }
@@ -183,4 +184,25 @@ fn continuous_decode_leaves_measured_room_for_a_new_background_prompt() {
     assert!(work[0].decode > 0 && work[0].decode < 6000);
     assert!(work[0].worst < Urgency::act_bound(), "live gap {:?}", work[0].worst);
     assert!(work[1].at > 0, "prefill never started");
+}
+#[test]
+fn expensive_background_prefill_shares_a_busy_lane() {
+    let ms = Duration::from_millis;
+    let mut work = [Working::new(4096, 6000), Working::new(4096, 20)];
+    work[1].urgency = Urgency::Content;
+    round(&mut work, ms(8428), ms(30), ms(90000));
+    assert!(work[0].decode > 0 && work[0].decode < 6000);
+    assert!(work[0].worst < Urgency::act_bound(), "live gap {:?}", work[0].worst);
+    assert!(work[1].at > 0, "prefill never started");
+}
+
+
+#[test]
+fn four_competing_decoders_leave_room_for_slow_background_prefill() {
+    let ms = Duration::from_millis;
+    let mut work = [Working::new(4096, 6000), Working::new(0,6000), Working::new(0,6000), Working::new(0,6000), Working::new(4096, 20)];
+    work[4].urgency = Urgency::Content;
+    round(&mut work, ms(8428), ms(30), ms(90000));
+    for live in &work[..4] { assert!(live.decode > 0 && live.decode < 6000); }
+    assert_eq!(work[4].prefill, 0);
 }

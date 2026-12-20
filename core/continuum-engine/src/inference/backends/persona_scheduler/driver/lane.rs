@@ -178,6 +178,10 @@ impl Lanes {
         self.core.learned(job);
     }
 
+    pub(super) fn prefill_rows(&self, mind: PersonaId, available: usize) -> usize {
+        lane::prefill_limit(self.core.situation(), &mind).map_or(available, |rows| available.min(rows as usize))
+    }
+
     /// The least slack any other mind has left before her wait bound, as the lane last saw them: how long a step of
     /// `her` may hold the Core without carrying another past it. `None` when nobody else waits under a bound.
     pub(super) fn slack_beside(&self, her: PersonaId) -> Option<Duration> {
