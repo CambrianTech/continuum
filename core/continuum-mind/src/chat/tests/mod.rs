@@ -683,6 +683,32 @@
         assert!(legacy.media.is_empty());
     }
 
+    // what this catches: a false idempotency claim in send()'s doc (#6273 follow-up, card ba2782c0).
+    // Dedup is per message_id and every attempt mints its own (persist's Uuid::new_v4), so a retried
+    // send writes a SECOND row — nothing at this layer knows the two attempts were one intent. The
+    // store's Ensure-dedup lives on the inbound import (line_store.rs commit_line), not here.
+    #[tokio::test]
+    pub(super) async fn a_retried_send_is_a_second_row_not_a_dedup() {
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let chat = chat_with_stubs(vec![
+            Arc::new(StubDataModule::new({
+                let sink = seen.clone();
+                move |cmd: &str, p: Value| -> Result<Value, String> {
+                    assert_eq!(cmd, "data/batch", "the retry test only writes batches");
+                    sink.lock().expect("test: lock").push(p["operations"][0]["id"].clone()); // test: a fixture step that must succeed
+                    Ok(batch_ok())
+                }
+            })),
+            Arc::new(StubAircModule::ok(airc_ok_response("evt-retry-001"))),
+        ]);
+        let params = sample_send_params();
+        chat.send(params.clone()).await.expect("first attempt succeeds");
+        chat.send(params).await.expect("the retry also succeeds: a new id, a second row");
+        let ids = seen.lock().expect("test: lock").clone(); // test: fixture step that must succeed
+        assert_eq!(ids.len(), 2, "two attempts write two rows; nothing here collapses them");
+        assert_ne!(ids[0], ids[1], "each attempt mints its own message_id — dedup cannot see a retry");
+    }
+
 mod paging;
 mod part_2;
 mod restart;

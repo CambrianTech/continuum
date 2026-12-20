@@ -72,7 +72,6 @@ fn every_attach_asks_for_the_cursor_heartbeat_it_persists() {
     );
 }
 
-
 /// Extracts HEADER_CONTINUUM_EVENT_ID from a transcript event's headers.
 fn claimed_message(event: &TranscriptEvent) -> Option<Uuid> {
     use continuum_kernel::routing::airc_realtime_wire::HEADER_CONTINUUM_EVENT_ID;
@@ -602,7 +601,8 @@ async fn a_replayed_line_is_attributed_once_and_never_projected_twice() {
     assert_eq!(lines.0.lock().expect("test: lock").len(), 1, "attributed and stored once"); // test: a fixture step that must succeed
     assert!(timeout(Duration::from_millis(200), receiver.recv()).await.is_ok(), "projected the first time");
     publish_transcript_event(&Arc::new(event), &bus, &lines).await.expect("a duplicate is not an error");
-
+    assert_eq!(lines.0.lock().expect("test: lock").len(), 1, "never stored twice"); // test: a fixture step that must succeed
+    assert!(timeout(Duration::from_millis(200), receiver.recv()).await.is_err(), "never projected twice");
 }
 
 // what this catches: the operator self-peer path writing two rows. When `chat/send` persists
@@ -674,4 +674,53 @@ async fn publish_transcript_event_with_header_uses_event_id_for_unknown_sender()
     assert_eq!(imported.len(), 1, "exactly one line stored");
     // Unknown sender → no override → uses event.event_id, NOT HEADER_CONTINUUM_EVENT_ID.
     assert_eq!(imported[0].message_id, EventId::from_u128(0xABCDEF).as_uuid(), "unknown sender: no header override");
+}
+
+// what this catches: the KNOWN-SENDER half of the header contract (#6273 follow-up, card ba2782c0).
+// The unknown-sender test above pins that a foreign peer's HEADER_CONTINUUM_EVENT_ID changes nothing;
+// here the transport author IS one of this process's own runtimes — seeded through the #[cfg(test)]
+// seam in operator_peer.rs, production wiring untouched — so its publish_as_sender header is trusted:
+// the row keeps the message id persist wrote, not the event's own id, projects exactly once, and a
+// replay of the same echo is then the store's duplicate: one row, never two.
+#[tokio::test]
+async fn a_known_senders_header_keeps_the_persisted_message_id_and_projects_once() {
+    let _feed = NODE_FEED.read().await;
+    let home = tempfile::tempdir().expect("test: a temp wire root for the seeded runtime"); // test: fixture step that must succeed
+    let airc = Arc::new(
+        airc_lib::Airc::open_with_wire_root_for_test(home.path(), home.path())
+            .await
+            .expect("test: an in-process airc opens"),
+    );
+    let runtime = Arc::new(crate::persona::PersonaAircRuntime::from_attached(
+        airc.peer_id().as_uuid(),
+        "known-sender-mirror",
+        home.path().to_path_buf(),
+        airc.clone(),
+        RoomId::from_u128(9),
+        crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
+    ));
+    assert!(
+        crate::persona::operator_peer::seed_operator_peer_for_test(runtime),
+        "first write wins: no other test in this binary seeded the operator slot"
+    );
+
+    let bus = MessageBus::new();
+    let mut receiver = bus.receiver();
+    let lines = continuum_mind::chat::line_store::RecordingImporter::default();
+    let persisted = Uuid::from_u128(0xBEEF01); // the id chat/send's persist wrote
+    let mut headers = airc_core::Headers::new();
+    headers.insert(crate::routing::airc_realtime_wire::HEADER_CONTINUUM_EVENT_ID.to_string(), persisted.to_string());
+    let mut event = transcript_event(Some(Body::text("the operator's own echo")), headers);
+    event.event_id = EventId::from_u128(0xE901); // the daemon gave the echo its OWN id...
+    event.peer_id = airc.peer_id(); // ...and the transport author is the seeded self-peer
+    publish_transcript_event(&Arc::new(event.clone()), &bus, &lines).await.expect("the known sender's echo imports");
+    let imported = lines.0.lock().expect("test: lock").clone(); // test: fixture step that must succeed
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].message_id, persisted, "known sender: the header's id — what persist wrote — wins over the event's own");
+    assert!(!imported[0].retires_publication, "a self-peer echo carries no delegation to retire");
+    assert!(timeout(Duration::from_millis(200), receiver.recv()).await.is_ok(), "projected exactly once");
+
+    publish_transcript_event(&Arc::new(event), &bus, &lines).await.expect("a replay of the echo is not an error");
+    assert_eq!(lines.0.lock().expect("test: lock").len(), 1, "never stored twice"); // test: a fixture step that must succeed
+    assert!(timeout(Duration::from_millis(200), receiver.recv()).await.is_err(), "never projected twice");
 }
