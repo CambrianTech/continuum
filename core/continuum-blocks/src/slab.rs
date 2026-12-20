@@ -31,6 +31,8 @@ pub enum SlabRefusal {
     Empty,
     /// The region's base is not aligned to the form, so no offset in it is; or the alignment is zero.
     Misaligned { align: usize },
+    /// The run asked for by place is not wholly free: part of it is another form's, or it lies past the slab.
+    Taken { at: usize, len: usize },
 }
 
 /// Whether a run's alignment must hold in memory (the region's base aligned too) or only within the region.
@@ -92,6 +94,21 @@ impl<K> Slab<K> {
             space.take(len, align).ok_or(SlabRefusal::Full { len, free })?
         };
         Ok(Reserved { slab: self, block, run, held: true })
+    }
+
+    /// The extent of a form the region already holds at `[at, at + len)`: a slab over a file a stop left takes its
+    /// forms back where they lie, and nothing is read or written. Refused when the run is empty, not at a multiple of
+    /// `align` in memory, past the slab, or overlapping a form already taken, so two forms never share a byte.
+    pub fn adopt(self: &Arc<Self>, at: usize, len: usize, align: usize) -> Result<Extent<K>, SlabRefusal> {
+        if len == 0 {
+            return Err(SlabRefusal::Empty);
+        }
+        let block = self.held.read();
+        if align == 0 || !at.is_multiple_of(align) || !(block.region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
+            return Err(SlabRefusal::Misaligned { align });
+        }
+        let run = self.space.lock().take_at(Run { at, len }).ok_or(SlabRefusal::Taken { at, len })?;
+        Ok(Extent { slab: Arc::clone(self), run })
     }
 
     /// `items` as an extent of their own type, aligned to it: read back as `&[E]` with no cast that can fail.
@@ -205,6 +222,11 @@ impl<K> Extent<K> {
 
     pub fn is_empty(&self) -> bool {
         self.run.len == 0
+    }
+
+    /// Where it starts in its slab: with its length, what a stop records to take it back ([`Slab::adopt`]).
+    pub fn at(&self) -> usize {
+        self.run.at
     }
 
     /// Read its bytes where they lie: the slab is pinned in place while `read` runs, and a move waits for it.
