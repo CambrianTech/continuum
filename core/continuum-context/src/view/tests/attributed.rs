@@ -99,6 +99,17 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
     ];
     assert_eq!(reasons(&view), (expected, 1), "review 5 is counted, never named");
 
+    // A range must be whole characters of the block (Codex's negative control on #6496): "é" is two bytes, so 0..1
+    // splits it and 0..2 is it.
+    let split = review(6, 12, ReviewOutcome::Failed, Some(1));
+    let whole_char = review(7, 13, ReviewOutcome::Failed, Some(2));
+    work.push_attributed("review:6", "é: split", Some(split));
+    work.push_attributed("review:7", "é: whole", Some(whole_char));
+    view.advance(&[&work]);
+    let (shown, _) = placed(&view);
+    assert_eq!(exclusions_of(&shown, split), [vec![Exclusion::EvidenceNotInBlock]]);
+    assert_eq!(exclusions_of(&shown, whole_char), [Vec::<Exclusion>::new()]);
+
     let restored: View<String> = serde_json::from_str(&serde_json::to_string(&view)?)?; // boundary: disk format, the checkpoint read back
     assert_eq!(reasons(&restored), reasons(&view), "attribution is kept with the view");
     assert!(placed(&restored).0.iter().all(|s| s.showing == Showing::Unknown), "a restored view does not know what was served");
