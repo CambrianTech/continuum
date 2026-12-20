@@ -620,8 +620,8 @@ mod tests {
         let their_submission = submit(&mut theirs, other);
         let mut merged = lapsed.clone();
         merged.state = CardState::Merged;
-        let found = authored(&[board(&[waiting, theirs.clone(), merged], &[review(&theirs, their_submission, 20), reviews[0].clone()])], me, &[]);
-        assert!(found.is_empty(), "no verdict yet, another author's work, or a merged card");
+        let unjudged = [board(&[waiting, theirs.clone(), merged], &[review(&theirs, their_submission, 20), reviews[0].clone()])];
+        assert!(authored(&unjudged, me, &[]).is_empty(), "no verdict yet, another author's work, or a merged card");
         // a card she holds is read through her claim, never twice
         let mut held_card = lapsed.clone();
         held_card.owner = Some(me);
