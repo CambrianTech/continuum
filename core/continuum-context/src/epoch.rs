@@ -109,8 +109,9 @@ pub struct Event<T = String> {
     #[serde(default)]
     pub visibility: crate::perceived::Visibility,
     /// Where the occurrence this block renders came from (`crate::attribution`): `None` for every other block, and
-    /// for every block of a view saved before attributions were kept, which is never inferred from its text.
-    #[serde(default, deserialize_with = "crate::attribution::read")]
+    /// for every block of a view saved before attributions were kept, which is never inferred from its text. Decoded as
+    /// its type: a saved attribution that is not one fails the view's decode loudly, never read as none.
+    #[serde(default)]
     pub attribution: Option<Box<crate::attribution::Attribution>>,
 }
 

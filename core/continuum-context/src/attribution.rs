@@ -50,22 +50,6 @@ pub(crate) fn named(visibility: crate::perceived::Visibility, attribution: Optio
     }
 }
 
-/// Reads a saved attribution, failing closed: one this build cannot read (written by another build, or malformed) is
-/// read as none named, so the view it rides in still restores and no feedback is claimed from it. A missing field is
-/// none as well (`#[serde(default)]`): a view saved before attributions were kept names none. Never a guess.
-pub(crate) fn read<'de, D: serde::Deserializer<'de>>(saved: D) -> Result<Option<Box<Attribution>>, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Known(Option<Box<Attribution>>),
-        Unreadable(serde::de::IgnoredAny),
-    }
-    Ok(match <Saved as serde::Deserialize>::deserialize(saved)? {
-        Saved::Known(attribution) => attribution,
-        Saved::Unreadable(_) => None,
-    })
-}
-
 /// A review's identity on the board (airc-work's `WorkReviewId`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ReviewId(u128);
