@@ -72,7 +72,7 @@ impl Home {
             match slab.put_items(items) {
                 Ok(placed) => return Ok(Stored::In(Arc::new(placed))),
                 Err(SlabRefusal::Full { .. }) => continue,
-                Err(refusal @ (SlabRefusal::Empty | SlabRefusal::Misaligned { .. })) => return Err(PlaceRefused::Unfit(refusal)),
+                Err(refusal @ (SlabRefusal::Empty | SlabRefusal::Misaligned { .. } | SlabRefusal::Taken { .. })) => return Err(PlaceRefused::Unfit(refusal)),
             }
         }
         slabs.retain(|slab| !slab.empty()); // a region whose forms all died goes back
