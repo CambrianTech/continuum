@@ -17,7 +17,7 @@ pub struct SettleArtifactParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace: Option<String>,
-    /// Optional base_commit override. Defaults to the benchmark dataset's base commit.
+    /// Optional ref (any git resolves) the patch is taken against; defaults to workspace HEAD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub base_commit: Option<String>,
@@ -93,12 +93,16 @@ impl ActionCommand for BenchmarkSettle {
                 .to_string(),
         };
 
+        // The caller's base override when given (any ref git resolves), else workspace HEAD.
+        let base = p.base_commit.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let base_ref = base.unwrap_or("HEAD"); // unwrap_or: "HEAD" is exactly what this command diffed against before base_commit existed; git refuses an unresolvable ref through DiffFailed below, so no unknown is laundered into a value.
+
         // Capture git diff through the bounded route: a safety deadline, not a prediction of
         // git latency. A workspace that is unreadable or not a checkout refuses with its
         // typed outcome instead of a formatted String.
         let probed = crate::system_resources::bounded_command::probe(
             "git",
-            &["-C", ws.as_str(), "diff", "--no-color", "HEAD"],
+            &["-C", ws.as_str(), "diff", "--no-color", base_ref],
             std::time::Duration::from_secs(10),
         );
         let patch = match probed.stdout_if_ok() {
@@ -111,15 +115,21 @@ impl ActionCommand for BenchmarkSettle {
             patch.matches("diff --git").count().max(1) as u32
         };
 
-        // Resolve base commit from git, same bounded route.
-        let head = crate::system_resources::bounded_command::probe(
-            "git",
-            &["-C", ws.as_str(), "rev-parse", "HEAD"],
-            std::time::Duration::from_secs(10),
-        );
-        let base_commit = match head.stdout_if_ok() {
-            Some(commit) => commit.trim().to_string(),
-            None => return Err(refused(SettleRefusal::HeadUnresolvable { outcome: head.outcome() })),
+        // Report the base the patch was actually taken against: the caller's ref when one
+        // was given, otherwise workspace HEAD resolved through git (same bounded route).
+        let base_commit = match base {
+            Some(b) => b.to_string(),
+            None => {
+                let head = crate::system_resources::bounded_command::probe(
+                    "git",
+                    &["-C", ws.as_str(), "rev-parse", "HEAD"],
+                    std::time::Duration::from_secs(10),
+                );
+                match head.stdout_if_ok() {
+                    Some(commit) => commit.trim().to_string(),
+                    None => return Err(refused(SettleRefusal::HeadUnresolvable { outcome: head.outcome() })),
+                }
+            }
         };
 
         Ok(SettleArtifactResult {
