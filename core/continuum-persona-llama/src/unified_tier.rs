@@ -664,7 +664,7 @@ impl Execute for UnifiedTier<'_, '_> {
         // this call only and proves every tensor still views its span before unbinding (a row that went to a buffer of
         // its own is a refusal, never a silent second copy): the handle keeps her header and no pointer into a slab that
         // may move. It waits for her sequence's last work first (llama_device_fences).
-        let mut room = blocks.reserve_kept().map_err(|refusal| TierRefusal { tier: TIER, mind, reason: "her slab had no room for the take", native: Native::Reported(refusal.to_string()) })?;
+        let mut room = blocks.reserve_kept().map_err(|refusal| TierRefusal { tier: TIER, mind, reason: "her slab had no room for the take", native: Native::Reported(refusal.to_string()) })?; // cold: only when her slab has no room — a refusal path, once per failed take
         let taken = match into.take_into(&mut *self.ctx, stream.seq(), owner_of(mind), room.bytes_mut()).map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))? {
             llama::Kept::Rows => KeptTake::Rows(room.commit()),
             // A sequence that has decoded nothing holds no recurrent rows: the take wrote nothing and `room`'s drop
