@@ -17,7 +17,7 @@ pub struct SettleArtifactParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace: Option<String>,
-    /// Optional base_commit override. Defaults to the benchmark dataset's base commit.
+    /// Optional ref (any git resolves) the patch is taken against; defaults to workspace HEAD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub base_commit: Option<String>,
@@ -52,6 +52,10 @@ pub(crate) enum SettleRefusal {
     DiffFailed { outcome: &'static str },
     #[error("the solver's workspace has no resolvable HEAD to base a patch on ({outcome})")]
     HeadUnresolvable { outcome: &'static str },
+    /// An EXPLICIT override that does not resolve names itself; the default path keeps
+    /// [`SettleRefusal::HeadUnresolvable`]. Both carry the bounded route's typed outcome.
+    #[error("the base ref could not be resolved to a commit in the solver's workspace ({outcome})")]
+    BaseUnresolvable { outcome: &'static str },
 }
 
 impl RefusalCause for SettleRefusal {
@@ -93,12 +97,40 @@ impl ActionCommand for BenchmarkSettle {
                 .to_string(),
         };
 
+        // The caller's base override when given (any ref git resolves), else workspace HEAD.
+        let base = p.base_commit.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let base_ref = base.unwrap_or("HEAD"); // unwrap_or: "HEAD" is exactly what this command diffed against before base_commit existed; the resolution below refuses an unresolvable ref through a typed cause, so no unknown is laundered into a value.
+
+        // Resolve the base to an exact commit sha BEFORE it can reach `git diff` as a bare argument
+        // (#6485 review): a caller-supplied value starting with '-' would otherwise be taken as an
+        // option — `--output=<path>` writes the patch to a file and leaves stdout empty — so every
+        // ref goes through --end-of-options, which makes even a leading '-' resolve AS A REF (and
+        // fail honestly when it is not one). ^{commit} pins the resolution to a commit sha. The one
+        // resolved sha feeds both the diff and the reported base_commit: no window for the caller's
+        // moving ref to drift from what was actually captured, in either branch.
+        let rev_arg = format!("{base_ref}^{{commit}}");
+        let resolved = crate::system_resources::bounded_command::probe(
+            "git",
+            &["-C", ws.as_str(), "rev-parse", "--verify", "--end-of-options", rev_arg.as_str()],
+            std::time::Duration::from_secs(10),
+        );
+        let base_commit = match resolved.stdout_if_ok() {
+            Some(sha) => sha.trim().to_string(),
+            None => {
+                // An explicit override that does not resolve names itself; the default path keeps its own cause.
+                return Err(refused(match base {
+                    Some(_) => SettleRefusal::BaseUnresolvable { outcome: resolved.outcome() },
+                    None => SettleRefusal::HeadUnresolvable { outcome: resolved.outcome() },
+                }));
+            }
+        };
+
         // Capture git diff through the bounded route: a safety deadline, not a prediction of
         // git latency. A workspace that is unreadable or not a checkout refuses with its
-        // typed outcome instead of a formatted String.
+        // typed outcome instead of a formatted String — against the resolved sha above.
         let probed = crate::system_resources::bounded_command::probe(
             "git",
-            &["-C", ws.as_str(), "diff", "--no-color", "HEAD"],
+            &["-C", ws.as_str(), "diff", "--no-color", base_commit.as_str()],
             std::time::Duration::from_secs(10),
         );
         let patch = match probed.stdout_if_ok() {
@@ -109,17 +141,6 @@ impl ActionCommand for BenchmarkSettle {
         // Count files changed.
         let files_changed = if patch.is_empty() { 0 } else {
             patch.matches("diff --git").count().max(1) as u32
-        };
-
-        // Resolve base commit from git, same bounded route.
-        let head = crate::system_resources::bounded_command::probe(
-            "git",
-            &["-C", ws.as_str(), "rev-parse", "HEAD"],
-            std::time::Duration::from_secs(10),
-        );
-        let base_commit = match head.stdout_if_ok() {
-            Some(commit) => commit.trim().to_string(),
-            None => return Err(refused(SettleRefusal::HeadUnresolvable { outcome: head.outcome() })),
         };
 
         Ok(SettleArtifactResult {
@@ -133,3 +154,98 @@ impl ActionCommand for BenchmarkSettle {
 }
 
 crate::register_stateless_command!(BenchmarkSettle);
+
+#[cfg(test)]
+mod settle_artifact_tests {
+    use super::*;
+
+    // what this catches: the #6485 review's two findings on `benchmark/settle`'s base override.
+    // A caller-supplied ref reached `git diff` as a bare argument, so an option-shaped value
+    // (`--output=<path>`) was executed by git instead of resolved — writing the patch to a file
+    // and returning empty stdout — and the result reported the caller's moving ref string rather
+    // than the commit actually captured. Both halves are pinned here: the override resolves
+    // through --end-of-options BEFORE it can reach diff, the report carries the resolved sha (a
+    // tag name comes back as its commit), the default path still reports HEAD's sha, and an
+    // option-shaped override is a typed refusal that writes nothing anywhere.
+    #[tokio::test]
+    async fn the_base_override_resolves_to_a_sha_or_is_refused_without_side_effects() {
+        let root = tempfile::tempdir().expect("test: temporary git repository"); // test: a fixture step that must succeed
+        let ws = root.path().to_str().expect("test: UTF-8 temporary path"); // test: a fixture step that must succeed
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .output()
+                .expect("test: git is required for the settle fixture"); // test: a fixture step that must succeed
+            assert!(out.status.success(), "git {args:?} failed in the fixture setup"); // test: a fixture step that must succeed
+            String::from_utf8(out.stdout).expect("test: git metadata is UTF-8") // test: a fixture step that must succeed
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(root.path().join("code.txt"), "before\n").expect("test: seed text"); // test: a fixture step that must succeed
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        let base_sha = git(&["rev-parse", "HEAD"]).trim().to_string(); // test: a fixture step that must succeed
+        git(&["tag", "v-base"]);
+        std::fs::write(root.path().join("code.txt"), "after\n").expect("test: changed text"); // test: a fixture step that must succeed
+
+        // The override path: a tag NAME as base_commit. The artifact is the diff against the tagged
+        // commit, and the report carries the resolved sha — not the string the caller passed.
+        let settled = BenchmarkSettle.run(
+            &Ctx::default(),
+            SettleArtifactParams {
+                card_id: "settle-override-fixture".to_string(),
+                workspace: Some(ws.to_string()),
+                base_commit: Some("v-base".to_string()),
+            },
+        )
+        .await
+        .expect("test: the tag override settles"); // test: a fixture step that must succeed
+        assert_eq!(settled.base_commit, base_sha, "the reported base is the resolved commit sha, not the caller's ref string");
+        assert!(
+            settled.patch.contains("+after") && settled.patch.contains("-before"),
+            "the patch is the diff against the resolved override"
+        );
+        assert_eq!(settled.files_changed, 1, "one file changed between the tagged base and the worktree");
+
+        // The default path (no override) keeps its contract through the same resolution: HEAD's sha,
+        // the same diff it always produced.
+        let defaulted = BenchmarkSettle.run(
+            &Ctx::default(),
+            SettleArtifactParams {
+                card_id: "settle-override-fixture".to_string(),
+                workspace: Some(ws.to_string()),
+                base_commit: None,
+            },
+        )
+        .await
+        .expect("test: the default path settles"); // test: a fixture step that must succeed
+        assert_eq!(defaulted.base_commit, base_sha, "with no override the report is HEAD's resolved sha");
+        assert!(defaulted.patch.contains("+after"), "the default patch is unchanged in content");
+
+        // The injection half: an option-shaped override must be refused as a typed cause and never
+        // handed to git as an argument — the path it names stays unwritten.
+        let injected = root.path().join("injected-output.txt");
+        let err = BenchmarkSettle.run(
+            &Ctx::default(),
+            SettleArtifactParams {
+                card_id: "settle-override-fixture".to_string(),
+                workspace: Some(ws.to_string()),
+                base_commit: Some(format!("--output={}", injected.display())),
+            },
+        )
+        .await
+        .expect_err("test: an option-shaped base is refused, not executed"); // test: the refusal IS this arm's assertion
+        assert!(matches!(err, CommandError::Refused(_)), "the cause is typed (Refused), never a formatted string");
+        assert!(!injected.exists(), "--output never reached git as an option: nothing was written outside stdout");
+    }
+}
