@@ -130,6 +130,8 @@ impl HeldWorkStream {
             shown_form(changes.submission.as_uuid()),
             shown_form(changes.card.as_uuid())
         );
+        // Collapsed she keeps the verdict and whose work it judged; the reviewer and card reopen with the whole.
+        let pointer = format!("[my work] verdict: {said} on your submission {}", shown_form(changes.submission.as_uuid()));
         // The reviewer's words close the block, so their bytes are its last `evidence.len()`: named here, where they
         // were written, never found again by searching the text.
         let (whole, evidence) = match &verdict.evidence {
@@ -138,7 +140,7 @@ impl HeldWorkStream {
                 let bytes = u32::try_from(whole.len() - evidence.len()).ok().zip(u32::try_from(whole.len()).ok()).map(|(start, end)| Bytes { start, end });
                 (whole, bytes) // None only past 4 GiB of text: no range can be named, so none is claimed
             }
-            None => (header.clone(), None),
+            None => (header, None),
         };
         let review = verdict.review.as_uuid();
         let occurrence = element(self.persona, Producer::Work, &[b"review".as_slice(), review.as_bytes(), whole.as_bytes()].concat());
@@ -147,7 +149,7 @@ impl HeldWorkStream {
             evidence,
         };
         Item::whole(occurrence, Cause::Of(submission.id()), format!("review:{review}"), ContextMessage::user(whole))
-            .with_pointer(ContextMessage::user(header))
+            .with_pointer(ContextMessage::user(pointer))
             .with_attribution(attribution)
     }
 

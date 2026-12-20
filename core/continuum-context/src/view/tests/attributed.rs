@@ -32,7 +32,7 @@ fn a_prompt_names_the_feedback_it_shows_by_identity_and_says_why_a_block_is_not_
     work.push("card", "my card");
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&work as &dyn Source<String>], all_full)?;
     let shown = placed(&view);
-    assert_eq!(shown.iter().map(|s| (s.attribution, s.message, s.is_whole())).collect::<Vec<_>>(), [(a, 1, true), (b, 2, true)], "identical words, two reviews, each whole at its message");
+    assert_eq!(shown.iter().map(|s| (s.attribution, s.message, s.is_whole())).collect::<Vec<_>>(), [(a, 1, true), (b, 2, true)], "identical words, two reviews, each whole at its message"); // cold: a test
     assert!(shown.iter().all(|s| s.showing == Showing::Unknown), "nothing was served yet");
     assert_eq!(view.attributed(view.render().count() + 1), Attributed::Unplaced { epoch: view.epoch_id() });
 
@@ -42,7 +42,7 @@ fn a_prompt_names_the_feedback_it_shows_by_identity_and_says_why_a_block_is_not_
     work.push_attributed("review:2", "verdict FAILED: the test asserts on error text", None);
     view.advance(&[&work]);
     let shown = placed(&view);
-    assert_eq!(shown.iter().filter(|s| s.attribution == a).map(|s| (s.exclusions.clone(), s.showing)).collect::<Vec<_>>(), [(vec![Exclusion::Superseded], Showing::Again), (vec![], Showing::First)]);
+    assert_eq!(shown.iter().filter(|s| s.attribution == a).map(|s| (s.exclusions.as_slice(), s.showing)).collect::<Vec<_>>(), [(&[Exclusion::Superseded][..], Showing::Again), (&[][..], Showing::First)]); // cold: a test's vector of borrows
     assert!(exclusions_of(&shown, b).is_empty(), "the same bytes now attributed to nothing are attributed to nothing");
 
     // A newer review of submission 7 replaces review 1, which stays in her view as what she read.
@@ -88,7 +88,7 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
     let lowered = std::collections::HashMap::from([(key("work", "review:1"), Level::Pointer)]);
     view.relay(&crate::cost::Chars, &[&work], &lowered)?;
     let reasons = |view: &View<String>| {
-        placed(view).into_iter().map(|s| (s.attribution, s.exclusions)).collect::<Vec<_>>()
+        placed(view).into_iter().map(|s| (s.attribution, s.exclusions)).collect::<Vec<_>>() // cold: a test
     };
     let expected = vec![
         (collapsed, vec![Exclusion::NotWhole]),
@@ -129,7 +129,7 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
 // is an event saved before attributions, naming none; with a value that is not an attribution its decode fails loudly.
 #[test]
 fn a_saved_event_without_attribution_names_none_and_a_malformed_one_is_refused() -> Result<(), serde_json::Error> {
-    let event = crate::epoch::Event { source: SourceId::new("work", "review:1"), element: None, level: Level::Full, version: 0, text: "verdict".to_owned(), retired: false, visibility: crate::perceived::Visibility::Shared, attribution: None };
+    let event = crate::epoch::Event { source: SourceId::new("work", "review:1"), element: None, level: Level::Full, version: 0, text: "verdict".to_owned(), retired: false, visibility: crate::perceived::Visibility::Shared, attribution: None }; // cold: a test
     let saved = serde_json::to_string(&event)?; // boundary: disk format, one saved event
     assert!(saved.contains(",\"attribution\":null"), "{saved}");
     let older: crate::epoch::Event = serde_json::from_str(&saved.replace(",\"attribution\":null", ""))?; // boundary: disk format, as saved before attributions
