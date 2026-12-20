@@ -455,8 +455,9 @@ of those same blocks:
   checkpoint copies of parked minds, 5.6 GB, as anonymous host buffers the OS could only swap (Aiko).
   - *What it is.* A rung's recurrent rows (~63 MiB on the Qwen3.6-35B-A3B) are one `Extent` in a `Slab` whose `Region`
     is her own mapping on flash (`Region::mapped`), in the subtree the pager already holds for her
-    (`PagerAct::Hold`). The ladder (`driver/history/rungs.rs`) keeps its rule and holds the extent's handle and the
-    rung's end; it holds no bytes and names no file. Her two newest view ends are the same kind of block with a higher
+    (`PagerAct::Hold`). The ladder (`driver/history/rungs.rs`) keeps its rule and its entry is the extent's handle, the
+    rung's end and the basis it was computed under (`KeptCheckpoint { body, end, basis }` today, `body` becoming the
+    handle; `leaving_checkpoints` still filters on basis); it holds no bytes and names no file. Her two newest view ends are the same kind of block with a higher
     worth, so "kept in memory because they rewind every act" is the pager's ranking, not a second storage kind.
   - *Cool is not a write the driver makes.* A take lands in her mapped region where the device can read it. Its
     pages are dirty until the OS has written them back: a rung no reader can change is not thereby durable, and only
@@ -491,6 +492,47 @@ of those same blocks:
   - *One slab per stream.* All five of `History::kept` (two view ends, two learned prefixes, settled) and that
     stream's rungs lie in the same slab as distinct extents. Aging moves a handle, never bytes; a handle of a stale
     generation is refused; an extent is not reused while it is leased.
+  - *The capture API* (amended 2026-12-20 after reading `preserve/mind_files.rs`, the stop's call in
+    `driver/intake.rs` and the fork's `persona_check_checkpoint_rows` / `persona_commit_checkpoint_rows`; Aiko's three
+    corrections and Codex's answers are in it). Three pieces, each the diff over what exists:
+    - *Block layer:* `Slab::reserve(len, align) -> Reserved`, beside `put`. `put` copies bytes in; `reserve` takes the
+      run and lends it as `&mut [u8]` under the same guard `put` writes under (no move runs while it is written), and
+      `Reserved::commit()` gives the `Extent`. Dropped without a commit, the run returns to the slab.
+    - *Fork:* the check phase reports the row bytes a take needs and, given a destination, binds
+      `out.rs.rows` to it instead of `persona_reserve` after validating it (length exact, aligned for the row type,
+      within one caller region, disjoint from every other bound destination); the commit's
+      `ggml_backend_tensor_get` loop is unchanged and writes there. The checkpoint handle then owns its header only
+      (owner, epoch, lineage, mark, position, layout); its rows are borrowed, for a take and for a rewind alike, so a
+      rewind reads the extent where it lies.
+    - *Rust:* `PersonaCheckpoint::take_into(ctx, seq, mind, &mut Reserved) -> Result<Taken, PersonaRefusal>` with
+      `Taken { pos }`. The caller (the ladder) refuses a take whose `pos + 1 != end` before it commits the
+      reservation, so a misaligned rung never becomes an extent; `holds_exactly` stays as the check at a stop and at
+      a restore.
+  - *Across a restart, in the saved format as it is.* `PreservedCheckpoint { file, end, slot }` (FORMAT 11) is not
+    changed. A stream's slab is one mapped file with the same lifecycle as her KV file: at a stop it is synced,
+    unmapped and renamed into the preserved directory under its generation's name, and a restore runs on a clone of
+    it. Every entry of that stream names that one file; the extent is found by `(slot, end)` in the slab's own table
+    of extents (offset, length, position, layout), which the block owner validates when it resolves an entry. No
+    volatile handle is written, and nothing is parsed out of a name.
+  - *One verb owns the wait at a stop:* `Blocks::hand_over_kept(generation) -> Result<KeptReceipt, HandOverRefusal>`,
+    called by `Preserved::hand_over` where its per-checkpoint write loop is today, before her blocks go. It waits out
+    that slab's transfers in flight, makes its dirty pages durable (one sync of the file, also when no transfer is
+    pending: a rung captured and never demoted is dirty), and answers with the receipt of that generation: the file
+    and the extents that validate. `publish` asks the pager nothing; it already runs only after every mind's
+    `hand_over` returned.
+  - *What a failure costs.* A kept point is not required for her to come back: one that fails its check is a probe
+    (`checkpoint_not_preserved`, as today) and is left out, and her blocks and history still go. A slab whose sync
+    fails leaves all of its kept points out, each with that probe. Only her record, KV file and token history can
+    refuse her hand-over. A crash before `publish` leaves the previous generation's manifest naming the previous
+    generation's files, untouched because a stop renames into a new generation's names and a restore runs on a clone.
+  - *Conditions from the ladder's owner* (Codex, 2026-12-20, on his pass of this text). `(slot, end)` is unique
+    within one validated generation of a stream: one entry per kept slot, and a rung put at an end already held
+    replaces it. The extent table is built at hand-over from the final, basis-filtered handles, never from the slots
+    as they were at capture (a kept point moves between slots as it ages); a duplicate or stale mapping is refused.
+    A sync failure leaves optional kept points out with their probes, but a failure to quiesce the slab's transfers
+    still prevents its unmapping and the reuse of its extents. An individual checkpoint file of the old kind is
+    refused as an optional checkpoint, and her KV still comes back; there is no reader for it. Tests: a same-end
+    replacement, a kept point migrating between slots, and that old file refused without losing her KV.
   - *Gate.* Peak host memory including the transition, and urgent-frame latency while a cool and a warm run beside a
     serving step, on the M5 and the 5090, against the 5.6 GB that started this; a parked mind's rungs cost no
     anonymous memory.
