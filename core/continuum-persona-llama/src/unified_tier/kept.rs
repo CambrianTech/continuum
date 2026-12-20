@@ -455,7 +455,7 @@ mod tests {
         let seal = |slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header(end as i32 - 1) };
         let (a, b, held_back) = (keep(&mut hers, 1), keep(&mut hers, 2), keep(&mut hers, 3)); // slab 0: a; slab 1: b, held_back
         let done = hers.hand_over(vec![Leaving { seal: seal(0, 100), rows: a }, Leaving { seal: seal(1, 200), rows: b }], left.path(), 7);
-        assert_eq!(done.kept.len(), 1, "the slab whose every point was surrendered is handed over");
+        assert_eq!(done.kept.len(), 1, "the slab whose every point was surrendered is handed over: {:?}", done.lost);
         assert!(matches!(done.lost.as_slice(), [Lost { points, why: KeptRefusal::Outlived { slab: 1 } }] if points.len() == 1 && points[0].slot == 1), "a slab a handle still views is never unmapped");
         assert_eq!(held_back.read(|rows| rows[0]), 3, "and that handle still reads its rows");
         drop(held_back);
@@ -467,8 +467,7 @@ mod tests {
         assert!(wrong_stop.points.is_empty());
         assert!(matches!(wrong_stop.lost.as_slice(), [Lost { why: KeptRefusal::File(_), .. }]));
         // a manifest that records another length for the slab is refused before the file is mapped or moved
-        let mut longer = done.kept.clone();
-        longer[0].slab_bytes += 1;
+        let longer = [KeptAt { slab_bytes: done.kept[0].slab_bytes + 1, ..done.kept[0] }];
         let refused = start().restored(&longer, left.path(), 7);
         assert!(matches!(refused.lost.as_slice(), [Lost { why: KeptRefusal::Length { slab: 0, .. }, .. }]));
         // two points recorded over the same bytes: the slab is refused, and its file is still where the stop left it
@@ -480,7 +479,7 @@ mod tests {
         let back = start().restored(&done.kept, left.path(), 7);
         assert!(back.lost.is_empty());
         let [point] = back.points.as_slice() else { panic!("test: the one handed-over point is taken back") };
-        assert_eq!(point.rows.read(|rows| rows.to_vec()), vec![1u8; ROWS], "her rows are where the stop recorded them");
+        assert!(point.rows.read(|rows| rows.len() == ROWS && rows.iter().all(|byte| *byte == 1)), "her rows are where the stop recorded them");
         assert!(point.sealed_by(&seal(0, 100)), "the same values read back make the same digest");
         let other_header = Seal { header: header(42), ..seal(0, 100) };
         let other_basis = Seal { basis: "", ..seal(0, 100) };
