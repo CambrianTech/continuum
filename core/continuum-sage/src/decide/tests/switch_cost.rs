@@ -75,6 +75,7 @@ fn among_minds_past_their_bound_the_longest_wait_goes_next() {
 
 /// One mind of a round: prompt tokens still to prefill, then tokens to decode.
 struct Working {
+    urgency: Urgency,
     prefill: u64,
     at: u64,
     decode: u64,
@@ -85,7 +86,7 @@ struct Working {
 
 impl Working {
     fn new(prefill: u64, decode: u64) -> Self {
-        Self { prefill, at: 0, decode, ready_since: Duration::ZERO, worst: Duration::ZERO, done: None }
+        Self { urgency: Urgency::Want, prefill, at: 0, decode, ready_since: Duration::ZERO, worst: Duration::ZERO, done: None }
     }
 }
 
@@ -104,7 +105,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
         for (index, mind) in minds.iter().enumerate().filter(|(_, mind)| mind.done.is_none()) {
             let phase = if mind.prefill > 0 { Phase::Prefill { remaining: mind.prefill, at: mind.at } } else { Phase::Decode };
             let running = active == Some(index);
-            core.offer(lane::Seen { phase, waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running);
+            core.offer(lane::Seen { phase, urgency: mind.urgency, deadline: mind.urgency.wait_bound(), waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running);
             if !running { slots.push(index); }
         }
         let next = match core.decide(now, 0) {
@@ -169,4 +170,17 @@ fn an_overdue_mind_after_a_full_mask_still_goes_first() {
     core.offer(lane::Seen { urgency: Urgency::Urgent, waited: Duration::from_secs(2), ..seen(64) }, false);
     let Closed::Decided(step) = core.decide(Duration::from_secs(2), 0) else { panic!("work waiting") };
     assert_eq!(step.action, lane::Action::Switch(64), "offered {} of 65", core.situation().ready.len());
+}
+
+// Warm prefill and decode prices on real lane observations, then keep a live
+// decoder runnable throughout. The idle class must reach its first chunk.
+#[test]
+fn continuous_decode_leaves_measured_room_for_a_new_background_prompt() {
+    let ms = Duration::from_millis;
+    let mut work = [Working::new(4096, 6000), Working::new(4096, 20)];
+    work[1].urgency = Urgency::Content;
+    round(&mut work, ms(180), ms(30), ms(30000));
+    assert!(work[0].decode > 0 && work[0].decode < 6000);
+    assert!(work[0].worst < Urgency::act_bound(), "live gap {:?}", work[0].worst);
+    assert!(work[1].at > 0, "prefill never started");
 }

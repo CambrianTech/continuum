@@ -123,6 +123,8 @@ pub struct LaneHistory<K> {
     /// this Core measured, never by a whole batch (the M5, 2026-11-25 20:39 to 20:49Z: minds whose rate
     /// went unmeasured were stepped a whole batch at a time, 7.9 s waits under a 1 s bound).
     core: [Ewma; 2],
+    // A new stream has no bind history. Its first price comes from this device.
+    binds: Ewma,
     /// The background class: its backlog at the last decision, and its arrival and served rates (Core
     /// seconds a decision), so its guarantee (its queue in check) is a measured comparison.
     background: Background,
@@ -192,7 +194,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], binds: Ewma::new(views.smoothing), background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
     }
 
     /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
@@ -279,6 +281,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 }
             }
             Observation::SwitchedIn { mind, took } => {
+                self.binds.observe(took.as_secs_f64());
                 self.track(mind).switch_in.observe(took.as_secs_f64());
             }
             Observation::Moved { mind, out, kv, rs } => {
@@ -338,7 +341,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             cold_bytes,
             remaining: self.remaining(track, seen.phase, typical),
             step,
-            switch_in: self.switch_in(track),
+            switch_in: self.switch_in(track, seen.deadline.is_none() && matches!(seen.phase, Phase::Prefill { .. })),
             // her tenure in whole milliseconds, the resolution a switch's cost is said in (`SWITCH_UNIT`), so a
             // decision record keeps it exactly
             on_core: Known::new(seen.held.saturating_sub(Duration::from_nanos(u64::from(seen.held.subsec_nanos() % 1_000_000))), Basis::Hers),
@@ -414,7 +417,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     /// typical mind does here, at the bytes a move out copies on this Core (twice: hers in, the other's out). Hers
     /// when any part is hers, this Core's when only its fit prices her, the initial only on a Core that has measured
     /// no switch.
-    fn switch_in(&self, track: Option<&Track<K>>) -> Known<Duration> {
+    fn switch_in(&self, track: Option<&Track<K>>, background_prefill: bool) -> Known<Duration> {
         let fit = |bytes: f64| self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0);
         let (holds, own_rebuild, bind) = match track {
             Some(track) => (track.holds, track.rebuild.mean(), track.switch_in.mean()),
@@ -430,8 +433,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         let seconds = match (bind.value(), rebuild) {
             (Some(bind), Some((rebuild, _))) => Some((bind + rebuild, Basis::Hers)),
             (Some(bind), None) => Some((bind, Basis::Hers)),
-            (None, Some(rebuild)) => Some(rebuild),
-            (None, None) => None,
+            // Only background prefill can use observed bind time to price
+            // admission. It does not predict a resident's restore cost.
+            (None, rebuild) if !background_prefill => rebuild,
+            (None, rebuild) => match (self.binds.mean().value(), rebuild) {
+                (Some(cost), Some((extra, _))) => Some((cost + extra, Basis::Core)),
+                (Some(cost), None) => Some((cost, Basis::Core)),
+                (None, estimate) => estimate,
+            },
         };
         match seconds.and_then(|(secs, basis)| secs.seconds().map(|took| (took, basis))) {
             Some((took, basis)) => Known::new(took, basis),

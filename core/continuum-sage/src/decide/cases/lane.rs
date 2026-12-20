@@ -329,6 +329,24 @@ pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Opt
         .min()
 }
 
+/// A dream needs its first prefill before it can ride a decode. Charge the
+/// measured bind and whole chunk against every bounded waiter's slack.
+/// The running mind must already have received that much device service.
+fn owed_prefill<K: PartialEq>(situation: &Situation<K>) -> Option<usize> {
+    let live = situation.running.as_ref()?;
+    if live.switch_unpriced || !matches!(live.phase, Phase::Decode) {
+        return None;
+    }
+    let (slot, dream) = situation.ready.iter().enumerate()
+        .filter(|(_, m)| m.deadline.is_none() && matches!(m.phase, Phase::Prefill { .. }))
+        .max_by_key(|(_, m)| m.waited)?;
+    let spend = dream.switch_in.measured()?.checked_add(dream.next_step(situation.batch_tokens)?)?;
+    if spend.is_zero() || live.on_core.measured()? < spend {
+        return None;
+    }
+    (room(situation, None)? > spend).then_some(slot)
+}
+
 /// A batch for the running mind and the ready mind in `slot` with the other decoding ready minds, the most pressed
 /// first, as many as the streams beside her hold; `None` when she or the running mind does not decode, or the Core
 /// binds one stream. A batch is one decode step: a mind still prefilling is never in one.
@@ -421,8 +439,11 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         if situation.background_owed {
             let dreams = || ready.iter().enumerate().filter(|(_, mind)| !bounded(mind));
             if situation.running.as_ref().is_some_and(bounded) {
-                if let Some(batch) = dreams().max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
+                if let Some(batch) = dreams().filter(|(_, mind)| matches!(mind.phase, Phase::Decode)).max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
                     return Gate::Forced(Action::Batch(batch));
+                }
+                if let Some(slot) = owed_prefill(situation) {
+                    return Gate::Forced(Action::Switch(slot));
                 }
             } else if !ready.iter().any(bounded) {
                 if situation.running.is_some() {

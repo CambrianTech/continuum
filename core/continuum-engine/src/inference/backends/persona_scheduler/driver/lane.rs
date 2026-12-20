@@ -297,18 +297,33 @@ impl Driver<'_, '_> {
             Closed::Decided(step) => step,
             Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
         };
-        match step.action {
-            lane::Action::Switch(slot) => lanes.slots.get(slot).copied(),
-            lane::Action::Continue => running,
-            // the Core holds one sequence, so this steps the first ready mind; sage's `Batch` goes with its own deletion
-            lane::Action::Idle | lane::Action::Batch(_) => lanes.slots.first().copied(),
-        }
+        lead(step.action, running, &lanes.slots)
+    }
+}
+
+/// Resolve against this offer, before the queue changes. The selected decoder
+/// leads the engine batch, so an unrelated waiting prefill cannot replace her.
+fn lead(action: lane::Action, running: Option<usize>, slots: &[usize]) -> Option<usize> {
+    match action {
+        lane::Action::Switch(slot) | lane::Action::Batch(lane::Batch::With(slot)) => slots.get(slot).copied(),
+        lane::Action::Continue | lane::Action::Batch(lane::Batch::Peers) => running,
+        lane::Action::Idle => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_lead_is_the_selected_turn_in_the_filtered_offer() {
+        use lane::{Action, Batch};
+        let slots = [1, 4, 7];
+        assert_eq!(lead(Action::Batch(Batch::With(2)), Some(3), &slots), Some(7));
+        assert_eq!(lead(Action::Batch(Batch::Peers), Some(3), &slots), Some(3));
+        assert_eq!(lead(Action::Switch(1), Some(3), &slots), Some(4));
+        assert_eq!(lead(Action::Idle, None, &[]), None);
+    }
 
     // what this catches: the lane offered the wrong turn as running: the mind on the Core is her oldest turn, once it
     // has begun; nobody runs with nobody on the Core or with her turn not begun.
