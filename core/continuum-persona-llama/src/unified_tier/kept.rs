@@ -52,6 +52,14 @@ pub enum KeptRefusal {
     Length { slab: u32, recorded: u64, found: u64 },
     #[error("a stop recorded kept points for a stream whose points are host memory, which crosses no stop")]
     NoFile,
+    #[error("the point's rows lie in no slab of this stream")]
+    NotThisStream,
+    #[error("the point is sealed for another mind, owner or stop than the one handing it over")]
+    SealedElsewhere,
+    #[error("slab {slab} records a point of {len} bytes where this context's points are {rows}")]
+    PointSize { slab: u32, len: usize, rows: usize },
+    #[error("slab {slab} is already live in this stream")]
+    SlabLive { slab: u32 },
 }
 
 /// What a kept point's rows are bound to: the stop that handed them over, whose they are, which rung, the basis the
@@ -273,21 +281,33 @@ impl KeptSlabs {
     /// reported lost. Slabs with nothing surrendered go with her blocks. The caller publishes its manifest after.
     pub(super) fn hand_over<'a>(&mut self, leaving: impl IntoIterator<Item = Leaving<'a>>, dir: &Path, generation: u64) -> HandedOver {
         let mut done = HandedOver::default();
-        let mut recorded: Vec<KeptAt> = Vec::new();
+        let held = std::mem::take(&mut self.slabs);
+        let owner = super::owner_of(self.mind);
+        // each surrendered point is recorded against the slab its rows actually lie in (the handle's own slab, never
+        // a number), and only when it is sealed for this mind and this stop: every one ends kept or lost
+        let mut recorded: Vec<(usize, KeptAt)> = Vec::new();
         for Leaving { seal, rows } in leaving {
             let slab = rows.slab();
-            recorded.push(KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), digest: rows.read(|bytes| seal.digest(bytes)) });
+            let at = KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), digest: rows.read(|bytes| seal.digest(bytes)) };
+            let hers = held.iter().position(|held| Arc::ptr_eq(&held.slab, slab));
+            let sealed_here = seal.mind == self.mind && seal.generation == generation && seal.header.owner == owner;
+            match hers {
+                Some(which) if sealed_here => recorded.push((which, at)),
+                Some(_) => done.lost.push(Lost { points: vec![at], why: KeptRefusal::SealedElsewhere }),
+                None => done.lost.push(Lost { points: vec![at], why: KeptRefusal::NotThisStream }),
+            }
         } // every surrendered extent is dropped here: only a handle the ladder kept back still views a slab
-        for held in std::mem::take(&mut self.slabs) {
+        for (which, held) in held.into_iter().enumerate() {
             let id = held.slab.key().slab;
-            let (hers, rest): (Vec<KeptAt>, Vec<KeptAt>) = recorded.into_iter().partition(|at| at.slab == id);
+            let (hers, rest): (Vec<_>, Vec<_>) = recorded.into_iter().partition(|(of, _)| *of == which);
             recorded = rest;
             if hers.is_empty() {
                 continue; // nothing of this slab crosses the stop: it goes, and its file with it
             }
+            let points = hers.into_iter().map(|(_, at)| at);
             match held.leave(&dir.join(kept_name(self.mind, generation, id))) {
-                Ok(()) => done.kept.extend(hers),
-                Err(why) => done.lost.push(Lost { points: hers, why }),
+                Ok(()) => done.kept.extend(points),
+                Err(why) => done.lost.push(Lost { points: points.collect(), why }), // cold: a stop, once per refused slab
             }
         }
         done
@@ -321,6 +341,12 @@ impl KeptSlabs {
         let KeptHome::Mapped { dir, takeover } = &self.home else { return Err(KeptRefusal::NoFile) };
         let Some(first) = hers.first() else { return Ok(Vec::new()) };
         let (id, recorded) = (first.slab, first.slab_bytes);
+        if self.slabs.iter().any(|held| held.slab.key().slab == id) {
+            return Err(KeptRefusal::SlabLive { slab: id });
+        }
+        if let Some(odd) = hers.iter().find(|at| self.rows == 0 || at.place.len != self.rows) {
+            return Err(KeptRefusal::PointSize { slab: id, len: odd.place.len, rows: self.rows });
+        }
         let found = std::fs::metadata(kept)?.len();
         let whole = usize::try_from(recorded).ok().filter(|len| KvMemory::mapped_len(*len) == Some(*len));
         let Some(len) = whole.filter(|_| found == recorded && hers.iter().all(|at| at.slab_bytes == recorded)) else {
@@ -393,6 +419,10 @@ mod tests {
         CheckpointHeader { owner: llama::PersonaOwner { persona: 0xA, epoch: 1 }, layout: 9, pos, rs_pos: pos, rs_idx: 1, rs_pend: 0, rs_max: 2, has_state: true }
     }
 
+    fn header_of(mind: MindId, pos: i32) -> CheckpointHeader {
+        CheckpointHeader { owner: crate::unified_tier::owner_of(mind), ..header(pos) }
+    }
+
     fn keep(slabs: &mut KeptSlabs, byte: u8) -> continuum_blocks::slab::Extent<KeptKey> {
         let Ok(mut room) = slabs.reserve() else { panic!("test: room for one point") };
         room.bytes_mut().fill(byte);
@@ -450,7 +480,7 @@ mod tests {
         let live = tempfile::tempdir().expect("this core's directory");
         let left = tempfile::tempdir().expect("where the stop leaves them");
         let next = tempfile::tempdir().expect("the next core's directory");
-        let seal_of = |mind: MindId, slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header(end as i32 - 1) };
+        let seal_of = |mind: MindId, slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header_of(mind, end as i32 - 1) };
         // a handle the ladder kept back views the slab: it is never unmapped, its points are lost, the handle reads on
         let mut viewed = stream(mapped(live.path()));
         let (gone, held_back) = (keep(&mut viewed, 2), keep(&mut viewed, 3));
@@ -485,18 +515,55 @@ mod tests {
         assert!(matches!(refused.lost.as_slice(), [Lost { why: KeptRefusal::Slab(SlabRefusal::Taken(_)), .. }]));
         drop(refused);
 
-        let back = start().restored(&done.kept, left.path(), 7);
+        // a point recorded at another size than this context's points is refused before the file is taken over
+        let odd = [KeptAt { place: Place { at: 0, len: ROWS / 2 }, ..done.kept[0] }];
+        let refused = start().restored(&odd, left.path(), 7);
+        assert!(matches!(refused.lost.as_slice(), [Lost { why: KeptRefusal::PointSize { slab: 0, .. }, .. }]));
+
+        let mut restored = start();
+        let back = restored.restored(&done.kept, left.path(), 7);
         assert!(back.lost.is_empty());
+        // the same slab restored again into the stream that holds it live is refused, never mapped twice
+        let again = restored.restored(&done.kept, left.path(), 7);
+        assert!(again.points.is_empty());
+        assert!(matches!(again.lost.as_slice(), [Lost { why: KeptRefusal::SlabLive { slab: 0 }, .. }]));
         let [point, other] = back.points.as_slice() else { panic!("test: both handed-over points are taken back") };
         assert!(other.rows.read(|rows| rows.iter().all(|byte| *byte == 2)) && other.sealed_by(&seal(1, 200)));
         assert!(point.rows.read(|rows| rows.len() == ROWS && rows.iter().all(|byte| *byte == 1)), "her rows are where the stop recorded them");
         assert!(point.sealed_by(&seal(0, 100)), "the same values read back make the same digest");
-        let other_header = Seal { header: header(42), ..seal(0, 100) };
+        let other_header = Seal { header: header_of(mind, 42), ..seal(0, 100) };
         let other_basis = Seal { basis: "", ..seal(0, 100) };
         let other_stop = Seal { generation: 8, ..seal(0, 100) };
         for (wrong, what) in [(seal(1, 100), "rung"), (seal(0, 101), "end"), (other_header, "header"), (other_basis, "basis"), (other_stop, "stop")] {
             assert!(!point.sealed_by(&wrong), "identical rows under another {what} are not hers");
         }
+
+        // another stream's point (its slab has the same number), and points sealed for another mind, owner or stop:
+        // each is reported lost by name, none is recorded against this stream's file, and her own point still goes
+        let mut mine = stream(mapped(live.path()));
+        let mut theirs = stream(mapped(live.path()));
+        let (own, foreign) = (keep(&mut mine, 5), keep(&mut theirs, 6));
+        let (other_mind, other_stop, other_owner) = (keep(&mut mine, 7), keep(&mut mine, 8), keep(&mut mine, 9));
+        let me = mine.mind;
+        let wrong_owner = Seal { header: CheckpointHeader { owner: llama::PersonaOwner { persona: 1, epoch: 9 }, ..header(99) }, ..seal_of(me, 4, 100) }; // an owner that is not this mind's
+        let mixed = mine.hand_over(
+            [
+                Leaving { seal: seal_of(me, 0, 100), rows: own },
+                Leaving { seal: seal_of(me, 1, 100), rows: foreign },
+                Leaving { seal: seal_of(theirs.mind, 2, 100), rows: other_mind },
+                Leaving { seal: Seal { generation: 8, ..seal_of(me, 3, 100) }, rows: other_stop },
+                Leaving { seal: wrong_owner, rows: other_owner },
+            ],
+            left.path(),
+            7,
+        );
+        assert!(matches!(mixed.kept.as_slice(), [KeptAt { slot: 0, .. }]), "{mixed:?}");
+        let why = |slot: u32| mixed.lost.iter().find(|lost| lost.points.iter().any(|at| at.slot == slot)).map(|lost| &lost.why);
+        assert!(matches!(why(1), Some(KeptRefusal::NotThisStream)));
+        for slot in [2, 3, 4] {
+            assert!(matches!(why(slot), Some(KeptRefusal::SealedElsewhere)), "slot {slot}");
+        }
+        assert_eq!(mixed.kept.len() + mixed.lost.iter().map(|lost| lost.points.len()).sum::<usize>(), 5, "every point surrendered is kept or lost");
 
         // host memory crosses no stop: its points are reported lost, never recorded
         let mut native = stream(KeptHome::Native);

@@ -189,7 +189,7 @@ impl Blocks {
 /// Her owner stamp for the fork: a fold of her 128-bit id, the same in every process, so the blocks
 /// she wrote before a restart are hers after it. The fork's check that blocks bind only under the
 /// owner and epoch they were made for.
-fn owner_of(mind: MindId) -> PersonaOwner {
+pub(crate) fn owner_of(mind: MindId) -> PersonaOwner {
     let (high, low) = mind.persona.0.as_u64_pair();
     PersonaOwner { persona: high ^ low, epoch: mind.epoch.0 }
 }
