@@ -171,7 +171,7 @@ impl Region {
 
     /// Its bytes `at..at + len`, borrowed alone: readers of disjoint runs never alias a run being written.
     pub(crate) fn run(&self, at: usize, len: usize) -> &[u8] {
-        assert!(at + len <= self.len(), "a run inside its region");
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.len()), "a run inside its region");
         // SAFETY: in bounds (asserted); the run is initialized; only this run is borrowed, and a run is written only
         // through a slab's reservation, before any extent over it exists.
         unsafe { std::slice::from_raw_parts(self.as_ptr().as_ptr().add(at), len) }
@@ -180,7 +180,7 @@ impl Region {
     /// Where the run `at..at + len` starts, for a writer that fills it in place. Reading or writing through it is
     /// the caller's `unsafe`: the run must be the caller's alone.
     pub(crate) fn run_ptr(&self, at: usize, len: usize) -> *mut u8 {
-        assert!(at + len <= self.len(), "a run inside its region");
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.len()), "a run inside its region");
         // SAFETY: in bounds (asserted), so the offset stays inside the region's one allocation or mapping.
         unsafe { self.as_ptr().as_ptr().add(at) }
     }
