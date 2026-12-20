@@ -117,7 +117,7 @@ impl HeldWorkStream {
     /// the review; its occurrence hashes the review's id with its words, so another review in the same words is
     /// another occurrence. It follows from the submission it judges.
     fn review(&self, changes: &SubmissionChanges, submission: &Item<ContextMessage>, verdict: &SubmissionVerdict) -> Item<ContextMessage> {
-        use continuum_context::attribution::{Attribution, ReviewId, ReviewOutcome, ReviewRef, SubmissionId};
+        use continuum_context::attribution::{Attribution, Bytes, ReviewId, ReviewOutcome, ReviewRef, SubmissionId};
         let (said, outcome) = match verdict.outcome {
             airc_work::WorkReviewOutcome::Passed => ("PASSED", ReviewOutcome::Passed),
             airc_work::WorkReviewOutcome::Failed => ("FAILED", ReviewOutcome::Failed),
@@ -130,17 +130,22 @@ impl HeldWorkStream {
             shown_form(changes.submission.as_uuid()),
             shown_form(changes.card.as_uuid())
         );
-        let whole = match &verdict.evidence {
-            Some(evidence) => format!("{header}\nin the reviewer's words:\n{evidence}"),
-            None => header.clone(),
+        // The reviewer's words close the block, so their bytes are its last `evidence.len()`: named here, where they
+        // were written, never found again by searching the text.
+        let (whole, evidence) = match &verdict.evidence {
+            Some(evidence) => {
+                let whole = format!("{header}\nin the reviewer's words:\n{evidence}");
+                let bytes = u32::try_from(whole.len() - evidence.len()).ok().zip(u32::try_from(whole.len()).ok()).map(|(start, end)| Bytes { start, end });
+                (whole, bytes) // None only past 4 GiB of text: no range can be named, so none is claimed
+            }
+            None => (header.clone(), None),
         };
         let review = verdict.review.as_uuid();
         let occurrence = element(self.persona, Producer::Work, &[b"review".as_slice(), review.as_bytes(), whole.as_bytes()].concat());
-        let attribution = Attribution::Review(ReviewRef {
-            review: ReviewId::from_u128(review.as_u128()),
-            submission: SubmissionId::from_u128(changes.submission.as_uuid().as_u128()),
-            outcome,
-        });
+        let attribution = Attribution::Review {
+            review: ReviewRef { review: ReviewId::from_u128(review.as_u128()), submission: SubmissionId::from_u128(changes.submission.as_uuid().as_u128()), outcome },
+            evidence,
+        };
         Item::whole(occurrence, Cause::Of(submission.id()), format!("review:{review}"), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(header))
             .with_attribution(attribution)
@@ -445,12 +450,13 @@ mod tests {
         assert!(!text.contains(evidence), "the submission's block holds none of the review: {text}");
         assert!(items[2].pointer().is_some_and(|p| p.text().contains("FAILED")), "collapsed, the verdict stays");
         assert_eq!(items[2].cause(), Cause::Of(items[1].id()), "the review follows from the submission it judges");
-        let named = continuum_context::attribution::Attribution::Review(continuum_context::attribution::ReviewRef {
-            review: continuum_context::attribution::ReviewId::from_u128(11),
-            submission: continuum_context::attribution::SubmissionId::from_u128(9),
-            outcome: continuum_context::attribution::ReviewOutcome::Failed,
-        });
-        assert_eq!(items[2].attribution(), Some(&named), "the block names its review by identity");
+        use continuum_context::attribution::{Attribution, ReviewId, ReviewOutcome, ReviewRef, SubmissionId};
+        let named = ReviewRef { review: ReviewId::from_u128(11), submission: SubmissionId::from_u128(9), outcome: ReviewOutcome::Failed };
+        let words = match items[2].attribution().copied() {
+            Some(Attribution::Review { review: shown, evidence: Some(bytes) }) if shown == named => review.get(bytes.start as usize..bytes.end as usize),
+            _ => None,
+        };
+        assert_eq!(words, Some(evidence), "the block names its review and exactly the reviewer's words, no template: {:?}", items[2].attribution());
     }
 
     // what this catches: Benchy on the M5, 2026-11-16 12:49Z. After a FAILED verdict he pushed a fix
