@@ -33,6 +33,9 @@
 # Third-round hold (Codex on 0dc436c8/ace66b75) is a fixture too: renameok proves a valid
 # package = "airc-lib" rename resolves through the lock BY PACKAGE NAME; renamefork proves a
 # renamed fork pointer is classified by that resolved name and refused before any fetch.
+# Fourth-round hold (Codex on 5528c6f4) is a fixture too: regshadow proves a registry TABLE
+# spec — chat = { package = "airc-lib", version = "1" } — fails loudly beside another valid git
+# pin; the is_str-only check let that shape through (the lock pass only judges git+ lines).
 
 set -euo pipefail
 
@@ -144,6 +147,11 @@ manifest renameok  "chat = { package = \"airc-lib\", git = \"$REPO_URL\", rev = 
 writelock renameok airc-lib="$TIP_SHA"                                                             # lock names it by its PACKAGE, not the key
 manifest renamefork "chat = { package = \"airc-lib\", git = \"$FORK_URL\", rev = \"${TIP_SHA}\" }"  # renamed fork pointer → exit 2, no fetch
 
+# fourth-round hold (Codex on 5528c6f4): a registry TABLE spec for an airc-* package is a shadow
+# in either manifest shape; it dies in classification before the lock is read — no lock needed.
+manifest regshadow "$(airc_line core "$TIP_SHA")" \
+                  'chat = { package = "airc-lib", version = "1" }'                   # valid git pin present + registry table spec → exit 2
+
 # ---- runner -------------------------------------------------------------------------------------
 FAILURES=0
 check() { # $1=label, $2=expected-exact-status ('any-nonzero' allowed), $3=manifest, $4+=substring that must appear in output
@@ -187,6 +195,7 @@ check "lock source with no #fragment fails loudly"        2 nofrag       "has no
 check "airc-named lock alias at a fork URL fails loudly"  2 forkalias    "fork pointer at resolution level"
 check "valid package= rename resolves through the lock by package name" 0 renameok   "verdict=fresh"
 check "renamed fork pointer is refused by its resolved package name"     2 renamefork "not the airc repository"
+check "registry table spec shadowing an airc name fails loudly"          2 regshadow  "registry-sourced, not a git pin"
 
 if [ "$FAILURES" != "0" ]; then
   echo "FAILED: $FAILURES check(s) on the airc-pin-freshness ratchet (card d892271b)" >&2

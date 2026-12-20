@@ -6,7 +6,8 @@
 //!     key-order-independent: Cargo resolves it to the PACKAGE named by `package =` (else the
 //!     dependency key), which is what Cargo.lock names it, so classification and lock matching
 //!     run on that resolved name; an airc-* NAMED dep resolving from anywhere else (fork
-//!     pointer, registry shadow) fails loudly instead of being measured;
+//!     pointer, registry shadow — bare string OR table spec) fails loudly instead of being
+//!     measured; path deps and workspace inheritance are exempt;
 //!   * all pins resolve from ONE rev;
 //!   * every pin's Cargo.lock source agrees with the manifest: git+<airc-url>?rev=<the very
 //!     rev> AND its #fragment — the resolved commit. Real locks carry the full 40-hex one, so
@@ -188,11 +189,22 @@ fn main() {
                     ));
                 }
                 pins.push((pkg_name, rev));
-            } else if pkg_name.starts_with("airc-") && spec.is_str() {
-                let v = spec.as_str().unwrap_or("");
-                fail(&format!(
-                    "[{tname}] {name} (package {pkg_name}) = \"{v}\" is a registry-sourced dependency with an airc-* package name — the single-rev-from-airc-canary contract does not allow it (a published crate would shadow the git pin)"
-                ));
+            } else {
+                // Not a git dep. A registry-sourced dependency whose PACKAGE is named like an
+                // airc crate shadows the git pin in EITHER manifest shape — bare string
+                // (airc-core = "1.0") or table spec (chat = { package = "airc-lib", version =
+                // "1" }); Codex's fourth hold on #6412: an is_str-only check let the table form
+                // through, and nothing downstream sees it (the lock pass only judges git+ lines).
+                // Two legitimate shapes are exempt: path deps (local workspace crates such as
+                // airc-test-fixtures) and workspace inheritance entries (`foo.workspace = true`
+                // — no source declared here; the real spec is scanned where it lives).
+                let has_path = spec.get("path").and_then(|v| v.as_str()).is_some();
+                let inherits = spec.get("workspace").and_then(|v| v.as_bool()) == Some(true);
+                if !has_path && !inherits && pkg_name.starts_with("airc-") {
+                    fail(&format!(
+                        "[{tname}] {name} (package {pkg_name}) is registry-sourced, not a git pin from the airc repository — an airc-* named package must resolve from airc at the single rev; a published crate with that name would shadow the git pin (path deps and workspace inheritance are exempt)"
+                    ));
+                }
             }
         }
     }
