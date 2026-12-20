@@ -67,6 +67,25 @@ impl<K> Slab<K> {
         Ok(Extent { slab: Arc::clone(self), run })
     }
 
+    /// A run of `len` bytes aligned to `align`, lent to be written where it will lie (a device or the fork writes a
+    /// form straight into its slab: no staging copy). No move runs while it is held, as for `put`. Committed, it is
+    /// the form's extent; dropped without a commit, its space returns to the slab.
+    pub fn reserve(self: &Arc<Self>, len: usize, align: usize) -> Result<Reserved<'_, K>, SlabRefusal> {
+        if len == 0 {
+            return Err(SlabRefusal::Empty);
+        }
+        let block = self.held.upgradable_read();
+        if !(block.region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
+            return Err(SlabRefusal::Misaligned { align });
+        }
+        let run = {
+            let mut space = self.space.lock();
+            let free = space.free_bytes();
+            space.take(len, align).ok_or(SlabRefusal::Full { len, free })?
+        };
+        Ok(Reserved { slab: self, block, run: Some(run) })
+    }
+
     /// `items` as an extent of their own type, aligned to it: read back as `&[E]` with no cast that can fail.
     pub fn put_items<E: bytemuck::Pod>(self: &Arc<Self>, items: &[E]) -> Result<Items<K, E>, SlabRefusal> {
         let align = std::mem::align_of::<E>();
@@ -129,6 +148,43 @@ impl<K> Slab<K> {
 
     fn give(&self, run: Run) {
         self.space.lock().give(run);
+    }
+}
+
+/// A run taken from its slab and not yet a form: written in place, then committed. While it lives no move of the
+/// slab starts; readers of other runs read on.
+pub struct Reserved<'s, K> {
+    slab: &'s Arc<Slab<K>>,
+    block: RwLockUpgradableReadGuard<'s, Block<K>>,
+    /// `None` once committed: the extent owns the run then.
+    run: Option<Run>,
+}
+
+impl<K> Reserved<'_, K> {
+    /// Its bytes, to be written where they will lie. They hold whatever the run held before: the writer fills all
+    /// of them before it commits.
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        match self.run {
+            // SAFETY: the run was taken from the free space by `reserve` and no extent over it exists until
+            // `commit`, so it is this reservation's alone, and `&mut self` makes this the only borrow of it; it is
+            // in bounds (`run_ptr` asserts) and initialized (a region is zeroed when made, or a mapped file).
+            Some(run) => unsafe { std::slice::from_raw_parts_mut(self.block.region().run_ptr(run.at, run.len), run.len) },
+            None => &mut [],
+        }
+    }
+
+    /// The form's extent over what was written. `None` only for a reservation already committed, which `commit`
+    /// taking `self` makes unreachable.
+    pub fn commit(mut self) -> Option<Extent<K>> {
+        self.run.take().map(|run| Extent { slab: Arc::clone(self.slab), run })
+    }
+}
+
+impl<K> Drop for Reserved<'_, K> {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            self.slab.give(run);
+        }
     }
 }
 

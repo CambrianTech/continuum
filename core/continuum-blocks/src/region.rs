@@ -177,6 +177,14 @@ impl Region {
         unsafe { std::slice::from_raw_parts(self.as_ptr().as_ptr().add(at), len) }
     }
 
+    /// Where the run `at..at + len` starts, for a writer that fills it in place. Reading or writing through it is
+    /// the caller's `unsafe`: the run must be the caller's alone.
+    pub(crate) fn run_ptr(&self, at: usize, len: usize) -> *mut u8 {
+        assert!(at + len <= self.len(), "a run inside its region");
+        // SAFETY: in bounds (asserted), so the offset stays inside the region's one allocation or mapping.
+        unsafe { self.as_ptr().as_ptr().add(at) }
+    }
+
     /// Write `bytes` at `at`, through a shared borrow of the region.
     ///
     /// # Safety
