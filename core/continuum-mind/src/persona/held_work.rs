@@ -91,7 +91,7 @@ pub(crate) async fn read_through(reader: &(dyn AircWorkReader + '_), persona: Uu
     };
     if let Some(held) = held.as_mut() {
         held.awaiting = awaiting(&boards, holder);
-        held.submissions = submissions(persona, &held.holds, &boards).await;
+        held.submissions = submissions(persona, holder, &held.holds, &boards).await;
     }
     held
 }
@@ -104,8 +104,9 @@ type DiffKey = (std::path::PathBuf, String, String);
 static DIFFS: OnceLock<Mutex<HashMap<Uuid, HashMap<DiffKey, Vec<ChangedFile>>>>> = OnceLock::new();
 
 /// Her latest submission on each of her own cards, with the files it changes against its recorded
-/// base (read in the card's checkout) and the newest verdict on it (card 1e9774cc).
-async fn submissions(persona: Uuid, holds: &[Held], boards: &[std::sync::Arc<airc_work::BoardSnapshot>]) -> Vec<SubmissionChanges> {
+/// base (read in the card's checkout) and the newest verdict on it (card 1e9774cc): the cards she
+/// holds, then her judged submissions on cards she no longer holds ([`authored`]).
+async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], boards: &[std::sync::Arc<airc_work::BoardSnapshot>]) -> Vec<SubmissionChanges> {
     let known: HashMap<DiffKey, Vec<ChangedFile>> = {
         let diffs = DIFFS.get_or_init(Default::default);
         let mut diffs = diffs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a poisoned cache still holds diffs that never change
@@ -113,15 +114,14 @@ async fn submissions(persona: Uuid, holds: &[Held], boards: &[std::sync::Arc<air
     };
     let mut kept: HashMap<DiffKey, Vec<ChangedFile>> = HashMap::new();
     let mut out = Vec::new();
-    for held in holds {
-        if !matches!(held.role, crate::cognition::work_preconditions::CardRole::Code) {
-            continue; // a review card's submission is someone else's: work/submission reads it
-        }
-        let Some(latest) = held.card.latest_submission() else { continue };
+    // A review card's submission is someone else's: work/submission reads it.
+    let held = holds.iter().filter(|held| matches!(held.role, crate::cognition::work_preconditions::CardRole::Code)).map(|held| &held.card);
+    for card in held.chain(authored(boards, holder, holds)) {
+        let Some(latest) = card.latest_submission() else { continue };
         let airc_work::SubmissionHead::At(head) = &latest.head else { continue };
         let base = latest.base_sha.to_string();
         let head = head.to_string();
-        let (files, revision) = match crate::persona::card_checkout::checkout_path_for(&persona, &held.card) {
+        let (files, revision) = match crate::persona::card_checkout::checkout_path_for(&persona, card) {
             Some(checkout) => {
                 let key: DiffKey = (checkout.clone(), base.clone(), head.clone());
                 let read = match known.get(&key) {
@@ -137,13 +137,13 @@ async fn submissions(persona: Uuid, holds: &[Held], boards: &[std::sync::Arc<air
             None => (Err(ChangesUnread::NoCheckout), Revision::Unread),
         };
         out.push(SubmissionChanges {
-            card: held.card.card_id,
-            title: held.card.title.clone(),
+            card: card.card_id,
+            title: card.title.clone(),
             submission: latest.submission_id,
             base,
             head,
             files,
-            verdict: verdict(boards, held.card.card_id, latest.submission_id),
+            verdict: verdict(boards, card.card_id, latest.submission_id),
             revision,
         });
     }
@@ -238,6 +238,30 @@ fn verdict(boards: &[std::sync::Arc<airc_work::BoardSnapshot>], card: WorkCardId
         .filter(|review| review.card_id == card && review.submission_id == submission)
         .max_by_key(|review| review.reviewed_at_ms)
         .map(|review| SubmissionVerdict { review: review.review_id, reviewer: review.reviewer, outcome: review.outcome, evidence: review.evidence_text.clone() })
+}
+
+/// PURE: her own judged submissions on cards she does not hold: a verdict on her work reaches her
+/// whether or not her claim is still live (her lease lapsed on the M5 2026-12-20 and Benchy's send-back
+/// 7e4cc124 never reached her view). Hers by the submission's publisher, on the boards she can read; the
+/// card's LATEST submission only, so a verdict on one anyone has since superseded is never shown; never a
+/// card she holds (read through her claim, so each card once) or a terminal one. It grants nothing: what
+/// she may do with the card stays the board's to say. Rebuilt from the boards on every read, so a restart
+/// loses nothing.
+fn authored<'b>(boards: &'b [std::sync::Arc<airc_work::BoardSnapshot>], me: airc_core::PeerId, holds: &[Held]) -> Vec<&'b WorkCard> {
+    use airc_work::CardState;
+    let mut found: Vec<&WorkCard> = Vec::new();
+    for board in boards {
+        for card in board.cards.iter().filter(|card| !matches!(card.state, CardState::Merged | CardState::Closed)) {
+            let Some(latest) = card.latest_submission() else { continue };
+            let known = holds.iter().any(|held| held.card.card_id == card.card_id) || found.iter().any(|known| known.card_id == card.card_id);
+            let judged = || board.submission_reviews.iter().any(|review| review.card_id == card.card_id && review.submission_id == latest.submission_id);
+            if latest.publisher == me && !known && judged() {
+                found.push(card);
+            }
+        }
+    }
+    found.sort_unstable_by_key(|card| card.card_id); // reproducible order
+    found
 }
 
 /// PURE: her open send-backs on `boards` (card 7f8c248e). A card counts when her NEWEST verdict on
@@ -478,6 +502,73 @@ mod tests {
         // another reviewer's send-back is not hers
         let theirs = verdict(&waiting, judged.submission_id, airc_core::PeerId::new(), WorkReviewOutcome::Failed, 20);
         assert!(awaiting(&[board(vec![waiting], vec![theirs])], me).is_empty(), "only her own verdicts");
+    }
+
+    // what this catches: a verdict on her own work hidden because her lease lapsed (Atlas on the M5,
+    // 2026-12-20: Benchy's send-back 7e4cc124 on her submission never reached her view). Hers once,
+    // with or without her claim; another author's, a superseded one, an unjudged one or a terminal
+    // card's never; a card she holds is read through her claim, not twice; restart-safe (pure).
+    #[test]
+    fn her_judged_submission_reaches_her_whether_or_not_she_holds_the_card() {
+        use airc_work::{BoardSnapshot, CardState, SubmissionId, WorkCardId, WorkReviewOutcome};
+        let me = her();
+        let other = airc_core::PeerId::new();
+        let artifact: airc_work::SubmissionArtifact = serde_json::from_value(serde_json::json!({"hash": "a".repeat(64), "size_bytes": 5, "mime": "text/x-diff"}))
+            .expect("test: an artifact");
+        let card = |n: u128, owner: Option<airc_core::PeerId>| {
+            let mut card = crate::cognition::work_preconditions::fixture_card(CardState::InProgress, owner, None, "her fix");
+            card.card_id = WorkCardId::from_u128(n);
+            card
+        };
+        let submit = |card: &mut airc_lib::WorkCard, by: airc_core::PeerId| {
+            let submission = airc_work::WorkSubmission {
+                submission_id: SubmissionId::new(), card_id: card.card_id, claim_id: airc_work::ClaimId::new(), instance: "ordinary".into(),
+                base_sha: airc_work::GitObjectId::new("b".repeat(40)).expect("test: a sha"), head: airc_work::SubmissionHead::Unrecorded,
+                artifact: artifact.clone(), publisher: by, submitted_at_ms: 10,
+            };
+            card.submissions.insert(0, submission.clone());
+            submission
+        };
+        let review = |card: &airc_lib::WorkCard, on: SubmissionId, at: u64| airc_work::WorkSubmissionReview {
+            review_id: airc_work::WorkReviewId::new(), card_id: card.card_id, submission_id: on, artifact: artifact.clone(),
+            review_card_id: WorkCardId::new(), review_claim_id: airc_work::ClaimId::new(), reviewer: other, outcome: WorkReviewOutcome::Failed,
+            evidence: artifact.clone(), evidence_text: None, reviewed_at_ms: at,
+        };
+        let board = |cards: Vec<airc_lib::WorkCard>, reviews: Vec<airc_work::WorkSubmissionReview>| std::sync::Arc::new(BoardSnapshot {
+            cards, submission_reviews: reviews, lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
+            pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
+        });
+        let ids = |found: Vec<&airc_lib::WorkCard>| found.into_iter().map(|card| card.card_id).collect::<Vec<_>>();
+        // her lease lapsed (no owner), her submission judged twice: shown once
+        let mut lapsed = card(1, None);
+        let hers = submit(&mut lapsed, me);
+        let reviews = vec![review(&lapsed, hers.submission_id, 20), review(&lapsed, hers.submission_id, 30)];
+        let boards = [board(vec![lapsed.clone()], reviews.clone())];
+        assert_eq!(ids(authored(&boards, me, &[])), vec![lapsed.card_id], "her judged work, no claim needed, once");
+        // the same card on two of her boards: once
+        assert_eq!(ids(authored(&[boards[0].clone(), boards[0].clone()], me, &[])), vec![lapsed.card_id], "one card, however many boards carry it");
+        // reassigned: another holds it but her submission is still the latest, so the verdict is still on her work
+        let mut reassigned = lapsed.clone();
+        reassigned.owner = Some(other);
+        assert_eq!(ids(authored(&[board(vec![reassigned.clone()], reviews.clone())], me, &[])), vec![lapsed.card_id], "a verdict on her latest work stays hers");
+        // superseded: someone submitted after her, so her verdict is stale
+        let mut superseded = reassigned;
+        submit(&mut superseded, other);
+        assert!(authored(&[board(vec![superseded], reviews.clone())], me, &[]).is_empty(), "a verdict on a superseded submission is not shown");
+        // unjudged, another author's, terminal: never
+        let mut waiting = card(2, None);
+        submit(&mut waiting, me);
+        let mut theirs = card(3, None);
+        let their_submission = submit(&mut theirs, other);
+        let mut merged = lapsed.clone();
+        merged.state = CardState::Merged;
+        let found = authored(&[board(vec![waiting, theirs.clone(), merged], vec![review(&theirs, their_submission.submission_id, 20), reviews[0].clone()])], me, &[]);
+        assert!(found.is_empty(), "no verdict yet, another author's work, or a merged card");
+        // a card she holds is read through her claim, never twice
+        let mut held_card = lapsed.clone();
+        held_card.owner = Some(me);
+        let held = crate::cognition::work_preconditions::Held::of(held_card, me, 40, 10).expect("test: she holds it");
+        assert!(authored(&boards, me, &[held]).is_empty(), "her held card is not repeated");
     }
 
     // what this catches (Codex on #5908 at db440c5dd): the send-back computed but never reaching her,
