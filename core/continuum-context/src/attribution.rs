@@ -13,8 +13,32 @@
 /// Where an occurrence came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Attribution {
-    /// A reviewer's verdict on one of her submissions, in the reviewer's words.
-    Review(ReviewRef),
+    /// A reviewer's verdict on one of her submissions. `evidence`: the exact bytes of the item's whole text that are
+    /// the reviewer's own words, set by the producer that wrote them there; `None` when the verdict carried none, so
+    /// the block is a templated header only and can teach no correction.
+    Review { review: ReviewRef, evidence: Option<Bytes> },
+}
+
+/// A byte range within an item's whole text, as its producer wrote it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Bytes {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// What two blocks must share to show the same feedback: its immutable identity, whatever else they say of it (two
+/// blocks of one review disagreeing on its outcome are still one review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Identity {
+    Review(ReviewId),
+}
+
+impl Attribution {
+    pub fn identity(&self) -> Identity {
+        match self {
+            Self::Review { review, .. } => Identity::Review(review.review),
+        }
+    }
 }
 
 /// A review's identity on the board (airc-work's `WorkReviewId`).
