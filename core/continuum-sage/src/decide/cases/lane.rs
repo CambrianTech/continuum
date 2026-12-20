@@ -329,39 +329,60 @@ pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Opt
         .min()
 }
 
-/// Price the largest background chunk that fits before every bounded waiter
-/// needs service. Include the bind once and retain the full step cost curve.
-fn owed_prefill<K: PartialEq>(situation: &Situation<K>) -> Option<(usize, u32)> {
+/// A background step that can share a live decoder's time. A prefill carries
+/// its row limit through to the driver. A parked decode needs a priced switch.
+enum BackgroundStep {
+    Prefill { slot: usize, rows: u32 },
+    Decode(Action),
+}
+
+fn background_step<K: PartialEq>(situation: &Situation<K>) -> Option<BackgroundStep> {
     let live = situation.running.as_ref()?;
     if live.deadline.is_none() || live.switch_unpriced || !matches!(live.phase, Phase::Decode) {
         return None;
     }
-    let (slot, dream) = situation.ready.iter().enumerate()
-        .filter(|(_, m)| m.deadline.is_none() && matches!(m.phase, Phase::Prefill { .. }))
-        .max_by_key(|(_, m)| m.waited)?;
-    let bind = dream.switch_in.measured()?;
-    // Falling arrival rate cannot erase a pending request. After waiting
-    // the price of a whole step it can use spare time on its own account.
-    if !situation.background_owed && dream.waited < bind.checked_add(dream.next_step(situation.batch_tokens)?)? {
-        return None;
-    }
-    let budget = room(situation, None)?.min(live.on_core.measured()?).checked_sub(bind)?;
-    let Phase::Prefill { remaining, .. } = dream.phase else { return None };
-    let mut high = remaining.min(u64::from(situation.batch_tokens)) as u32;
-    let mut low = 0;
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if dream.next_step(mid)? < budget { low = mid } else { high = mid - 1 }
-    }
-    if low == 0 { return None }
-    let spend = bind.checked_add(dream.next_step(low)?)?;
-    (!spend.is_zero()).then_some((slot, low))
+    let room = room(situation, None)?;
+    let held = live.on_core.measured()?;
+    situation.ready.iter().enumerate().filter(|(_, m)| m.deadline.is_none()).filter_map(|(slot, dream)| {
+        let bind = dream.switch_in.measured()?;
+        let whole = dream.next_step(situation.batch_tokens)?;
+        // A falling arrival rate cannot erase an outstanding request.
+        if !situation.background_owed && dream.waited < bind.checked_add(whole)? {
+            return None;
+        }
+        let step = match dream.phase {
+            Phase::Decode => {
+                let action = match batch_with(situation, slot) {
+                    Some(batch) => Action::Batch(batch),
+                    None if !whole.is_zero() && held >= whole && bind.checked_add(whole)? < room => Action::Switch(slot),
+                    None => return None,
+                };
+                BackgroundStep::Decode(action)
+            }
+            Phase::Prefill { remaining, .. } => {
+                // Eligibility still costs the bind and one row of live service. Once earned,
+                // let the rows repay the fixed cost of this visit, within every live bound.
+                if bind.checked_add(dream.next_step(1)?)? >= held { return None; }
+                let visit = bind.saturating_add(dream.overhead.value()).saturating_mul(2);
+                let budget = room.min(held.max(visit)).checked_sub(bind)?;
+                let mut high = remaining.min(u64::from(situation.batch_tokens)) as u32;
+                let mut low = 0;
+                while low < high {
+                    let mid = low + (high - low).div_ceil(2);
+                    if dream.next_step(mid)? < budget { low = mid } else { high = mid - 1 }
+                }
+                if low == 0 || bind.checked_add(dream.next_step(low)?)?.is_zero() { return None }
+                BackgroundStep::Prefill { slot, rows: low }
+            }
+        };
+        Some((dream.waited, step))
+    }).max_by_key(|(waited, _)| *waited).map(|(_, step)| step)
 }
 
 /// Use the same offer snapshot for the selected stream's physical step.
 pub fn prefill_limit<K: PartialEq>(situation: &Situation<K>, mind: &K) -> Option<u32> {
-    let (slot, tokens) = owed_prefill(situation)?;
-    (&situation.ready[slot].mind == mind).then_some(tokens)
+    let BackgroundStep::Prefill { slot, rows } = background_step(situation)? else { return None };
+    (&situation.ready[slot].mind == mind).then_some(rows)
 }
 
 /// A batch for the running mind and the ready mind in `slot` with the other decoding ready minds, the most pressed
@@ -452,6 +473,17 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.pressed()) {
                 return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot), Action::Batch));
             }
+            // With only background peers, even a cheap continuous reply must
+            // yield once a visit has paid for the next peer's switch.
+            if let Some(live) = &situation.running {
+                let oldest = ready.iter().enumerate().filter(|(_, m)| m.urgency == live.urgency).max_by_key(|(_, m)| m.waited);
+                if let Some((slot, peer)) = oldest {
+                    if peer.waited >= live.on_core.value() && chosen_tenure(situation, live, peer).is_none() && batch_with(situation, slot).is_none() {
+                        admissible.push(Action::Switch(slot));
+                        return Gate::Choose;
+                    }
+                }
+            }
         }
         if situation.background_owed {
             let dreams = || ready.iter().enumerate().filter(|(_, mind)| !bounded(mind));
@@ -459,17 +491,17 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
                 if let Some(batch) = dreams().filter(|(_, mind)| matches!(mind.phase, Phase::Decode)).max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
                     return Gate::Forced(Action::Batch(batch));
                 }
-            } else if !ready.iter().any(bounded) {
-                if situation.running.is_some() {
-                    return Gate::Forced(Action::Continue);
-                }
+            } else if situation.running.is_none() && !ready.iter().any(bounded) {
                 if let Some((slot, _)) = dreams().max_by_key(|(_, mind)| mind.waited) {
                     return Gate::Forced(Action::Switch(slot));
                 }
             }
         }
-        if let Some((slot, _)) = owed_prefill(situation) {
-            return Gate::Forced(Action::Switch(slot));
+        if let Some(step) = background_step(situation) {
+            return Gate::Forced(match step {
+                BackgroundStep::Prefill { slot, .. } => Action::Switch(slot),
+                BackgroundStep::Decode(action) => action,
+            });
         }
         // Priority classes, the bound as aging (CLAUDE.md goal 9): a policy chooses only among the most
         // urgent minds present; a less urgent one steps when none is ready, or when her bound forces

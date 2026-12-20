@@ -206,3 +206,59 @@ fn four_competing_decoders_leave_room_for_slow_background_prefill() {
     for live in &work[..4] { assert!(live.decode > 0 && live.decode < 6000); }
     assert_eq!(work[4].prefill, 0);
 }
+
+// what this catches: finishing the prompt but never producing a single token
+// with live residents on a single stream. Prompt sizes from the M5 02:03Z
+// cohort. Simultaneous arrivals and continuous decode are synthetic stress.
+#[test]
+fn one_offs_decode_alongside_continuous_resident_work() {
+    let mut work = vec![Working::new(4096, 40000), Working::new(0, 40000), Working::new(0, 40000), Working::new(0, 40000)];
+    for rows in [862, 1137, 5980, 23] {
+        let mut job = Working::new(rows, 10);
+        job.urgency = Urgency::Content;
+        work.push(job);
+    }
+    round(&mut work, Duration::from_millis(6282), Duration::from_millis(30), Duration::from_secs(300));
+    assert!(work[..4].iter().all(|m| m.decode < 40000 && m.decode > 0));
+    for m in &work[4..] {
+        assert!(m.decode == 0, "remaining prompt {} decode {}", m.prefill, m.decode);
+    }
+}
+
+
+// what this catches: a long background reply monopolizing a free lane
+// while another background request still needs to read its prompt.
+#[test]
+fn background_peers_both_move_before_the_long_reply_ends() {
+    let mut work = [Working::new(0, 40000), Working::new(862, 10)];
+    for mind in &mut work { mind.urgency = Urgency::Content; }
+    round(&mut work, Duration::from_millis(6282), Duration::from_millis(30), Duration::from_secs(90));
+    assert!(work[0].decode > 0 && work[0].decode < 40000);
+    assert_eq!(work[1].decode, 0);
+}
+
+// what this catches: M5 window 1391 paid a bind and a fixed prefill for a few rows
+// even with room for a useful chunk. A short bound or a short tail still wins.
+#[test]
+fn a_prefill_visit_can_repay_its_fixed_cost_only_inside_live_room() {
+    let ms = Duration::from_millis;
+    let rows = |held, waited, remaining| {
+        let live = lane::Mind { on_core: hers(ms(held)), ..mind(1, waited) };
+        let prompt = lane::Mind {
+            deadline: None, urgency: Urgency::Content,
+            phase: lane::Phase::Prefill { remaining, at: 0 },
+            switch_in: hers(ms(12)), overhead: hers(ms(18)), step: hers(ms(4)),
+            ..mind(2, 2000)
+        };
+        lane::prefill_limit(&lane::Situation {
+            running: Some(live), ready: vec![prompt],
+            batch_width: 1, batch_tokens: 2048, background_owed: true,
+        }, &2)
+    };
+    assert_eq!(rows(43, 0, 800), Some(7));
+    assert_eq!(rows(43, 954, 800), Some(3));
+    assert_eq!(rows(43, 966, 800), None);
+    assert_eq!(rows(34, 0, 800), None);
+    assert_eq!(rows(43, 0, 2), Some(2));
+    assert_eq!(rows(95, 0, 800), Some(16));
+}
