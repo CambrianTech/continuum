@@ -542,14 +542,14 @@
             }
         }
         let rolled_path = found.expect("rolling sink must write a continuum-probes.* file");
+        // The line reaches the file on the ledger's writer thread: its barrier answers once
+        // everything sent before it is written (the file itself exists from construction).
+        assert!(ledger.settled(), "the ledger's writer answers its barrier");
         let mut content = String::new();
         File::open(&rolled_path)
             .unwrap()
             .read_to_string(&mut content)
             .unwrap();
-        // The line is async via tracing_appender's queue — give it a
-        // moment if necessary. In practice the BufWriter flush per
-        // line happens synchronously here.
         assert!(
             content.contains("\"class\":\"rolling.test\""),
             "expected probe class in rolled file, got: {content:?}"
