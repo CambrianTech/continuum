@@ -508,8 +508,8 @@ mod tests {
     // one's block reused.
     #[test]
     fn another_review_in_the_same_words_is_another_occurrence() {
-        let card = held(1, CardState::InProgress, None, 10);
         let review_with = |review: u128| {
+            let card = held(1, CardState::InProgress, None, 10);
             let changes = SubmissionChanges {
                 card: card.card.card_id, title: card.card.title.clone(), submission: airc_work::SubmissionId::from_u128(9),
                 base: "abc123".into(), head: "def456".into(), files: Ok(Vec::new()),
@@ -521,7 +521,7 @@ mod tests {
                 }),
                 revision: Revision::Submitted,
             };
-            let work = HeldWork { holds: vec![card.clone()], submissions: vec![changes], ..Default::default() };
+            let work = HeldWork { holds: vec![card], submissions: vec![changes], ..Default::default() };
             let items = HeldWorkStream { persona: uuid::Uuid::from_u128(7), work: std::sync::Arc::new(work) }.items();
             (items[2].id(), items[2].key().to_owned(), items[2].full().text().to_owned())
         };

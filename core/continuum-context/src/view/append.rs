@@ -18,7 +18,7 @@ impl<T: Block> View<T> {
                 |earlier| self.holds_whole(&key(name, &earlier.key)),
                 |item| !self.epoch.holds(&key(name, &item.key)),
             );
-            for (item, repeat_of) in items.into_iter().zip(repeats) {
+            for (mut item, repeat_of) in items.into_iter().zip(repeats) {
                 let id = key(source.name(), &item.key);
                 let repeat = repeat_of.is_some();
                 if repeat {
@@ -72,7 +72,7 @@ impl<T: Block> View<T> {
                     (level, _) => level,
                 };
                 let visibility = item.visibility;
-                let attribution = item.attribution.clone(); // cold: Some only on an item that names where it came from
+                let attribution = item.attribution.take(); // moved: the block carries it, the item is consumed below
                 let element = item.id();
                 let (level, text) = match level {
                     Level::Full => {

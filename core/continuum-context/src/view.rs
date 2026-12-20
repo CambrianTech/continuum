@@ -508,12 +508,12 @@ impl<T: Block> View<T> {
             // Her oldest collapsed run is logged, up to the first item this start keeps whole.
             let mut oldest = true;
             let mut fold_at: Option<(bool, usize)> = None;
-            for (item, level) in items.into_iter().zip(levels) {
+            for (mut item, level) in items.into_iter().zip(levels) {
                 let id = key(name, &item.key);
                 let element = item.id();
                 let item_key = item.key.clone(); // its fingerprint after the level consumed it; once per item per start
                 let visibility = item.visibility;
-                let attribution = item.attribution.clone(); // cold: Some only on an item that names where it came from
+                let attribution = item.attribution.take(); // moved: the block carries it, the item is consumed below
                 if let Some(held) = logged_level.get(&id) {
                     // Logged: it stands in her log; only a rise past what it holds there renders it
                     // again, at that level, its log entry kept.
