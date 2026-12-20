@@ -237,7 +237,7 @@ fn verdict(boards: &[std::sync::Arc<airc_work::BoardSnapshot>], card: WorkCardId
         .flat_map(|board| board.submission_reviews.iter())
         .filter(|review| review.card_id == card && review.submission_id == submission)
         .max_by_key(|review| review.reviewed_at_ms)
-        .map(|review| SubmissionVerdict { reviewer: review.reviewer, outcome: review.outcome, evidence: review.evidence_text.clone() })
+        .map(|review| SubmissionVerdict { review: review.review_id, reviewer: review.reviewer, outcome: review.outcome, evidence: review.evidence_text.clone() })
 }
 
 /// PURE: her open send-backs on `boards` (card 7f8c248e). A card counts when her NEWEST verdict on

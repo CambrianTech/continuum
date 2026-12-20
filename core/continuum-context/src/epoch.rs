@@ -108,6 +108,10 @@ pub struct Event<T = String> {
     /// private block away.
     #[serde(default)]
     pub visibility: crate::perceived::Visibility,
+    /// Where the occurrence this block renders came from (`crate::attribution`): `None` for every other block, and
+    /// for every block of a view saved before attributions were kept, which is never inferred from its text.
+    #[serde(default)]
+    pub attribution: Option<Box<crate::attribution::Attribution>>,
 }
 
 /// What [`Epoch::observe`] did with a source's current rendering.
@@ -127,6 +131,7 @@ pub struct Sighting<T> {
     pub level: crate::level::Level,
     pub text: T,
     pub visibility: crate::perceived::Visibility,
+    pub attribution: Option<Box<crate::attribution::Attribution>>,
 }
 
 /// A point in an epoch's events: what [`Epoch::rewind`] returns it to.
@@ -163,7 +168,7 @@ impl<T: Block> Epoch<T> {
     /// Record a source's current rendering. Appends only when it differs from that source's
     /// latest version; never edits an earlier block.
     pub fn observe(&mut self, sighting: Sighting<T>) -> Observed {
-        let Sighting { source, element, level, text, visibility } = sighting;
+        let Sighting { source, element, level, text, visibility, attribution } = sighting;
         let latest = self.events.iter().rposition(|e| e.source == source);
         if let Some(i) = latest {
             if self.events[i].text == text {
@@ -176,12 +181,15 @@ impl<T: Block> Epoch<T> {
                 event.level = level;
                 // The same bytes standing for a private occurrence are private.
                 event.visibility = event.visibility.with(visibility);
+                // ...and where it came from is what this occurrence names, set or cleared: another review in the same
+                // bytes is another review, never the old one's.
+                event.attribution = attribution;
                 return Observed::Unchanged;
             }
             self.superseded_chars += self.events[i].text.chars();
         }
         let version = latest.map_or(0, |i| self.events[i].version + 1);
-        self.events.push(Event { source, element, level, version, text, retired: false, visibility });
+        self.events.push(Event { source, element, level, version, text, retired: false, visibility, attribution });
         Observed::Appended { version }
     }
 
@@ -198,7 +206,8 @@ impl<T: Block> Epoch<T> {
         }
         self.superseded_chars += self.events[i].text.chars();
         let (element, version, visibility) = (self.events[i].element, self.events[i].version + 1, self.events[i].visibility);
-        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true, visibility });
+        // A retirement notice is attributed to nothing it ended.
+        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true, visibility, attribution: None });
         Observed::Appended { version }
     }
 
@@ -284,16 +293,16 @@ mod tests {
         use crate::level::Level;
         let mut e = Epoch::<String>::new(1, Vec::new());
         let (first, second) = (ElementId::of(&[b"read 1"]), ElementId::of(&[b"read 2"]));
-        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Pointer, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Appended { version: 0 });
-        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Unchanged);
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Pointer, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared, attribution: None }), Observed::Appended { version: 0 });
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared, attribution: None }), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].level), (1, Level::Full), "same bytes, now its whole");
-        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(second), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Unchanged);
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(second), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared, attribution: None }), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].element), (1, Some(second)), "same bytes, now the newer occurrence");
     }
 
     /// A test block: whole, standing for no particular occurrence.
     fn seen(e: &mut Epoch<String>, source: SourceId, text: String) -> Observed {
-        e.observe(Sighting { source, element: None, level: crate::level::Level::Full, text, visibility: crate::perceived::Visibility::Shared })
+        e.observe(Sighting { source, element: None, level: crate::level::Level::Full, text, visibility: crate::perceived::Visibility::Shared, attribution: None })
     }
 
     use super::*;

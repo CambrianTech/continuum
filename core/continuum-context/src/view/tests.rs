@@ -803,11 +803,11 @@ fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
         Ok(id) => id,
         Err(refused) => panic!("a fixture id names its source: {refused:?}"),
     };
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
+    let block = |source: usize, id: &str, text: &str| Planned { source, id: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared, attribution: None };
     let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.to_string()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(crate::epoch::Sighting { source: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
+        previous.observe(crate::epoch::Sighting { source: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared, attribution: None });
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
@@ -901,6 +901,7 @@ mod in_hand;
 mod returns;
 mod shown;
 mod decided;
+mod attributed;
 
 // what this catches: her sources splitting the window by flat constants, so her acts (whose reads
 // she keeps asking for again) got the same share as a 300k-token conversation she does not (the
