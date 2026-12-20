@@ -16,7 +16,7 @@ use continuum_context::source::{Item, Source};
 use super::{element, priority, ContextMessage, Producer};
 use crate::cognition::card_facts::state_str;
 use crate::cognition::work_preconditions::{CardRole, Held, NextMove, WorkVerb};
-use crate::cognition::workspace::{AwaitingResubmission, ChangedFile, ChangesUnread, EndedClaim, FileChange, HeldWork, Revision, SubmissionChanges, SubmissionVerdict};
+use crate::cognition::workspace::{AwaitingResubmission, ChangedFile, ChangesUnread, EndedClaim, FileChange, HeldWork, Revision, SubmissionChanges, SubmissionVerdict, WorkScope};
 
 /// The occurrence of a held card's rendering: its card, the state entry it belongs to, and the
 /// rendered projection itself (`whole`).
@@ -32,6 +32,14 @@ pub(crate) struct HeldWorkStream {
 }
 
 impl HeldWorkStream {
+    /// What every item of `card` is shown as: its room's visibility, and private when its room is unknown.
+    fn visibility(&self, card: airc_work::WorkCardId) -> continuum_context::perceived::Visibility {
+        match self.work.scope(card) {
+            WorkScope::Room(room) => super::visibility_in(self.persona, Some(room)),
+            WorkScope::Unknown => continuum_context::perceived::Visibility::Private,
+        }
+    }
+
     fn card(&self, held: &Held) -> Item<ContextMessage> {
         let card = &held.card;
         let id = shown_form(card.card_id.as_uuid());
@@ -60,6 +68,7 @@ impl HeldWorkStream {
         let pointer = format!("[my work] card {id} \"{}\" {state}: you can {can}{next}", card.title);
         Item::whole(held_card_element(self.persona, held, &whole), Cause::Root(Origin::ActivityStart), card.card_id.as_uuid().to_string(), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(pointer))
+            .with_visibility(self.visibility(card.card_id))
     }
 
     /// Her latest submission on one of her cards: the files it changes against its base (card 1e9774cc). Placed
@@ -110,6 +119,7 @@ impl HeldWorkStream {
         );
         Item::whole(occurrence, Cause::Root(Origin::External), format!("submission:{}", changes.submission.as_uuid()), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(pointer))
+            .with_visibility(self.visibility(changes.card))
     }
 
     /// The newest verdict on her submission, in the reviewer's own words: its own item, so the block that renders it
@@ -150,7 +160,7 @@ impl HeldWorkStream {
         };
         Item::whole(occurrence, Cause::Of(submission.id()), format!("review:{review}"), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(pointer))
-            .with_visibility(super::visibility_in(self.persona, Some(verdict.room)))
+            .with_visibility(self.visibility(changes.card))
             .with_attribution(attribution)
     }
 
@@ -164,6 +174,7 @@ impl HeldWorkStream {
         let occurrence = element(self.persona, Producer::Work, &[b"ended".as_slice(), ended.card.as_uuid().as_bytes()].concat());
         Item::whole(occurrence, Cause::Root(Origin::External), format!("ended:{}", ended.card.as_uuid()), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(format!("[my work] claim on card {id} ended: work/list")))
+            .with_visibility(self.visibility(ended.card))
     }
 
     /// A card she sent back (card 7f8c248e): nothing to do on it until its author resubmits, and,
@@ -202,12 +213,15 @@ impl HeldWorkStream {
         );
         Item::whole(occurrence, Cause::Root(Origin::External), format!("awaiting:{}", item.card.as_uuid()), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(pointer))
+            .with_visibility(self.visibility(item.card))
     }
 
     fn rejected(&self, line: &str) -> Item<ContextMessage> {
         let occurrence = element(self.persona, Producer::Work, &[b"rejected".as_slice(), line.as_bytes()].concat());
+        // A rejection is a line its ring words, naming no card a room could be read from: kept private.
         Item::whole(occurrence, Cause::Root(Origin::External), format!("rejected:{:032x}", occurrence.as_u128()), ContextMessage::user(line.to_owned()))
             .with_pointer(ContextMessage::user("[my work] a claim was rejected: work/list".to_owned()))
+            .with_visibility(continuum_context::perceived::Visibility::Private)
     }
 }
 
@@ -446,7 +460,6 @@ mod tests {
                 reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                 outcome: airc_work::WorkReviewOutcome::Failed,
                 evidence: Some(evidence.into()),
-                room: uuid::Uuid::from_u128(0x5ead), // a shared room
             }),
             revision: Revision::Submitted,
         };
@@ -488,7 +501,6 @@ mod tests {
                 reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                 outcome: airc_work::WorkReviewOutcome::Failed,
                 evidence: None,
-                room: uuid::Uuid::from_u128(0x5ead), // a shared room
             }),
             revision: Revision::Unsubmitted { head: "c0f3513d1aa".into() },
         };
@@ -532,8 +544,7 @@ mod tests {
                     reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                     outcome: airc_work::WorkReviewOutcome::Failed,
                     evidence: Some("Remove the scratch files.".into()),
-                    room: uuid::Uuid::from_u128(0x5ead), // a shared room
-                }),
+                    }),
                 revision: Revision::Submitted,
             };
             let work = HeldWork { holds: vec![card], submissions: vec![changes], ..Default::default() };
@@ -547,38 +558,49 @@ mod tests {
     }
 
     // what this catches: a verdict on her own work lost when she holds no card (Atlas on the M5, 2026-12-20, her lease
-    // lapsed: Benchy's send-back 7e4cc124 never reached her view), and a private room's verdict named in her prompt.
-    // With NO card held, as after a fresh restart: the submission and its verdict render, the verdict keeps its
-    // review's identity, a shared room's is Shared and her own mind room's is Private (`attribution::named` then names
-    // nothing of it where she keeps it), and no card line or move is invented.
+    // lapsed: Benchy's send-back 7e4cc124 never reached her view), and a private room's card shown as shared in any line
+    // that names it (Codex on #6497: the submission block defaulted to Shared). With NO card held, as after a fresh
+    // restart: her submission and its verdict render with the review's identity and no card line; every item of the card,
+    // whole and pointer, takes its room's visibility; a card whose room is unknown is private.
     #[test]
-    fn a_verdict_on_work_she_no_longer_holds_reaches_her_in_its_rooms_visibility() {
+    fn her_unheld_verdict_reaches_her_and_every_line_of_a_card_takes_its_rooms_visibility() {
         use continuum_context::perceived::Visibility;
         let persona = uuid::Uuid::from_u128(7);
-        let rendered = |room: uuid::Uuid| {
+        let card = WorkCardId::from_u128(1);
+        let rendered = |scope: Option<WorkScope>| {
             let changes = SubmissionChanges {
-                card: WorkCardId::from_u128(1), title: "fix the thing".into(), submission: airc_work::SubmissionId::from_u128(9),
+                card, title: "fix the thing".into(), submission: airc_work::SubmissionId::from_u128(9),
                 base: "abc123".into(), head: "def456".into(), files: Err(ChangesUnread::NotHeld),
                 verdict: Some(SubmissionVerdict {
                     review: airc_work::WorkReviewId::from_u128(11),
                     reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                     outcome: airc_work::WorkReviewOutcome::Failed,
                     evidence: Some("Remove the scratch files.".into()),
-                    room,
                 }),
                 revision: Revision::Unread,
             };
-            HeldWorkStream { persona, work: std::sync::Arc::new(HeldWork { submissions: vec![changes], ..Default::default() }) }.items()
+            let ended = EndedClaim { card, title: "fix the thing".into() };
+            let awaiting = AwaitingResubmission { card, title: "fix the thing".into(), reviewed: airc_work::SubmissionId::from_u128(9), resubmitted: None };
+            let work = HeldWork {
+                submissions: vec![changes], ended: vec![ended], awaiting: vec![awaiting],
+                scopes: scope.into_iter().map(|scope| (card, scope)).collect(), ..Default::default()
+            };
+            HeldWorkStream { persona, work: std::sync::Arc::new(work) }.items()
         };
-        let shared = rendered(uuid::Uuid::from_u128(0x5ead));
+        let visibilities = |items: &[Item<ContextMessage>]| items.iter().map(|item| item.visibility()).collect::<Vec<_>>();
+        let shared = rendered(Some(WorkScope::Room(uuid::Uuid::from_u128(0x5ead))));
         assert_eq!(shared.iter().map(|item| item.key().to_owned()).collect::<Vec<_>>(), [
+            format!("ended:{}", card.as_uuid()),
             format!("submission:{}", uuid::Uuid::from_u128(9)),
             format!("review:{}", uuid::Uuid::from_u128(11)),
+            format!("awaiting:{}", card.as_uuid()),
         ], "her submission then its verdict, no card line");
-        assert!(shared[0].full().text().contains("no longer hold this card"), "she is told why no files are read");
-        assert!(shared[1].attribution().is_some(), "the verdict keeps its review's identity");
-        assert_eq!(shared[1].visibility(), Visibility::Shared);
-        let private = rendered(continuum_base::mind_room::mind_room_id(persona));
-        assert_eq!(private[1].visibility(), Visibility::Private, "her own room's verdict stays private");
+        assert!(shared[1].full().text().contains("no longer hold this card"), "she is told why no files are read");
+        assert!(shared[2].attribution().is_some(), "the verdict keeps its review's identity");
+        assert_eq!(visibilities(&shared), [Visibility::Shared; 4], "a shared room's card is shared in every line");
+        let private = rendered(Some(WorkScope::Room(continuum_base::mind_room::mind_room_id(persona))));
+        assert_eq!(visibilities(&private), [Visibility::Private; 4], "her own room's card is private in every line, whole and pointer alike");
+        assert_eq!(visibilities(&rendered(None)), [Visibility::Private; 4], "a card no board placed is private");
+        assert_eq!(visibilities(&rendered(Some(WorkScope::Unknown))), [Visibility::Private; 4], "and so is one whose room is ambiguous");
     }
 }
