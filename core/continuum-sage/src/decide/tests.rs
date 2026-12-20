@@ -915,4 +915,16 @@ fn learning_counts_as_service_without_repricing_inference() {
     assert_eq!(history.unserved(&1), Measured::Value(1));
     assert_eq!(history.unserved(&3), Measured::Value(0));
     assert_eq!(prices(&history), before);
+
+    // what this catches: a restart silently reintroduces the old mixed costs, or refuses new ones.
+    let mut bytes = Vec::new();
+    history.save(&mut bytes);
+    let mut restarted = LaneHistory::new(Views::default());
+    let cold = prices(&restarted);
+    let old = bytes.strip_prefix(b"LANE\x01").expect("test: history format"); // expect: the test's own precondition
+    assert!(restarted.load(old).is_err());
+    assert_eq!(prices(&restarted), cold);
+    assert!(restarted.load(&bytes).is_ok());
+    assert_ne!(before[1], cold[1]);
+    assert_eq!(prices(&restarted)[1], before[1]);
 }

@@ -151,12 +151,15 @@ pub struct LaneHistory<K> {
 
 /// The name the history's saved state is refused under.
 const SAVED: &str = "lane-history";
+/// Unmarked fits included backward passes. Refuse only this history, preserving the lane's separate decider.
+const INFERENCE_HISTORY: &[u8] = b"LANE\x01";
 
 impl<K: Copy + PartialEq> LaneHistory<K> {
     /// What this Core measured, as learned state: its rate a token by phase, its prefill chunk line, the bytes a move
     /// out copies and its switch-cost fit (with its forgetting span). The minds' own tracks are not kept: each is
     /// measured again by her first step, and a mind may not return.
     pub fn save(&self, into: &mut Vec<u8>) {
+        into.extend_from_slice(INFERENCE_HISTORY);
         for rate in &self.core {
             rate.save(into);
         }
@@ -177,7 +180,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         }
         let refused = Refused::State { algorithm: SAVED, bytes: from.len() };
         let mut loaded = self.clone(); // cold: once, at start
-        let mut rest = from;
+        let mut rest = from.strip_prefix(INFERENCE_HISTORY).ok_or(refused)?;
         for rate in &mut loaded.core {
             rest = rate.load(rest).ok_or(refused)?;
         }
