@@ -149,6 +149,7 @@ impl<T: Block> View<T> {
         // Every source is granted its whole: the pinned levels decide, and the log never refolds.
         let start = self.start_over(cost, Vec::new(), sources, |claims| vec![usize::MAX; claims.len()], Some(&level_of))?;
         let kept_blocks = before.iter().zip(self.epoch.events()).take_while(|(held, event)| **held == fingerprint(&event.source, &event.text)).count();
+        self.decide(kept_blocks);
         Ok(Relaid { start, kept_blocks })
     }
 }

@@ -198,6 +198,7 @@ impl LlmDeliberationFaculty {
         // Correct only frozen admitted input, consuming a finite optional unit on
         // every retry. Exact measured progress is required too. No accepted cognition
         // is replayed, and no working-memory or RAG source is re-read or refilled.
+        let mut attempt: Option<crate::ai::fresh_provenance::Attempt> = None;
         let (view, resp) = loop {
             // The one budget broke (`prompt/budget.rs` probed each claim): never sent.
             if let Some(fault) = &view.budget_fault {
@@ -314,13 +315,20 @@ impl LlmDeliberationFaculty {
             // What this prompt shows her for the first time, by message: the engine tells her new tokens from her
             // history laid down again, whatever it resumes her from.
             request.shown = self.view_shown(crate::cognition::context_streams::activity::of_step(ws), &view);
+            // Where its fresh prefill comes from: this try of her act, and the cache decision the prompt carries.
+            let tried = crate::ai::fresh_provenance::Attempt::after(attempt, request.request_id);
+            attempt = Some(tried);
+            let activity = crate::cognition::context_streams::activity::of_step(ws);
+            request.fresh = Some(crate::ai::fresh_provenance::FreshProvenance { activity, attempt: tried, decided: self.view_decided(activity, &view) });
             // Each act's seams as cognition sends them, so a missing one names its cause per act: no view laid (`view_len`
             // 0), or a view whose settled front is 0 (`settled_len`).
             continuum_base::probe!(class = "delib.prompt.seams", request = %request.request_id, persona = ?request.persona_id,
                 messages = request.messages.len() as u64, view_messages = ?request.view_messages, settled_messages = ?request.settled_messages,
                 view_len = view.refit.view_len as u64, settled_len = view.refit.settled_len as u64,
                 shown_epoch = ?request.shown.as_ref().map(|shown| shown.epoch), shown_new = ?request.shown.as_ref().map(|shown| shown.new.len()),
-                shown_uncovered = ?request.shown.as_ref().map(|shown| shown.uncovered), "the seams this act's prompt carries");
+                shown_uncovered = ?request.shown.as_ref().map(|shown| shown.uncovered),
+                activity = %activity.0, first_request = %tried.first, attempt = tried.ordinal, decided = ?request.fresh.as_ref().and_then(|fresh| fresh.decided.as_ref()),
+                "the seams this act's prompt carries");
             // The allowance belongs to THIS view, refreshed on every refit: the template
             // is built once, and a template's `max_tokens` from an earlier plan would
             // bound the reply to a window the prompt no longer leaves.

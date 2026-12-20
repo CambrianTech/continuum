@@ -219,6 +219,7 @@ pub async fn evaluate_gating(
         view_messages: None,
         settled_messages: None,
         shown: None,
+        fresh: None,
         tool_choice: None,
         response_format: Some(ResponseFormat::JsonObject),
         active_adapters: None,

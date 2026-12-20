@@ -71,6 +71,12 @@ impl LlmDeliberationFaculty {
         })
     }
 
+    /// The cache decision `prompt` carries (`View::decided`): the messages that are served history it laid down
+    /// again, and where what arrived since begins. `None` before her view starts and when her epoch carries none.
+    pub(in super::super) fn view_decided(&self, activity: continuum_persona_engine::protocol::ActivityId, prompt: &DeliberationPromptView) -> Option<continuum_context::view::Decided> {
+        self.views.with(activity, |held| held.as_ref()?.decided(prompt.refit.view_len))
+    }
+
     /// What `prompt` shows her for the first time (`View::shown`): her view's blocks the engine never served, then
     /// her act's tail as sent. `None` before her view starts.
     pub(in super::super) fn view_shown(&self, activity: continuum_persona_engine::protocol::ActivityId, prompt: &DeliberationPromptView) -> Option<continuum_context::view::Shown> {

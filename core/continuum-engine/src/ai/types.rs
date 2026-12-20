@@ -349,6 +349,12 @@ pub struct TextGenerationRequest {
     #[ts(skip)]
     #[schemars(skip)]
     pub shown: Option<continuum_context::view::Shown>,
+    /// Where this prompt's fresh prefill comes from, as its mind says it (`ai/fresh_provenance.rs`). Never on the
+    /// wire, as `shown`: no caller supplies it and a replayed capture carries none.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub fresh: Option<super::fresh_provenance::FreshProvenance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,
@@ -429,6 +435,7 @@ impl TextGenerationRequest {
             view_messages: None,
             settled_messages: None,
             shown: None,
+            fresh: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
