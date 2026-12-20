@@ -319,7 +319,7 @@ impl LlmDeliberationFaculty {
             let tried = crate::ai::fresh_provenance::Attempt::after(attempt, request.request_id);
             attempt = Some(tried);
             let activity = crate::cognition::context_streams::activity::of_step(ws);
-            request.fresh = Some(crate::ai::fresh_provenance::FreshProvenance { activity, attempt: tried, decided: self.view_decided(activity, &view) });
+            request.fresh = Some(crate::ai::fresh_provenance::FreshProvenance { activity, attempt: tried, decided: self.view_decided(activity, &view), attributed: self.view_attributed(activity, &view) });
             // Each act's seams as cognition sends them, so a missing one names its cause per act: no view laid (`view_len`
             // 0), or a view whose settled front is 0 (`settled_len`).
             continuum_base::probe!(class = "delib.prompt.seams", request = %request.request_id, persona = ?request.persona_id,
@@ -328,6 +328,7 @@ impl LlmDeliberationFaculty {
                 shown_epoch = ?request.shown.as_ref().map(|shown| shown.epoch), shown_new = ?request.shown.as_ref().map(|shown| shown.new.len()),
                 shown_uncovered = ?request.shown.as_ref().map(|shown| shown.uncovered),
                 activity = %activity.0, first_request = %tried.first, attempt = tried.ordinal, decided = ?request.fresh.as_ref().and_then(|fresh| fresh.decided.as_ref()),
+                attributed = ?request.fresh.as_ref().and_then(|fresh| fresh.attributed.as_ref()).map(continuum_context::view::Attributed::counts),
                 "the seams this act's prompt carries");
             // The allowance belongs to THIS view, refreshed on every refit: the template
             // is built once, and a template's `max_tokens` from an earlier plan would

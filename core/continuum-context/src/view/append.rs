@@ -72,6 +72,7 @@ impl<T: Block> View<T> {
                     (level, _) => level,
                 };
                 let visibility = item.visibility;
+                let attribution = item.attribution.clone(); // cold: Some only on an item that names where it came from
                 let element = item.id();
                 let (level, text) = match level {
                     Level::Full => {
@@ -84,7 +85,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     let chars = text.chars();
-                    if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
+                    if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility, attribution }) {
                         advance.items += 1;
                         advance.chars += chars;
                         advance.repeats += usize::from(repeat);

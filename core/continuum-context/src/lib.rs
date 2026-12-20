@@ -42,5 +42,6 @@ pub mod perceived;
 pub mod nav;
 pub mod price;
 pub mod rereads;
+pub mod attribution;
 pub mod source;
 pub mod view;

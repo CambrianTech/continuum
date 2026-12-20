@@ -22,6 +22,7 @@ use crate::source::{Item, Source};
 mod advance;
 mod allot;
 mod append;
+mod attributed;
 mod cache;
 mod decided;
 mod generated;
@@ -32,7 +33,8 @@ mod settled;
 mod shown;
 mod tail;
 pub use generated::HerTurn;
-pub use shown::{NewOccurrence, Shown};
+pub use attributed::{Attributed, Exclusion, ShownAttribution};
+pub use shown::{NewOccurrence, Showing, Shown};
 pub use tail::Judged;
 
 use allot::allot;
@@ -511,6 +513,7 @@ impl<T: Block> View<T> {
                 let element = item.id();
                 let item_key = item.key.clone(); // its fingerprint after the level consumed it; once per item per start
                 let visibility = item.visibility;
+                let attribution = item.attribution.clone(); // cold: Some only on an item that names where it came from
                 if let Some(held) = logged_level.get(&id) {
                     // Logged: it stands in her log; only a rise past what it holds there renders it
                     // again, at that level, its log entry kept.
@@ -557,7 +560,7 @@ impl<T: Block> View<T> {
                                         fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id], visibility: fold_visibility });
                                     } else {
                                         fold_at = Some((false, 0));
-                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block, visibility: fold_visibility });
+                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block, visibility: fold_visibility, attribution: None });
                                     }
                                 }
                             }
@@ -567,7 +570,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     rendered.push((fingerprint(&item_key, &text), text.chars()));
-                    planned.push(Planned { source: index, id, element: Some(element), level, text, visibility });
+                    planned.push(Planned { source: index, id, element: Some(element), level, text, visibility, attribution });
                 }
             }
             motion.record(name, rendered);
@@ -580,7 +583,7 @@ impl<T: Block> View<T> {
         // they collapsed.
         let log_blocks: Vec<Planned<T>> = all_log
             .iter()
-            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone(), visibility: entry.visibility })
+            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone(), visibility: entry.visibility, attribution: None }) // her log names no review: what it holds is collapsed history, and a prompt places no correction from it
             .collect();
         let mut planned: Vec<Planned<T>> = Vec::new();
         let mut log_blocks = Some(log_blocks);
@@ -600,7 +603,7 @@ impl<T: Block> View<T> {
                 order.push(name.to_owned());
             }
             let chars = block.text.chars();
-            view.epoch.observe(crate::epoch::Sighting { source: block.id, element: block.element, level: block.level, text: block.text, visibility: block.visibility });
+            view.epoch.observe(crate::epoch::Sighting { source: block.id, element: block.element, level: block.level, text: block.text, visibility: block.visibility, attribution: block.attribution });
             front.laid(name, chars, view.epoch.events().len(), &motion);
         }
         view.settled = front.events();
@@ -838,6 +841,7 @@ struct Planned<T> {
     level: Level,
     text: T,
     visibility: crate::perceived::Visibility,
+    attribution: Option<Box<crate::attribution::Attribution>>,
 }
 
 /// A start's blocks in the order that shares the most with the epoch it replaces: the previous
