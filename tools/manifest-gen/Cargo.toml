@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 description = "Build-time codegen: install-manifest.toml (ONE truth) -> per-platform runner data files. Runners parse nothing."
+# Two bins now live here (pin-fresh-parse, card d892271b): keep bare `cargo run -p manifest-gen`
+# meaning the generator — the install-manifest Projection Drift Guard calls it without --bin.
+default-run = "manifest-gen"
 
 [[bin]]
 name = "manifest-gen"
