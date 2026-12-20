@@ -271,9 +271,9 @@ impl KeptSlabs {
     /// `dir` under a name of this stop's `generation`. The digests are taken here, the one time her rows leave this
     /// core's custody, so keeping a point costs no hash. A slab a handle still views is never unmapped: its points are
     /// reported lost. Slabs with nothing surrendered go with her blocks. The caller publishes its manifest after.
-    pub(super) fn hand_over(&mut self, leaving: Vec<Leaving<'_>>, dir: &Path, generation: u64) -> HandedOver {
+    pub(super) fn hand_over<'a>(&mut self, leaving: impl IntoIterator<Item = Leaving<'a>>, dir: &Path, generation: u64) -> HandedOver {
         let mut done = HandedOver::default();
-        let mut recorded: Vec<KeptAt> = Vec::with_capacity(leaving.len());
+        let mut recorded: Vec<KeptAt> = Vec::new();
         for Leaving { seal, rows } in leaving {
             let slab = rows.slab();
             recorded.push(KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), digest: rows.read(|bytes| seal.digest(bytes)) });
@@ -301,25 +301,29 @@ impl KeptSlabs {
     pub(super) fn restored(&mut self, kept: &[KeptAt], from: &Path, generation: u64) -> TakenBack {
         let mut points = Vec::with_capacity(kept.len());
         let mut lost = Vec::new();
-        let mut ids: Vec<u32> = kept.iter().map(|at| at.slab).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let hers = kept.iter().filter(|at| at.slab == id);
-            match self.take_back(id, hers.clone(), &from.join(kept_name(self.mind, generation, id))) {
+        let mut seen: Vec<u32> = Vec::new();
+        for first in kept {
+            let id = first.slab;
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            let hers: Vec<KeptAt> = kept.iter().filter(|at| at.slab == id).copied().collect(); // cold: a start, once per slab
+            match self.take_back(&hers, &from.join(kept_name(self.mind, generation, id))) {
                 Ok(taken) => points.extend(taken),
-                Err(why) => lost.push(Lost { points: hers.copied().collect(), why }),
+                Err(why) => lost.push(Lost { points: hers, why }),
             }
         }
         TakenBack { points, lost }
     }
 
-    fn take_back<'k>(&mut self, id: u32, hers: impl Iterator<Item = &'k KeptAt> + Clone, kept: &Path) -> Result<Vec<Restored>, KeptRefusal> {
+    fn take_back(&mut self, hers: &[KeptAt], kept: &Path) -> Result<Vec<Restored>, KeptRefusal> {
         let KeptHome::Mapped { dir, takeover } = &self.home else { return Err(KeptRefusal::NoFile) };
-        let Some(recorded) = hers.clone().next().map(|at| at.slab_bytes) else { return Ok(Vec::new()) };
+        let Some(first) = hers.first() else { return Ok(Vec::new()) };
+        let (id, recorded) = (first.slab, first.slab_bytes);
         let found = std::fs::metadata(kept)?.len();
         let whole = usize::try_from(recorded).ok().filter(|len| KvMemory::mapped_len(*len) == Some(*len));
-        let Some(len) = whole.filter(|_| found == recorded && hers.clone().all(|at| at.slab_bytes == recorded)) else {
+        let Some(len) = whole.filter(|_| found == recorded && hers.iter().all(|at| at.slab_bytes == recorded)) else {
             return Err(KeptRefusal::Length { slab: id, recorded, found });
         };
         let live = dir.join(live_name(self.mind, id));

@@ -144,7 +144,7 @@ impl Blocks {
     /// Hand her kept points to the next start, before [`Self::hand_over`] consumes her blocks: the ladder surrenders
     /// each point's extent with what it is bound to, and gets what its manifest records ([`KeptAt`]) and which points
     /// were not kept. The manifest is published after every rename here, never before.
-    pub fn hand_over_kept(&mut self, leaving: Vec<Leaving<'_>>, dir: &std::path::Path, generation: u64) -> HandedOver {
+    pub fn hand_over_kept<'a>(&mut self, leaving: impl IntoIterator<Item = Leaving<'a>>, dir: &std::path::Path, generation: u64) -> HandedOver {
         self.kept.hand_over(leaving, dir, generation)
     }
 
