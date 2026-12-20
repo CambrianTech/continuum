@@ -18,14 +18,17 @@ impl Space {
         Self { free: vec![Run { at: 0, len }], len }
     }
 
-    /// `len` bytes starting at a multiple of `align`, from the first free run that holds them.
+    /// `len` bytes starting at a multiple of `align`, from the first free run that holds them. A length or alignment
+    /// no run can hold (a zero alignment, a sum past `usize`) finds none: every sum is checked, so nothing wraps into
+    /// a run that looks free.
     pub(crate) fn take(&mut self, len: usize, align: usize) -> Option<Run> {
-        let (i, start) = self.free.iter().enumerate().find_map(|(i, run)| {
-            let start = run.at.next_multiple_of(align);
-            (start + len <= run.at + run.len).then_some((i, start))
+        let (i, start, end) = self.free.iter().enumerate().find_map(|(i, run)| {
+            let start = run.at.checked_next_multiple_of(align)?;
+            let end = start.checked_add(len)?;
+            (end <= run.at + run.len).then_some((i, start, end)) // a free run lies inside the slab: its end cannot wrap
         })?;
         let run = self.free.remove(i);
-        let after = Run { at: start + len, len: run.at + run.len - (start + len) };
+        let after = Run { at: end, len: run.at + run.len - end };
         let before = Run { at: run.at, len: start - run.at };
         for left in [after, before] {
             if left.len > 0 {
