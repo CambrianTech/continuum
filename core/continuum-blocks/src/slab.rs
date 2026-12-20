@@ -29,8 +29,15 @@ pub enum SlabRefusal {
     Full { len: usize, free: usize },
     /// A zero-length extent: a form with no bytes holds no extent.
     Empty,
-    /// The region's base is not aligned to the items' type, so no offset in it is.
+    /// The region's base is not aligned to the form, so no offset in it is; or the alignment is zero.
     Misaligned { align: usize },
+}
+
+/// Whether a run's alignment must hold in memory (the region's base aligned too) or only within the region.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Base {
+    Any,
+    Aligned,
 }
 
 /// Many small forms in one region, moved together. Its block (region, tier, placement) and its free space have
@@ -51,7 +58,7 @@ impl<K> Slab<K> {
     /// An extent of `bytes.len()` bytes aligned to `align`, holding `bytes`: written once, here, as the form is made.
     /// It is a reservation filled from `bytes`, so a slab has one way a run becomes a form.
     pub fn put(self: &Arc<Self>, bytes: &[u8], align: usize) -> Result<Extent<K>, SlabRefusal> {
-        let mut reserved = self.reserve_run(bytes.len(), align)?;
+        let mut reserved = self.reserve_run(bytes.len(), align, Base::Any)?;
         reserved.bytes_mut().copy_from_slice(bytes);
         Ok(reserved.commit())
     }
@@ -60,24 +67,25 @@ impl<K> Slab<K> {
     /// form straight into its slab: no staging copy). No move runs while it is held, as for `put`. Committed, it is
     /// the form's extent; dropped without a commit, its space returns to the slab.
     pub fn reserve(self: &Arc<Self>, len: usize, align: usize) -> Result<Reserved<'_, K>, SlabRefusal> {
-        if len == 0 {
-            return Err(SlabRefusal::Empty);
-        }
-        if !(self.held.read().region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
-            return Err(SlabRefusal::Misaligned { align });
-        }
-        self.reserve_run(len, align)
+        self.reserve_run(len, align, Base::Aligned)
     }
 
-    /// The run itself, aligned within the region: `reserve` adds the check that the region's base is aligned too,
-    /// which a writer of typed items needs and a writer of plain bytes does not.
-    fn reserve_run(self: &Arc<Self>, len: usize, align: usize) -> Result<Reserved<'_, K>, SlabRefusal> {
+    /// The one way a run is taken. `base` says whether the region's base must be aligned too, which a writer of typed
+    /// items or of a device's rows needs and a writer of plain bytes does not; it is read under the guard that holds
+    /// the run, so no landing replaces the region between the check and the write.
+    fn reserve_run(self: &Arc<Self>, len: usize, align: usize, base: Base) -> Result<Reserved<'_, K>, SlabRefusal> {
         if len == 0 {
             return Err(SlabRefusal::Empty);
+        }
+        if align == 0 {
+            return Err(SlabRefusal::Misaligned { align });
         }
         // An upgradable read: readers of other runs read on, but no move runs while the bytes are written (a write
         // between a demote's flush and its release would be dropped with the page).
         let block = self.held.upgradable_read();
+        if base == Base::Aligned && !(block.region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
+            return Err(SlabRefusal::Misaligned { align });
+        }
         let run = {
             let mut space = self.space.lock();
             let free = space.free_bytes();
@@ -88,12 +96,10 @@ impl<K> Slab<K> {
 
     /// `items` as an extent of their own type, aligned to it: read back as `&[E]` with no cast that can fail.
     pub fn put_items<E: bytemuck::Pod>(self: &Arc<Self>, items: &[E]) -> Result<Items<K, E>, SlabRefusal> {
-        let align = std::mem::align_of::<E>();
-        if !(self.held.read().region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
-            return Err(SlabRefusal::Misaligned { align });
-        }
-        let extent = self.put(bytemuck::cast_slice(items), align)?;
-        Ok(Items { extent, kind: PhantomData })
+        let bytes: &[u8] = bytemuck::cast_slice(items);
+        let mut reserved = self.reserve(bytes.len(), std::mem::align_of::<E>())?;
+        reserved.bytes_mut().copy_from_slice(bytes);
+        Ok(Items { extent: reserved.commit(), kind: PhantomData })
     }
 
     /// The bytes its region holds.

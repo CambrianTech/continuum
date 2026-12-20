@@ -141,3 +141,20 @@ fn a_reserved_run_is_written_in_place_and_returns_its_space_when_given_up() {
     assert_eq!(slab.reserve(0, 1).err(), Some(SlabRefusal::Empty));
     assert_eq!(slab.reserve(8, 1 << 62).err(), Some(SlabRefusal::Misaligned { align: 1 << 62 })); // no base is a multiple of 2^62
 }
+
+// what this catches (Codex's review of c1eab39650): `reserve` takes any `usize`, and with byte zero taken a length of
+// `usize::MAX` made `start + len` wrap below the free run's end, handing out a "run" the size of the address space
+// for a writer to fill. Every sum is checked now: an impossible length or a zero alignment is refused, in debug and
+// release alike, and the slab's free space is what it was.
+#[test]
+fn a_run_no_slab_can_hold_is_refused_and_takes_nothing() {
+    let slab = Slab::new(6u32, host(PAGE));
+    let Ok(_lead) = slab.put(b"x", 1) else { panic!("test: one byte fits") };
+    let free = slab.space.lock().free_bytes();
+    for len in [usize::MAX, usize::MAX - 1, PAGE] {
+        assert_eq!(slab.reserve(len, 1).err(), Some(SlabRefusal::Full { len, free }));
+    }
+    assert_eq!(slab.reserve(8, 0).err(), Some(SlabRefusal::Misaligned { align: 0 }));
+    assert_eq!(slab.reserve(8, usize::MAX).err(), Some(SlabRefusal::Misaligned { align: usize::MAX })); // no base is its multiple
+    assert_eq!(slab.space.lock().free_bytes(), free);
+}
