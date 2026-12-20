@@ -460,6 +460,7 @@ async fn run_inference_probe(
         view_messages: None,
         settled_messages: None,
         shown: None,
+        fresh: None,
         tool_choice: None,
         // The substrate's cognition contract: JSON-grammar-constrained
         // output. LlamaCpp wires this to GBNF grammar so the sampler

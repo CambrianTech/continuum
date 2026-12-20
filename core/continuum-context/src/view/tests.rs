@@ -900,6 +900,7 @@ mod shed;
 mod in_hand;
 mod returns;
 mod shown;
+mod decided;
 
 // what this catches: her sources splitting the window by flat constants, so her acts (whose reads
 // she keeps asking for again) got the same share as a 300k-token conversation she does not (the

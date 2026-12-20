@@ -407,6 +407,7 @@ pub(super) async fn run_adapter_inference(
         view_messages: None,
         settled_messages: None,
         shown: None,
+        fresh: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,

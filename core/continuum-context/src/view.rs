@@ -23,6 +23,7 @@ mod advance;
 mod allot;
 mod append;
 mod cache;
+mod decided;
 mod generated;
 mod held;
 mod log;
@@ -38,6 +39,7 @@ use allot::allot;
 pub use crate::level::Level;
 pub use advance::{start_grants, StartDepth, StartGrants};
 pub use cache::{Cached, Pricing, Relaid};
+pub use decided::Decided;
 pub use allot::floor;
 
 /// The item key a source's fold block is observed under: no source keys an item with it.
@@ -218,6 +220,10 @@ pub struct View<T: Block> {
     /// Never saved: a restored view does not know, and says so.
     #[serde(skip)]
     served: shown::Served,
+    /// The cache decision that started this epoch, until a prompt carrying it is served (`view/decided.rs`).
+    /// Never saved: a restored view's prompt is compared against no decision.
+    #[serde(skip)]
+    decision: Option<decided::Decision>,
     /// The tail of the prompt handed to the engine and not yet answered (`view/tail.rs`, [`View::offer_tail`]): its
     /// order is fixed from the hand-over, so her next act holds it before anything new arrives. Saved, so a restart
     /// extends the prompt her saved page was prefilling. Absent in a view saved before it, which had none in flight.
@@ -460,6 +466,7 @@ impl<T: Block> View<T> {
             submitted: None,
             sent_events: 0,
             served: shown::Served::default(),
+            decision: None,
             offered: Vec::new(),
             last_by_source: Vec::new(),
             settled: 0,
@@ -706,7 +713,11 @@ impl<T: Block> View<T> {
     /// The receipt of the last sent prompt, once: the caller takes it where the request that
     /// carried it was served, and drops it when the request failed.
     pub fn take_submitted(&mut self) -> Option<Receipt> {
-        self.submitted.take()
+        let served = self.submitted.take();
+        if served.is_some() {
+            self.decision = None; // the prompt that carried it was served: the next one re-lays nothing for it
+        }
+        served
     }
 
     /// How many of her prompt's leading messages (the head, then this epoch's first events) are its settled front:
