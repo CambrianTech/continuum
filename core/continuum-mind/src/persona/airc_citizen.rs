@@ -350,8 +350,8 @@ impl StubAircCitizen {
     }
 
     /// Seed the whole boards her held-work read sees (her send-backs, card 7f8c248e).
-    pub fn with_board_snapshots(mut self, boards: Vec<(airc_core::RoomId, airc_work::BoardSnapshot)>) -> Self {
-        self.board_snapshots = boards.into_iter().map(|(room, board)| crate::persona::held_work::ScopedBoard { room, board: std::sync::Arc::new(board) }).collect();
+    pub fn with_board_snapshots(mut self, boards: Vec<crate::persona::held_work::ScopedBoard>) -> Self {
+        self.board_snapshots = boards;
         self
     }
 
