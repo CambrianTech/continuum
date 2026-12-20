@@ -166,7 +166,7 @@ fn a_run_no_slab_can_hold_is_refused_and_takes_nothing() {
 fn a_restored_slabs_forms_are_taken_back_where_they_lie_and_never_twice() {
     let slab = Slab::new(1u32, host(PAGE));
     let (Ok(a), Ok(b)) = (slab.put(b"first", 1), slab.put(&[7u8; 64], 64)) else { panic!("test: two forms fit") };
-    let (a_at, b_at) = (a.at(), b.at());
+    let (a_at, b_at) = (a.place().at, b.place().at);
     std::mem::forget((a, b)); // the stop: the bytes stay, the extents are gone with the core
 
     let again = Slab::new(2u32, host(PAGE));
@@ -175,16 +175,16 @@ fn a_restored_slabs_forms_are_taken_back_where_they_lie_and_never_twice() {
         // SAFETY: test: both regions are PAGE bytes, distinct, and no extent of `again` exists yet.
         unsafe { std::ptr::copy_nonoverlapping(from.region().as_ptr().as_ptr(), block.region().as_ptr().as_ptr(), PAGE) };
     });
-    let Ok(first) = again.adopt(a_at, 5, 1) else { panic!("test: the first form is taken back") };
-    let Ok(rows) = again.adopt(b_at, 64, 64) else { panic!("test: the second form is taken back") };
+    let Ok(first) = again.adopt(Place { at: a_at, len: 5 }, 1) else { panic!("test: the first form is taken back") };
+    let Ok(rows) = again.adopt(Place { at: b_at, len: 64 }, 64) else { panic!("test: the second form is taken back") };
     assert_eq!(first.read(|bytes| bytes.to_vec()), b"first");
     assert_eq!(rows.read(|bytes| bytes.to_vec()), vec![7u8; 64]);
-    assert_eq!(again.adopt(b_at + 32, 64, 1).err(), Some(SlabRefusal::Taken { at: b_at + 32, len: 64 }));
-    assert_eq!(again.adopt(PAGE - 8, 16, 1).err(), Some(SlabRefusal::Taken { at: PAGE - 8, len: 16 }));
-    assert_eq!(again.adopt(usize::MAX, 2, 1).err(), Some(SlabRefusal::Taken { at: usize::MAX, len: 2 }));
-    assert_eq!(again.adopt(PAGE - 64, 0, 1).err(), Some(SlabRefusal::Empty));
-    assert_eq!(again.adopt(b_at + 1, 8, 64).err(), Some(SlabRefusal::Misaligned { align: 64 }));
-    assert_eq!(again.adopt(PAGE - 64, 8, 0).err(), Some(SlabRefusal::Misaligned { align: 0 }));
+    assert_eq!(again.adopt(Place { at: b_at + 32, len: 64 }, 1).err(), Some(SlabRefusal::Taken(Place { at: b_at + 32, len: 64 })));
+    assert_eq!(again.adopt(Place { at: PAGE - 8, len: 16 }, 1).err(), Some(SlabRefusal::Taken(Place { at: PAGE - 8, len: 16 })));
+    assert_eq!(again.adopt(Place { at: usize::MAX, len: 2 }, 1).err(), Some(SlabRefusal::Taken(Place { at: usize::MAX, len: 2 })));
+    assert_eq!(again.adopt(Place { at: PAGE - 64, len: 0 }, 1).err(), Some(SlabRefusal::Empty));
+    assert_eq!(again.adopt(Place { at: b_at + 1, len: 8 }, 64).err(), Some(SlabRefusal::Misaligned { align: 64 }));
+    assert_eq!(again.adopt(Place { at: PAGE - 64, len: 8 }, 0).err(), Some(SlabRefusal::Misaligned { align: 0 }));
     drop((first, rows));
     assert!(again.empty(), "adopted forms return their space when dropped");
 }
