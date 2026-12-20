@@ -10,7 +10,9 @@ use std::ptr::NonNull;
 use continuum_blocks::{Backing, Block, Region, TierKind};
 use continuum_persona_engine::persona::MindId;
 
-use takeover::{KvFile, Takeover};
+pub(super) use takeover::{KvFile, Takeover};
+#[cfg(test)]
+pub(super) use takeover::on as takeover_on;
 
 #[path = "takeover.rs"]
 mod takeover;
@@ -52,6 +54,11 @@ impl LiveFiles {
 
     pub fn dir(&self) -> &Path {
         self.instance.dir()
+    }
+
+    /// How a file a stop left is taken over here: the one adapter for every file of a mind's (her KV, her kept points).
+    pub(super) fn takeover(&self) -> &'static dyn Takeover {
+        self.takeover
     }
 
     /// `mind`'s KV file here.

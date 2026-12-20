@@ -164,6 +164,15 @@ impl<K> Slab<K> {
         transfer.land(&mut self.held.write(), now)
     }
 
+    /// Write every changed page of a mapped slab to its file, before a stop hands the file on. A slab in host
+    /// memory has no file: nothing to write.
+    pub fn flush(&self) -> std::io::Result<()> {
+        match self.held.read().region().backing() {
+            crate::Backing::Mapped(map) => map.flush(),
+            crate::Backing::Host { .. } => Ok(()),
+        }
+    }
+
     /// Its key.
     pub fn key(&self) -> K
     where

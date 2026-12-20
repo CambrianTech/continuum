@@ -36,7 +36,7 @@ pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
-pub use kept::{KeptKey, KeptRefusal};
+pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, Leaving, Lost, Restored, Seal, TakenBack};
 pub use learn::LearnReply;
 
 
@@ -139,6 +139,20 @@ impl Blocks {
     /// extent its ladder entry holds, or drops it when the take is refused, is stateless or lands off its end.
     pub fn reserve_kept(&mut self) -> Result<continuum_blocks::slab::Reserved<'_, KeptKey>, KeptRefusal> {
         self.kept.reserve()
+    }
+
+    /// Hand her kept points to the next start, before [`Self::hand_over`] consumes her blocks: the ladder surrenders
+    /// each point's extent with what it is bound to, and gets what its manifest records ([`KeptAt`]) and which points
+    /// were not kept. The manifest is published after every rename here, never before.
+    pub fn hand_over_kept(&mut self, leaving: Vec<Leaving<'_>>, dir: &std::path::Path, generation: u64) -> HandedOver {
+        self.kept.hand_over(leaving, dir, generation)
+    }
+
+    /// Her kept points back, after her blocks are restored from the same stop: the manifest's `kept`, each as its
+    /// extent where the stop recorded it. No row is read here; the ladder checks each point's digest
+    /// ([`Restored::sealed_by`]) with the header it read back and the basis it matched, before its first rewind.
+    pub fn restore_kept(&mut self, kept: &[KeptAt], from: &std::path::Path, generation: u64) -> TakenBack {
+        self.kept.restored(kept, from, generation)
     }
 
     /// Hand her blocks to the next start (UNIFIED-PAGING slice 2, custody by rename). Her record goes to
@@ -472,7 +486,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// Her stream's kept points' home: beside her KV, mapped where her KV is and host memory where it is the fork's.
     fn kept_for(&mut self, mind: MindId) -> kept::KeptSlabs {
         let home = match &self.home {
-            KvHome::Mapped(files) => kept::KeptHome::Mapped(files.dir().to_path_buf()),
+            KvHome::Mapped(files) => kept::KeptHome::Mapped { dir: files.dir().to_path_buf(), takeover: files.takeover() },
             KvHome::Native => kept::KeptHome::Native,
         };
         kept::KeptSlabs::new(mind, home, PersonaCheckpoint::rows_bytes(self.ctx), PersonaCheckpoint::ROWS_ALIGN)

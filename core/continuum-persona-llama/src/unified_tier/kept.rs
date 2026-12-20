@@ -4,12 +4,16 @@
 //! nothing here knows how many points a stream keeps. Room is opened at her first point, one point's worth, and each
 //! slab opened after holds twice the last: the growth follows what she actually keeps, never a count set ahead.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
-use continuum_blocks::slab::{Reserved, Slab, SlabRefusal};
+use continuum_blocks::slab::{Extent, Place, Reserved, Slab, SlabRefusal};
 use continuum_blocks::{Region, RegionRefusal, TierKind};
 use continuum_persona_engine::persona::MindId;
+use llama::CheckpointHeader;
+use sha2::{Digest, Sha256};
+
+use super::kv_home::{KvFile, KvMemory, Takeover};
 
 /// Which of a stream's slabs an extent lies in. Ids only grow, so a slab's file is never another's by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,7 +27,8 @@ pub struct KeptKey {
 #[derive(Debug)]
 pub(super) enum KeptHome {
     /// Sparse files in this core's directory of live files, mapped: an untouched page costs neither memory nor drive.
-    Mapped(PathBuf),
+    /// A file a stop left is taken over the way her KV file is (`takeover`).
+    Mapped { dir: PathBuf, takeover: &'static dyn Takeover },
     /// Host memory (a context that is not the Core's shape; examples).
     Native,
 }
@@ -39,11 +44,143 @@ pub enum KeptRefusal {
     Region(#[from] RegionRefusal),
     #[error("her kept points' slab refused the run: {0:?}")]
     Slab(SlabRefusal),
+    #[error("a kept point's handle is still held: its slab {slab} cannot be handed over")]
+    Outlived { slab: u32 },
+    #[error("her kept points' file: {0}")]
+    File(#[from] std::io::Error),
+    #[error("slab {slab} is recorded as {recorded} bytes and its file holds {found}")]
+    Length { slab: u32, recorded: u64, found: u64 },
+    #[error("a stop recorded kept points for a stream whose points are host memory, which crosses no stop")]
+    NoFile,
+}
+
+/// What a kept point's rows are bound to: the stop that handed them over, whose they are, which rung, the basis the
+/// ladder kept it under and the header it rewinds with. The digest covers these values and the rows, so rows paired
+/// with another header, rung, basis or stop are refused before a rewind (file length cannot say whose rows they are).
+#[derive(Clone, Copy, Debug)]
+pub struct Seal<'a> {
+    pub generation: u64,
+    pub mind: MindId,
+    pub slot: u32,
+    pub end: u64,
+    /// The ladder's basis identity, exact bytes (an empty basis is its own value).
+    pub basis: &'a str,
+    pub header: CheckpointHeader,
+}
+
+/// The digest's layout. A change to what is hashed or its order is a new number: an older digest never matches.
+const SEAL_VERSION: u32 = 1;
+
+impl Seal<'_> {
+    /// The digest of `rows` under this seal: every value by itself in a fixed little-endian order, variable parts
+    /// length-prefixed, never a struct's memory.
+    pub fn digest(&self, rows: &[u8]) -> [u8; 32] {
+        let header = &self.header;
+        let mut hash = Sha256::new();
+        hash.update(b"continuum.kept");
+        hash.update(SEAL_VERSION.to_le_bytes());
+        hash.update(self.generation.to_le_bytes());
+        hash.update(self.mind.persona.0.as_bytes());
+        hash.update(self.mind.epoch.0.to_le_bytes());
+        hash.update(self.slot.to_le_bytes());
+        hash.update(self.end.to_le_bytes());
+        hash.update((self.basis.len() as u64).to_le_bytes());
+        hash.update(self.basis.as_bytes());
+        hash.update(header.owner.persona.to_le_bytes());
+        hash.update(header.owner.epoch.to_le_bytes());
+        hash.update(header.layout.to_le_bytes());
+        hash.update(header.pos.to_le_bytes());
+        hash.update(header.rs_pos.to_le_bytes());
+        hash.update(header.rs_idx.to_le_bytes());
+        hash.update(header.rs_pend.to_le_bytes());
+        hash.update(header.rs_max.to_le_bytes());
+        hash.update([u8::from(header.has_state)]);
+        hash.update((rows.len() as u64).to_le_bytes());
+        hash.update(rows);
+        hash.finalize().into()
+    }
+}
+
+/// A kept point leaving at a stop: the ladder surrenders its extent (a slab's mapping lives while any extent does)
+/// with what it is bound to.
+pub struct Leaving<'a> {
+    pub seal: Seal<'a>,
+    pub rows: Extent<KeptKey>,
+}
+
+/// A kept point as a stop's manifest records it: which rung, where its rows lie, and what they must hash to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptAt {
+    pub slot: u32,
+    pub end: u64,
+    pub slab: u32,
+    /// The slab file's exact length: a file of any other length is not that slab.
+    pub slab_bytes: u64,
+    pub place: Place,
+    pub digest: [u8; 32],
+}
+
+/// The points of one slab that did not cross a stop or a start, and why.
+#[derive(Debug)]
+pub struct Lost {
+    pub points: Vec<KeptAt>,
+    pub why: KeptRefusal,
+}
+
+/// What a stop did with her kept points.
+#[derive(Debug, Default)]
+pub struct HandedOver {
+    /// The points the next start can take back, for the manifest.
+    pub kept: Vec<KeptAt>,
+    /// Slabs that could not be handed over: their points are not kept across this stop.
+    pub lost: Vec<Lost>,
+}
+
+/// A kept point taken back at a start. Its rows are untouched until the ladder reads them.
+pub struct Restored {
+    pub at: KeptAt,
+    pub rows: Extent<KeptKey>,
+}
+
+impl Restored {
+    /// Whether her rows are the ones `seal` was handed over with: checked by the ladder before the point's first
+    /// rewind, with the header it read back and the basis it matched. False is that rung lost.
+    pub fn sealed_by(&self, seal: &Seal<'_>) -> bool {
+        self.rows.read(|rows| seal.digest(rows)) == self.at.digest
+    }
+}
+
+/// What a start took back of her kept points.
+pub struct TakenBack {
+    pub points: Vec<Restored>,
+    pub lost: Vec<Lost>,
 }
 
 struct Held {
     slab: Arc<Slab<KeptKey>>,
-    file: Option<SlabFile>,
+    /// Her file. Declared after the slab so the mapping goes first (Windows refuses to delete or rename a mapped file).
+    file: Option<LiveFile>,
+}
+
+/// A mapped slab's file while this core runs on it: removed when the slab's last holder is gone. A point's handle
+/// that outlives her blocks keeps the mapping, so then the file stays (reclaimed with the instance's directory).
+struct LiveFile {
+    file: KvFile,
+    slab: Weak<Slab<KeptKey>>,
+}
+
+impl LiveFile {
+    fn of(slab: &Arc<Slab<KeptKey>>, file: KvFile) -> Self {
+        Self { file, slab: Arc::downgrade(slab) }
+    }
+}
+
+impl Drop for LiveFile {
+    fn drop(&mut self) {
+        if self.slab.strong_count() > 0 {
+            self.file.disown();
+        }
+    }
 }
 
 /// A stream's slabs of kept points.
@@ -98,15 +235,17 @@ impl KeptSlabs {
         let Some(bytes) = self.rows.checked_mul(points) else { return Err(too_large) };
         let Some(after) = self.next_id.checked_add(1) else { return Err(too_large) };
         let key = KeptKey { mind: self.mind, slab: self.next_id };
-        let (region, file) = match &self.home {
+        let (region, path) = match &self.home {
             KeptHome::Native => (Region::host(TierKind::Unified, bytes, self.align)?, None),
-            KeptHome::Mapped(dir) => {
-                let Some(len) = super::kv_home::KvMemory::mapped_len(bytes) else { return Err(too_large) };
-                let path = dir.join(format!("{}.{}.kept.{}", self.mind.persona.0, self.mind.epoch.0, key.slab));
-                (Region::mapped(TierKind::Unified, &path, len)?, Some(SlabFile(path)))
+            KeptHome::Mapped { dir, .. } => {
+                let Some(len) = KvMemory::mapped_len(bytes) else { return Err(too_large) };
+                let path = dir.join(live_name(self.mind, key.slab));
+                (Region::mapped(TierKind::Unified, &path, len)?, Some(path))
             }
         };
-        self.slabs.push(Held { slab: Slab::new(key, region), file });
+        let slab = Slab::new(key, region);
+        let file = path.map(|path| LiveFile::of(&slab, KvFile::ours(path)));
+        self.slabs.push(Held { slab, file });
         self.next_id = after;
         self.next_points = points.saturating_mul(2); // a product past `usize` is refused at the next open
         Ok(self.slabs.len() - 1)
@@ -126,27 +265,107 @@ impl KeptSlabs {
     }
 }
 
-/// A slab's file, removed when it drops. Declared after the slab in [`Held`], so the mapping goes first (Windows
-/// refuses to delete a mapped file). A file that cannot be removed stays in this core's live directory, which is
-/// reclaimed whole with the instance.
-struct SlabFile(PathBuf);
+impl KeptSlabs {
+    /// Hand her kept points to the next start (as her KV file is handed over): each slab that holds a surrendered
+    /// point has every changed page written and its file synced, its mapping dropped, and one durable rename into
+    /// `dir` under a name of this stop's `generation`. The digests are taken here, the one time her rows leave this
+    /// core's custody, so keeping a point costs no hash. A slab a handle still views is never unmapped: its points are
+    /// reported lost. Slabs with nothing surrendered go with her blocks. The caller publishes its manifest after.
+    pub(super) fn hand_over(&mut self, leaving: Vec<Leaving<'_>>, dir: &Path, generation: u64) -> HandedOver {
+        let mut done = HandedOver::default();
+        let mut recorded: Vec<KeptAt> = Vec::with_capacity(leaving.len());
+        for Leaving { seal, rows } in leaving {
+            let slab = rows.slab();
+            recorded.push(KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), digest: rows.read(|bytes| seal.digest(bytes)) });
+        } // every surrendered extent is dropped here: only a handle the ladder kept back still views a slab
+        for held in std::mem::take(&mut self.slabs) {
+            let id = held.slab.key().slab;
+            let (hers, rest): (Vec<KeptAt>, Vec<KeptAt>) = recorded.into_iter().partition(|at| at.slab == id);
+            recorded = rest;
+            if hers.is_empty() {
+                continue; // nothing of this slab crosses the stop: it goes, and its file with it
+            }
+            match held.leave(&dir.join(kept_name(self.mind, generation, id))) {
+                Ok(()) => done.kept.extend(hers),
+                Err(why) => done.lost.push(Lost { points: hers, why }),
+            }
+        }
+        done
+    }
 
-impl Drop for SlabFile {
-    fn drop(&mut self) {
-        let _reclaimed_with_the_instance = std::fs::remove_file(&self.0);
+    /// Her kept points back from what the stop of `generation` left in `from`, for the manifest's `kept`. Each slab's
+    /// file is refused unless it is exactly the length recorded, then taken over the way her KV file is and mapped;
+    /// each point is its extent where the stop recorded it, two never sharing a byte. No row is read: the ladder
+    /// checks a point's digest before its first rewind. A slab that cannot be taken back loses its points, never
+    /// the others.
+    pub(super) fn restored(&mut self, kept: &[KeptAt], from: &Path, generation: u64) -> TakenBack {
+        let mut points = Vec::with_capacity(kept.len());
+        let mut lost = Vec::new();
+        let mut ids: Vec<u32> = kept.iter().map(|at| at.slab).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let hers = kept.iter().filter(|at| at.slab == id);
+            match self.take_back(id, hers.clone(), &from.join(kept_name(self.mind, generation, id))) {
+                Ok(taken) => points.extend(taken),
+                Err(why) => lost.push(Lost { points: hers.copied().collect(), why }),
+            }
+        }
+        TakenBack { points, lost }
+    }
+
+    fn take_back<'k>(&mut self, id: u32, hers: impl Iterator<Item = &'k KeptAt> + Clone, kept: &Path) -> Result<Vec<Restored>, KeptRefusal> {
+        let KeptHome::Mapped { dir, takeover } = &self.home else { return Err(KeptRefusal::NoFile) };
+        let Some(recorded) = hers.clone().next().map(|at| at.slab_bytes) else { return Ok(Vec::new()) };
+        let found = std::fs::metadata(kept)?.len();
+        let whole = usize::try_from(recorded).ok().filter(|len| KvMemory::mapped_len(*len) == Some(*len));
+        let Some(len) = whole.filter(|_| found == recorded && hers.clone().all(|at| at.slab_bytes == recorded)) else {
+            return Err(KeptRefusal::Length { slab: id, recorded, found });
+        };
+        let live = dir.join(live_name(self.mind, id));
+        let mut file = takeover.open(kept, &live)?;
+        let region = Region::mapped(TierKind::Unified, file.path(), len)?;
+        let slab = Slab::new(KeptKey { mind: self.mind, slab: id }, region);
+        let mut taken = Vec::new();
+        for at in hers {
+            // a refused place drops `taken` and the slab: the file at `kept` is where the manifest names it
+            let rows = slab.adopt(at.place, self.align).map_err(KeptRefusal::Slab)?;
+            taken.push(Restored { at: *at, rows });
+        }
+        takeover.keep(&mut file, &live)?;
+        let file = Some(LiveFile::of(&slab, file));
+        self.slabs.push(Held { slab, file });
+        self.next_id = self.next_id.max(id.saturating_add(1));
+        if let Some(points) = len.checked_div(self.rows) {
+            self.next_points = self.next_points.max(points.max(1).saturating_mul(2));
+        }
+        Ok(taken)
     }
 }
 
-impl Drop for Held {
-    fn drop(&mut self) {
-        // A point's handle that outlives her blocks keeps the mapping, so its file stays too (reclaimed with the
-        // instance): only the last holder removes it.
-        if Arc::strong_count(&self.slab) > 1 {
-            if let Some(file) = self.file.take() {
-                std::mem::forget(file);
-            }
+impl Held {
+    /// This slab's file to `to`, the next start's: pages written, mapping dropped, synced, one durable rename.
+    fn leave(self, to: &Path) -> Result<(), KeptRefusal> {
+        let Held { slab, file } = self;
+        let Some(mut live) = file else { return Err(KeptRefusal::NoFile) };
+        slab.flush()?;
+        let id = slab.key().slab;
+        match Arc::try_unwrap(slab) {
+            Ok(last) => drop(last), // the mapping goes before the rename
+            Err(_viewed) => return Err(KeptRefusal::Outlived { slab: id }), // it stays mapped, its file where it is
         }
+        Ok(live.file.hand_over(to)?)
     }
+}
+
+/// A slab's file while this core runs on it.
+fn live_name(mind: MindId, slab: u32) -> String {
+    format!("{}.{}.kept.{slab}", mind.persona.0, mind.epoch.0)
+}
+
+/// A slab's file as a stop leaves it: named for the stop, so no other stop's file is ever taken for it.
+fn kept_name(mind: MindId, generation: u64, slab: u32) -> String {
+    format!("{}.{}.kept.{generation}.{slab}", mind.persona.0, mind.epoch.0)
 }
 
 #[cfg(test)]
@@ -159,6 +378,15 @@ mod tests {
     fn stream(home: KeptHome) -> KeptSlabs {
         let mind = MindId { persona: PersonaId(uuid::Uuid::now_v7()), epoch: Epoch(1) };
         KeptSlabs::new(mind, home, ROWS, 64)
+    }
+
+    fn mapped(dir: &Path) -> KeptHome {
+        let Ok(takeover) = super::super::kv_home::takeover_on(dir) else { panic!("test: how files in {} are taken over", dir.display()) };
+        KeptHome::Mapped { dir: dir.to_path_buf(), takeover }
+    }
+
+    fn header(pos: i32) -> CheckpointHeader {
+        CheckpointHeader { owner: llama::PersonaOwner { persona: 0xA, epoch: 1 }, layout: 9, pos, rs_pos: pos, rs_idx: 1, rs_pend: 0, rs_max: 2, has_state: true }
     }
 
     fn keep(slabs: &mut KeptSlabs, byte: u8) -> continuum_blocks::slab::Extent<KeptKey> {
@@ -195,7 +423,7 @@ mod tests {
     #[test]
     fn a_mapped_slab_is_her_file_until_its_last_point_drops() {
         let dir = tempfile::tempdir().expect("a directory");
-        let mut hers = stream(KeptHome::Mapped(dir.path().to_path_buf()));
+        let mut hers = stream(mapped(dir.path()));
         let files = || std::fs::read_dir(dir.path()).expect("read").count();
         let point = keep(&mut hers, 7);
         assert_eq!(files(), 1);
@@ -204,9 +432,65 @@ mod tests {
         drop(hers);
         assert_eq!(files(), 1, "a point still views it");
         assert_eq!(point.read(|b| b[ROWS - 1]), 7);
-        let mut hers = stream(KeptHome::Mapped(dir.path().to_path_buf()));
+        let mut hers = stream(mapped(dir.path()));
         drop(keep(&mut hers, 8));
         drop(hers);
         assert_eq!(files(), 1, "her own slab went with her; the other stream's stays");
+    }
+
+    // what this catches: kept points that do not survive a stop (every rung re-prefilled after a restart), a slab
+    // file the next start cannot find or takes for another stop's, rows read back under another rung, basis, header
+    // or stop accepted as hers, and a point's handle left outstanding unmapping a slab under it.
+    #[test]
+    fn kept_points_cross_a_stop_bound_to_their_rung_basis_header_and_stop() {
+        let live = tempfile::tempdir().expect("this core's directory");
+        let left = tempfile::tempdir().expect("where the stop leaves them");
+        let next = tempfile::tempdir().expect("the next core's directory");
+        let mut hers = stream(mapped(live.path()));
+        let mind = hers.mind;
+        let seal = |slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header(end as i32 - 1) };
+        let (a, b, held_back) = (keep(&mut hers, 1), keep(&mut hers, 2), keep(&mut hers, 3)); // slab 0: a; slab 1: b, held_back
+        let done = hers.hand_over(vec![Leaving { seal: seal(0, 100), rows: a }, Leaving { seal: seal(1, 200), rows: b }], left.path(), 7);
+        assert_eq!(done.kept.len(), 1, "the slab whose every point was surrendered is handed over");
+        assert!(matches!(done.lost.as_slice(), [Lost { points, why: KeptRefusal::Outlived { slab: 1 } }] if points.len() == 1 && points[0].slot == 1), "a slab a handle still views is never unmapped");
+        assert_eq!(held_back.read(|rows| rows[0]), 3, "and that handle still reads its rows");
+        drop(held_back);
+        assert_eq!(std::fs::read_dir(left.path()).expect("read").count(), 1, "one file, named for the stop");
+
+        let start = || KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
+        // another stop's generation names another file: nothing is found, the points are lost, none is invented
+        let wrong_stop = start().restored(&done.kept, left.path(), 8);
+        assert!(wrong_stop.points.is_empty());
+        assert!(matches!(wrong_stop.lost.as_slice(), [Lost { why: KeptRefusal::File(_), .. }]));
+        // a manifest that records another length for the slab is refused before the file is mapped or moved
+        let mut longer = done.kept.clone();
+        longer[0].slab_bytes += 1;
+        let refused = start().restored(&longer, left.path(), 7);
+        assert!(matches!(refused.lost.as_slice(), [Lost { why: KeptRefusal::Length { slab: 0, .. }, .. }]));
+        // two points recorded over the same bytes: the slab is refused, and its file is still where the stop left it
+        let twice = [done.kept[0], done.kept[0]];
+        let refused = start().restored(&twice, left.path(), 7);
+        assert!(matches!(refused.lost.as_slice(), [Lost { why: KeptRefusal::Slab(SlabRefusal::Taken(_)), .. }]));
+        drop(refused);
+
+        let back = start().restored(&done.kept, left.path(), 7);
+        assert!(back.lost.is_empty());
+        let [point] = back.points.as_slice() else { panic!("test: the one handed-over point is taken back") };
+        assert_eq!(point.rows.read(|rows| rows.to_vec()), vec![1u8; ROWS], "her rows are where the stop recorded them");
+        assert!(point.sealed_by(&seal(0, 100)), "the same values read back make the same digest");
+        let other_header = Seal { header: header(42), ..seal(0, 100) };
+        let other_basis = Seal { basis: "", ..seal(0, 100) };
+        let other_stop = Seal { generation: 8, ..seal(0, 100) };
+        for (wrong, what) in [(seal(1, 100), "rung"), (seal(0, 101), "end"), (other_header, "header"), (other_basis, "basis"), (other_stop, "stop")] {
+            assert!(!point.sealed_by(&wrong), "identical rows under another {what} are not hers");
+        }
+
+        // host memory crosses no stop: its points are reported lost, never recorded
+        let mut native = stream(KeptHome::Native);
+        let rows = keep(&mut native, 9);
+        let mind = native.mind;
+        let none = native.hand_over(vec![Leaving { seal: Seal { mind, ..seal(0, 100) }, rows }], left.path(), 7);
+        assert!(none.kept.is_empty());
+        assert!(matches!(none.lost.as_slice(), [Lost { why: KeptRefusal::NoFile, .. }]));
     }
 }
