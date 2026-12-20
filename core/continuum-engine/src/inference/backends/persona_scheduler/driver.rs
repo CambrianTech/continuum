@@ -520,6 +520,14 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 driver.acknowledge(stop, &stages_on);
             }
         }
+        // A waiting caller who has already gone needs no frame or device room.
+        // Use the ordinary terminal path, then flush before producing more.
+        if let Some(at) = intake::released_waiter(&turns, |turn| turn.id, |turn| {
+            matches!(turn.phase, Phase::Waiting) && turn.req.response_tx.is_closed()
+        }) {
+            driver.end(turns.remove(at), Ending::Refused(TurnError::CallerReleased));
+            continue;
+        }
         let Some(index) = driver.pick(&turns) else {
             driver.arrival.asleep = driver.arrival.waits(); // only a turn waits, for room: the room's change wakes the queue
             continue;
