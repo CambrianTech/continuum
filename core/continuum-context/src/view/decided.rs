@@ -1,5 +1,5 @@
 //! What a cache decision laid down again, said to the prompts that carry it: the messages that render history the
-//! engine was served before the decision, and where what arrived after the decision begins. The engine intersects
+//! engine was served before the decision, and the messages that joined her view after it. The engine intersects
 //! them with the tokens it actually prefills, so a turn after a collapse says how much of its fresh prefill the
 //! decision caused, how much arrived since, and how much it cannot say (#6479: three collapses on the M5,
 //! 2026-12-20, predicted 9,552 / 66,287 / 17,729 tokens against 23,432 / 102,622 / 32,125 fresh, the difference
@@ -30,9 +30,10 @@ pub(super) struct Decision {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Decided {
     /// Indices into the request's messages. `retained`: ascending, disjoint, each message wholly served history the
-    /// decision laid down again. `arrivals_from`: the first message that joined her view after the decision; every
-    /// message from it on arrived since (her act's tail included), and no retained range reaches it.
-    Placed { epoch: u64, retained: Vec<Range<u32>>, arrivals_from: u32 },
+    /// decision laid down again. `arrivals`: the view's messages that joined it after the decision, after every
+    /// retained range; empty when nothing has. Her act's tail past the view (its clock, its ask) is in neither: it
+    /// is no event of her view, and stays the reader's residual.
+    Placed { epoch: u64, retained: Vec<Range<u32>>, arrivals: Range<u32> },
     /// The decision stands, and its blocks cannot be placed in this prompt (the view is not exactly its leading
     /// messages, or an index does not fit): a comparison against it is incomplete, and says so.
     Unplaced { epoch: u64 },
@@ -57,8 +58,8 @@ impl<T: Block> View<T> {
     }
 
     /// The decision that started this epoch, placed in a prompt whose first `view_messages` messages are this view
-    /// (its head, then one per block). `None` once a prompt carrying it was served, and for an epoch no cache
-    /// decision started.
+    /// (its head, then one per block). `None` once a prompt carrying it was served ([`View::sent`]), and for an epoch
+    /// no cache decision started.
     pub fn decided(&self, view_messages: usize) -> Option<Decided> {
         let decision = self.decision.as_ref()?;
         let epoch = self.epoch.id();
@@ -68,9 +69,9 @@ impl<T: Block> View<T> {
         }
         let message = |event: usize| u32::try_from(head + event).ok();
         let retained: Option<Vec<Range<u32>>> =
-            decision.retained.iter().map(|range| Some(message(range.start)?..message(range.end)?)).collect();
-        Some(match (retained, message(decision.events)) {
-            (Some(retained), Some(arrivals_from)) => Decided::Placed { epoch, retained, arrivals_from },
+            decision.retained.iter().map(|range| Some(message(range.start)?..message(range.end)?)).collect(); // cold: once per prompt that carries a cache decision
+        Some(match (retained, message(decision.events), message(self.epoch.events().len())) {
+            (Some(retained), Some(from), Some(end)) => Decided::Placed { epoch, retained, arrivals: from..end },
             _ => Decided::Unplaced { epoch },
         })
     }

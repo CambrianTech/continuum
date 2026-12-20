@@ -220,7 +220,8 @@ pub struct View<T: Block> {
     /// Never saved: a restored view does not know, and says so.
     #[serde(skip)]
     served: shown::Served,
-    /// The cache decision that started this epoch, until a prompt carrying it is served (`view/decided.rs`).
+    /// The cache decision that started this epoch, until a prompt carrying it is served ([`View::sent`], which her
+    /// owner calls where the engine answered; `view/decided.rs`).
     /// Never saved: a restored view's prompt is compared against no decision.
     #[serde(skip)]
     decision: Option<decided::Decision>,
@@ -706,6 +707,7 @@ impl<T: Block> View<T> {
     pub fn sent(&mut self) {
         self.sent_events = self.epoch.events().len();
         self.served.through(self.epoch.events().len());
+        self.decision = None; // a prompt that carried it was served: the next one re-lays nothing for it
         self.act = None;
         self.submitted = Some(self.receipt());
     }
@@ -713,11 +715,7 @@ impl<T: Block> View<T> {
     /// The receipt of the last sent prompt, once: the caller takes it where the request that
     /// carried it was served, and drops it when the request failed.
     pub fn take_submitted(&mut self) -> Option<Receipt> {
-        let served = self.submitted.take();
-        if served.is_some() {
-            self.decision = None; // the prompt that carried it was served: the next one re-lays nothing for it
-        }
-        served
+        self.submitted.take()
     }
 
     /// How many of her prompt's leading messages (the head, then this epoch's first events) are its settled front:
