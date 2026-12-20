@@ -19,8 +19,9 @@
 #   2. a renamed airc-lib dependency — no longer matched by the name prefix at all;
 #   3. a DIFFERENT repository pinned at the same SHA — the script assumed any extracted rev
 #      pointed at upstream and measured its age there: a fork pointer passed as "fresh".
-# So stage 1 now parses Cargo.toml as TOML (python3 stdlib tomllib, `python` fallback for
-# dev machines without the python3 alias) and identifies an airc pin as ANY git dependency
+# So stage 1 now parses Cargo.toml and Cargo.lock as TOML with the Rust bin pin-fresh-parse
+# (the `toml` crate tools/manifest-gen already depends on — project rule is Rust only, no
+# interpreter probing or compatibility paths), and identifies an airc pin as ANY git dependency
 # whose URL is the airc repository — name-independent, key-order-independent. A dep NAMED
 # airc-* that resolves from anywhere else (fork pointer, registry shadow) fails loudly: the
 # single-rev-from-airc-canary contract does not allow it, and a gate that ignores such a
@@ -32,9 +33,12 @@
 # THE LOCK AGREES OR IT IS RED. Parsing the manifest only proves what continuum DECLARES;
 # Codex's second ask is that Cargo.lock prove it RESOLVED so: for every pin, the lock must
 # carry a [[package]] entry of the same name whose source line is git+<airc-url>?rev=<the
-# very rev the manifest pins>, URL and SHA both compared. A hand-edited or stale lock —
-# including one that resolved the dep from another repository at the same SHA (class 3, at
-# resolution level) — fails with the two sources quoted side by side.
+# very rev the manifest pins>, URL and SHA both compared — AND its #fragment. The fragment IS
+# the resolved commit (all real lock sources carry the full 40-hex one): Codex's second round
+# caught that a05a6360 stripped it, which would have let ?rev=correct#different pass; a
+# missing or differing fragment now fails with both values quoted. A hand-edited or stale
+# lock — including one that resolved the dep from another repository at the same SHA (class 3,
+# at resolution level) — fails loudly.
 #
 # N IS MEASURED. Every consecutive bump interval in continuum's own history — all 58 gaps
 # between distinct airc rev pins, 2026-06-08 → 2026-11-30, extracted with
@@ -55,9 +59,9 @@
 # upstream, age grows ~1:1 with time-since-last-bump, so the bump-cadence measurement above
 # is the right yardstick for the runtime number.
 #
-# COST (the card's constraint): no full clone, ever. Stage 1 is an in-process TOML parse of
-# two files that already sit in the checkout — no network at all. Stage 2 fetches only the
-# tip (--depth=1) and a pin equal to the tip passes immediately — the common case right after
+# COST (the card's constraint): no full clone, ever. Stage 1 runs pin-fresh-parse over two
+# files that already sit in the checkout — no network; only the first run pays a one-time
+# build of the bootstrap tool. Stage 2 fetches only the tip (--depth=1) and a pin equal to the tip passes immediately — the common case right after
 # a bump. Only a not-at-tip pin pays stage 3: one more fetch bounded by --shallow-since=(N+30)
 # days before the TIP date (epoch-relative, so a quiet upstream cannot produce a false
 # "unreachable"). Commit objects only; no blobs, no worktree. Runs on PRs touching
@@ -91,150 +95,16 @@ die() {
 
 [ -f "$MANIFEST" ] || die 2 "manifest not found: $MANIFEST (AIRC_PIN_MANIFEST override?)"
 
-# The candidate must be EXECUTED, not merely located: Windows ships "App Execution Alias"
-# stubs named python3.exe / python.exe on PATH that only print a Microsoft Store hint when
-# run — `command -v` happily finds them and hands the ratchet an interpreter that parses
-# nothing. Probe each candidate for a working TOML library before trusting it.
-find_python() {
-  local c
-  for c in python3 python py; do
-    if "$c" -c 'import sys
-try:
-    import tomllib
-except ModuleNotFoundError:
-    try:
-        import tomli
-    except ModuleNotFoundError:
-        raise SystemExit(1)
-' >/dev/null 2>&1; then
-      command -v "$c"
-      return 0
-    fi
-  done
-  return 1
-}
-PYTHON="$(find_python || true)"
-[ -n "$PYTHON" ] || die 3 "no usable Python interpreter (python3/python/py with stdlib tomllib or pip's tomli) on PATH — stage 1 parses the manifest as TOML and deliberately has no text-matching fallback: pattern matching is exactly how rev-before-git pins, renamed deps, and fork-at-same-SHA pointers false-passed (Codex review of #6412). Freshness UNKNOWN is a failure to report, never a pass."
-# The parser prints exactly one line, PIN=<rev>, on success. Exit 3 = environment problem
-# (no TOML library); any other non-zero = manifest/lock contract violation (exit 2 here),
-# with the reason as its first stderr line.
-PARSE_OUT="$(AIRC_REPO_URL="$AIRC_REMOTE" "$PYTHON" - "$MANIFEST" "$LOCKFILE" <<'PYEOF' 2>"$TMP/parse.err"
-import os, re, sys
-try:
-    import tomllib
-except ModuleNotFoundError:
-    try:
-        import tomli as tomllib
-    except ModuleNotFoundError:
-        print("no tomllib or tomli available — need Python >= 3.11 (or pip install tomli)", file=sys.stderr)
-        sys.exit(3)
-
-def fail(msg):
-    print(msg, file=sys.stderr)
-    sys.exit(2)
-
-manifest_path = sys.argv[1]
-lock_path = sys.argv[2]
-canonical = os.environ["AIRC_REPO_URL"]
-
-from urllib.parse import urlsplit
-
-def norm(url):
-    p = urlsplit(url.strip())
-    path = p.path.rstrip("/")
-    if path.endswith(".git"):
-        path = path[:-4]
-    return (p.scheme.lower(), p.netloc.lower(), path)
-
-CN = norm(canonical)
-
-try:
-    with open(manifest_path, "rb") as f:
-        man = tomllib.load(f)
-except Exception as e:  # OSError or TOMLDecodeError — either way the manifest is unreadable
-    fail("cannot parse %s as TOML: %s" % (manifest_path, e))
-
-# Dependency tables a git pin may live in. continuum keeps its airc pins under
-# [workspace.dependencies]; members inherit from there, so scanning it (plus the per-target
-# and dev/build variants) is what makes the ratchet see every declared pin exactly once — an
-# inheriting entry (`foo.workspace = true`) carries no git URL and contributes nothing.
-dep_tables = []
-for key in ("dependencies", "dev-dependencies", "build-dependencies", "workspace.dependencies"):
-    v = man.get(key) if not key.startswith("workspace") else man.get("workspace", {}).get("dependencies")
-    if isinstance(v, dict):
-        dep_tables.append(("[%s]" % key, v))
-targ = man.get("target")
-if isinstance(targ, dict):
-    for tname, tv in targ.items():
-        if not isinstance(tv, dict):
-            continue
-        for key in ("dependencies", "dev-dependencies", "build-dependencies"):
-            v = tv.get(key)
-            if isinstance(v, dict):
-                dep_tables.append(("[target.%s.%s]" % (tname, key), v))
-
-pins = []  # (table, name, url, rev-lowercased)
-for tname, table in dep_tables:
-    for name, spec in table.items():
-        if isinstance(spec, dict) and "git" in spec:
-            url = spec["git"]
-            if norm(url) != CN:
-                if name.startswith("airc-"):
-                    fail("%s %s resolves from %r, not the airc repository (%r). A dependency named airc-* must resolve from airc — re-pin it to canary tip or remove the fork pointer; this ratchet refuses to measure what it cannot see." % (tname, name, url, canonical))
-                continue  # an unrelated git dependency: not an airc pin
-            rev = spec.get("rev")
-            if not isinstance(rev, str) or len(rev.strip()) < 7:
-                fail("%s %s is a git pin without rev = \"<sha>\" — branch/tag pinning is not what the single-rev contract allows (all pins resolve from one rev)." % (tname, name))
-            pins.append((tname, name, url, rev.strip().lower()))
-        elif isinstance(spec, str) and name.startswith("airc-"):
-            fail("%s %s = \"%s\" is a registry-sourced dependency with an airc-* name — the single-rev-from-airc-canary contract does not allow it (a published crate would shadow the git pin)." % (tname, name, spec))
-
-if not pins:
-    fail("no git-pinned airc crates found in %s — this ratchet is out of sync with the manifest, and a gate that silently passes when its subject disappears is worse than no gate (36e8fdd6 class). If the airc deps moved tables or became path deps, update this script." % manifest_path)
-
-revs = sorted({p[3] for p in pins})
-if len(revs) > 1:
-    fail("mixed pins: %d distinct airc revs across %d dependencies (%s). All airc-* crates must resolve from ONE rev; bump or fix them together." % (len(revs), len(pins), " ".join(revs)))
-
-pin = revs[0]
-
-# ---- Cargo.lock cross-check: the resolution agrees with the declaration -------------------
-try:
-    with open(lock_path, "rb") as f:
-        lock = tomllib.load(f)
-except FileNotFoundError:
-    fail("Cargo.lock not found at %s — the ratchet verifies that the pins RESOLVED from airc (AIRC_PIN_LOCK override?); a missing lock is a failure to report, never a pass." % lock_path)
-except Exception as e:
-    fail("cannot parse %s as TOML: %s" % (lock_path, e))
-
-pkgs = {}
-for p in lock.get("package", []):
-    if isinstance(p, dict) and "name" in p:
-        pkgs[p["name"]] = p
-
-for tname, name, url, rev in pins:
-    pkg = pkgs.get(name)
-    if pkg is None:
-        fail("Cargo.lock has no [[package]] entry for %s (declared in %s) — the lock does not reflect the manifest; it is stale or hand-edited." % (name, tname))
-    src = pkg.get("source")
-    m = re.match(r"^git\+(.+)$", src if isinstance(src, str) else "")
-    if not m:
-        fail("Cargo.lock source for %s is %r, not a git+<airc-url>?rev=<sha> line — the pin did not resolve from airc." % (name, src))
-    lurl, _, query = m.group(1).partition("?")
-    if norm(lurl) != CN:
-        fail("Cargo.lock resolved %s from %r, not the airc repository (%r) — even at a matching SHA that is a different codebase; re-resolve against canary." % (name, lurl, canonical))
-    q = {}
-    for kv in query.split("&"):
-        if "=" in kv:
-            k, v = kv.split("=", 1)
-            q[k] = v
-    qrev = q.get("rev", "").split("#", 1)[0].lower()  # cargo writes git+...?rev=<full>#<abbrev> in lock sources
-    if qrev != rev:
-        fail("Cargo.lock disagrees with Cargo.toml on %s: lock source carries rev=%r but the manifest pins %r — refresh the lock (cargo update) or fix the pin; a declaration and a resolution that differ is exactly what the old text-matching ratchet could not see." % (name, qrev or "(none)", rev))
-
-print("PIN=" + pin)
-PYEOF
-)" || { rc=$?; msg="$(head -1 "$TMP/parse.err" 2>/dev/null || true)"; [ -n "$msg" ] || msg="pin parser failed with exit $rc and no message"; if [ "$rc" = "3" ]; then die 3 "$msg"; else die 2 "$msg"; fi; }
+# ---- 1. the pins, parsed as TOML by pin-fresh-parse (Rust) + cross-checked against Cargo.lock ----
+# Project rule (Joel, via Codex's #6412 review): no Python in a shipped check — stage 1 is the
+# Rust bin pin-fresh-parse on manifest-gen's existing `toml` dependency (no new crates). The
+# first run builds it (a bootstrap tool: serde + toml only); later runs reuse target/.
+# pin-fresh-parse prints exactly one line, PIN=<rev>, on success; contract violations print a
+# "pin-fresh-parse:"-prefixed reason and exit 2. A build failure is an environment problem
+# (exit 3 here) — freshness UNKNOWN is a failure to report, never a pass.
+PARSE_OUT="$(AIRC_REPO_URL="$AIRC_REMOTE" cargo run --quiet --release \
+             --manifest-path "$REPO_ROOT/Cargo.toml" -p manifest-gen --bin pin-fresh-parse \
+             -- "$MANIFEST" "$LOCKFILE" 2>"$TMP/parse.err")" || { rc=$?; msg="$(head -1 "$TMP/parse.err" 2>/dev/null || true)"; [ -n "$msg" ] || msg="pin parser failed with exit $rc and no message"; case "$msg" in pin-fresh-parse:*) die 2 "${msg#pin-fresh-parse: }";; *) die 3 "could not build or run pin-fresh-parse (tools/manifest-gen): $msg — freshness UNKNOWN is a failure to report, never a pass.";; esac; }
 
 case "$PARSE_OUT" in
   PIN=?*) ;;

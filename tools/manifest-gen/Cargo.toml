@@ -9,6 +9,13 @@ description = "Build-time codegen: install-manifest.toml (ONE truth) -> per-plat
 name = "manifest-gen"
 path = "src/main.rs"
 
+[[bin]]
+# Stage 1 of the airc pin-freshness ratchet (tools/scripts/check-airc-pin-fresh.sh, card
+# d892271b): parses Cargo.toml + Cargo.lock as TOML and validates the pins' declaration /
+# resolution agreement. Same deliberately tiny dep surface — no new crates.
+name = "pin-fresh-parse"
+path = "src/pin_fresh_parse.rs"
+
 # Deliberately tiny dep surface — this is a bootstrap tool (M5 pin 3: it is
 # itself a dev-tier manifest module, so the toolchain builds it early/cheap).
 [dependencies]

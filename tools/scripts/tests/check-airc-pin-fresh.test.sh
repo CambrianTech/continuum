@@ -26,6 +26,10 @@
 #                 declaration/resolution cross-check fails loudly where text matching never
 #                 looked. Every fixture that reaches resolution verification carries a
 #                 matching synthetic Cargo.lock; the mismatch fixture corrupts exactly one.
+# Second-round holds (Codex on a05a6360, 2026-12-20) are fixtures too: badfrag / nofrag prove
+# the #fragment — the resolved commit, full 40-hex in real locks — is validated against the
+# rev rather than stripped; forkalias proves an airc-named lock entry at a fork URL fails
+# even when the manifest's own pins are clean.
 
 set -euo pipefail
 
@@ -70,15 +74,16 @@ manifest() { # $1=name, rest = manifest lines; writes $TMP/$1.toml under [worksp
   { printf '[workspace.dependencies]\n'; for line in "$@"; do printf '%s\n' "$line"; done; } > "$TMP/$name.toml"
 }
 airc_line() { printf 'airc-%s = { git = "%s", rev = "%s" }\n' "$1" "$REPO_URL" "$2"; }
-writelock() { # $1=name, then pairs dep=rev → $TMP/$1.lock with matching git+ source lines,
-              # in cargo's REAL format: ?rev=<full>#<abbrev> (the live run caught the suffix)
+writelock() { # $1=name, then pairs dep=rev → $TMP/$1.lock with matching git+ source lines in the
+              # REAL lock format: ?rev=<full>#<fragment>, where the fragment IS the resolved commit —
+              # a full 40-hex one equal to rev (Codex read all 15 real sources at #6491's head).
   local name="$1"; shift
   : > "$TMP/$name.lock"
   printf 'version = 3\n' >> "$TMP/$name.lock"
   for pair in "$@"; do
     local r="${pair#*=}"
     printf '[[package]]\nname = "%s"\nversion = "0.1.0"\nsource = "git+%s?rev=%s#%s"\n\n' \
-      "${pair%%=*}" "$REPO_URL" "$r" "$(printf '%s' "$r" | cut -c1-7)" >> "$TMP/$name.lock"
+      "${pair%%=*}" "$REPO_URL" "$r" "$r" >> "$TMP/$name.lock"
   done
 }
 
@@ -113,6 +118,21 @@ manifest forkpin  "airc-core = { git = \"$FORK_URL\", rev = \"${TIP_SHA}\" }"   
 
 manifest lockmismatch "$(airc_line core "$TIP_SHA")"                                    # manifest says tip…
 writelock lockmismatch airc-core="$SHA_8"                                               # …lock resolved an older rev → exit 2
+
+# second-round holds (Codex on a05a6360): the #fragment IS the resolved commit and must equal
+# the rev; an airc-named entry at a fork URL fails even when the manifest's own pins are clean.
+manifest badfrag "$(airc_line core "$TIP_SHA")"                                         # …but the resolved commit is another one → exit 2
+{ printf 'version = 3\n[[package]]\nname = "airc-core"\nversion = "0.1.0"\nsource = "git+%s?rev=%s#%s"\n' \
+    "$REPO_URL" "$TIP_SHA" "$SHA_8" > "$TMP/badfrag.lock"; }
+manifest nofrag  "$(airc_line core "$TIP_SHA")"                                         # …with no #fragment at all → exit 2
+{ printf 'version = 3\n[[package]]\nname = "airc-core"\nversion = "0.1.0"\nsource = "git+%s?rev=%s"\n' \
+    "$REPO_URL" "$TIP_SHA" > "$TMP/nofrag.lock"; }
+manifest forkalias "$(airc_line core "$TIP_SHA")"                                       # clean manifest pin…
+{ printf 'version = 3\n' > "$TMP/forkalias.lock"
+  printf '[[package]]\nname = "airc-core"\nversion = "0.1.0"\nsource = "git+%s?rev=%s#%s"\n\n' \
+    "$REPO_URL" "$TIP_SHA" "$TIP_SHA" >> "$TMP/forkalias.lock"
+  printf '[[package]]\nname = "airc-lib"\nversion = "0.1.0"\nsource = "git+%s?rev=%s#%s"\n\n' \
+    "$FORK_URL" "$TIP_SHA" "$TIP_SHA" >> "$TMP/forkalias.lock"; }                      # …but a lock alias resolves from a fork → exit 2
 
 # ---- runner -------------------------------------------------------------------------------------
 FAILURES=0
@@ -152,6 +172,9 @@ check "stale line written rev-first is seen (was a false fresh)" 2 revfirst "mix
 check "renamed stale pin is seen by repo URL (was invisible)"    2 renamed  "mixed pins"
 check "fork at the same SHA is refused, never measured"   2 forkpin        "not the airc repository"
 check "lock resolving a different rev fails loudly"       2 lockmismatch   "disagrees with Cargo.toml"
+check "lock #fragment differing from the rev fails loudly" 2 badfrag      "#fragment" "differs from pinned rev"
+check "lock source with no #fragment fails loudly"        2 nofrag       "has no #fragment"
+check "airc-named lock alias at a fork URL fails loudly"  2 forkalias    "fork pointer at resolution level"
 
 if [ "$FAILURES" != "0" ]; then
   echo "FAILED: $FAILURES check(s) on the airc-pin-freshness ratchet (card d892271b)" >&2
