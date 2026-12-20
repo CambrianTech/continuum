@@ -147,7 +147,9 @@ impl Drop for Held {
         // A point's handle that outlives her blocks keeps the mapping, so its file stays too (reclaimed with the
         // instance): only the last holder removes it.
         if Arc::strong_count(&self.slab) > 1 {
-            self.file.take().map(std::mem::forget);
+            if let Some(file) = self.file.take() {
+                std::mem::forget(file);
+            }
         }
     }
 }
