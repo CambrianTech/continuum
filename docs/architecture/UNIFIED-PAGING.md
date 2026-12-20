@@ -450,6 +450,50 @@ of those same blocks:
 - **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
   `.tok` side file (her tokens are already the blocks' `Tokens` form), and the driver `History` checkpoint format,
   whose kept points become blocks whose `Kv` form is kept.
+- **A kept point is a block, and its ladder holds handles** (designed 2026-12-19, not built; card ef91d28c, PR #6451;
+  decided by Codex, the ladder's owner: no interim file per rung). Measured on the M5, 2026-12-17 20:36Z: 85 whole
+  checkpoint copies of parked minds, 5.6 GB, as anonymous host buffers the OS could only swap (Aiko).
+  - *What it is.* A rung's recurrent rows (~63 MiB on the Qwen3.6-35B-A3B) are one `Extent` in a `Slab` whose `Region`
+    is her own mapping on flash (`Region::mapped`), in the subtree the pager already holds for her
+    (`PagerAct::Hold`). The ladder (`driver/history/rungs.rs`) keeps its rule and holds the extent's handle and the
+    rung's end; it holds no bytes and names no file. Her two newest view ends are the same kind of block with a higher
+    worth, so "kept in memory because they rewind every act" is the pager's ranking, not a second storage kind.
+  - *Cool is not a write the driver makes.* A take lands in her mapped region where the device can read it. Its
+    pages are dirty until the OS has written them back: a rung no reader can change is not thereby durable, and only
+    after writeback is it clean cache. Letting it leave memory is the `Mapping` link's demote (its dirty pages written back by the
+    OS, then dropped), started by relief when memory is wanted, least worth first. The driver's step never waits on
+    it: a move answers at once with its `Transfer` and its `Completion` lands as `PagerAct::Landed`.
+  - *Warm is the rewind's demand.* A rewind names the rung it will read; that is an expected read on its block
+    (`Change::Expected`), the pager promotes it (read-ahead through the same link) ranked with every other mind's
+    need, and the rewind proceeds when `Landed` arrives. Nothing is rewritten afterwards: a rung the rewind only read
+    is still clean.
+  - *The three call sites become two verbs and one condition.* Keep (mid-prefill, `Keep::Rung`): put the take in her
+    slab, hand the ladder the handle. Rewind: expect, then read on `Landed`. Stop: nothing is read back; the saved
+    generation is published once every transfer of that generation has settled (the manifest's gate is "all
+    completions for this generation settled", never "the files exist"), so a completion cannot land mid-publish.
+    Settled includes failed and cancelled: only an extent whose transfer succeeded and whose contents validate enters
+    the manifest, and the failure of one the generation requires prevents its publication.
+  - *Pins are short.* An extent is pinned while a transfer or a read is using it, never across its time cold.
+  - *What a consumer never does.* Name a tier, choose when a rung leaves memory, write or read a file, or hold a
+    second copy while a move is in flight (a block's source stays valid until its move lands).
+  - *Refusals are typed and counted.* `PageRefusal` (no link, pinned, not mapped, the OS's error, no room) reaches the
+    ladder as the reason a rung stayed where it was or a rewind could not use it; each is a probe with the mind, the
+    rung's end and the reason. A position that comes back misaligned (`pos + 1 != end`) is refused as today.
+  - *Carried from #6451.* The measurement, the misaligned-position refusal and the thinning rule. The `.ckpr` file
+    kind, `rung_cooling.rs` and the stop's warm-all loop are deleted by this slice.
+  - *The take captures straight into her extent* (answered by Codex, the fork's owner, 2026-12-19 23:51Z; a fork
+    change, not exposed today). `PersonaCheckpoint::new` makes the handle; at a take
+    `llama-memory-recurrent.cpp` reserves owned row buffers (`persona_reserve(out.rs.rows, ...)`, ~:710) and its
+    commit reads each tensor into them (`ggml_backend_tensor_get` into `dst.data() + g * row`, ~:714). The change
+    binds those destinations to validated, disjoint, aligned, pinned slices of her extent before the commit and keeps
+    the capture allocation-free after its checks: no intermediate checkpoint copy. It is still one transfer from the
+    live state to the extent, not zero device traffic. Owner, epoch, lineage, mark and the fences stay.
+  - *One slab per stream.* All five of `History::kept` (two view ends, two learned prefixes, settled) and that
+    stream's rungs lie in the same slab as distinct extents. Aging moves a handle, never bytes; a handle of a stale
+    generation is refused; an extent is not reused while it is leased.
+  - *Gate.* Peak host memory including the transition, and urgent-frame latency while a cool and a warm run beside a
+    serving step, on the M5 and the 5090, against the 5.6 GB that started this; a parked mind's rungs cost no
+    anonymous memory.
 - **Validator:** a mind saved at 200k under layout A and restored where the last N blocks are corrupted or stamped
   under layout B keeps exactly the verified prefix, re-prefills only the rest, and her next tokens equal the
   uninterrupted control's; on the M5 and the 5090.
