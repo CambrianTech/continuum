@@ -448,7 +448,7 @@ impl DeployTrackerModule {
                 if let Some(mut child) = child {
                     // Reap the consumer off the tick and say how it exited — a consumer
                     // that exits before its reboot stops this core is a receipt worth having
-                    // (NothingOwed, RefuseDirty, a failed build: its log names which).
+                    // (NothingOwed, a refusal or a failed build: its log names which).
                     let tip = tip_sha.to_owned();
                     tokio::task::spawn_blocking(move || {
                         let status = child.wait();
@@ -464,21 +464,6 @@ impl DeployTrackerModule {
             }
         }
         Ok(())
-    }
-
-    fn tree_dirty(&self) -> bool {
-        // The same per-tick resolution the source uses; no checkout = nothing to be dirty.
-        let Some(dir) = checkout_now().ok().map(|p| p.to_string_lossy().into_owned()) else {
-            return false;
-        };
-        // TRACKED changes only (an untracked file cannot change what a detached checkout of the
-        // tip builds: the 5090 sat at RefuseDirty behind regenerated ts-rs bindings, 2026-09-19),
-        // judged by the consumer's own predicate, so a moved submodule pointer the consumer
-        // aligns is never dirt here (enrico read RefuseDirty on one for hours, card a1e1af51).
-        let mut args = vec!["-C", dir.as_str()];
-        args.extend(continuum_git::submodules::STATUS_ARGS);
-        let out = crate::system_resources::bounded_command::probe("git", &args, GIT_TIMEOUT);
-        out.stdout_if_ok().map(|s| continuum_git::submodules::has_operator_work(&s)).unwrap_or(false) // unwrap_or: an unreadable git status = assume clean; a real dirty tree still refuses via the guard
     }
 }
 
@@ -549,7 +534,6 @@ impl ServiceModule for DeployTrackerModule {
             checks,
             hold: read_hold(&self.state_dir),
             build_in_flight,
-            tree_dirty: self.tree_dirty(),
             now_ms: now,
         };
 

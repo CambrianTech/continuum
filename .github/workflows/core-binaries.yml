@@ -37,6 +37,7 @@ on:
       - 'tools/scripts/lib/**'
       - 'tools/scripts/shared/cargo-features.sh'
       - '.github/workflows/core-binaries.yml'
+      - '.github/actions/build-revision/**'
       - 'tools/scripts/tests/publish-core-package.test.sh'
       - 'tools/scripts/ci-change-scope.cjs'
       - 'tools/scripts/tests/ci-change-scope.test.cjs'
@@ -116,8 +117,18 @@ jobs:
     name: core binaries (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     # Run 38995887152: Windows core 85m17 + engine 58m32 + package 2m28
-    # exhausted 150m during upload. Allow 30m for publication and runner variation.
-    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 180 || 150 }}
+    # exhausted 150m during upload. The core build has since grown: run 49189714529
+    # (canary b4633f14, 12-14) took core 112m53 + engine 51m24 and finished at ~171m;
+    # run 49782199952 (12-16) took core 121m14 and was cut 56m into the engine build.
+    # An engine-cache MISS (a new runner image changes the key) must finish, because the
+    # engine is saved only after it is built: a miss that times out never publishes, so
+    # every later run misses too (all 15 runs on 12-16 cancelled, canary included).
+    # 240 = core ~121m + engine ~52m + package/upload, with ~60m for growth and variation.
+    # A cache hit restores the engine in seconds, so a hit run takes no longer than before.
+    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 150 }}
+    permissions:
+      contents: write
+      actions: read
     strategy:
       # Every leg runs even when one fails: a broken Intel leg must not hide a good arm64 one.
       fail-fast: false
@@ -151,20 +162,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Pin publication to the consumer build key
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          BUILD_KEY: ${{ inputs.build_key }}
-        run: |
-          set -euo pipefail
-          node --input-type=module -e 'import {resolveBuildKey} from "./tools/scripts/publication-build-key.mjs"; const key=process.env.BUILD_KEY; if(await resolveBuildKey(key,process.cwd()) !== key) throw new Error("requested revision is not a build key");'
-          git merge-base --is-ancestor "$BUILD_KEY" origin/canary
-          git checkout --detach "$BUILD_KEY"
-          git submodule update --init --recursive
-      - name: Record exact build revision
-        shell: bash
-        run: echo "BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/build-revision
+        with:
+          build_key: ${{ github.event_name == 'workflow_dispatch' && inputs.build_key || '' }}
 
       - name: Install Rust toolchain from rust-toolchain.toml
         run: |
@@ -251,13 +251,14 @@ jobs:
               $CONTINUUM_FEATURES
           else
             # The CLI is a socket client and must never link a GPU runtime (core-features.sh),
-            # so it builds separately with its own set, as start-server.sh does.
+            # so it needs its own feature set, which recompiles the whole continuum-core
+            # library: 30m43s here on run 49782199952. The windows-cli job builds it IN
+            # PARALLEL on its own runner and Package receives it, so this leg compiles only
+            # the GPU bins.
             # shellcheck disable=SC2086
             cargo build --locked --manifest-path "$manifest" --release \
               --bin continuum-core-server --bin continuum-mcp --bin forge-custodian \
               $CONTINUUM_FEATURES
-            # shellcheck disable=SC2086
-            cargo build --locked --manifest-path "$manifest" --release --bin continuum $CONTINUUM_CLI_FEATURES
           fi
           if [ "$RUNNER_OS" = Windows ]; then
             # The Windows handoff stages the voice sidecar beside the core and refuses a core
@@ -393,6 +394,31 @@ jobs:
           gh release upload "$tag" --clobber "$RUNNER_TEMP/$archive"
           gh release upload "$tag" --clobber "$RUNNER_TEMP/published-engine.ready"
 
+      # The GPU-free CLI comes from the parallel windows-cli job (Build above). It finishes in
+      # ~35 min, long before this leg's ~90 min core build, so this normally finds it at once.
+      # Its job failing, or 30 min with no artifact, fails this leg: no package without its CLI.
+      - name: Wait for the GPU-free CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for _ in $(seq 1 90); do
+            [ "$(gh api "$api/artifacts?name=core-cli-windows-x86_64" --jq .total_count)" -ge 1 ] && exit 0
+            state="$(gh api "$api/jobs?per_page=100" --jq '.jobs[] | select(.name == "core CLI (windows-x86_64)") | "\(.status) \(.conclusion)"')"
+            case "$state" in completed*) echo "::error::the CLI job ended ($state) without its artifact"; exit 1 ;; esac
+            sleep 20
+          done
+          echo "::error::no CLI artifact after 30 min"; exit 1
+      - name: Receive the GPU-free CLI (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: core-cli-windows-x86_64
+          path: ${{ runner.temp }}/cli
+
       - name: Package
         id: package
         shell: bash
@@ -406,7 +432,10 @@ jobs:
           stage="$RUNNER_TEMP/$name"
           mkdir -p "$stage"
           for bin in continuum-core-server continuum continuum-mcp forge-custodian; do
-            cp "$target_dir/release/$bin$exe" "$stage/"
+            from="$target_dir/release"
+            # A GPU leg's CLI is built by the windows-cli job (Build above).
+            [ "$RUNNER_OS" = Windows ] && [ "$bin" = continuum ] && from="$RUNNER_TEMP/cli"
+            cp "$from/$bin$exe" "$stage/"
           done
           runtime_libs=""
           if [ "$RUNNER_OS" = Windows ]; then
@@ -515,6 +544,79 @@ jobs:
           NAME: ${{ steps.package.outputs.name }}
           DIR: ${{ runner.temp }}
         run: GITHUB_SHA="$BUILD_SHA" bash "$GITHUB_WORKSPACE/tools/scripts/lib/publish-core-package.sh" publish "$DIR" "$NAME"
+
+  # The GPU-free `continuum` CLI of the Windows NVIDIA leg, built beside it instead of after it.
+  # The CLI must never link a GPU runtime (core-features.sh), so it has its own feature set,
+  # which recompiles the whole continuum-core library: 30m43s in series on run 49782199952.
+  # On its own runner it overlaps the leg's core build; the leg's Package step receives it.
+  windows-cli:
+    needs: publication-scope
+    if: ${{ !cancelled() && needs.publication-scope.outputs.publication != 'false' }}
+    name: core CLI (windows-x86_64)
+    runs-on: windows-2022
+    # 30m43s of compile on run 49782199952, plus checkout and the CUDA tree restore.
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/build-revision
+        with:
+          build_key: ${{ github.event_name == 'workflow_dispatch' && inputs.build_key || '' }}
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup show
+      # The same CUDA tree the leg builds in: windows-build-env.sh decides PATH and RUSTFLAGS
+      # from it, so the CLI is compiled in the environment it is packaged with. Only the leg
+      # saves this cache.
+      - name: Restore the CUDA toolkit
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.continuum/cuda-toolkit
+          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
+      - name: Provision the CUDA toolkit
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          . ./tools/scripts/lib/install-common.ps1
+          . ./tools/scripts/lib/win-modules.ps1
+          Mod-CUDA -BuildHost
+      - name: Cache cargo state
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: core-binaries-windows-x86_64-cli
+          cache-on-failure: true
+      - name: Build the CLI
+        shell: bash
+        env:
+          CONTINUUM_PORTABLE_CPU: "1"
+        run: |
+          set -euo pipefail
+          set +u; source tools/scripts/lib/windows-build-env.sh; set -u
+          source tools/scripts/lib/core-features.sh
+          CONTINUUM_NODE_FEATURES="$(published_node_features "Windows-NVIDIA x86_64")"
+          export CONTINUUM_NODE_FEATURES
+          select_core_features "Windows-NVIDIA x86_64"
+          echo "CLI features: '$CONTINUUM_CLI_FEATURES'"
+          # shellcheck disable=SC2086  # the feature string is split on purpose
+          cargo build --locked --manifest-path core/continuum-core/Cargo.toml --release --bin continuum $CONTINUUM_CLI_FEATURES
+          target_dir="$(cargo metadata --manifest-path core/continuum-core/Cargo.toml --format-version 1 --no-deps | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p "$RUNNER_TEMP/cli"
+          cp "$target_dir/release/continuum.exe" "$RUNNER_TEMP/cli/"
+      - name: Hand the CLI to the Windows leg
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-cli-windows-x86_64
+          path: ${{ runner.temp }}/cli/continuum.exe
+          if-no-files-found: error
+          retention-days: 1
 
   # The publish/republish owner's failure paths, proven with a fake gh on every run (PRs too):
   # a clean dispatch can't exercise them (Codex helper on #5043).

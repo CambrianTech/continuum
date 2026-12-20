@@ -24,7 +24,7 @@ use ts_rs::TS;
 use continuum_sage::place::{Act, AskId, Bytes, Need, PlacerCore, TakeAsk};
 
 pub use asks::{Asked, CarveError};
-pub use shrinks::{Elastic, ShrinkDue};
+pub use shrinks::{Completed, Elastic, GrowDue, ShrinkDue};
 
 use super::arbiter::{ArbiterContext, LeaseArbiter};
 use super::consumer::ConsumerFootprint;
@@ -171,6 +171,9 @@ pub struct ResourceLeaseLedger {
     /// What THIS process held of each kind in the accepted reading's own probe tick (card c964c4c3): the
     /// `ours` the step 1 account nets against what the core places.
     ours: BTreeMap<ResourceKind, super::observed::Reading>,
+    /// What this process holds of the files it maps, from its own walk (`resources/mapped`) with its own
+    /// instant; host memory's, so it is netted on [`ResourceKind::Ram`]'s account. `None` before the first.
+    mapped: Option<super::mapped::MappedReading>,
     /// Kinds that draw on another kind's physical bytes ([`CapacitySource::backed_by`]): on unified
     /// memory, VRAM on RAM. Absent: the kind has its own physical backing (a discrete device).
     ///
@@ -289,6 +292,20 @@ impl ResourceLeaseLedger {
         self.ours.insert(kind, sample.ours);
         self.tell();
         true
+    }
+
+    /// Take the latest walk of this process's mapped files if it began after the one held.
+    pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
+        if self.mapped.is_some_and(|held| held.observed >= reading.observed) {
+            return;
+        }
+        self.mapped = Some(reading);
+        self.tell();
+    }
+
+    /// The latest walk of this process's mapped files, or `None` before the first.
+    pub fn mapped(&self) -> Option<super::mapped::MappedReading> {
+        self.mapped
     }
 
     /// What this process held of `kind` in the accepted reading's own probe tick; Unavailable when no
@@ -430,7 +447,7 @@ impl ResourceLeaseLedger {
             return self.capacity(kind).saturating_sub(self.fixed(kind)).min(self.ceiling(pool));
         }
         let on_pool = |of: fn(&Self, ResourceKind) -> u64| {
-            ResourceKind::ALL.into_iter().filter(|at| *at == kind || self.backing.get(at) == Some(&kind)).map(|at| of(self, at)).fold(0, u64::saturating_add)
+            self.kinds().into_iter().filter(|at| *at == kind || self.backing.get(at) == Some(&kind)).map(|at| of(self, at)).fold(0, u64::saturating_add)
         };
         let external = self.physical_used(kind).saturating_sub(on_pool(Self::measured));
         self.capacity(kind).saturating_sub(on_pool(Self::fixed).saturating_add(external))
@@ -700,6 +717,9 @@ impl ResourceLeaseLedger {
         // never more than the lease held: a holder that over-reports must not tell the core it freed more
         // than the lease was (Fable on #6287)
         let freed_bytes = freed_bytes.min(had);
+        if let Some(held) = self.leases.get_mut(lease_id) {
+            held.shrink_issued += 1; // given back: a shrink asked before is answered, settled or superseded
+        }
         if freed_bytes > 0 {
             self.core.apply(&Act::Shrunk { ask, place: kind, by: Bytes(freed_bytes) });
         }
@@ -829,7 +849,7 @@ impl ResourceLeaseLedger {
     /// but `available` stays `capacity − granted`, unchanged by measurement.
     pub fn board(&self) -> LeaseBoard {
         let mut kinds = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.kinds() {
             let capacity_bytes = self.capacity(kind);
             let lease_count = self.leases.values().filter(|held| held.meta.kind == kind).count() as u32;
             let measured_bytes = self.measured(kind);
@@ -877,7 +897,7 @@ impl ResourceLeaseLedger {
         attributions.sort_by(|a, b| {
             a.consumer_id
                 .cmp(&b.consumer_id)
-                .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+                .then_with(|| a.kind.cmp(&b.kind))
         });
 
         LeaseBoard {
@@ -910,6 +930,7 @@ mod account;
 pub use account::{AccountShape, External, HolderAccount, HolderReading, PlaceAccount};
 mod asks;
 mod held;
+mod kinds;
 use held::Held;
 mod shrinks;
 mod told;

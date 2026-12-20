@@ -9,8 +9,7 @@
 //!
 //! Target: Sub-1ms decisions, freeing TypeScript for UI only.
 
-use super::inbox::PersonaInbox;
-use crate::cognition::conversation::types::{InboxMessage, PersonaState, SenderType};
+use crate::cognition::conversation::types::{InboxMessage, SenderType};
 use dashmap::DashSet;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -76,8 +75,6 @@ pub struct PersonaCognitionEngine {
     /// Precomputed `"@" + name_lower` for the @mention substring check.
     /// Same hot-path-amortization story as `name_lower`.
     mention_marker: Box<str>,
-    state: PersonaState,
-    inbox: PersonaInbox,
 
     // Deduplication
     evaluated_messages: DashSet<Uuid>,
@@ -99,8 +96,6 @@ impl PersonaCognitionEngine {
             persona_id,
             name_lower,
             mention_marker,
-            state: PersonaState::new(),
-            inbox: PersonaInbox::new(persona_id),
             evaluated_messages: DashSet::new(),
             shutdown_rx,
         }
@@ -230,20 +225,6 @@ impl PersonaCognitionEngine {
             };
         }
 
-        // Check state-based gating
-        if !self.state.should_engage(message.priority) {
-            return CognitionDecision {
-                should_respond: false,
-                confidence: 0.8,
-                reason: format!(
-                    "State gating: {:?} mood, priority {:.2} too low",
-                    self.state.mood, message.priority
-                ),
-                decision_time_ms: start.elapsed().as_secs_f64() * 1000.0,
-                fast_path_used: true,
-            };
-        }
-
         // Direct mention = always respond
         if self.is_mentioned(&message.content) {
             self.evaluated_messages.insert(message.id);
@@ -277,28 +258,6 @@ impl PersonaCognitionEngine {
             decision_time_ms: start.elapsed().as_secs_f64() * 1000.0,
             fast_path_used: false,
         }
-    }
-
-    /// Enqueue message for processing
-    pub fn enqueue_message(&self, message: InboxMessage) {
-        debug!(
-            "Enqueuing message {} with priority {:.2}",
-            message.id, message.priority
-        );
-        self.inbox.enqueue(message);
-        // Update inbox load
-        // Note: Can't mutate state here without interior mutability
-        // This would be handled by the service loop
-    }
-
-    /// Get current state (for TypeScript to read)
-    pub fn state(&self) -> &PersonaState {
-        &self.state
-    }
-
-    /// Update state from external event
-    pub fn update_state(&mut self, f: impl FnOnce(&mut PersonaState)) {
-        f(&mut self.state);
     }
 
     /// Get persona ID

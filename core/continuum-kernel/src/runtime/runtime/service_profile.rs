@@ -411,30 +411,23 @@ pub fn shutdown_receipt() -> Option<ShutdownReceipt> {
 /// The distinction matters to the caller's exit code: a stop we stopped waiting for is
 /// unknown, and unknown is not success.
 pub async fn await_shutdown(
-    mut rx: tokio::sync::watch::Receiver<Option<ShutdownReceipt>>,
+    rx: tokio::sync::watch::Receiver<Option<ShutdownReceipt>>,
     budget: std::time::Duration,
 ) -> Option<ShutdownReceipt> {
-    if let Some(r) = rx.borrow_and_update().clone() {
-        return Some(r);
-    }
-    let deadline = tokio::time::Instant::now() + budget;
+    // Budget spent: the operation is still running, un-cancelled; unknown is not failure and not success.
+    tokio::time::timeout(budget, shutdown_finished(rx)).await.ok().flatten()
+}
+
+/// The shutdown's terminal receipt, awaited to its own event. `None` only when the operation's owner
+/// is gone, so nothing can ever arrive.
+async fn shutdown_finished(mut rx: tokio::sync::watch::Receiver<Option<ShutdownReceipt>>) -> Option<ShutdownReceipt> {
     loop {
-        match tokio::time::timeout_at(deadline, rx.changed()).await {
-            Ok(Ok(())) => {
-                if let Some(r) = rx.borrow_and_update().clone() {
-                    return Some(r);
-                }
-                // A change that is still `None`: keep waiting.
-            }
-            // THE SENDER IS GONE. `changed()` returns `Err(RecvError)` immediately and
-            // forever once the owner drops, so testing only for the TIMEOUT spun this loop
-            // at full speed until the deadline — burning a core for the whole budget on
-            // the one path where nothing can ever arrive. Found in source review by Astra.
-            Ok(Err(_)) => return None,
-            // Budget spent. The operation is still running, un-cancelled; unknown is not
-            // failure and not success.
-            Err(_) => return None,
+        if let Some(receipt) = rx.borrow_and_update().clone() {
+            return Some(receipt);
         }
+        // THE SENDER IS GONE: `changed()` returns `Err` immediately and forever once the owner drops,
+        // so looping on it would spin a core (found in source review by Astra).
+        rx.changed().await.ok()?;
     }
 }
 
@@ -452,13 +445,12 @@ pub fn signal_runtime() -> Result<Arc<Runtime>, ShutdownUnavailable> {
 pub async fn run_signal_shutdown() {
     // Through the SAME idempotent operation the `system/shutdown` verb triggers, so a
     // signal arriving while the verb is running joins that broadcast instead of starting
-    // a second one over the same state. The bound is deliberately larger than one phase:
-    // three 2s phases run in parallel across modules, so a healthy stop is ~6s worst case
-    // and a tighter cap here would cut off the save phase on any node slow enough to
-    // need it.
+    // a second one over the same state.
     // No time for turns: a signal's deadline is the supervisor's (launchd's ExitTimeOut, a
     // console close), not ours to spend waiting on them. The settle participants still run
-    // (`ShutdownOperation::begin`): the page checkpoint ends on its own events.
+    // (`ShutdownOperation::begin`), each to its own event, and so does this wait: an 8 s cap
+    // here ended the process before the engine's suspend reported, with every mind unsaved
+    // (the M5, 2026-12-11 03:29Z, the memory guard's stop). The supervisor owns the deadline.
     let rt = match signal_runtime() {
         Ok(rt) => rt,
         Err(reason) => {
@@ -467,29 +459,14 @@ pub async fn run_signal_shutdown() {
         }
     };
     let rx = begin_shutdown(&rt, std::time::Duration::ZERO);
-    match await_shutdown(rx, std::time::Duration::from_secs(8)).await {
-        Some(receipt) => {
-            // A signal handler cannot return an exit code to anyone, so the receipt's only
-            // readers are the log and the probe ledger — which is exactly why it is
-            // written here rather than dropped. `_exit` follows immediately.
-            if !receipt.state_is_durable() {
-                eprintln!(
-                    "[continuum-core] STOPPED WITH UNSAVED STATE: {}",
-                    receipt.summary()
-                );
-            }
+    match shutdown_finished(rx).await {
+        // A signal handler cannot return an exit code to anyone, so the receipt's only
+        // readers are the log and the probe ledger — which is exactly why it is
+        // written here rather than dropped. `_exit` follows immediately.
+        Some(receipt) if !receipt.state_is_durable() => {
+            eprintln!("[continuum-core] STOPPED WITH UNSAVED STATE: {}", receipt.summary());
         }
-        None => {
-            // Name the step that never completed (card b5b9bef3): a SIGTERM that joins a stop
-            // already stalled in a settle participant (the M5's page checkpoint, 2026-11-14) must
-            // say so, not only that the save is unknown.
-            let step = match crate::runtime::extensions::settling() {
-                Some(participant) => format!("the `{participant}` settle"),
-                None => "the module save".to_owned(),
-            };
-            eprintln!(
-                "[continuum-core] shutdown did not finish within 8s, stalled in {step} — state durability is UNKNOWN"
-            );
-        }
+        Some(_) => {}
+        None => eprintln!("[continuum-core] the shutdown's owner ended before its receipt: state durability is UNKNOWN"),
     }
 }

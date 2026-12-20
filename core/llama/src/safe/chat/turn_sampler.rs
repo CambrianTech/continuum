@@ -40,6 +40,8 @@ extern "C" {
     /// Her next token, or `LLAMA_TOKEN_NULL` (negative) when a stage refused, with why in `reply`.
     fn continuum_turn_sampler_sample(turn: *mut c_void, ctx: *mut sys::llama_context, idx: i32, reply: *mut Reply) -> i32;
     fn continuum_turn_sampler_free(turn: *mut c_void);
+    #[cfg(test)]
+    fn continuum_turn_sampler_accept(turn: *mut c_void, token: i32, reply: *mut Reply) -> c_int;
 }
 
 /// One turn's sampler state: what she has written so far, as the grammar, the reasoning budget and
@@ -75,6 +77,19 @@ impl TurnSampler {
     }
 }
 
+#[cfg(test)]
+impl TurnSampler {
+    /// `token` accepted as hers with no decode behind it: refused by name when a stage (the grammar, once its
+    /// trigger fired) does not admit it.
+    pub(super) fn accept(&mut self, token: i32) -> Result<(), ChatRefusal> {
+        let mut reply = Reply::new();
+        match unsafe { continuum_turn_sampler_accept(self.ptr.as_ptr(), token, &mut reply) } {
+            0 => Ok(()),
+            _ => Err(reply.refusal("accept")),
+        }
+    }
+}
+
 impl Drop for TurnSampler {
     fn drop(&mut self) {
         unsafe { continuum_turn_sampler_free(self.ptr.as_ptr()) }
@@ -82,10 +97,9 @@ impl Drop for TurnSampler {
 }
 
 impl ChatRender {
-    /// The sampler this render describes for its turn, as llama-server derives one from the same
-    /// chat params: the tool-call grammar and its lazy triggers, the generation prompt, and a
-    /// reasoning budget of `think_budget` tokens bounded by the template's thinking tags (`None`: the
-    /// model's default, unbounded).
+    /// The sampler this render asks for its turn: the session's own sampling (the tool-call grammar, its lazy
+    /// triggers, the preserved tokens and the generation prompt), and a reasoning budget of `think_budget` tokens
+    /// bounded by the template's thinking tags (`None`: the model's default, unbounded).
     pub fn sampler(&self, model: &Model, knobs: SamplingKnobs, think_budget: Option<u32>) -> Result<TurnSampler, ChatRefusal> {
         const STEP: &str = "render sampler";
         let think_budget = match think_budget {
@@ -94,7 +108,7 @@ impl ChatRender {
         };
         let turn = TurnSampling { knobs, think_budget };
         let mut reply = Reply::new();
-        let status = unsafe { continuum_turn_sampler_from_render(model.as_ptr(), self.ptr.as_ptr(), &turn, &mut reply) };
+        let status = unsafe { continuum_turn_sampler_from_render(model.as_ptr(), self.raw(), &turn, &mut reply) };
         Ok(TurnSampler { ptr: reply.taken(STEP, status)? })
     }
 }

@@ -265,7 +265,7 @@ fn main() {
                                     match ctl.write_tiered_plan(
                                         &args.plan,
                                         args.budget_bytes,
-                                        args.window_k,
+                                        Some(args.window_k),
                                         args.pin_top,
                                         args.pin_tier,
                                         args.default_tier,
@@ -316,7 +316,7 @@ fn main() {
                                 match ctl.write_tiered_plan(
                                     &args.plan,
                                     args.budget_bytes,
-                                    args.window_k,
+                                    Some(args.window_k),
                                     args.pin_top,
                                     args.pin_tier,
                                     args.default_tier,

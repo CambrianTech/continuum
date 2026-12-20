@@ -70,6 +70,9 @@ pub const HEURISTIC_PROVIDER_ID: &str = "heuristic";
 pub const HEURISTIC_DEFAULT_MODEL: &str = "heuristic-echo-v1";
 
 
+/// The need each warmup was asked at, in order; its length is how many ran.
+pub type WarmupNeeds = std::sync::Arc<parking_lot::Mutex<Vec<continuum_sage::component::Urgency>>>;
+
 /// The adapter struct itself. No mutable state, no clock access, no
 /// external resources — instances are cheap and interchangeable.
 ///
@@ -91,6 +94,8 @@ pub struct HeuristicInferenceAdapter {
     /// the shared fixture for real act-to-observe integration tests.
     responses: Option<std::sync::Mutex<std::collections::VecDeque<TextGenerationResponse>>>,
     request_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<TextGenerationRequest>>>>,
+    /// Holds the need the newest call arrived with (`inference::need`), so a caller's test proves what it states.
+    need_recorder: Option<tokio::sync::watch::Sender<continuum_sage::component::Urgency>>,
     /// Sleep injected before every `generate_text` returns. 0 (default)
     /// is the production-cheap shape. Setting this is useful for
     /// latency-floor regression tests + simulating slow-network
@@ -110,7 +115,7 @@ pub struct HeuristicInferenceAdapter {
     /// hook that lets the supervisor tests verify the
     /// init-once-handle-then-lease contract without resorting to
     /// bespoke FakeAdapter types.
-    warmup_observer: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    warmup_observer: Option<WarmupNeeds>,
     /// Same shape for `generate_text` — counts substrate-side hot-path
     /// inference calls so tests can assert per-turn counts.
     generate_observer: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
@@ -121,6 +126,9 @@ pub struct HeuristicInferenceAdapter {
     /// reasoned pass; this makes the deterministic adapter able to produce any
     /// decision the parser recognizes.
     canned_response: Option<String>,
+    /// Whether the server it stands for takes `tail_tools` (our fork's gateway does, a stock
+    /// server does not): the cognition tests choose which server her tool epochs run against.
+    takes_tail_tools: bool,
 }
 
 impl HeuristicInferenceAdapter {
@@ -136,6 +144,13 @@ impl HeuristicInferenceAdapter {
         self.request_recorder = Some(recorder);
         self
     }
+
+    /// Publish the need each call arrives with, the newest kept.
+    pub fn with_need_recorder(mut self, recorder: tokio::sync::watch::Sender<continuum_sage::component::Urgency>) -> Self {
+        self.need_recorder = Some(recorder);
+        self
+    }
+
     /// Zero-config constructor — what production code uses.
     pub fn new() -> Self {
         Self::default()
@@ -159,14 +174,14 @@ impl HeuristicInferenceAdapter {
     }
 
     /// Register a shared counter that increments on every `warmup()`
-    /// call. The same `Arc<AtomicUsize>` can be passed to multiple
-    /// adapters so tests can assert substrate-wide warmup invocation
-    /// counts without bespoke factory state.
+    /// call. The same [`WarmupNeeds`] can be passed to multiple
+    /// adapters so tests can assert substrate-wide warmups, and the need
+    /// each one stated, without bespoke factory state.
     pub fn with_warmup_observer(
         mut self,
-        counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        needs: WarmupNeeds,
     ) -> Self {
-        self.warmup_observer = Some(counter);
+        self.warmup_observer = Some(needs);
         self
     }
 
@@ -175,6 +190,12 @@ impl HeuristicInferenceAdapter {
     /// decision (e.g. `"PASS: done"` for the held-work completion edge).
     pub fn with_canned_response(mut self, text: impl Into<String>) -> Self {
         self.canned_response = Some(text.into());
+        self
+    }
+
+    /// Stand for a server that takes `tail_tools` after the messages (our fork's gateway).
+    pub fn with_tail_tools(mut self) -> Self {
+        self.takes_tail_tools = true;
         self
     }
 
@@ -298,8 +319,7 @@ impl HeuristicInferenceAdapter {
             // the rag_inspect inference probe's JSON parser is
             // exercised end-to-end. `will_respond: true` keeps the
             // happy path going.
-            let inner = serde_json::to_string(&plain).expect("plain string serializes");
-            return format!("{{\"will_respond\":true,\"response\":{inner}}}");
+            return serde_json::json!({ "will_respond": true, "response": plain }).to_string();
         }
         if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) = &req.response_format {
             // The smallest value the schema accepts, its strings the echo: a caller's typed parse
@@ -316,11 +336,11 @@ impl HeuristicInferenceAdapter {
         let kind = schema.get("type").and_then(Value::as_str);
         match kind {
             Some("object") => {
-                let required: Vec<&str> = schema
-                    .get("required")
-                    .and_then(Value::as_array)
-                    .map(|names| names.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default(); // unwrap_or_default: a schema with no `required` requires nothing
+                // A schema with no `required` requires nothing.
+                let required: Vec<&str> = match schema.get("required").and_then(Value::as_array) {
+                    Some(names) => names.iter().filter_map(Value::as_str).collect(),
+                    None => Vec::new(),
+                };
                 let properties = schema.get("properties").and_then(Value::as_object);
                 let object = required
                     .into_iter()
@@ -329,7 +349,11 @@ impl HeuristicInferenceAdapter {
                 Value::Object(object)
             }
             Some("array") => {
-                let fewest = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0); // unwrap_or: no minItems allows an empty array
+                // No minItems allows an empty array.
+                let fewest = match schema.get("minItems").and_then(Value::as_u64) {
+                    Some(count) => count,
+                    None => 0,
+                };
                 let item = schema.get("items").map(|items| Self::minimal_instance(items, text));
                 Value::Array(item.into_iter().cycle().take(fewest as usize).collect())
             }
@@ -343,6 +367,10 @@ impl HeuristicInferenceAdapter {
 
 #[async_trait]
 impl AIProviderAdapter for HeuristicInferenceAdapter {
+    fn accepts_tail_tools(&self, _model: &str) -> bool {
+        self.takes_tail_tools
+    }
+
     fn provider_id(&self) -> &str {
         HEURISTIC_PROVIDER_ID
     }
@@ -397,8 +425,8 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
     async fn warmup(&self) -> Result<(), String> {
         // Observer fires before the failure check so tests can assert
         // "warmup was attempted" independent of "warmup succeeded."
-        if let Some(c) = &self.warmup_observer {
-            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(needs) = &self.warmup_observer {
+            needs.lock().push(crate::inference::need::current());
         }
         // Production: succeeds with no-op (default `warmup_failure: None`).
         // Test / diagnostic: caller used `.with_warmup_failure(reason)`
@@ -430,6 +458,9 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
                 .map_err(|_| "request recorder lock poisoned".to_string())?
                 .push(request.clone());
         }
+        if let Some(recorder) = &self.need_recorder {
+            recorder.send_replace(crate::inference::need::current());
+        }
         // Inject real wall-clock if the caller configured a delay. Used
         // by latency-floor regression tests to verify the substrate's
         // turn_latency metric reflects actual elapsed time, and by
@@ -445,14 +476,14 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
                 .pop_front()
                 .ok_or_else(|| "heuristic adapter response script exhausted".to_string());
         }
-        let model = request
-            .model
-            .clone()
-            .unwrap_or_else(|| HEURISTIC_DEFAULT_MODEL.to_string());
-        let text = self
-            .canned_response
-            .clone()
-            .unwrap_or_else(|| Self::build_response_text(&request));
+        let model = match &request.model {
+            Some(model) => model.clone(),
+            None => HEURISTIC_DEFAULT_MODEL.to_string(),
+        };
+        let text = match &self.canned_response {
+            Some(canned) => canned.clone(),
+            None => Self::build_response_text(&request),
+        };
 
         // Token accounting: input = system + all message text;
         // output = response text. Same chars/4 heuristic the rest
@@ -476,10 +507,7 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
         let input_tokens = estimate_prompt_tokens(&input_text);
         let output_tokens = estimate_prompt_tokens(&text);
 
-        let request_id = request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("heuristic-{}", Self::determinism_prefix(&request)));
+        let request_id = request.request_id;
 
         Ok(TextGenerationResponse {
             text,
@@ -503,6 +531,7 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         })
     }
 
@@ -578,6 +607,7 @@ mod tests {
             role: role.to_string(),
             content: MessageContent::Text(text.to_string()),
             name: None,
+            generated: None,
         }
     }
     fn user_msg(text: &str) -> ChatMessage {
@@ -607,15 +637,17 @@ mod tests {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
+            shown: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: None,
             user_id: None,
             room_id: None,
             purpose: None,
             persona_id: None,
             turn_bound: None,
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 
@@ -719,7 +751,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registers_and_round_trips_through_AdapterRegistry() {
+    async fn registers_and_round_trips_through_adapter_registry() {
         let mut registry = AdapterRegistry::new();
         registry.register(std::sync::Arc::new(HeuristicInferenceAdapter::new()), 99);
         assert!(registry.is_registered(HEURISTIC_PROVIDER_ID));
@@ -780,8 +812,9 @@ mod tests {
     async fn routes_through_inference_llm_request_command_surface() {
         use crate::inference::page_ref::ArtifactId;
         use crate::identity::PeerId;
+        use crate::ai::RequestId;
         use crate::inference::llm_module::{
-            CompositionPlan, GenerationBudget, InferenceRequest, InferenceRequestId, SamplingParams,
+            CompositionPlan, GenerationBudget, InferenceRequest, SamplingParams,
         };
         use crate::inference::llm_module_service::{InferenceLlmModule, COMMAND_REQUEST};
         use crate::runtime::service_module::{CommandResult, ServiceModule};
@@ -792,7 +825,7 @@ mod tests {
         let module = InferenceLlmModule::with_adapter(adapter);
 
         let request = InferenceRequest {
-            request_id: InferenceRequestId::new(Uuid::from_u128(7)),
+            request_id: RequestId::of(Uuid::from_u128(7)),
             persona: PeerId::from_uuid(Uuid::from_u128(8)),
             composition: CompositionPlan(ArtifactId::new(Uuid::from_u128(9))),
             prompt_tokens: vec![],

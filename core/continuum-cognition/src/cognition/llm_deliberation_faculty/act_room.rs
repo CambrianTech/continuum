@@ -42,6 +42,13 @@ use super::*;
 /// overflowed, the M5 2026-11-04).
 /// A pass with a measured need carries its grant; one on a node where nothing is measured yet
 /// carries the room its prompt leaves, as an act does, once: its landing is the first measurement.
+/// The cells the engine keeps free past any prompt (its admission refuses `n_tokens() >= n_ctx`,
+/// above): one owner, so the view she is sized to and the request's room count it alike. The view
+/// once sized to `window - reserve` and this check to `window - reserve - 1`, so a view that filled
+/// her window was always one token short here and parked on an unchanged window for good (Soren on
+/// the MacBookPro, 2026-12-12: prompt capacity 34049 > 34048 at context 34048, 0 of 1 completed).
+pub(in super::super) const ENGINE_FREE_CELLS: u32 = 1;
+
 pub(super) fn request_allowance(kind: TurnKind, measured: bool, reserve: u32, window: u32, charged_prompt: usize) -> Result<u32, ShortRoom> {
     let reserve = reserve.max(1);
     match (kind, measured) {
@@ -49,7 +56,7 @@ pub(super) fn request_allowance(kind: TurnKind, measured: bool, reserve: u32, wi
         (TurnKind::Act, _) | (TurnKind::Pass, false) => {
             // The prompt is clamped to the window before the cast, so the cast cannot truncate.
             let prompt = charged_prompt.min(window as usize) as u32;
-            let room = window.saturating_sub(prompt).saturating_sub(1); // the fork's one free cell (above)
+            let room = window.saturating_sub(prompt).saturating_sub(ENGINE_FREE_CELLS);
             match room >= reserve {
                 true => Ok(room),
                 false => Err(ShortRoom { room, reserve, window, prompt }),
@@ -87,6 +94,7 @@ impl LlmDeliberationFaculty {
             // from her past thinks held her at a median 536 tokens and forced her to act mid-thought
             // (the M5, 2026-11-09; Joel: "If you cut off thoughts it totally ruins their mind").
             think: crate::ai::types::Think::ModelDefault,
+            after: None,
         };
         let Some(cap) = request.max_tokens.filter(|_| kind == TurnKind::Act) else {
             return (terms, None);
@@ -138,7 +146,45 @@ impl LlmDeliberationFaculty {
             required_tokens: (short.prompt as usize).saturating_add(short.reserve as usize).saturating_add(1),
             budget_tokens: short.window as usize,
         };
-        Contribution::prompt_capacity_refused(error).with_capacity_readiness(Arc::new(readiness))
+        self.capacity_short(error, Arc::new(readiness))
+    }
+
+    /// A prompt that does not fit her window, never sent: her need goes UP to the orchestrator first. Recorded in the
+    /// demand ledger as at least what this prompt required, which wakes the grants publisher at once
+    /// (`working_set::record_need`), and her turn parks on her window's readiness, so it resumes on the publisher's
+    /// answer: a larger grant, or a fit the start case collapses her view to. Never a give-up the orchestrator does not
+    /// hear (Joel, 2026-12-13: "the orchestrator helps adjust/fit to accommodate").
+    pub(super) fn capacity_short(
+        &self,
+        error: crate::cognition::workspace::PromptCapacityError,
+        readiness: Arc<crate::cognition::workspace::CapacityReadiness>,
+    ) -> Contribution {
+        if let Some(reg) = &self.working_set {
+            let required = u32::try_from(error.required_tokens).unwrap_or(u32::MAX); // unwrap_or: a requirement past u32 is past every trained context, refused below
+            match continuum_context::allocation::NeedWindow::within(required, self.binding.load().trained_context()) {
+                Ok(need) => reg.record_need(
+                    self.persona_id,
+                    crate::cognition::working_set::NeedSample::AtLeast { at_least: need.tokens() },
+                    continuum_base::time::EpochMs::now_or_latest().millis(),
+                ),
+                Err(beyond) => continuum_base::probe!(
+                    class = "persona.need.beyond_trained",
+                    persona = %self.persona_name,
+                    what = "capacity_short",
+                    needed = beyond.needed,
+                    trained = beyond.trained.get(),
+                    "her prompt requires more than the model's trained context: no need recorded"
+                ),
+            }
+        }
+        continuum_base::probe!(
+            class = "delib.prompt.capacity_short",
+            persona = %self.persona_name,
+            required_tokens = error.required_tokens,
+            budget_tokens = error.budget_tokens,
+            "her prompt does not fit her window: her need is reported to the orchestrator and her turn waits on its answer"
+        );
+        Contribution::prompt_capacity_refused(error).with_capacity_readiness(readiness)
     }
 
     /// Her grant moved again (or was withdrawn) after one re-render: she parks until it settles.

@@ -130,6 +130,7 @@ fn snapshot_mapping_is_honest() {
         Some(crate::inference::vision_sidecar::SidecarLane {
             base_url: "http://127.0.0.1:58091/v1".to_string(),
             model_id: "vl-7b".to_string(),
+            sight: crate::inference::vision_sidecar::Sight::Sidecar { window: std::num::NonZeroU32::new(5_184).expect("test: nonzero") },
         }),
     );
     assert_eq!(up.active_model.as_deref(), Some("coder-14b"));
@@ -163,6 +164,7 @@ fn snapshot_mapping_is_honest() {
              address can never publish without verified readiness"
     );
     assert_eq!(up.vision_model.as_deref(), Some("vl-7b"));
+    assert_eq!(up.vision_sidecar_window, Some(5_184), "the ledger reads the window the sidecar was spawned at");
 
     let already = snapshot_from_outcome(
         &EnsureOutcome::AlreadyServing,
@@ -481,6 +483,7 @@ async fn reconcile_is_noop_when_already_serving() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
     });
@@ -603,6 +606,7 @@ async fn no_plan_publishes_empty_snapshot() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
     });

@@ -8,6 +8,5 @@ export type { FirstTokenEmitted } from './FirstTokenEmitted';
 export type { GenerationBudget } from './GenerationBudget';
 export type { InferenceComplete } from './InferenceComplete';
 export type { InferenceRequest } from './InferenceRequest';
-export type { InferenceRequestId } from './InferenceRequestId';
 export type { ResidencyFault } from './ResidencyFault';
 export type { SamplingParams } from './SamplingParams';

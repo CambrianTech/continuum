@@ -3,6 +3,7 @@
 use super::*;
 use crate::inference::planning::window_allocator::Measure;
 use crate::inference::planning::MIN_SERVE_CTX;
+use crate::inference::llama_server::StreamLayout;
 
 /// Owned inputs that passed the reconcile decision guards. The operation remains held
 /// through launch and is moved into the same asynchronous lifecycle task.
@@ -50,7 +51,6 @@ impl ServingDaemonModule {
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
         let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
         let layout = self.server.stream_layout();
-        let sequences = layout.sequences(roster);
         // Each lock is taken and released in its own statement: a guard made inside a call's
         // argument list lives to the end of the statement, so reading the budget there while
         // `seated_for` locks it again deadlocked the reconcile and wedged the core's boot (the M5,
@@ -59,22 +59,48 @@ impl ServingDaemonModule {
         let usable = planned.map_or(0, |b| b.usable_bytes); // map_or: no plan computed yet is no sampled budget, which launch_pool reads as 0 exactly as before
         let seated = self.seated_for(model);
         let footprint = footprint_for(model);
-        // The size is the seated minds' need with the grants' growth margin; the plan's pool only
-        // when no mind is remembered (`host_fit::need_with_growth`).
-        let demand = match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
-            Some(need) => need,
-            None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
-        };
         let released = planned.map_or(0, |b| b.credit.own_bytes()); // map_or: no plan yet credits no running engine
         let device = match planned.map(|b| b.credit) {
             Some(OwnCredit::Included { .. }) => governed_vram_ceiling(&self.resource_daemon),
             Some(OwnCredit::ToApply) | None => boot_device_room(&self.resource_daemon),
         };
         let rooms = host_fit::Rooms { host: self.host_room(released), device };
-        let fit = host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, model.context_window);
+        // The Core holds a whole window per mind it binds at once, as many as fit (`WholeWindows::that_fit`);
+        // a roster's other layouts hold a sequence per mind.
+        // what the Core's own engines measured its streams to cost, at the geometry this launch serves: the model's own
+        // window, as the Core is always launched (`in_process_engine::launch_for`)
+        // keyed by the model file the engine was launched on (`gguf_local_path`, its `SchedulerConfig::model`): the one
+        // name both the engine and this launch hold
+        let cost = model.gguf_local_path.as_ref().and_then(|gguf| {
+            crate::inference::stream_cost::measured(&gguf.display().to_string(), crate::inference::stream_cost::Geometry { n_ubatch: crate::inference::in_process_engine::micro_batch(model), window: model.context_window })
+        });
+        let whole = match layout {
+            StreamLayout::PersonaScheduler => host_fit::WholeWindows::that_fit(footprint.as_ref(), model.context_window, rooms, host_cache_bytes, roster, cost.as_ref()),
+            StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
+        };
+        let sequences = whole.streams;
+        // what decided how many minds one step may carry: the price of one more against the room it had to fit
+        continuum_base::probe!(class = "serving.core.streams", model = %model.id, roster = roster as u64, streams = sequences as u64,
+            measured = ?cost.as_ref().map(|cost| &cost.fixed), next_costs = ?cost.as_ref().and_then(|cost| cost.bytes_for(sequences.saturating_add(1))),
+            weights = ?footprint.as_ref().map(|footprint| footprint.weights_bytes), host = ?rooms.host, device = ?rooms.device, host_cache_bytes = host_cache_bytes,
+            "the minds the Core binds at once, and what one more would have needed");
+        // The size is the seated minds' need with the grants' growth margin; the plan's pool only
+        // when no mind is remembered (`host_fit::need_with_growth`). Each of the Core's streams is a whole window.
+        let demand = match (layout, sequences) {
+            (StreamLayout::PersonaScheduler, _) => u64::from(whole.streams) * u64::from(whole.window),
+            _ => match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
+                Some(need) => need,
+                None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
+            },
+        };
+        let per_mind = matches!(layout, StreamLayout::PersonaScheduler) && cost.as_ref().is_some_and(|cost| cost.holding == crate::inference::weight_residency::KvHolding::PerMind);
+        let fit = match per_mind {
+            true => host_fit::PoolFit::PerMind { demand },
+            false => host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, whole.window),
+        };
         let pool = fit.pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         // `-c` is the CLI's `slots x per-slot`: the pool carried in that shape, not anyone's window.
-        let per_sequence = layout.window(pool, roster, model.context_window);
+        let per_sequence = layout.window(pool, sequences, whole.window);
         EnginePool { per_sequence, sequences, fit }
     }
 
@@ -87,10 +113,21 @@ impl ServingDaemonModule {
     }
 
     /// The host prompt cache a launch of `model` grants now: the one derivation the launch's
-    /// `--cache-ram` and the pool's host fit both read.
-    pub(super) fn launch_prompt_cache(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32) -> PromptCacheGrant {
+    /// `--cache-ram` and the pool's host fit both read. `None` when the model has no footprint:
+    /// its geometry sizes the cache, so there is nothing to launch it with.
+    pub(super) fn launch_prompt_cache(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32) -> Option<PromptCacheGrant> {
+        let fp = footprint_for(model)?;
+        Some(self.prompt_cache_for(model, &fp, served_ctx, lanes))
+    }
+
+    /// The grant for `model` of geometry `fp`: none when the engine's layout holds no prompt cache (by type, not a
+    /// measured zero), otherwise the derivation from the minds who will resume and what the host affords.
+    pub(super) fn prompt_cache_for(&self, model: &crate::model_registry::types::Model, fp: &crate::inference::planning::serving_plan::ModelFootprint, served_ctx: u32, lanes: u32) -> PromptCacheGrant {
+        if !self.server.stream_layout().holds_prompt_cache() {
+            return PromptCacheGrant { mib: 0, one_conversation_mib: 0 };
+        }
         let memory = self.system.memory();
-        derived_prompt_cache_mib(&model.id, footprint_for(model).as_ref(), served_ctx, lanes, memory.total_bytes, memory.available_bytes, self.system.gpu_memory_mode())
+        derived_prompt_cache_mib(&model.id, fp, served_ctx, lanes, memory.total_bytes, memory.available_bytes, self.system.gpu_memory_mode())
     }
 
     pub(super) fn launch_reconciled_plan(&self, launch: ReconcileLaunch) -> Option<JoinHandle<()>> {
@@ -182,7 +219,14 @@ impl ServingDaemonModule {
         // the value changes at relaunch boundaries, never mid-serve, so there
         // is zero flap surface (Law 2 — capacity follows measurement, structure
         // does not).
-        let prompt_cache = self.launch_prompt_cache(&model, served_ctx, lanes);
+        let Some(prompt_cache) = self.launch_prompt_cache(&model, served_ctx, lanes) else {
+            continuum_base::probe!(
+                target: "continuum_core::modules::serving_daemon", class = "serving.launch.no_footprint",
+                model = desired.as_str(),
+                "the model has no footprint (no GGUF geometry on its row or disk), so its prompt cache cannot be sized: not launched"
+            );
+            return None;
+        };
         // Kept beside the grant for the divergence receipt below: the predicate that
         // separates "a bit small" from "structurally cannot cache anything".
         let one_conversation_mib = prompt_cache.one_conversation_mib;
@@ -210,7 +254,8 @@ impl ServingDaemonModule {
             let pool = engine_pool.tokens();
             let need: u64 = self.seated_needs(&model).iter().sum();
             let host = *self.host_settle.lock(); // its own statement: the guard is released before the gate and its probe
-            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need) {
+            let growth = settle::PoolGrowth::of(self.server.stream_layout(), &fit);
+            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need, growth) {
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.launch.await_settle",
                     model = desired.as_str(),
@@ -625,6 +670,7 @@ impl ServingDaemonModule {
                         Some(crate::inference::vision_sidecar::SidecarLane {
                             base_url: serving_v1_url(),
                             model_id: desired.clone(),
+                            sight: crate::inference::vision_sidecar::Sight::MainLane,
                         })
                     } else if persona_floor.is_some_and(|f| served_window > 0 && served_window < f)
                     {
@@ -682,15 +728,6 @@ impl ServingDaemonModule {
                                 );
                                 let free =
                                     sidecar_admissible_bytes(live_free, planned_headroom, physical);
-                                continuum_base::probe!(
-                                    target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_headroom",
-                                    live_free,
-                                    live_free_after_floor = live_free.saturating_sub(host_os_floor_bytes(physical)),
-                                    planned_headroom,
-                                    admissible = free,
-                                    need_bytes = cand.need_bytes,
-                                    "sidecar admission reads the tighter of the live free read (minus the OS floor) and the planned headroom"
-                                );
                                 match sidecar::plan_sidecar(false, Ok(cand), free) {
                                     sidecar::SidecarVerdict::Spawn => {
                                         let mut slot = sidecar_slot.lock().await;
@@ -699,12 +736,6 @@ impl ServingDaemonModule {
                                         } else {
                                             match sidecar::ensure_sidecar(&mut slot, cand).await {
                                                 Ok(lane) => {
-                                                    continuum_base::probe!(
-                                                        target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_up",
-                                                        model = lane.model_id.as_str(),
-                                                        base_url = lane.base_url.as_str(),
-                                                        "vision sidecar verified — personas can see",
-                                                    );
                                                     Some(lane)
                                                 }
                                                 Err(why) => {

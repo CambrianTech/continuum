@@ -60,9 +60,14 @@ pub fn state<T: Send + Sync + 'static>(topic: TopicName) -> (Publisher<T>, Reade
 impl<T: Send + Sync + 'static> Publisher<T> {
     /// Replace the value; every reader sees it, every attached worker is woken. Returns its revision.
     pub fn publish(&mut self, value: T, provenance: Provenance) -> InputRevision {
+        self.publish_shared(Arc::new(value), provenance)
+    }
+
+    /// [`Self::publish`] a value its writer also holds: the readers get the same handle, never a copy.
+    pub fn publish_shared(&mut self, value: Arc<T>, provenance: Provenance) -> InputRevision {
         self.published += 1;
         let revision = InputRevision { topic: self.topic, through: self.published };
-        self.tx.send_replace(Some(Snapshot { value: Arc::new(value), revision, provenance }));
+        self.tx.send_replace(Some(Snapshot { value, revision, provenance }));
         revision
     }
 
@@ -84,6 +89,21 @@ impl<T: Send + Sync + 'static> Reader<T> {
             let newest = self.rx.borrow_and_update().clone();
             if let Some(snapshot) = newest {
                 return Ok(snapshot);
+            }
+        }
+    }
+
+    /// The first value, the current one included, that `wanted` accepts: a wait that ends on the writer saying what it
+    /// waits for, never on a timer. [`Ended`] when the writer goes away first.
+    pub async fn wait_for(&mut self, wanted: impl Fn(&T) -> bool) -> Result<Snapshot<T>, Ended> {
+        let current = self.rx.borrow_and_update().clone(); // the borrow ends before the await
+        if let Some(current) = current.filter(|snapshot| wanted(&snapshot.value)) {
+            return Ok(current);
+        }
+        loop {
+            let next = self.changed().await?;
+            if wanted(&next.value) {
+                return Ok(next);
             }
         }
     }

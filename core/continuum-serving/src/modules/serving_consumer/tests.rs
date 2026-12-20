@@ -40,6 +40,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let intent = ServingIntent::new(None);
         // Flat resident estimate — the shape (window, lanes) is ignored here so the
@@ -165,6 +166,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let intent = ServingIntent::new(None);
         let footprint_of: FootprintFn =
@@ -324,6 +326,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let footprint_of: FootprintFn = Arc::new(move |id: &str, window: u32, lanes: u32, _grant: u32| {
             *seen_w.lock() = Some((id.to_string(), window, lanes));
@@ -439,6 +442,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let intent = ServingIntent::new(None);
         let pin_rx = intent.subscribe();

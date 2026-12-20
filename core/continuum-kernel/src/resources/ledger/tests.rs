@@ -338,10 +338,10 @@
     #[test]
     fn renew_extends_active_rejects_expired() {
         let mut ledger = ResourceLeaseLedger::new();
-        ledger.set_capacity(ResourceKind::Disk, 1_000);
+        ledger.set_capacity(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 1_000);
         ledger
             .acquire(
-                &req("serving", ResourceKind::Disk, 500, ReclaimPolicy::Graceful),
+                &req("serving", ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 500, ReclaimPolicy::Graceful),
                 "d1".into(),
                 0,
             )

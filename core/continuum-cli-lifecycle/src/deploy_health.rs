@@ -197,7 +197,6 @@ pub enum RefusalKind {
     /// A particular published candidate has not passed source authorization yet.
     SourceAuthorization,
     ResourceAdmission,
-    CheckoutDirty,
     AttemptsExhausted,
     HandoffFailed,
 }

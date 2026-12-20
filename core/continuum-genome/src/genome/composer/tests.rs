@@ -55,6 +55,24 @@ fn scale(sel: &Selection, name: &str) -> f64 {
     sel.phenotype.scale_of(&format!("/genes/{name}.gguf"))
 }
 
+// what this catches (the M5, 2026-11-29 17:39:05, Cormac's ask): the embedder failed (its VRAM
+// lease refused) and returned an empty vector; read as a perception, every gene ran unrouted at
+// 1.0, a new signature, and her whole context re-prefilled. An empty embedding is no perception:
+// she keeps her held genes bit-identical, changed=false.
+#[test]
+fn a_failed_embedding_keeps_her_held_genes_bit_identical() {
+    let near = signature([1.0, 0.0, 0.0], Some(0.5));
+    let far = signature([0.0, 1.0, 0.0], Some(0.5));
+    let previous = [ran("near", 0.73), ran("far", 0.27)];
+    let need = perceived(Uuid::nil(), SPACE, &[], None);
+    assert!(need.is_none(), "an empty embedding is no perception");
+    let candidates: Vec<Candidate<'_>> =
+        [("near", Some(&near)), ("far", Some(&far))].iter().map(|(n, s)| Candidate { gene: gene(n), signature: *s }).collect();
+    let sel = select(need.as_ref(), &candidates, candidates.len(), &held(&previous));
+    assert!(!sel.changed, "her gene set is unchanged");
+    assert_eq!((scale(&sel, "near"), scale(&sel, "far")), (0.73, 0.27), "her held scales, bit-identical");
+}
+
 // what this catches: the one-gene `max_by` (rung 0) and the every-gene-at-1.0 composer the
 // design replaced. Two genes the turn is inside BOTH apply, the nearer one heavier, their scales
 // a / max(1, Σa); a far gene stays off; one gene alone runs at its depth, never above 1.0.

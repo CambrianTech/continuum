@@ -23,7 +23,8 @@ use std::sync::{Arc, LazyLock};
 
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
-use continuum_sage::component::{Bus, Key, Need, Owner, Taken, Teller};
+use continuum_sage::component::{Bus, Key, Need, Taken, Teller};
+use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
 use parking_lot::RwLock;
 
 use uuid::Uuid;
@@ -49,13 +50,6 @@ pub const CALLING: TopicName = TopicName("mind/calling");
 /// Her awareness strip, on her mind's bus: every activity's moment and unread, her continuation, her
 /// dial. The one copy her readers and her parts read (her digest watches it).
 pub const AWARENESS: TopicName = TopicName("mind/awareness");
-
-/// How many room events her parts keep unheard while busy: as many as her room view keeps
-/// unperceived, so the stage before her senses never holds less than they do.
-const UNHEARD: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(super::perception_region::UNPERCEIVED_CAP) {
-    Some(unheard) => unheard,
-    None => std::num::NonZeroUsize::MIN,
-};
 
 /// Where her verbs and readers reach her senses. Cheap to clone.
 #[derive(Clone)]
@@ -85,7 +79,7 @@ impl Handle {
     /// When anything she perceives last moved (the newest timed event across her activities);
     /// `None` before any has.
     pub fn moved_at_ms(&self) -> Option<u64> {
-        self.awareness.latest()?.value.lines.iter().map(|line| line.last_activity_ms).filter(|ms| *ms > 0).max()
+        self.awareness.latest()?.value.lines.iter().filter_map(|line| line.last_activity_ms).max()
     }
 
     /// What calls her now.
@@ -112,12 +106,45 @@ impl Handle {
     }
 }
 
+/// Why her parts did not start: a topic of hers already has a writer, two of her parts say one topic at
+/// different reaches, or another owner of her mind already runs.
+#[derive(Debug)]
+pub enum Unstarted {
+    Taken(Taken),
+    Reach(ReachConflict),
+    /// Another owner of her mind already runs in this process.
+    AlreadyRunning(AlreadyRunning),
+    /// She has no persistent home here, so her durable mind state cannot be read.
+    NoHome,
+}
+
+impl From<Taken> for Unstarted {
+    fn from(taken: Taken) -> Self {
+        Self::Taken(taken)
+    }
+}
+
+impl From<AlreadyRunning> for Unstarted {
+    fn from(running: AlreadyRunning) -> Self {
+        Self::AlreadyRunning(running)
+    }
+}
+
+impl From<ReachConflict> for Unstarted {
+    fn from(conflict: ReachConflict) -> Self {
+        Self::Reach(conflict)
+    }
+}
+
+
 /// A resident: her identity, her handle, and the owner of her parts on her own mind's bus. Dropping
 /// her takes her off the feed and stops every part.
 pub struct Resident {
     persona: Uuid,
     handle: Handle,
-    parts: Owner,
+    parts: Mind,
+    /// Her hands, linked so a batch of her calls reaches them; unlinked when she stops.
+    _hands: crate::cognition::mind_parts::LinkedHands,
 }
 
 impl Resident {
@@ -154,6 +181,26 @@ impl Drop for Resident {
 
 static RESIDENTS: LazyLock<RwLock<HashMap<Uuid, Handle>>> = LazyLock::new(Default::default);
 
+/// Her parts, started once by her host: her perception region read from her durable mind state (her
+/// private continuation from her sealed store when no open one was saved), then [`start`].
+pub fn boot(
+    persona: Uuid,
+    agent_name: &str,
+    reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>,
+) -> Result<Resident, Unstarted> {
+    let dir = mind_dir(persona).ok_or(Unstarted::NoHome)?;
+    // Turn budget 0: the awareness strip's context share is unread until her Wake consumer composes it.
+    let mut region = PerceptionRegion::boot(airc_core::PeerId::from_uuid(persona), &dir, 0);
+    // Her private continuation is never in mind-state.json; it is sealed in her mind store
+    // (PRIVACY-OF-THOUGHT.md sink 10).
+    if region.continuation().is_none() {
+        if let Some(private) = crate::persona::mind_store::sealed_continuation(persona) {
+            region.restore_private_continuation(private);
+        }
+    }
+    start(persona, agent_name, region, Some(reader))
+}
+
 /// Start her parts on her own mind's bus: her thread of each room, hearing the one feed and reading
 /// a room's history through `reader` (her airc runtime; `None` where she has none here); her senses
 /// on `region`, hearing what her thread took in; and her channel digest watching what her senses
@@ -163,7 +210,7 @@ pub fn start(
     agent_name: &str,
     mut region: PerceptionRegion,
     reader: Option<Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>>,
-) -> Result<Resident, Taken> {
+) -> Result<Resident, Unstarted> {
     let now = EpochMs::now().millis();
     // A saved continuation calls her with `Resume` first; asking the region once takes it.
     let resume_pending = matches!(region.wake_for(now), Some(crate::cognition::conversation::Wake::Resume));
@@ -172,7 +219,7 @@ pub fn start(
     let awareness = bus.reader::<AwarenessSnapshot>(AWARENESS, Key::ONE);
     // Her thread starts with the rooms her saved mind state holds, so no line in them can reach the
     // feed before she threads it.
-    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, UNHEARD, &region.activities())?;
+    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &region.activities())?;
     let senses = Senses {
         persona,
         peer: airc_core::PeerId::from_uuid(persona),
@@ -186,11 +233,23 @@ pub fn start(
         due_at: None,
         resume_pending,
         served_due: None,
+        speakers: std::collections::HashMap::new(),
+        slack: continuum_sage::component::Slack::default(),
     };
-    let mut parts = Owner::with_bus(Arc::clone(&bus), OwnerId(persona), now);
+    let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now)?;
     // Her senses first, so they are listening before her thread hands anything on.
-    let senses = parts.start(senses);
-    let thread = parts.start(thread);
+    let senses = parts.start(senses)?;
+    let thread = parts.start(thread)?;
+    // her Detectors: they hear her acts on mind/acted and say her runs of empty acts and of one repeated act
+    parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
+    parts.start(crate::cognition::mind_parts::Repetition::new(&bus)?)?;
+    // her Appraiser of progress: it hears how her calls went on mind/observed and says where she is getting better
+    parts.start(crate::cognition::mind_parts::Curiosity::new(&bus)?)?;
+    // her Hands: every committed call of hers runs here as a SAGE call with a handle, said on mind/task
+    let hands = parts.start(continuum_sage::call::Hands::<crate::cognition::mind_parts::CommandCall>::new(&bus)?)?;
+    let hands = crate::cognition::mind_parts::link_hands(persona, hands, Arc::clone(&bus));
+    // Settle, in shadow mode: it decides on each act and says its choice; nothing acts on it yet
+    parts.start(crate::cognition::mind_parts::SettlePart::new(&bus, &crate::cognition::mind_parts::settle_log(persona))?)?;
     // Her channel digest; absent where no runtime registry exists to page her room from (a test).
     if let Some(registry) = crate::persona::PersonaAircRuntimeRegistry::try_global() {
         parts.start(digest::Digest {
@@ -199,12 +258,12 @@ pub fn start(
             personas: Arc::new(registry),
             digests: crate::cognition::channel_substrate::global_channel_digest_buffer(),
             built: continuum_sage::component::LastSeen::default(),
-        });
+        })?;
     }
     let handle = Handle { senses, thread, bus, awareness, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
-    Ok(Resident { persona, handle, parts })
+    Ok(Resident { persona, handle, parts, _hands: hands })
 }
 
 /// Every resident's parts' numbers, the longest-waiting part first in each.

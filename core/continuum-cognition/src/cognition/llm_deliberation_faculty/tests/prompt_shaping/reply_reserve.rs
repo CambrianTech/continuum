@@ -150,7 +150,7 @@ fn an_unmeasured_mind_reserves_a_reply_not_a_fraction_of_her_window() {
 // at settlement.
 #[test]
 fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
-    use crate::cognition::working_set::EmissionStop;
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission};
     let persona = Uuid::new_v4();
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let window: u32 = 29_440;
@@ -170,24 +170,24 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
     let cold = wanted(persona, 0);
     assert_eq!(cold, 1, "nothing measured on this node: only the cell a reply begins in, never a guessed size");
     // (a) one landed turn is measured: its p90 is that turn, and it replaces the prior
-    reg.record_emission_in_memory(persona, 2_500, 0, EmissionStop::Landed, 1);
+    reg.record_emission_in_memory(persona, MeasuredEmission::new(2_500, 0, EmissionStop::Landed), 1);
     assert_eq!(wanted(persona, 0), 2_500);
     // (b) measured: the p90, as measured (the claim's growth is its headroom) — measurement
     // GROWS a reply-sized prior rather than shaving a half-window default down.
-    reg.record_emission_in_memory(persona, 1_200, 0, EmissionStop::Landed, 2);
-    reg.record_emission_in_memory(persona, 2_500, 0, EmissionStop::Landed, 3);
+    reg.record_emission_in_memory(persona, MeasuredEmission::new(1_200, 0, EmissionStop::Landed), 2);
+    reg.record_emission_in_memory(persona, MeasuredEmission::new(2_500, 0, EmissionStop::Landed), 3);
     let measured = wanted(persona, 0);
     assert_eq!(measured, 2_500);
     assert!(measured > cold);
     // (c) a 40-token ack claims the reply floor, never less
     let quiet = Uuid::new_v4();
     for t in 1..=3 {
-        reg.record_emission_in_memory(quiet, 40, 0, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(quiet, MeasuredEmission::new(40, 0, EmissionStop::Landed), t);
     }
     assert_eq!(wanted(quiet, 0), 40, "her measured answer, never a constant floor");
     // (d) a turn cut mid-answer at 5,000 is a bound of 5,000: her answer's room is the
     // median past it, 10,000 — a citizen who needs the room has it on the next turn.
-    reg.record_emission_in_memory(persona, 5_000, 0, EmissionStop::CutMidAnswer, 4);
+    reg.record_emission_in_memory(persona, MeasuredEmission::new(5_000, 0, EmissionStop::CutMidAnswer), 4);
     assert_eq!(wanted(persona, 0), 10_000);
     let view = faculty.prompt_view_within(&Workspace::new("continue"), window);
     assert!(view.completion_reserve >= 10_000, "the grant holds the grown claim: {}", view.completion_reserve);
@@ -209,13 +209,13 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
     let room = Uuid::new_v4();
     concern.activity_room_id = room;
     wm.set_scope(Some("owned-workspace".into()));
-    let cut = reg.record_emission_in_memory(quiet, 2276, 965, EmissionStop::CutMidAnswer, 10);
+    let cut = reg.record_emission_in_memory(quiet, MeasuredEmission::new(2276, 965, EmissionStop::CutMidAnswer), 10);
     assert_eq!(cut.peak_tokens, 2276, "the peak is what was written");
     wm.retain_truncated_emission(room, cut.peak_tokens);
     // Past her whole ring of reads, so the cut's bound ages out of the ordinary need too.
     let reads = [871, 1120, 400].into_iter().chain(std::iter::repeat(300).take(crate::cognition::working_set::NEED_SAMPLES));
     for (tick, tokens) in reads.enumerate() {
-        reg.record_emission_in_memory(quiet, tokens, 0, EmissionStop::Landed, 11 + tick as u64);
+        reg.record_emission_in_memory(quiet, MeasuredEmission::new(tokens, 0, EmissionStop::Landed), 11 + tick as u64);
         assert!(wanted(quiet, wm.pending_emission_peak(room)) >= cut.peak_tokens,
             "the claim retains at least the measured cut as demand through intermediate reads");
         assert!(quiet_faculty.prompt_view_within(&concern, window).completion_reserve >= cut.peak_tokens,
@@ -245,7 +245,7 @@ fn measured_reserve_recovers_past_a_censored_large_reply() {
     let persona = Uuid::new_v4();
     let reg = crate::cognition::working_set::WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 16_384, 0, crate::cognition::working_set::EmissionStop::CutMidAnswer, tick);
+        reg.record_emission_in_memory(persona, crate::cognition::working_set::MeasuredEmission::new(16_384, 0, crate::cognition::working_set::EmissionStop::CutMidAnswer), tick);
     }
     // A censored sample is a bound; the need is the median past it, twice what was written.
     let need = reg.need_of(persona).expect("three measured turns");
@@ -295,7 +295,7 @@ fn stable_framing_serializes_before_higher_salience_volatile_grounding() {
     // Stable standing-framing bids LOWER salience but is session-stable.
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("room-roster".to_string()),
+            FacultyId::Custom("room-roster".into()),
             "STABLE_ROSTER: alice, bob, carol present",
             0.5,
             "framing",
@@ -415,7 +415,7 @@ fn stable_tier_bytes_are_identical_however_salience_ranks_them() {
             "recalled",
         ));
         ws.broadcast.push(Contribution::context(
-            FacultyId::Custom("affect".to_string()),
+            FacultyId::Custom("affect".into()),
             "VOLATILE_AFFECT: mild time pressure",
             sal.1,
             "felt",
@@ -529,7 +529,7 @@ fn a_block_its_source_cut_short_says_so_even_when_every_part_fits() {
     assert!(cut.contains("+ more not shown (context budget)"), "a further cut must count what it left out PLUS the source's remainder\n{cut}");
     assert!(!cut.contains("to see all 62"), "the delivered parts are not the source's total\n{cut}");
     let empty = render(
-        Contribution::context(FacultyId::Custom("room-board".to_string()), String::new(), 0.5, "nothing fit".to_string())
+        Contribution::context(FacultyId::Custom("room-board".into()), String::new(), 0.5, "nothing fit")
             .with_expand_command(Some("work/list"))
             .with_source_truncated(true),
         4_000,
@@ -642,7 +642,7 @@ fn an_indivisible_top_salience_block_can_lose_its_slot_to_a_cheaper_lesser_one()
         .collect::<Vec<_>>()
         .join("\n");
     ws.broadcast.push(Contribution::context(
-        FacultyId::Custom("workspace-map".to_string()),
+        FacultyId::Custom("workspace-map".into()),
         map_body.clone(),
         0.90,
         "map",
@@ -655,8 +655,8 @@ fn an_indivisible_top_salience_block_can_lose_its_slot_to_a_cheaper_lesser_one()
     // no 0.30 to lose to. The first cut of this test used one, which is why it
     // passed against a sensor that could not fire in production.
     ws.broadcast.push(Contribution::context(
-        FacultyId::Custom("recall".to_string()),
-        "you once renamed a file".to_string(),
+        FacultyId::Custom("recall".into()),
+        "you once renamed a file",
         0.90,
         "recall",
     ));
@@ -702,7 +702,7 @@ fn an_indivisible_contribution_is_still_dropped_whole_never_cut_mid_content() {
         .repeat(4);
     ws.broadcast.push(Contribution::context(
         FacultyId::Recall,
-        engram.clone(),
+        engram,
         0.9,
         "recalled",
     ));
@@ -770,7 +770,7 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     // Standing framing is the room's: it rides her messages, never the system message.
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("room-roster".to_string()),
+            FacultyId::Custom("room-roster".into()),
             "ROSTER: alice, bob present",
             0.5,
             "framing",
@@ -781,7 +781,7 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     // thoughts reach the prompt from working memory itself, as a source of her view.)
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("scratchpad".to_string()),
+            FacultyId::Custom("scratchpad".into()),
             "Your recent thinking (working memory):\n- I wrote login.html first",
             0.7,
             "wm",
@@ -818,7 +818,7 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     ws.broadcast.pop();
     ws.broadcast.push(
         Contribution::context(
-            FacultyId::Custom("scratchpad".to_string()),
+            FacultyId::Custom("scratchpad".into()),
             "Your recent thinking (working memory):\n- I wrote login.html first\n- Then I read it back to verify",
             0.7,
             "wm",
@@ -837,15 +837,22 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     );
 }
 
-// what this catches: a cut answer whose floor is only its bound. The bound is what she wrote
-// before the cap, so a retried write of the same size would be cut at the same token: the act's
-// FLOOR holds the cut answer's median past it (`OutputNeed::answer_room`), with or without a
-// measured rate, and the want adds no second factor on top of it.
+// what this catches: a cut answer's bound as a REFUSAL floor. The bound is what she wrote before
+// the cap, so a retried write of the same size needs more: her reply WANTS the cut answer's median
+// past it (`OutputNeed::answer_room`), with or without a measured rate, and no second factor. Her
+// FLOOR is what her landed turns measured (`OutputNeed::landed`): Benchy's answer cut inside a
+// 338-token loop recorded 154k, its median 309k outgrew his 262k window, and every act after it
+// was refused before it could land the turns that age the bound out (the M5, 2026-12-04 01:07Z,
+// `delib.act.output_shortfall needed=326285 window=262144`).
 #[test]
-fn a_cut_answer_floor_holds_its_median_past_the_bound() {
+fn a_cut_answer_raises_what_her_reply_wants_never_what_refuses_her() {
     let need = crate::cognition::working_set::OutputNeed { reasoning: 400, answer: 200, turns: 16, reasoning_at_least: None, answer_at_least: Some(300) };
     for time_term in [Some(10_000), None] {
         let claim = reply_claim(TurnKind::Act, Some(need), 0, false, false, time_term);
-        assert_eq!((claim.min_tokens, claim.max_tokens), (1_000, 1_000), "her think plus the cut answer's median, once ({time_term:?})");
+        assert_eq!((claim.min_tokens, claim.max_tokens), (600, 1_000), "floor her landed think plus answer, want the cut answer's median once ({time_term:?})");
     }
+    let looped = crate::cognition::working_set::OutputNeed { reasoning: 3_000, answer: 900, turns: 16, reasoning_at_least: None, answer_at_least: Some(154_483) };
+    let claim = reply_claim(TurnKind::Act, Some(looped), 0, false, false, None);
+    assert_eq!(claim.floor_tokens, 3_900, "a bound past any window she has never becomes her floor");
+    assert!(claim.max_tokens > 262_144, "it stays a want, taking room by priority");
 }

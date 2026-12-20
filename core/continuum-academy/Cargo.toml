@@ -17,6 +17,7 @@ continuum-cognition = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-hands = { workspace = true }
+continuum-host = { workspace = true } # cow_clone: the exam world cp spelling
 continuum-live = { workspace = true }
 continuum-memory = { workspace = true }
 continuum-perception = { workspace = true }

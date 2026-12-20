@@ -20,6 +20,12 @@ impl std::fmt::Display for UnderSuperuser {
 
 impl std::error::Error for UnderSuperuser {}
 
+/// The one rendering into install's String channel (the verb's base shape): the typed fact stays
+/// matchable here; a caller on the String channel takes it with a bare `?`.
+impl From<UnderSuperuser> for String {
+    fn from(e: UnderSuperuser) -> String { e.to_string() }
+}
+
 /// Refuse an install run whole as the superuser, asked before anything stops or writes, so a refused install leaves
 /// the running core as it was.
 pub fn refuse_superuser() -> Result<(), UnderSuperuser> {

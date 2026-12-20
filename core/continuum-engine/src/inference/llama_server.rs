@@ -88,8 +88,6 @@ mod learn_ledger;
 pub use learn_ledger::{LearningEngine, GrantRefusal, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
 mod learn_residency;
 pub use learn_residency::{CoveringLease, LeaseKind, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
-mod gene_pages;
-pub use gene_pages::{gene_seats, page_gene, GeneMove, GenePageError, GeneSeat};
 pub(crate) use genome::gene_stage_name;
 #[cfg(test)]
 use genome::genome_paths_of;
@@ -138,7 +136,7 @@ pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready,
 #[cfg(test)]
 pub(crate) use progress::Condemnations;
 pub(crate) use progress::until_condemned_on;
-pub use slot_work::{engine_work, in_flight_slot, slot_advanced, slot_work, GenerationKey, InFlightSlot, SlotWork};
+pub use slot_work::{engine_work, in_flight_slot, slot_advanced, slot_work, InFlightSlot, SlotWork};
 pub(crate) use slot_work::{engine_begin, engine_ended, engine_step};
 pub(crate) use slot_work::InFlightSlotGuard;
 #[cfg(test)]

@@ -1,6 +1,9 @@
 //! The semantic distiller: N related episodic engrams in, one durable fact out.
 
 use super::*;
+use crate::ai::types::ResponseFormat;
+use super::lesson_room::LessonRoom;
+use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
 ///
@@ -49,7 +52,7 @@ pub enum DistillError {
     #[error(transparent)]
     Unreadable(#[from] UnreadableLesson),
     /// No act of hers has a measured output need yet, so no bound can be derived: the pass waits
-    /// for her first act, the cluster kept (`lens_terms`).
+    /// for her first act, the cluster kept (`LessonRoom::for_mind`).
     #[error("no measured act need for this mind yet: the distillation waits for her first act")]
     Unmeasured,
     /// The lesson's response schema did not serialize, so no request can hold her answer to it.
@@ -241,7 +244,7 @@ impl SemanticDistiller {
         //
         // Measured on BigMama: one user message of 141,984 approx tokens against
         // a 25,344-token served slot - 5.6x over, and every overshoot was
-        // timestamp-identical to a dream.cluster.budgeted row. The slot rejects
+        // timestamp-identical to a row saying the cluster was cut to its budget. The slot rejects
         // it, so the pass yields nothing and the engrams stay unconsolidated.
         //
         // A floor is reserved for beliefs so supersession cannot be starved to
@@ -314,83 +317,46 @@ impl SemanticDistiller {
         // The shape she answers in, from the type the engine holds the answer to (`lesson`).
         block.push_str("\n\n");
         block.push_str(&DistilledLesson::instruction());
-        if kept_n < sources.len() {
-            tracing::info!(
-                probe_class = "dream.cluster.budgeted",
-                cluster = sources.len(),
-                kept = kept_n,
-                budget_chars = self.max_observation_chars,
-                "dream cluster exceeded the served slot budget — distilling the first \
-                 {kept_n} engrams, deferring the rest (never overflow the slot, #175)"
-            );
-        }
-
-        // Sized and thought from her measured need (`lens_terms`); the answer held to the lesson.
-        let (max_tokens, think) = lens_terms(persona_id)?;
-        let request = TextGenerationRequest {
-            messages: vec![ChatMessage::text("user", block)],
-            system_prompt: Some(lens.system_prompt.to_string()),
-            model: self.model.clone(),
-            provider: None,
-            temperature: None,
-            max_tokens: Some(max_tokens),
-            top_p: None,
-            top_k: None,
-            repeat_penalty: None,
-            frequency_penalty: None,
-            repeat_last_n: None,
-            stop_sequences: None,
-            tools: None,
-            tail_tools: None,
-            view_messages: None,
-            tool_choice: None,
-            response_format: Some(DistilledLesson::format(listed)?),
-            active_adapters: None,
-            request_id: None,
-            user_id: None,
-            room_id: None,
-            purpose: Some(lens.purpose.to_string()),
-            // A dream is not her conversation: on the Core it is a one-off with its own context,
-            // released when it ends. Run as her, a ~500-token dream overwrote her conversation's
-            // cached state, and her next act prefilled from scratch (the M5, 20c6586616 and
-            // a4927bf139, 2026-11-21: prefix reuse p50 0.0 against 0.94 before dreams ran,
-            // 40-76 s prefills). Her id still sizes the dream (`lens_terms` above).
-            persona_id: None,
-            turn_bound: None,
+        // Sized and thought from her measured distillation need (`LessonRoom::for_mind`); the answer held to
+        // the lesson. A lesson cut inside its answer raises that need at once (the answer a lower
+        // bound), so the cluster is retried in this same dream while the room grows (Cormac on
+        // cec2c526). A cut inside the think is recorded (it raises her think bound) but not
+        // retried here: a thinking model fills whatever room it is given, so growth comes only
+        // from lessons she ends or a cut in the answer, as for acts (`EmissionStop::CutMidThought`).
+        // What each half of this review's one message weighs, in bytes and counts only (never her text), said with each
+        // request it is sent as (`generate_lesson`): whether her observations or her prior beliefs make a review large.
+        // The 5090, 2026-12-19: blocks of 749,163 and 785,451 bytes, a first omitted belief alone 57,340 to 145,947
+        // bytes, and frames of 146,137 and 151,341 tokens next in time (matched by time only, no request id then).
+        let sized = |engrams: &[Engram]| engrams.iter().map(|engram| engram.content.trim().len()).fold(Half::default(), |half, bytes| Half { items: half.items + 1, bytes: half.bytes + bytes, max: half.max.max(bytes) });
+        let sizes = Sizes { cluster: sources.len(), observations: sized(kept), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: self.max_observation_chars };
+        let format = DistilledLesson::format(listed)?;
+        let prompt = LessonPrompt { lens: &lens, block: &block, format: &format, sizes };
+        let mut room = LessonRoom::for_mind(persona_id)?;
+        let (lesson, request) = loop {
+            let response = self.generate_lesson(&prompt, persona_id, room).await?;
+            let read = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed]);
+            let stop = room.record(persona_id, &response, read.is_ok());
+            match read {
+                Ok(lesson) => break (lesson, response.request_id),
+                Err(unreadable) if stop == Some(EmissionStop::CutMidAnswer) => {
+                    match room.after_cut(persona_id, response.usage.output_tokens)? {
+                        Some(larger) => room = larger,
+                        None => return Err(unreadable.into()),
+                    }
+                }
+                Err(unreadable) => return Err(unreadable.into()),
+            }
         };
-
-        // A DREAM YIELDS TO RESIDENTS, and engine admission owns how (`SlotClass::Dream`,
-        // `turn_admission::admit`, card 920c43bc). Unguarded, a dream once took any decode
-        // lane and a directed reply queued inside llama behind it (2026-07-26: 4 personas
-        // dreamed 00:00->05:03, no reply to direct chat). Now a dream is pinned to the
-        // scratch slot, one at a time and never a resident's; where no scratch slot exists
-        // it borrows a citizen slot and admission takes an ambient lane first, so a waiting
-        // turn still wins. This call took that lane itself, before generate, and so held a
-        // resident's lane while queued on the scratch slot (M5 0b2854327, 01:24-01:50Z:
-        // Aiko waited 1,141 s behind queued dreams with two slots idle).
-        //
-        // DEFER BEFORE ANY GATE (2026-08-29, the leaked-permit ledger): hold-defer first,
-        // holding nothing; every gate after it is admission's.
-        crate::inference::measured_hold::defer_while_held(
-            crate::inference::slots::class_for(request.purpose.as_deref()),
-            persona_id,
-            request.purpose.as_deref(),
-        )
-        .await;
-        let terms = crate::ai::types::DispatchTerms::thinking(think);
-        let response = self
-            .adapter
-            .generate_under(request, terms)
-            .await
-            .map_err(|e| DistillError::Inference(e.to_string()))?;
-
-        let lesson = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed])?;
-        if !prior_beliefs.is_empty() {
+        // The marker that a generation was a dream's belief review: the 5090's analysis pairs it with the engine's
+        // own record of the same request (Codex, 2026-12-18; removed as narration in #6441 and restored).
+        if let Some(review) = lesson.reviewed(listed) {
             continuum_base::probe!(
                 class = "dream.review.verdict",
                 persona = ?persona_id,
-                reviewed = prior_beliefs.len(),
-                superseded = lesson.supersedes.len(),
+                request = ?request,
+                reviewed = review.reviewed,
+                held = prior_beliefs.len(),
+                superseded = review.superseded,
                 unlisted = ?lesson.unlisted,
                 "belief-review verdict, as the lesson's typed field"
             );
@@ -412,6 +378,86 @@ impl SemanticDistiller {
             tags: Self::union_recall_keys(kept),
             supersedes: lesson.supersedes,
         })
+    }
+
+    /// One lesson generation of `prompt` in `room`, held to the lesson's schema.
+    async fn generate_lesson(
+        &self,
+        prompt: &LessonPrompt<'_>,
+        persona_id: Option<Uuid>,
+        room: LessonRoom,
+    ) -> Result<crate::ai::types::TextGenerationResponse, DistillError> {
+        use crate::ai::types::{Think, ThinkBudget};
+        let LessonPrompt { lens, block, format, sizes } = *prompt;
+        let request = TextGenerationRequest {
+            messages: vec![ChatMessage::text("user", block)],
+            system_prompt: Some(lens.system_prompt.to_string()),
+            model: self.model.clone(),
+            provider: None,
+            temperature: None,
+            max_tokens: Some(room.max_tokens),
+            top_p: None,
+            top_k: None,
+            repeat_penalty: None,
+            frequency_penalty: None,
+            repeat_last_n: None,
+            stop_sequences: None,
+            tools: None,
+            tail_tools: None,
+            view_messages: None,
+            settled_messages: None,
+            shown: None,
+            tool_choice: None,
+            response_format: Some(format.to_owned()),
+            active_adapters: None,
+            user_id: None,
+            room_id: None,
+            purpose: Some(lens.purpose.to_string()),
+            // A dream is not her conversation: on the Core it is a one-off with its own context,
+            // released when it ends. Run as her, a ~500-token dream overwrote her conversation's
+            // cached state, and her next act prefilled from scratch (the M5, 20c6586616 and
+            // a4927bf139, 2026-11-21: prefix reuse p50 0.0 against 0.94 before dreams ran,
+            // 40-76 s prefills). Her id still sizes the dream (`LessonRoom::for_mind`).
+            persona_id: None,
+            turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
+    };
+
+        // A DREAM YIELDS TO RESIDENTS, and engine admission owns how (`SlotClass::Dream`,
+        // `turn_admission::admit`, card 920c43bc). Unguarded, a dream once took any decode
+        // lane and a directed reply queued inside llama behind it (2026-07-26: 4 personas
+        // dreamed 00:00->05:03, no reply to direct chat). Now a dream is pinned to the
+        // scratch slot, one at a time and never a resident's; where no scratch slot exists
+        // it borrows a citizen slot and admission takes an ambient lane first, so a waiting
+        // turn still wins. This call took that lane itself, before generate, and so held a
+        // resident's lane while queued on the scratch slot (M5 0b2854327, 01:24-01:50Z:
+        // Aiko waited 1,141 s behind queued dreams with two slots idle).
+        //
+        continuum_base::probe!(
+            class = "dream.review.sized",
+            request = %request.request_id,
+            cluster = sizes.cluster,
+            observations = sizes.observations.items,
+            observation_bytes = sizes.observations.bytes,
+            observation_max = sizes.observations.max,
+            prior_beliefs = sizes.prior_beliefs,
+            beliefs = sizes.beliefs.items,
+            belief_bytes = sizes.beliefs.bytes,
+            belief_max = sizes.beliefs.max,
+            block_bytes = block.len(),
+            budget_bytes = sizes.budget_bytes,
+            "what a dream review's message holds, by half, for this request; observations below cluster means the cluster was cut to its budget and the rest wait for a later pass"
+        );
+        // DEFER BEFORE ANY GATE (2026-08-29, the leaked-permit ledger): hold-defer first,
+        // holding nothing; every gate after it is admission's.
+        crate::inference::measured_hold::defer_while_held(
+            crate::inference::slots::class_for(request.purpose.as_deref()),
+            persona_id,
+            request.purpose.as_deref(),
+        )
+        .await;
+        let dispatch = crate::ai::types::DispatchTerms::thinking(Think::Budget(ThinkBudget(room.think)));
+        self.adapter.generate_under(request, dispatch).await.map_err(|e| DistillError::Inference(e.to_string()))
     }
 
     /// Render the cluster as a numbered observation list, BUDGETED to `budget_chars`
@@ -451,24 +497,30 @@ impl SemanticDistiller {
     }
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// Slice 3: the DreamConsolidationRegion — the organism's rest-state servicer.
-// ───────────────────────────────────────────────────────────────────────────
+/// What one lesson is asked: the lens that frames it, the observation block, and the lesson's
+/// schema, borrowed for every attempt in one dream.
+#[derive(Clone, Copy)]
+struct LessonPrompt<'a> {
+    lens: &'a Lens,
+    block: &'a str,
+    format: &'a ResponseFormat,
+    sizes: Sizes,
+}
 
-/// What one distillation may spend, from her measured need (`working_set::need_of`): an output room
-/// of her act's (`act_room`, which bounds every string the lesson schema allows) and a think at her
-/// measured reasoning need, raised by a recent cut. A lens's own measured need, with an upward
-/// probe, replaces this prior (next slice). Unmeasured (no act of hers has landed since boot) is
-/// typed and defers the pass: the cluster stays for a later dream, never a guessed bound (Fable on
-/// #5811: a constant for an unknown).
-pub(super) fn lens_terms(persona_id: Option<Uuid>) -> Result<(u32, crate::ai::types::Think), DistillError> {
-    use crate::ai::types::{Think, ThinkBudget};
-    let need = persona_id.and_then(|persona| crate::cognition::working_set::global().need_of(persona));
-    let Some(need) = need else {
-        continuum_base::probe!(class = "dream.distill.unmeasured", persona = ?persona_id,
-            "no measured act need yet: the distillation waits for her first act, its cluster kept");
-        return Err(DistillError::Unmeasured);
-    };
-    let think = need.reasoning_at_least.map_or(need.reasoning, |at_least| at_least.max(need.reasoning));
-    Ok((need.act_room(), Think::Budget(ThinkBudget(think))))
+/// What one half of a review's message holds: how many items, their bytes together, and the largest.
+#[derive(Clone, Copy, Default)]
+struct Half {
+    items: usize,
+    bytes: usize,
+    max: usize,
+}
+
+/// What a review's message holds, computed once where it is composed and said with every request it is sent as.
+#[derive(Clone, Copy)]
+struct Sizes {
+    cluster: usize,
+    observations: Half,
+    prior_beliefs: usize,
+    beliefs: Half,
+    budget_bytes: usize,
 }

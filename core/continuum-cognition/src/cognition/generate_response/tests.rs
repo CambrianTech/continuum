@@ -59,7 +59,7 @@ fn text_of(msg: &ChatMessage) -> &str {
 #[test]
 fn format_current_time_matches_mm_dd_yyyy_hh_mm() {
     // 1_700_000_000_000 ms = 2023-11-14 22:13:20 UTC
-    assert_eq!(format_current_time(1_700_000_000_000), "11/14/2023 22:13");
+    assert_eq!(format_current_time(1_700_000_000_000).as_deref(), Some("11/14/2023 22:13"));
 }
 
 /// What this catches: epoch 0 renders as `01/01/1970 00:00`.
@@ -67,7 +67,7 @@ fn format_current_time_matches_mm_dd_yyyy_hh_mm() {
 /// formatter.
 #[test]
 fn format_current_time_handles_epoch_zero() {
-    assert_eq!(format_current_time(0), "01/01/1970 00:00");
+    assert_eq!(format_current_time(0).as_deref(), Some("01/01/1970 00:00"));
 }
 
 // ─── extract_room_members ─────────────────────────────────────────
@@ -406,11 +406,16 @@ fn build_response_messages_handles_empty_history() {
 
 // ─── build_response_generation_request ────────────────────────────
 
+/// A temperature the tests pass explicitly: the request requires one, nothing defaults it.
+const TEST_TEMPERATURE: f32 = 0.7;
+/// A generation bound the tests pass explicitly.
+const TEST_TIMEOUT_MS: u64 = 180_000;
+
 fn request_with_overrides(
     model: Option<&str>,
-    temp: Option<f32>,
+    temp: f32,
     max: Option<u32>,
-    timeout: Option<u64>,
+    timeout: u64,
 ) -> GenerateResponseRequest {
     GenerateResponseRequest {
         context: ctx(Some("You are Alice."), vec![]),
@@ -429,9 +434,9 @@ fn request_with_admission(
     GenerateResponseRequest {
         context,
         model: None,
-        temperature: None,
+        temperature: TEST_TEMPERATURE,
         max_tokens: None,
-        timeout_ms: Some(100),
+        timeout_ms: 100,
         admission,
     }
 }
@@ -552,7 +557,7 @@ fn rust_admission_reaps_expired_generation_leases() {
 /// shape so downstream provider routing doesn't drift silently.
 #[test]
 fn generation_request_uses_documented_defaults() {
-    let request = request_with_overrides(None, None, None, None);
+    let request = request_with_overrides(None, TEST_TEMPERATURE, None, TEST_TIMEOUT_MS);
     let inference =
         build_response_generation_request(&request, TEST_GENERATE_MODEL.to_string(), 0);
     assert_eq!(
@@ -560,7 +565,7 @@ fn generation_request_uses_documented_defaults() {
         Some(DEFAULT_GENERATE_PROVIDER)
     );
     assert_eq!(inference.model.as_deref(), Some(TEST_GENERATE_MODEL));
-    assert_eq!(inference.temperature, Some(DEFAULT_GENERATE_TEMPERATURE));
+    assert_eq!(inference.temperature, Some(TEST_TEMPERATURE));
     // No override + no client default = the model owns its length.
     assert_eq!(inference.max_tokens, None);
     assert_eq!(
@@ -582,7 +587,7 @@ fn generation_request_uses_documented_defaults() {
 /// `temperature=0.1` would silently get the default 0.7.
 #[test]
 fn generation_request_honors_overrides() {
-    let request = request_with_overrides(Some("custom-model"), Some(0.1), Some(500), None);
+    let request = request_with_overrides(Some("custom-model"), 0.1, Some(500), TEST_TIMEOUT_MS);
     let inference = build_response_generation_request(&request, "custom-model".to_string(), 0);
     assert_eq!(inference.model.as_deref(), Some("custom-model"));
     assert_eq!(inference.temperature, Some(0.1));
@@ -594,7 +599,7 @@ fn generation_request_honors_overrides() {
 /// build_response_messages. Pins the time-flow through the layers.
 #[test]
 fn generation_request_embeds_caller_timestamp() {
-    let request = request_with_overrides(None, None, None, None);
+    let request = request_with_overrides(None, TEST_TEMPERATURE, None, TEST_TIMEOUT_MS);
     let inference = build_response_generation_request(
         &request,
         TEST_GENERATE_MODEL.to_string(),
@@ -627,13 +632,14 @@ fn fake_response(
             estimated_cost: None,
         },
         response_time_ms: 0,
-        request_id: "test".to_string(),
+        request_id: crate::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         reasoning: None,
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     }
 }
 

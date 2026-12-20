@@ -8,7 +8,6 @@ pub(super) fn read() -> Option<HostMemoryReading> {
     let vmstat = std::fs::read_to_string("/proc/vmstat").ok()?;
     let reserve = std::fs::read_to_string("/proc/sys/vm/min_free_kbytes").ok()?;
     let psi = std::fs::read_to_string("/proc/pressure/memory").ok();
-    // SAFETY: sysconf reads a configuration value; it has no memory effects.
-    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok().filter(|p| *p > 0)?;
+    let page_size = u64::try_from(crate::page::size().ok()?).ok()?;
     from_proc_text(&meminfo, &vmstat, &reserve, psi.as_deref(), page_size)
 }

@@ -84,12 +84,25 @@ pub(super) fn output_allowance(
     }
 }
 
+/// Whose page a faculty's turns warm: the mind's ONE page, or a measurement fork's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageOwner {
+    Mind,
+    Fork,
+}
+
 impl LlmDeliberationFaculty {
     /// This faculty thinks for a measurement FORK of the mind (an eval exam beside her):
     /// its turns warm their own page per room and never queue behind her act
     /// (`slots::PageKey::Fork`). Set only by `fork_eval_cycle`.
     pub fn forked(mut self) -> Self {
-        self.forked = true;
+        self.page_owner = PageOwner::Fork;
+        self
+    }
+
+    /// Her hippocampus's frames: what it surfaced, read as her view's recall Collection.
+    pub(crate) fn with_recalled(mut self, recalled: continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>) -> Self {
+        self.recalled = Some(recalled);
         self
     }
 
@@ -97,7 +110,7 @@ impl LlmDeliberationFaculty {
     /// Must agree with the engine's `SlotClass::page_key` over [`Self::turn_purpose`].
     pub(super) fn page(&self, room: Uuid) -> Option<crate::inference::slots::PageKey> {
         use crate::inference::slots::PageKey;
-        if self.forked {
+        if self.page_owner == PageOwner::Fork {
             PageKey::fork(self.persona_id, room)
         } else {
             PageKey::mind(self.persona_id)
@@ -110,11 +123,11 @@ impl LlmDeliberationFaculty {
         use crate::inference::request_body::{
             ACT_PURPOSE, DELIBERATION_PURPOSE, FORK_ACT_PURPOSE, FORK_DELIBERATION_PURPOSE,
         };
-        match (kind, self.forked) {
-            (TurnKind::Act, false) => ACT_PURPOSE,
-            (TurnKind::Pass, false) => DELIBERATION_PURPOSE,
-            (TurnKind::Act, true) => FORK_ACT_PURPOSE,
-            (TurnKind::Pass, true) => FORK_DELIBERATION_PURPOSE,
+        match (kind, self.page_owner) {
+            (TurnKind::Act, PageOwner::Mind) => ACT_PURPOSE,
+            (TurnKind::Pass, PageOwner::Mind) => DELIBERATION_PURPOSE,
+            (TurnKind::Act, PageOwner::Fork) => FORK_ACT_PURPOSE,
+            (TurnKind::Pass, PageOwner::Fork) => FORK_DELIBERATION_PURPOSE,
         }
     }
 
@@ -132,7 +145,7 @@ impl LlmDeliberationFaculty {
         ws: &Workspace,
         binding: &ModelBinding,
         context_window: u32,
-        mut request: TextGenerationRequest,
+        request: TextGenerationRequest,
         // What the adapter enforces at dispatch (`DispatchTerms`): her think budget and admission.
         terms: crate::ai::types::DispatchTerms,
         // The allocation her prompt was fitted under: the receipt carries it with the capture.
@@ -141,14 +154,11 @@ impl LlmDeliberationFaculty {
     ) -> Option<Result<TextGenerationResponse, crate::ai::inference_error::InferenceError>> {
         // Identity belongs to the submitted adapter request. Provider response IDs
         // remain separate, and one workspace can issue several calls.
-        let request_id = request
-            .request_id
-            .get_or_insert_with(|| Uuid::new_v4().to_string())
-            .clone();
+        let request_id = request.request_id;
         // How much of this prompt her previous request already held (card 5b09111e).
         crate::cognition::prompt_prefix::observe(self.persona_id, &request);
         // Stage the request for the reuse split (card 9e4d61e8); settled below on its result.
-        crate::cognition::prompt_prefix::stage_reuse(self.persona_id, &request_id, &request);
+        crate::cognition::prompt_prefix::stage_reuse(self.persona_id, request_id, &request);
         // The genome this turn runs on, read before the request moves: the receipt names it,
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
@@ -156,7 +166,7 @@ impl LlmDeliberationFaculty {
             super::super::prompt_capture::CaptureLease::start(
                 Arc::clone(sink),
                 &super::super::prompt_capture::PromptCall {
-                    request_id: request_id.clone(),
+                    request_id,
                     persona_id: self.persona_id,
                     room_id: ws.room_id,
                     context_window: Some(context_window),
@@ -166,8 +176,10 @@ impl LlmDeliberationFaculty {
                     cause_root: ws.cause.root(),
                     replay_of: None,
                     thread: None,
+                    terms: super::super::prompt_capture::CapturedTerms::of(&terms),
                 },
-                &request,
+                // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
+                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),
             )
         });
         // #169 STREAMING: when THIS turn carries a token sink (a live Speak the caller
@@ -222,8 +234,7 @@ impl LlmDeliberationFaculty {
                 continuum_base::time::EpochMs::now().millis(), // pre-1970 reads 0: a pre-1970 clock stamps 0, which DENIES renewal — the conservative direction, same as no stamp
             );
             crate::cognition::vitals_pulse::record_reasoning(self.persona_id);
-            let turn_bound =
-                crate::inference::turn_bound::from_expectation(self.expected_occupancy());
+            let expected = self.expected_occupancy();
             // THE DROP WITNESS (card ebce2ba0). From here the model IS producing, and
             // the only thing that still runs if this future is torn down is a `Drop`.
             // `InFlight` is that Drop: it counts the loss on the hour's ledger and says
@@ -231,15 +242,15 @@ impl LlmDeliberationFaculty {
             // been running, and (on the non-observing path, which owns the stream) how
             // much answer, reasoning and how many COMPLETE tool calls were thrown away.
             // Five generations died here unwitnessed on the M5 2026-09-20 at 1,207,290 /
-            // 1,228,814 / 1,491,253 / 1,492,283 / 1,492,456 ms — the act deadline, whose
-            // own bound is now derived from the same expectation (`act_bound_with_source`).
+            // 1,228,814 / 1,491,253 / 1,492,283 / 1,492,456 ms — the act deadline, deleted
+            // 2026-12-13: only a condemned engine ends a step now (`settle::until_step_ends`).
             if let Some(sink) = ws.token_sink.as_ref() {
                 // The CALLER owns this stream (a live Speak), so the witness cannot see
                 // the chunks and reports `observed = false` rather than a false zero.
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
-                    Some(&request_id),
-                    turn_bound,
+                    request_id,
+                    expected,
                     None,
                 );
                 let result = _admission
@@ -254,8 +265,8 @@ impl LlmDeliberationFaculty {
                 // healthy path — the accumulate still comes from the returned response.
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
-                    Some(&request_id),
-                    turn_bound,
+                    request_id,
+                    expected,
                     Some(receiver),
                 );
                 let result = _admission
@@ -272,11 +283,11 @@ impl LlmDeliberationFaculty {
         // reads back as the request AND her response (card ad107e18).
         let completed = capture.as_mut().and_then(|lease| match &gen_result {
             Ok(response) => lease.finish(Some(response), None),
-            Err(error) => lease.finish(None, Some(&error.to_string())),
+            Err(error) => lease.finish(None, Some(&error.to_string())), // cold: a failed generation
         });
         crate::cognition::prompt_prefix::settle_reuse(
             self.persona_id,
-            &request_id,
+            request_id,
             gen_result
                 .as_ref()
                 .ok()
@@ -392,6 +403,8 @@ impl LlmDeliberationFaculty {
             tools,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
+            shown: None,
             tool_choice: None,
             response_format: None,
             // The genes her blocks run under (wait-free read; `genome_slot`): what she holds
@@ -402,7 +415,6 @@ impl LlmDeliberationFaculty {
                 let genome = self.genome.applied();
                 (!genome.is_empty()).then(|| genome.as_ref().clone())
             },
-            request_id: None,
             user_id: None,
             room_id: room_id.map(|r| r.to_string()),
             // An ACT turn (the hands surface is offered) announces itself: the body
@@ -415,6 +427,7 @@ impl LlmDeliberationFaculty {
             // The turn's bound on the wire: her measured expectation with headroom
             // (card ba82d0a0). Every waiting seam takes max(its floor, this).
             turn_bound: self.turn_bound(),
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 }

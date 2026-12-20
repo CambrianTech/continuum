@@ -5,6 +5,7 @@
 //! as a `[result #n]` item of her actions in the next, so the engine re-prefilled the whole
 //! previous tail (the M5, 2026-11-06: 2,822 s over 78 acts).
 
+use crate::ai::generated_span::GeneratedSpan;
 use crate::ai::types::{ChatMessage, ContentPart, MessageContent};
 
 use super::{ContextMessage, Role};
@@ -76,7 +77,7 @@ impl ContextMessage {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        Self { role, text, native: Some(parts) }
+        Self { role, text, native: Some(parts), generated: None }
     }
 
     /// Whether her view can hold `message` exactly as sent, without building the copy.
@@ -88,6 +89,17 @@ impl ContextMessage {
             MessageContent::Parts(parts) if parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Audio { .. } | ContentPart::Video { .. })) => Err(NotKept::Media),
             _ => Ok(()),
         }
+    }
+
+    /// Her answer as her view holds her turn: its native parts (her words and calls), or its text. Refused for a
+    /// turn carrying media, which her view never holds.
+    pub fn assistant_turn(parts: Option<&[ContentPart]>, text: &str, generated: Option<&GeneratedSpan>) -> Result<Self, NotKept> {
+        let turn = match parts {
+            Some(parts) if parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Audio { .. } | ContentPart::Video { .. })) => return Err(NotKept::Media),
+            Some(parts) => Self::native(Role::Assistant, parts.iter().filter_map(NativePart::of).collect()),
+            None => Self::new(Role::Assistant, text.to_owned()),
+        };
+        Ok(Self { generated: generated.cloned(), ..turn })
     }
 
     /// `message` as her view holds it: its text, or its native parts, so [`ContextMessage::to_chat`]

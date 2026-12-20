@@ -60,6 +60,8 @@ pub trait Learns: Execute {
 
     /// One row of memory the backend measured.
     type Row;
+    /// What a demote of a shadow's optimizer did.
+    type Demoted;
 
     /// Attach `shadow` alone, at full scale: native code measures and trains only an attached shadow.
     /// Until [`Self::detach`] confirms it off, the shadow must not be dropped.
@@ -72,14 +74,24 @@ pub trait Learns: Execute {
     /// What an attached `shadow`'s optimizer, and a lesson of up to `rows`, would hold, allocating
     /// nothing: `(optimizer, workspace)`.
     fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
+    /// What one in-place step of the attached `shadow` would hold: `rows.reply()` labelled rows at the end of a context
+    /// of `rows.whole()`, committed in the step and nothing retained: `(optimizer, workspace)`.
+    fn measure_in_place(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
 
     /// Save `shadow` as a generation in `into` (its weights and its optimizer state, bound to
     /// `binding`): the optimizer steps it holds.
     fn save(&mut self, mind: MindId, shadow: &Self::Shadow, into: &std::path::Path, binding: &str) -> Result<u64, TierRefusal>;
 
+    /// The optimizer steps `shadow` has committed on this tier, the steps her labelled rows took as she served included.
+    fn committed(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<u64, TierRefusal>;
+
     /// Retain `shadow` with the lease that pays for its optimizer. One already retained hands the
     /// new lease back.
     fn retain(&mut self, shadow: &Self::Shadow, lease: Self::Lease) -> Result<(), Self::Lease>;
+
+    /// Page a retained `shadow`'s optimizer out between lessons, the engine settled first; it stays retained, and its
+    /// next lesson faults the pages back.
+    fn demote(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<Self::Demoted, TierRefusal>;
 
     /// Release `shadow` once native code frees its optimizer: its lease comes back to drop. Refused
     /// (and still retained) while native code holds it.

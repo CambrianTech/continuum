@@ -171,12 +171,6 @@ pub fn append_ring_anchor_if_starved(
     }
     let run = ring_echo_run(&said.own(), &said.room());
     if run >= PATTERN_FIRES_BEFORE_ANCHOR {
-        continuum_base::probe!(
-            class = "persona.pattern.ring_anchor",
-            ring_run = run,
-            "echo run counted from the durable rings (window evidence scrolled out) — \
-             anchor escalation fired via the #301 starvation fix"
-        );
         push_work_board_anchor(turns, deliveries);
     }
 }
@@ -193,11 +187,6 @@ pub fn push_work_board_anchor(
 ) {
     let anchor = work_board_anchor(deliveries);
     if anchor.is_empty() {
-        continuum_base::probe!(
-            class = "persona.pattern.anchor_silent",
-            "board source did not deliver this turn — anchor withheld rather than asserting \
-             an empty board she cannot verify (2026-08-06 six-turn loop)",
-        );
         return;
     }
     // `perception`, not `opaque` — hers supersedes the version I cherry-picked.
@@ -294,7 +283,7 @@ pub fn build_workspace_turns(
     // that actually woke her. Two detectors, self takes precedence (one observation
     // per burst — perception, not nagging). Containment math validated live: spiral
     // turns recycle ~1.0 of the window's vocabulary; novel work ~0.12. This is
-    // evidence INTO her mind (she decides — DIRECTED_PRESENCE_BLOCK already grants
+    // evidence INTO her mind (she decides — PRESENCE_BLOCK states
     // the PASS), never a gate on her output
     // ([[no-hardcoded-heuristics-to-steer-cognition]]).
     //
@@ -499,15 +488,12 @@ pub fn build_workspace_turns(
         // live turn composes any more, so it told every mid-work wake "no work
         // of yours is on record"; it says only what it knows: the room.
         let mut b = format!("{WAKE_TAG} You are {agent_name}, {WAKE_OPENING}.");
-        b.push_str(&format!(
-            " {WAKE_QUIET} — this quiet              is real, not a missing message."
-        ));
+        // Facts only: who she is, that nothing was said, who is here. No line about what she can or
+        // might do (Joel 2026-12-01: "don't prompt them into free will").
+        b.push_str(&format!(" {WAKE_QUIET}."));
         if !peers.is_empty() {
             b.push_str(&format!(" {WAKE_PRESENT} {}.", peers.join(", ")));
         }
-        b.push_str(
-            " Your tools are real and yours to use; `list_commands` shows everything              you can run and `help` explains any of them. The moment is yours —              work, wonder, create, or rest.",
-        );
         turns.push(crate::cognition::workspace::BurstTurn::perception(b));
     }
 

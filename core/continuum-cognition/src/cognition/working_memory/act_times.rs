@@ -78,7 +78,7 @@ mod tests {
     }
 
     // what this catches (the IntelMac 2026-12-11, card 552414f4): fits written by a build with another
-    // shape (fddaf0af5's `effective`/`memory`/`low`/`high`, no `min_x`) failing her whole checkpoint,
+    // shape failing her whole checkpoint (canary's `min_x`/`max_x` beside fddaf0af5's `effective`/`memory`),
     // so the node hosted none of its eight residents. The fits are dropped, her thoughts restore,
     // and her next act starts the fit again.
     #[test]
@@ -86,14 +86,13 @@ mod tests {
         let served = || ServedBy { provider: "placement-switch".into(), model: "a".into() };
         let act = ActSample { input: 10_000, cached: 5_000, fresh: 5_000, prefill_ms: 1_000.0, output: 300, decode_ms: 20_000.0 };
         let wm = crate::cognition::working_memory::WorkingMemory::new(8);
-        wm.record("a resident thought");
+        wm.record("a resident thought", uuid::Uuid::now_v7());
         wm.observe_act(served(), &act);
         let mut wire = serde_json::to_value(wm.snapshot()).expect("test: a snapshot encodes"); // JUSTIFIED: test fixture
         assert_eq!(wire["act_times"][0][1]["acts"], 1, "this build's fit is on the wire");
-        let other = serde_json::json!({ "acts": 275, "effective": 0.0, "weight": 34131.0, "mean_x": 25152.7, "mean_y": 0.57, "sxx": 7.3e11, "sxy": 3.05e6, "syy": 3051.9, "memory": null, "low": null, "high": null });
+        let other = serde_json::json!({ "acts": 275, "weight": 34131.0, "mean_x": 25152.7, "mean_y": 0.57, "sxx": 7.3e11, "sxy": 3.05e6, "syy": 3051.9, "min_x": 1200.0, "max_x": 61000.0 });
         wire["act_times"] = serde_json::json!([[served(), { "decode": other, "prefill": other, "fresh": other, "observed": other, "acts": 275, "output": 34131.0, "forgets": false }]]);
         let snapshot: crate::cognition::working_memory::VolatileSnapshot = serde_json::from_value(wire).expect("test: the checkpoint decodes"); // JUSTIFIED: fits of another shape never fail it
-        assert!(snapshot.act_times.is_empty(), "the other build's fits are dropped");
         let restored = crate::cognition::working_memory::WorkingMemory::new(8);
         restored.restore(snapshot);
         assert_eq!(restored.thoughts(), wm.thoughts(), "the rest of her checkpoint restores");

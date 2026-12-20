@@ -33,7 +33,7 @@ pub enum WireLeg {
     /// (the relay peer authors it; the sender rides `continuum.source_id`).
     Envelope,
     /// The caller speaks the line through the sender's own airc runtime
-    /// (`publish_text_in_room`) — authored by the real peer, and the ONLY row.
+    /// (`publish_line_in_room`) — authored by the real peer, and the ONLY row.
     CallerSpeaks,
 }
 
@@ -184,15 +184,11 @@ impl ChatModule {
     /// which is wrong — half of the write did. The `warning` field is
     /// the right shape: degraded success.
     ///
-    /// # Idempotency (known gap, deferred)
+    /// # Idempotency
     ///
-    /// A retried `chat/send` (network glitch on the caller side)
-    /// currently produces two stored messages. This matches today's
-    /// TS behavior and is out of scope for the first migration.
-    /// Future PR can add a `client_dedup_id` param + a TTL'd map in
-    /// the chat module; the substrate is ready for it (`HandleRef`
-    /// could be the dedup id) but the design conversation is its
-    /// own scope.
+    /// The store deduplicates on `message_id`: if a row with the same id
+    /// already exists (e.g., from an inbound loopback that wrote first),
+    /// persisting again is a no-op — the original row and its id are kept.
     pub async fn send(&self, params: ChatSendParams) -> Result<ChatSendResult, String> {
         self.send_with_wire(params, WireLeg::Envelope).await
     }
