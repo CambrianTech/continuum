@@ -14,20 +14,6 @@ fn placed(view: &View<String>) -> Vec<ShownAttribution> {
     }
 }
 
-/// Every saved attribution in a view's saved form, rewritten by `rewrite` (the test's stand-in for another build).
-fn rewrite_saved(saved: &mut serde_json::Value, rewrite: &mut dyn FnMut(&mut serde_json::Map<String, serde_json::Value>)) {
-    match saved {
-        serde_json::Value::Object(fields) => {
-            if fields.get("attribution").is_some_and(|value| !value.is_null()) {
-                rewrite(fields);
-            }
-            fields.values_mut().for_each(|value| rewrite_saved(value, rewrite));
-        }
-        serde_json::Value::Array(values) => values.iter_mut().for_each(|value| rewrite_saved(value, rewrite)),
-        _ => {}
-    }
-}
-
 fn exclusions_of(shown: &[ShownAttribution], attribution: Attribution) -> Vec<Vec<Exclusion>> {
     shown.iter().filter(|entry| entry.attribution == attribution).map(|entry| entry.exclusions.clone()).collect() // cold: a test's read
 }
@@ -135,16 +121,20 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
     assert!(placed(&restored).iter().all(|s| s.showing == Showing::Unknown), "a restored view does not know what was served");
     assert!(!private_named(&restored));
 
-    // A view saved before attributions were kept names none and restores whole; a saved attribution that is not one
-    // fails the decode loudly, never read as none (Codex's block on #6496: a lenient reader silently dropped every
-    // valid one, its 128-bit ids unreadable through serde's untagged buffer).
-    let mut saved = serde_json::to_value(&view)?; // boundary: disk format, the checkpoint as an older build wrote it
-    rewrite_saved(&mut saved, &mut |fields| drop(fields.remove("attribution")));
-    let older: View<String> = serde_json::from_value(saved)?; // boundary: disk format, read back by this build
-    assert!(placed(&older).is_empty(), "a view saved before attributions names none");
-    assert_eq!(older.render().count(), view.render().count(), "and restores whole");
-    let mut saved = serde_json::to_value(&view)?; // boundary: disk format, a malformed checkpoint
-    rewrite_saved(&mut saved, &mut |fields| drop(fields.insert("attribution".into(), serde_json::json!({ "Course": { "lesson": 1 } }))));
-    assert!(serde_json::from_value::<View<String>>(saved).is_err(), "an attribution that is not one is refused, never read as none");
+    Ok(())
+}
+
+// what this catches: a saved attribution read as something it is not (Codex's block on #6496: a lenient reader dropped
+// every valid one). One small event, its saved text edited in place with every other byte kept: without the field it
+// is an event saved before attributions, naming none; with a value that is not an attribution its decode fails loudly.
+#[test]
+fn a_saved_event_without_attribution_names_none_and_a_malformed_one_is_refused() -> Result<(), serde_json::Error> {
+    let event = crate::epoch::Event { source: SourceId::new("work", "review:1"), element: None, level: Level::Full, version: 0, text: "verdict".to_owned(), retired: false, visibility: crate::perceived::Visibility::Shared, attribution: None };
+    let saved = serde_json::to_string(&event)?; // boundary: disk format, one saved event
+    assert!(saved.contains(",\"attribution\":null"), "{saved}");
+    let older: crate::epoch::Event = serde_json::from_str(&saved.replace(",\"attribution\":null", ""))?; // boundary: disk format, as saved before attributions
+    assert_eq!(older, event, "an event saved before attributions names none");
+    let malformed = saved.replace("\"attribution\":null", "\"attribution\":{\"Course\":{\"lesson\":1}}");
+    assert!(serde_json::from_str::<crate::epoch::Event>(&malformed).is_err(), "an attribution that is not one is refused, never read as none");
     Ok(())
 }
