@@ -7,10 +7,24 @@ fn review(id: u128, submission: u128, outcome: ReviewOutcome, words: Option<u32>
     Attribution::Review { review, evidence: words.map(|end| Bytes { start: 0, end }) }
 }
 
-fn placed(view: &View<String>) -> (Vec<ShownAttribution>, u32) {
+fn placed(view: &View<String>) -> Vec<ShownAttribution> {
     match view.attributed(view.render().count()) {
-        Attributed::Placed { shown, private, .. } => (shown, private),
-        Attributed::Unplaced { .. } => (Vec::new(), 0),
+        Attributed::Placed { shown, .. } => shown,
+        Attributed::Unplaced { .. } => Vec::new(),
+    }
+}
+
+/// Every saved attribution in a view's saved form, rewritten by `rewrite` (the test's stand-in for another build).
+fn rewrite_saved(saved: &mut serde_json::Value, rewrite: &mut dyn FnMut(&mut serde_json::Map<String, serde_json::Value>)) {
+    match saved {
+        serde_json::Value::Object(fields) => {
+            if fields.get("attribution").is_some_and(|value| !value.is_null()) {
+                rewrite(fields);
+            }
+            fields.values_mut().for_each(|value| rewrite_saved(value, rewrite));
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(|value| rewrite_saved(value, rewrite)),
+        _ => {}
     }
 }
 
@@ -31,7 +45,7 @@ fn a_prompt_names_the_feedback_it_shows_by_identity_and_says_why_a_block_is_not_
     work.push_attributed("review:2", "verdict FAILED: the test asserts on error text", Some(b));
     work.push("card", "my card");
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&work as &dyn Source<String>], all_full)?;
-    let (shown, _) = placed(&view);
+    let shown = placed(&view);
     assert_eq!(shown.iter().map(|s| (s.attribution, s.message, s.is_whole())).collect::<Vec<_>>(), [(a, 1, true), (b, 2, true)], "identical words, two reviews, each whole at its message");
     assert!(shown.iter().all(|s| s.showing == Showing::Unknown), "nothing was served yet");
     assert_eq!(view.attributed(view.render().count() + 1), Attributed::Unplaced { epoch: view.epoch_id() });
@@ -41,7 +55,7 @@ fn a_prompt_names_the_feedback_it_shows_by_identity_and_says_why_a_block_is_not_
     work.push_attributed("review:1", "verdict FAILED: assert on the typed refusal, not its text", Some(a));
     work.push_attributed("review:2", "verdict FAILED: the test asserts on error text", None);
     view.advance(&[&work]);
-    let (shown, _) = placed(&view);
+    let shown = placed(&view);
     assert_eq!(shown.iter().filter(|s| s.attribution == a).map(|s| (s.exclusions.clone(), s.showing)).collect::<Vec<_>>(), [(vec![Exclusion::Superseded], Showing::Again), (vec![], Showing::First)]);
     assert!(exclusions_of(&shown, b).is_empty(), "the same bytes now attributed to nothing are attributed to nothing");
 
@@ -49,7 +63,7 @@ fn a_prompt_names_the_feedback_it_shows_by_identity_and_says_why_a_block_is_not_
     let newer = review(3, 7, ReviewOutcome::Passed, Some(7));
     work.push_attributed("review:3", "verdict PASSED: thanks", Some(newer));
     view.advance(&[&work]);
-    let (shown, _) = placed(&view);
+    let shown = placed(&view);
     assert_eq!(exclusions_of(&shown, a), [vec![Exclusion::Superseded], vec![Exclusion::Replaced]]);
     assert_eq!(exclusions_of(&shown, newer), [Vec::<Exclusion>::new()]);
 
@@ -57,7 +71,7 @@ fn a_prompt_names_the_feedback_it_shows_by_identity_and_says_why_a_block_is_not_
     let contradicting = review(3, 7, ReviewOutcome::Failed, Some(7));
     work.push_attributed("review:3-again", "verdict FAILED, repeated", Some(contradicting));
     view.advance(&[&work]);
-    let (shown, _) = placed(&view);
+    let shown = placed(&view);
     assert_eq!(exclusions_of(&shown, newer), [vec![Exclusion::Ambiguous]]);
     assert_eq!(exclusions_of(&shown, contradicting), [vec![Exclusion::Ambiguous]]);
     Ok(())
@@ -88,8 +102,7 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
     let lowered = std::collections::HashMap::from([(key("work", "review:1"), Level::Pointer)]);
     view.relay(&crate::cost::Chars, &[&work], &lowered)?;
     let reasons = |view: &View<String>| {
-        let (shown, private) = placed(view);
-        (shown.into_iter().map(|s| (s.attribution, s.exclusions)).collect::<Vec<_>>(), private)
+        placed(view).into_iter().map(|s| (s.attribution, s.exclusions)).collect::<Vec<_>>()
     };
     let expected = vec![
         (collapsed, vec![Exclusion::NotWhole]),
@@ -97,7 +110,9 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
         (outside, vec![Exclusion::EvidenceNotInBlock]),
         (unknown, vec![Exclusion::OutcomeUnknown]),
     ];
-    assert_eq!(reasons(&view), (expected, 1), "review 5 is counted, never named");
+    assert_eq!(reasons(&view), expected, "review 5 is private: never named");
+    let private_named = |view: &View<String>| view.epoch.events().iter().any(|event| event.visibility == crate::perceived::Visibility::Private && event.attribution.is_some());
+    assert!(!private_named(&view), "no private block keeps an attribution, so none is saved");
 
     // A range must be whole characters of the block (Codex's negative control on #6496): "é" is two bytes, so 0..1
     // splits it and 0..2 is it.
@@ -106,12 +121,28 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
     work.push_attributed("review:6", "é: split", Some(split));
     work.push_attributed("review:7", "é: whole", Some(whole_char));
     view.advance(&[&work]);
-    let (shown, _) = placed(&view);
+    let shown = placed(&view);
     assert_eq!(exclusions_of(&shown, split), [vec![Exclusion::EvidenceNotInBlock]]);
     assert_eq!(exclusions_of(&shown, whole_char), [Vec::<Exclusion>::new()]);
 
     let restored: View<String> = serde_json::from_str(&serde_json::to_string(&view)?)?; // boundary: disk format, the checkpoint read back
     assert_eq!(reasons(&restored), reasons(&view), "attribution is kept with the view");
-    assert!(placed(&restored).0.iter().all(|s| s.showing == Showing::Unknown), "a restored view does not know what was served");
+    assert!(placed(&restored).iter().all(|s| s.showing == Showing::Unknown), "a restored view does not know what was served");
+    assert!(!private_named(&restored));
+
+    // Saved by another build: an attribution this build cannot read, and one with no field at all, both read as none
+    // named, and the view still restores.
+    let mut saved = serde_json::to_value(&view)?; // boundary: disk format, the checkpoint as another build wrote it
+    let mut seen = 0;
+    rewrite_saved(&mut saved, &mut |fields| {
+        seen += 1;
+        match seen {
+            1 => drop(fields.insert("attribution".into(), serde_json::json!({ "Course": { "lesson": 1 } }))),
+            _ => drop(fields.remove("attribution")),
+        }
+    });
+    let other: View<String> = serde_json::from_value(saved)?; // boundary: disk format, read back by this build
+    assert!(placed(&other).is_empty(), "nothing it cannot read is named");
+    assert_eq!(other.render().count(), view.render().count(), "the view itself restores whole");
     Ok(())
 }

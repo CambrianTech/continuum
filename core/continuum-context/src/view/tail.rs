@@ -32,7 +32,7 @@ pub struct Judged<T> {
     /// Who may read it (its item's visibility).
     visibility: crate::perceived::Visibility,
     /// Where its item came from, if its source named it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::attribution::read")]
     attribution: Option<Box<crate::attribution::Attribution>>,
     /// What her prompt shows of it.
     pub text: T,
@@ -54,7 +54,7 @@ impl<T: Block> Judged<T> {
         let id = key(tail.name(), &item.key);
         let element = item.id();
         let visibility = item.visibility;
-        let attribution = item.attribution.clone(); // cold: Some only on an item that names where it came from
+        let attribution = crate::attribution::named(visibility, item.attribution.clone()); // cold: Some only on an item that names where it came from
         let text = match level {
             Level::Page => item.summary.clone().unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
             _ => crate::source::whole(tail, item),
