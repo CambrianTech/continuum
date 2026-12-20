@@ -124,11 +124,6 @@ impl KeptSlabs {
             !goes
         });
     }
-
-    /// The slabs she holds now (for her footprint and for tests).
-    pub(super) fn slabs(&self) -> usize {
-        self.slabs.len()
-    }
 }
 
 /// A slab's file, removed when it drops. Declared after the slab in [`Held`], so the mapping goes first (Windows
@@ -178,19 +173,19 @@ mod tests {
     #[test]
     fn room_follows_what_she_keeps_and_a_freed_run_is_used_first() {
         let mut hers = stream(KeptHome::Native);
-        assert_eq!(hers.slabs(), 0, "no point kept, no room made");
+        assert_eq!(hers.slabs.len(), 0, "no point kept, no room made");
         let first = keep(&mut hers, 1);
-        assert_eq!(hers.slabs(), 1);
+        assert_eq!(hers.slabs.len(), 1);
         let second = keep(&mut hers, 2); // the first slab holds one point: this opens one of two
         let third = keep(&mut hers, 3);
-        assert_eq!(hers.slabs(), 2, "the second slab held two points");
+        assert_eq!(hers.slabs.len(), 2, "the second slab held two points");
         assert_eq!(first.read(|b| b[0]), 1, "an earlier point is where it was after a slab is opened");
         drop(second);
         let again = keep(&mut hers, 4);
-        assert_eq!(hers.slabs(), 2, "the freed run was used before any slab was opened");
+        assert_eq!(hers.slabs.len(), 2, "the freed run was used before any slab was opened");
         drop((first, third, again));
         let _ = keep(&mut hers, 5);
-        assert_eq!(hers.slabs(), 1, "of the emptied slabs the largest is kept and reused");
+        assert_eq!(hers.slabs.len(), 1, "of the emptied slabs the largest is kept and reused");
         let mut none = KeptSlabs::new(hers.mind, KeptHome::Native, 0, 64);
         assert!(matches!(none.reserve().map(|_| ()), Err(KeptRefusal::NoRows)));
     }
