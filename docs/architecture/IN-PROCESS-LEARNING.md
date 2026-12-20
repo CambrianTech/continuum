@@ -284,6 +284,30 @@ At each safe tile boundary the existing lane owner considers ready work. Size th
 
 Exercise a stream of successive corrections during real short- and long-context turns. Compare matched 15-minute windows with learning idle and active under the same ceiling. Record arrivals, committed corrections, oldest pending lesson, replayed rows, paging bytes, peak joint memory, resident completions and ready-to-first-progress latency. A growing backlog exposes a throughput problem even when one correction fits. Compare the paged update to the uninterrupted whole-lesson reference. Interrupt and restart with a lesson pending, verify exactly one commit, then score unseen work without teacher assistance. Record changes in task quality alongside the cost of learning.
 
+### Does she improve: the unseen-task test
+
+The plan's goal 8 is met when a reviewed correction she learned improves her answers on tasks she has never seen, and still does after a restart. This test grades a gene, never her normal work. It runs rarely, by choice, on the node where her learning has the most steps.
+
+**Arms.** On one build, one base weights file and greedy decoding, each held-out prompt is answered in these arms:
+
+| Arm | Her learned layer | What it separates |
+|---|---|---|
+| Base | none | the model without her |
+| Learned | her shadow at generation G | what she learned |
+| Learned after restart | the same G, after a full stop and start | whether it was kept |
+| Base again | none | run-to-run change with no layer: the noise floor for "changed" |
+| Another mind | that mind's own shadow | whether the effect is hers or any layer's |
+
+Every arm records the build SHA, the base model's sha256, the adapter's sha256 (none for the base arms) and the output. The two learned arms must name the same adapter sha256. Learning is off for every test turn, and those turns are never offered as lessons, so no arm teaches the next.
+
+**Prompts.** At least 20. Each names the correction it exercises: the committed lesson's span (capture, rows, `why = Correction`) from a stream that is not private. A lesson with private provenance is never read to write a prompt ("Private learning is sealed", above). Each prompt needs a verifiable outcome where the task allows one, such as a check that passes or a fact that holds.
+
+**Never seen.** Each prompt is written after its lesson's commit, by someone other than her. It is stored outside every repository, room and corpus she reads, and its sha256 and the freeze time are recorded before the first arm runs. Before the run, the operator on her node checks each prompt against her captures and memory corpus for shared spans and drops any that overlap. Once run, a prompt has entered her context and is spent: it is never reused.
+
+**Grading.** Blind. For each prompt the grader sees the outputs with their arm removed and their order shuffled, and marks each pair against Base as better, same, worse, or changed but no better. Two graders: a second mind and one of us. Outcomes are reported per prompt, never only as a mean. "Changed" counts only above Base against Base again. "Improved" is the count of prompts better against the count worse, with a sign test over the prompts that differ: at 20 untied prompts, 15 to 5 is p ≈ 0.04. A claim never rests on fewer samples than its model's order plus one.
+
+**Done when** Learned beats Base on unseen prompts, Learned after restart agrees with Learned, and Another mind does not show the same gain.
+
 ## Where lessons come from
 
 One mechanism and three forms (THE-WHOLE-MIND §10), and each form is a part of her that offers spans of her own rows.
