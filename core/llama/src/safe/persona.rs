@@ -517,6 +517,9 @@ impl PersonaCheckpoint {
         status(unsafe { sys::llama_persona_checkpoint_take(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
     }
 
+    /// The alignment [`Self::take_into`] needs of its destination (the fork's `persona_kept_align`).
+    pub const ROWS_ALIGN: usize = 64;
+
     /// The exact bytes [`Self::take_into`] writes for this context: every recurrent tensor's rows, each at a
     /// 64-byte boundary. Zero for a memory that keeps no recurrent rows.
     pub fn rows_bytes(ctx: &mut Context<'_>) -> usize {

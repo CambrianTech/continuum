@@ -38,6 +38,22 @@ impl Space {
         Some(Run { at: start, len })
     }
 
+    /// Exactly `run`, when all of it is free (a restored slab's forms are taken where its file holds them). `None`
+    /// when any byte of it is taken already or lies past the slab; the sum is checked.
+    pub(crate) fn take_at(&mut self, run: Run) -> Option<Run> {
+        let end = run.at.checked_add(run.len)?;
+        let i = self.free.iter().position(|free| free.at <= run.at && end <= free.at + free.len)?;
+        let free = self.free.remove(i);
+        let after = Run { at: end, len: free.at + free.len - end };
+        let before = Run { at: free.at, len: run.at - free.at };
+        for left in [after, before] {
+            if left.len > 0 {
+                self.free.insert(i, left);
+            }
+        }
+        Some(run)
+    }
+
     /// Return `run`, merged with the free runs it touches.
     pub(crate) fn give(&mut self, run: Run) {
         let i = self.free.partition_point(|free| free.at < run.at);
