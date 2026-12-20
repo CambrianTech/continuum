@@ -468,6 +468,15 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         self.forget_stream_genes(stream); // the next mind here names her own genes
         Ok(())
     }
+
+    /// Her stream's kept points' home: beside her KV, mapped where her KV is and host memory where it is the fork's.
+    fn kept_for(&mut self, mind: MindId) -> kept::KeptSlabs {
+        let home = match &self.home {
+            KvHome::Mapped(files) => kept::KeptHome::Mapped(files.dir().to_path_buf()),
+            KvHome::Native => kept::KeptHome::Native,
+        };
+        kept::KeptSlabs::new(mind, home, PersonaCheckpoint::rows_bytes(self.ctx), PersonaCheckpoint::ROWS_ALIGN)
+    }
 }
 
 impl Tier for UnifiedTier<'_, '_> {
@@ -479,15 +488,6 @@ impl Tier for UnifiedTier<'_, '_> {
     }
 
     /// New blocks for `mind`, stamped with her owner and epoch.
-    /// Her stream's kept points' home: beside her KV, mapped where her KV is and host memory where it is the fork's.
-    fn kept_for(&mut self, mind: MindId) -> kept::KeptSlabs {
-        let home = match &self.home {
-            KvHome::Mapped(files) => kept::KeptHome::Mapped(files.dir().to_path_buf()),
-            KvHome::Native => kept::KeptHome::Native,
-        };
-        kept::KeptSlabs::new(mind, home, PersonaCheckpoint::rows_bytes(self.ctx), PersonaCheckpoint::ROWS_ALIGN)
-    }
-
     fn blocks_for(&mut self, mind: MindId) -> Result<Blocks, TierRefusal> {
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;

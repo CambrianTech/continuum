@@ -132,27 +132,22 @@ impl KeptSlabs {
 }
 
 /// A slab's file, removed when it drops. Declared after the slab in [`Held`], so the mapping goes first (Windows
-/// refuses to delete a mapped file).
+/// refuses to delete a mapped file). A file that cannot be removed stays in this core's live directory, which is
+/// reclaimed whole with the instance.
 struct SlabFile(PathBuf);
 
 impl Drop for SlabFile {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.0) {
-            continuum_base::probe!(class = "persona.kept.slab_not_removed", file = %self.0.display(), error = %error, "a kept slab's file could not be removed");
-        }
+        let _reclaimed_with_the_instance = std::fs::remove_file(&self.0);
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if Arc::strong_count(&self.slab) == 1 {
-            return; // the last holder: the slab drops, then its file
-        }
-        // A point's handle outlives her blocks: its mapping lives until that handle drops, so the file stays, for this
-        // core's directory to reclaim with the rest of the instance.
-        if let Some(file) = self.file.take() {
-            continuum_base::probe!(class = "persona.kept.slab_outlived", file = %file.0.display(), "a kept point's handle outlived her blocks");
-            std::mem::forget(file);
+        // A point's handle that outlives her blocks keeps the mapping, so its file stays too (reclaimed with the
+        // instance): only the last holder removes it.
+        if Arc::strong_count(&self.slab) > 1 {
+            self.file.take().map(std::mem::forget);
         }
     }
 }
