@@ -22,6 +22,16 @@ pub struct KeptKey {
     pub slab: u32,
 }
 
+pub enum KeptTake {
+    /// Her rows were written into this committed extent: it rewinds her from its bytes and crosses a stop with her.
+    Rows(Extent<KeptKey>),
+    /// A sequence that has decoded nothing holds no recurrent rows: the take wrote nothing, its run returned to the
+    /// slab, and her point is a header that rewinds from zero bytes.
+    Stateless,
+    /// The ordinary take of a context with no recurrent rows: the handle holds her whole point.
+    Ordinary,
+}
+
 /// Where a stream's kept points lie, chosen with her KV's home when her blocks are made. The extent API is the same
 /// over both; a refused reservation is never retried in the other.
 #[derive(Debug)]
