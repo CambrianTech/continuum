@@ -450,15 +450,24 @@ mod tests {
         let live = tempfile::tempdir().expect("this core's directory");
         let left = tempfile::tempdir().expect("where the stop leaves them");
         let next = tempfile::tempdir().expect("the next core's directory");
-        let mut hers = stream(mapped(live.path()));
-        let mind = hers.mind;
-        let seal = |slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header(end as i32 - 1) };
-        let (a, b, held_back) = (keep(&mut hers, 1), keep(&mut hers, 2), keep(&mut hers, 3)); // slab 0: a; slab 1: b, held_back
-        let done = hers.hand_over(vec![Leaving { seal: seal(0, 100), rows: a }, Leaving { seal: seal(1, 200), rows: b }], left.path(), 7);
-        assert_eq!(done.kept.len(), 1, "the slab whose every point was surrendered is handed over: {:?}", done.lost);
-        assert!(matches!(done.lost.as_slice(), [Lost { points, why: KeptRefusal::Outlived { slab: 1 } }] if points.len() == 1 && points[0].slot == 1), "a slab a handle still views is never unmapped");
+        let seal_of = |mind: MindId, slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header(end as i32 - 1) };
+        // a handle the ladder kept back views the slab: it is never unmapped, its points are lost, the handle reads on
+        let mut viewed = stream(mapped(live.path()));
+        let (gone, held_back) = (keep(&mut viewed, 2), keep(&mut viewed, 3));
+        let refused = viewed.hand_over([Leaving { seal: seal_of(viewed.mind, 1, 200), rows: gone }], left.path(), 7);
+        assert!(refused.kept.is_empty());
+        assert!(matches!(refused.lost.as_slice(), [Lost { points, why: KeptRefusal::Outlived { slab: 0 } }] if points.len() == 1 && points[0].slot == 1), "{:?}", refused.lost);
         assert_eq!(held_back.read(|rows| rows[0]), 3, "and that handle still reads its rows");
         drop(held_back);
+        assert_eq!(std::fs::read_dir(left.path()).expect("read").count(), 0, "nothing of that slab was left for a start");
+
+        let mut hers = stream(mapped(live.path()));
+        let mind = hers.mind;
+        let seal = |slot: u32, end: u64| seal_of(mind, slot, end);
+        let (a, b) = (keep(&mut hers, 1), keep(&mut hers, 2));
+        let done = hers.hand_over([Leaving { seal: seal(0, 100), rows: a }, Leaving { seal: seal(1, 200), rows: b }], left.path(), 7);
+        assert!(done.lost.is_empty(), "every point was surrendered: {:?}", done.lost);
+        assert_eq!(done.kept.len(), 2);
         assert_eq!(std::fs::read_dir(left.path()).expect("read").count(), 1, "one file, named for the stop");
 
         let start = || KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
@@ -467,7 +476,7 @@ mod tests {
         assert!(wrong_stop.points.is_empty());
         assert!(matches!(wrong_stop.lost.as_slice(), [Lost { why: KeptRefusal::File(_), .. }]));
         // a manifest that records another length for the slab is refused before the file is mapped or moved
-        let longer = [KeptAt { slab_bytes: done.kept[0].slab_bytes + 1, ..done.kept[0] }];
+        let longer = [KeptAt { slab_bytes: done.kept[0].slab_bytes + 1, ..done.kept[0] }, KeptAt { slab_bytes: done.kept[1].slab_bytes + 1, ..done.kept[1] }];
         let refused = start().restored(&longer, left.path(), 7);
         assert!(matches!(refused.lost.as_slice(), [Lost { why: KeptRefusal::Length { slab: 0, .. }, .. }]));
         // two points recorded over the same bytes: the slab is refused, and its file is still where the stop left it
@@ -478,7 +487,8 @@ mod tests {
 
         let back = start().restored(&done.kept, left.path(), 7);
         assert!(back.lost.is_empty());
-        let [point] = back.points.as_slice() else { panic!("test: the one handed-over point is taken back") };
+        let [point, other] = back.points.as_slice() else { panic!("test: both handed-over points are taken back") };
+        assert!(other.rows.read(|rows| rows.iter().all(|byte| *byte == 2)) && other.sealed_by(&seal(1, 200)));
         assert!(point.rows.read(|rows| rows.len() == ROWS && rows.iter().all(|byte| *byte == 1)), "her rows are where the stop recorded them");
         assert!(point.sealed_by(&seal(0, 100)), "the same values read back make the same digest");
         let other_header = Seal { header: header(42), ..seal(0, 100) };
@@ -492,7 +502,7 @@ mod tests {
         let mut native = stream(KeptHome::Native);
         let rows = keep(&mut native, 9);
         let mind = native.mind;
-        let none = native.hand_over(vec![Leaving { seal: Seal { mind, ..seal(0, 100) }, rows }], left.path(), 7);
+        let none = native.hand_over([Leaving { seal: seal_of(mind, 0, 100), rows }], left.path(), 7);
         assert!(none.kept.is_empty());
         assert!(matches!(none.lost.as_slice(), [Lost { why: KeptRefusal::NoFile, .. }]));
     }
