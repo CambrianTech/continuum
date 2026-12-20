@@ -525,6 +525,14 @@ of those same blocks:
     fails leaves all of its kept points out, each with that probe. Only her record, KV file and token history can
     refuse her hand-over. A crash before `publish` leaves the previous generation's manifest naming the previous
     generation's files, untouched because a stop renames into a new generation's names and a restore runs on a clone.
+  - *Conditions from the ladder's owner* (Codex, 2026-12-20, on his pass of this text). `(slot, end)` is unique
+    within one validated generation of a stream: one entry per kept slot, and a rung put at an end already held
+    replaces it. The extent table is built at hand-over from the final, basis-filtered handles, never from the slots
+    as they were at capture (a kept point moves between slots as it ages); a duplicate or stale mapping is refused.
+    A sync failure leaves optional kept points out with their probes, but a failure to quiesce the slab's transfers
+    still prevents its unmapping and the reuse of its extents. An individual checkpoint file of the old kind is
+    refused as an optional checkpoint, and her KV still comes back; there is no reader for it. Tests: a same-end
+    replacement, a kept point migrating between slots, and that old file refused without losing her KV.
   - *Gate.* Peak host memory including the transition, and urgent-frame latency while a cool and a warm run beside a
     serving step, on the M5 and the 5090, against the 5.6 GB that started this; a parked mind's rungs cost no
     anonymous memory.
