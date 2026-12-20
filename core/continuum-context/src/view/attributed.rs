@@ -58,7 +58,8 @@ pub enum Exclusion {
     OutcomeUnknown,
     /// The block carries no words of the reviewer's: a templated header only.
     NoEvidence,
-    /// The evidence range does not lie inside the bytes this block renders (a body cut or replaced).
+    /// The evidence range is empty, or is not a range of whole characters inside the bytes this block renders (a body
+    /// cut or replaced, or a range that splits a character).
     EvidenceNotInBlock,
     /// A later version of the same block follows it in this prompt.
     Superseded,
@@ -158,7 +159,7 @@ impl<T: Block> View<T> {
                     }
                     match evidence {
                         None => exclusions.push(Exclusion::NoEvidence),
-                        Some(bytes) if bytes.start >= bytes.end || bytes.end as usize > event.text.text().len() => exclusions.push(Exclusion::EvidenceNotInBlock),
+                        Some(bytes) if bytes.start >= bytes.end || event.text.text().get(bytes.start as usize..bytes.end as usize).is_none() => exclusions.push(Exclusion::EvidenceNotInBlock),
                         Some(_) => {}
                     }
                     if superseded[index] {
