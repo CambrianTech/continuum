@@ -110,7 +110,7 @@ pub struct Event<T = String> {
     pub visibility: crate::perceived::Visibility,
     /// Where the occurrence this block renders came from (`crate::attribution`): `None` for every other block, and
     /// for every block of a view saved before attributions were kept, which is never inferred from its text.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::attribution::read")]
     pub attribution: Option<Box<crate::attribution::Attribution>>,
 }
 
@@ -169,6 +169,9 @@ impl<T: Block> Epoch<T> {
     /// latest version; never edits an earlier block.
     pub fn observe(&mut self, sighting: Sighting<T>) -> Observed {
         let Sighting { source, element, level, text, visibility, attribution } = sighting;
+        // A private block names no attribution: its identity is her private metadata, kept out of every event she
+        // saves exactly as its words are kept out of every capture (`crate::attribution::named`).
+        let attribution = crate::attribution::named(visibility, attribution);
         let latest = self.events.iter().rposition(|e| e.source == source);
         if let Some(i) = latest {
             if self.events[i].text == text {
@@ -182,8 +185,8 @@ impl<T: Block> Epoch<T> {
                 // The same bytes standing for a private occurrence are private.
                 event.visibility = event.visibility.with(visibility);
                 // ...and where it came from is what this occurrence names, set or cleared: another review in the same
-                // bytes is another review, never the old one's.
-                event.attribution = attribution;
+                // bytes is another review, never the old one's. Bytes that are private stay unnamed.
+                event.attribution = crate::attribution::named(event.visibility, attribution);
                 return Observed::Unchanged;
             }
             self.superseded_chars += self.events[i].text.chars();

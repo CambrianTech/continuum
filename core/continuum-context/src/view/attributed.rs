@@ -7,7 +7,7 @@
 //! shows it for the FIRST time ([`Showing`], the one judgement `Shown` reads too), and whether the block is the whole
 //! of it as attributed (`exclusions` empty). Whether a lesson takes credit from it is the learner's decision, from
 //! these; this placement grants none. Only ids, levels and byte ranges are reported, never the block's words. A private
-//! block (made in her mind room) is counted and never named: its identity is her private metadata. Her log (collapsed
+//! block (made in her mind room) names no attribution at all: `Epoch::observe` keeps none on it (`attribution::named`). Her log (collapsed
 //! oldest history) and her act's tail are not listed: neither renders feedback whole, and a learner reading a review
 //! only through them has none to name.
 
@@ -16,16 +16,14 @@ use std::collections::{HashMap, HashSet};
 use crate::attribution::{Attribution, Identity, ReviewId, ReviewOutcome, SubmissionId};
 use crate::cause::ElementId;
 use crate::epoch::{Block, SourceId};
-use crate::perceived::Visibility;
 use super::shown::Showing;
 use super::{Level, View};
 
 /// The feedback a prompt shows.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Attributed {
-    /// Every attributed block of the view that is not private, in prompt order (empty when it shows none), and how many
-    /// private attributed blocks it also shows, never named.
-    Placed { epoch: u64, shown: Vec<ShownAttribution>, private: u32 },
+    /// Every attributed block of the view, in prompt order; empty when it shows none.
+    Placed { epoch: u64, shown: Vec<ShownAttribution> },
     /// The view is not exactly the request's leading messages, or an index does not fit: nothing is placed, and a
     /// learner reading this prompt knows its attribution is incomplete.
     Unplaced { epoch: u64 },
@@ -97,18 +95,8 @@ impl<T: Block> View<T> {
         if view_messages != head + events.len() {
             return Attributed::Unplaced { epoch };
         }
-        let mut private = 0u32;
-        let mut named: Vec<usize> = Vec::new(); // cold: the attributed blocks, a few per prompt
-        for (at, event) in events.iter().enumerate() {
-            if event.attribution.is_none() || event.element.is_none() {
-                continue;
-            }
-            match event.visibility {
-                Visibility::Private => private = private.saturating_add(1),
-                Visibility::Shared => named.push(at),
-            }
-        }
-        let Some(&first) = named.first() else { return Attributed::Placed { epoch, shown: Vec::new(), private } };
+        let named: Vec<usize> = events.iter().enumerate().filter(|(_, event)| event.attribution.is_some() && event.element.is_some()).map(|(at, _)| at).collect(); // cold: the attributed blocks, a few per prompt
+        let Some(&first) = named.first() else { return Attributed::Placed { epoch, shown: Vec::new() } };
 
         // Newest first: a block is superseded when a later block of its source follows it.
         let sources: HashSet<&SourceId> = named.iter().map(|&at| &events[at].source).collect(); // cold: per attributed block
@@ -174,6 +162,6 @@ impl<T: Block> View<T> {
             }
             shown.push(ShownAttribution { attribution: *attribution, message, element, version: event.version, level: event.level, showing: self.served.showing(at, event), exclusions });
         }
-        Attributed::Placed { epoch, shown, private }
+        Attributed::Placed { epoch, shown }
     }
 }
