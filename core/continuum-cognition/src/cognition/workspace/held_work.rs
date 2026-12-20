@@ -92,6 +92,9 @@ pub enum ChangesUnread {
     GitRefused { detail: String },
     /// Git answered in a shape the reader does not understand.
     Unparsable { detail: String },
+    /// Her claim on the card ended, so its checkout is not read: what she sees of this submission is
+    /// the verdict on it.
+    NotHeld,
 }
 
 /// The newest verdict on a submission, with the reviewer's own words.
@@ -102,6 +105,9 @@ pub struct SubmissionVerdict {
     pub reviewer: airc_core::PeerId,
     pub outcome: airc_work::WorkReviewOutcome,
     pub evidence: Option<String>,
+    /// The room whose board the verdict was read from: a mind's own private room keeps its verdict
+    /// private (`context_streams::visibility_in`), so its attribution is never named.
+    pub room: uuid::Uuid,
 }
 
 /// A card whose newest submission she failed. Until its author resubmits there is nothing for her

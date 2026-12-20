@@ -150,6 +150,7 @@ impl HeldWorkStream {
         };
         Item::whole(occurrence, Cause::Of(submission.id()), format!("review:{review}"), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(pointer))
+            .with_visibility(super::visibility_in(self.persona, Some(verdict.room)))
             .with_attribution(attribution)
     }
 
@@ -219,6 +220,7 @@ fn unread_line(why: &ChangesUnread) -> String {
         }
         ChangesUnread::GitRefused { detail } => format!("git refused the diff: {detail}"),
         ChangesUnread::Unparsable { detail } => format!("git's answer could not be read: {detail}"),
+        ChangesUnread::NotHeld => "you no longer hold this card, so its checkout is not read; the verdict on it follows".to_owned(),
     }
 }
 
@@ -285,14 +287,22 @@ impl Source<ContextMessage> for HeldWorkStream {
         let work = &self.work;
         let mut items: Vec<_> = work.ended.iter().map(|ended| self.ended(ended)).collect();
         items.extend(work.rejections.iter().map(|line| self.rejected(line)));
+        let judged = |items: &mut Vec<Item<ContextMessage>>, changes: &SubmissionChanges| {
+            let submission = self.submission(changes);
+            let review = changes.verdict.as_ref().map(|verdict| self.review(changes, &submission, verdict));
+            items.push(submission);
+            items.extend(review);
+        };
         for held in &work.holds {
             items.push(self.card(held));
             for changes in work.submissions.iter().filter(|changes| changes.card == held.card.card_id) {
-                let submission = self.submission(changes);
-                let review = changes.verdict.as_ref().map(|verdict| self.review(changes, &submission, verdict));
-                items.push(submission);
-                items.extend(review);
+                judged(&mut items, changes);
             }
+        }
+        // Her judged work on cards she no longer holds (`persona::held_work::authored`): the submission and its verdict,
+        // with no card line, since she holds no claim to act through.
+        for changes in work.submissions.iter().filter(|changes| !work.holds.iter().any(|held| held.card.card_id == changes.card)) {
+            judged(&mut items, changes);
         }
         items.extend(work.awaiting.iter().map(|item| self.awaiting(item)));
         items
@@ -436,6 +446,7 @@ mod tests {
                 reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                 outcome: airc_work::WorkReviewOutcome::Failed,
                 evidence: Some(evidence.into()),
+                room: uuid::Uuid::from_u128(0x5ead), // a shared room
             }),
             revision: Revision::Submitted,
         };
@@ -477,6 +488,7 @@ mod tests {
                 reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                 outcome: airc_work::WorkReviewOutcome::Failed,
                 evidence: None,
+                room: uuid::Uuid::from_u128(0x5ead), // a shared room
             }),
             revision: Revision::Unsubmitted { head: "c0f3513d1aa".into() },
         };
@@ -520,6 +532,7 @@ mod tests {
                     reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                     outcome: airc_work::WorkReviewOutcome::Failed,
                     evidence: Some("Remove the scratch files.".into()),
+                    room: uuid::Uuid::from_u128(0x5ead), // a shared room
                 }),
                 revision: Revision::Submitted,
             };
@@ -531,5 +544,41 @@ mod tests {
         assert_eq!(first.2, second.2, "the same words");
         assert_ne!(first.0, second.0, "another occurrence");
         assert_ne!(first.1, second.1, "under another key");
+    }
+
+    // what this catches: a verdict on her own work lost when she holds no card (Atlas on the M5, 2026-12-20, her lease
+    // lapsed: Benchy's send-back 7e4cc124 never reached her view), and a private room's verdict named in her prompt.
+    // With NO card held, as after a fresh restart: the submission and its verdict render, the verdict keeps its
+    // review's identity, a shared room's is Shared and her own mind room's is Private (`attribution::named` then names
+    // nothing of it where she keeps it), and no card line or move is invented.
+    #[test]
+    fn a_verdict_on_work_she_no_longer_holds_reaches_her_in_its_rooms_visibility() {
+        use continuum_context::perceived::Visibility;
+        let persona = uuid::Uuid::from_u128(7);
+        let rendered = |room: uuid::Uuid| {
+            let changes = SubmissionChanges {
+                card: WorkCardId::from_u128(1), title: "fix the thing".into(), submission: airc_work::SubmissionId::from_u128(9),
+                base: "abc123".into(), head: "def456".into(), files: Err(ChangesUnread::NotHeld),
+                verdict: Some(SubmissionVerdict {
+                    review: airc_work::WorkReviewId::from_u128(11),
+                    reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
+                    outcome: airc_work::WorkReviewOutcome::Failed,
+                    evidence: Some("Remove the scratch files.".into()),
+                    room,
+                }),
+                revision: Revision::Unread,
+            };
+            HeldWorkStream { persona, work: std::sync::Arc::new(HeldWork { submissions: vec![changes], ..Default::default() }) }.items()
+        };
+        let shared = rendered(uuid::Uuid::from_u128(0x5ead));
+        assert_eq!(shared.iter().map(|item| item.key().to_owned()).collect::<Vec<_>>(), [
+            format!("submission:{}", uuid::Uuid::from_u128(9)),
+            format!("review:{}", uuid::Uuid::from_u128(11)),
+        ], "her submission then its verdict, no card line");
+        assert!(shared[0].full().text().contains("no longer hold this card"), "she is told why no files are read");
+        assert!(shared[1].attribution().is_some(), "the verdict keeps its review's identity");
+        assert_eq!(shared[1].visibility(), Visibility::Shared);
+        let private = rendered(continuum_base::mind_room::mind_room_id(persona));
+        assert_eq!(private[1].visibility(), Visibility::Private, "her own room's verdict stays private");
     }
 }

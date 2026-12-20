@@ -39,10 +39,19 @@ pub trait AircWorkReader: Send + Sync {
         None
     }
 
-    /// Every board she can see, one per subscribed room: where her send-backs and the review cards
-    /// of their resubmissions live (card 7f8c248e). Required: a reader that cannot answer says so,
-    /// so no reader shows her nothing by default.
-    async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, AircError>;
+    /// Every board she can see, one per subscribed room, each with its room: where her send-backs and
+    /// the review cards of their resubmissions live (card 7f8c248e), and the room a verdict's visibility
+    /// is read from. Required: a reader that cannot answer says so, so no reader shows her nothing by
+    /// default.
+    async fn boards(&self) -> Result<Vec<ScopedBoard>, AircError>;
+}
+
+/// One room's board as she reads it: the board and the room it belongs to, so whatever is read from
+/// it (a verdict) carries where it came from (a private room's stays private, `visibility_in`).
+#[derive(Clone, Debug)]
+pub struct ScopedBoard {
+    pub room: airc_core::RoomId,
+    pub board: std::sync::Arc<airc_work::BoardSnapshot>,
 }
 
 /// A claim as her last successful read saw it: what it is called, its state, and the board
@@ -106,7 +115,7 @@ static DIFFS: OnceLock<Mutex<HashMap<Uuid, HashMap<DiffKey, Vec<ChangedFile>>>>>
 /// Her latest submission on each of her own cards, with the files it changes against its recorded
 /// base (read in the card's checkout) and the newest verdict on it (card 1e9774cc): the cards she
 /// holds, then her judged submissions on cards she no longer holds ([`authored`]).
-async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], boards: &[std::sync::Arc<airc_work::BoardSnapshot>]) -> Vec<SubmissionChanges> {
+async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], boards: &[ScopedBoard]) -> Vec<SubmissionChanges> {
     let known: HashMap<DiffKey, Vec<ChangedFile>> = {
         let diffs = DIFFS.get_or_init(Default::default);
         let mut diffs = diffs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a poisoned cache still holds diffs that never change
@@ -115,8 +124,8 @@ async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], b
     let mut kept: HashMap<DiffKey, Vec<ChangedFile>> = HashMap::new();
     let mut out = Vec::new();
     // A review card's submission is someone else's: work/submission reads it.
-    let held = holds.iter().filter(|held| matches!(held.role, crate::cognition::work_preconditions::CardRole::Code)).map(|held| &held.card);
-    for card in held.chain(authored(boards, holder, holds)) {
+    for held in holds.iter().filter(|held| matches!(held.role, crate::cognition::work_preconditions::CardRole::Code)) {
+        let card = &held.card;
         let Some(latest) = card.latest_submission() else { continue };
         let airc_work::SubmissionHead::At(head) = &latest.head else { continue };
         let base = latest.base_sha.to_string();
@@ -136,15 +145,27 @@ async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], b
             }
             None => (Err(ChangesUnread::NoCheckout), Revision::Unread),
         };
+        let verdict = verdict(boards, card.card_id, latest.submission_id);
+        out.push(SubmissionChanges { card: card.card_id, title: card.title.clone(), submission: latest.submission_id, base, head, files, verdict, revision });
+    }
+    // Her judged work on cards she no longer holds: the verdict only. No checkout or git is read for it,
+    // and a verdict whose room cannot be told is not shown at all (`verdict`).
+    for card in authored(boards, holder, holds) {
+        let Some(latest) = card.latest_submission() else { continue };
+        let Some(verdict) = verdict(boards, card.card_id, latest.submission_id) else { continue };
+        let head = match &latest.head {
+            airc_work::SubmissionHead::At(head) => head.to_string(),
+            airc_work::SubmissionHead::Unrecorded => String::new(),
+        };
         out.push(SubmissionChanges {
             card: card.card_id,
             title: card.title.clone(),
             submission: latest.submission_id,
-            base,
+            base: latest.base_sha.to_string(),
             head,
-            files,
-            verdict: verdict(boards, card.card_id, latest.submission_id),
-            revision,
+            files: Err(ChangesUnread::NotHeld),
+            verdict: Some(verdict),
+            revision: Revision::Unread,
         });
     }
     let diffs = DIFFS.get_or_init(Default::default);
@@ -230,14 +251,31 @@ fn parse_changes(status: &str, counts: &str) -> Result<Vec<ChangedFile>, String>
     Ok(files)
 }
 
-/// PURE: the newest verdict anyone gave on `submission` of `card`, with the reviewer's words.
-fn verdict(boards: &[std::sync::Arc<airc_work::BoardSnapshot>], card: WorkCardId, submission: airc_work::SubmissionId) -> Option<SubmissionVerdict> {
-    boards
+/// PURE: the newest verdict anyone gave on `submission` of `card`, with the reviewer's words and the room it was
+/// read in, read from the one board that carries the card. The same card id on boards of two rooms is ambiguous:
+/// no verdict, so neither its words nor its attribution can be shown under the wrong room's visibility. Equal
+/// review times are ordered by review id, so every read picks the same one.
+fn verdict(boards: &[ScopedBoard], card: WorkCardId, submission: airc_work::SubmissionId) -> Option<SubmissionVerdict> {
+    let mut carrying = boards.iter().filter(|scoped| scoped.board.cards.iter().any(|candidate| candidate.card_id == card));
+    let scoped = carrying.next()?;
+    if carrying.any(|other| other.room != scoped.room) {
+        continuum_base::probe!(class = "persona.held_work.verdict_room_ambiguous", card = %card.as_uuid(),
+            "her card is on the boards of two rooms: its verdict is not shown, since its visibility cannot be told");
+        return None;
+    }
+    scoped
+        .board
+        .submission_reviews
         .iter()
-        .flat_map(|board| board.submission_reviews.iter())
         .filter(|review| review.card_id == card && review.submission_id == submission)
-        .max_by_key(|review| review.reviewed_at_ms)
-        .map(|review| SubmissionVerdict { review: review.review_id, reviewer: review.reviewer, outcome: review.outcome, evidence: review.evidence_text.clone() })
+        .max_by_key(|review| (review.reviewed_at_ms, review.review_id.as_uuid()))
+        .map(|review| SubmissionVerdict {
+            review: review.review_id,
+            reviewer: review.reviewer,
+            outcome: review.outcome,
+            evidence: review.evidence_text.clone(),
+            room: scoped.room.as_uuid(),
+        })
 }
 
 /// PURE: her own judged submissions on cards she does not hold: a verdict on her work reaches her
@@ -247,10 +285,10 @@ fn verdict(boards: &[std::sync::Arc<airc_work::BoardSnapshot>], card: WorkCardId
 /// card she holds (read through her claim, so each card once) or a terminal one. It grants nothing: what
 /// she may do with the card stays the board's to say. Rebuilt from the boards on every read, so a restart
 /// loses nothing.
-fn authored<'b>(boards: &'b [std::sync::Arc<airc_work::BoardSnapshot>], me: airc_core::PeerId, holds: &[Held]) -> Vec<&'b WorkCard> {
+fn authored<'b>(boards: &'b [ScopedBoard], me: airc_core::PeerId, holds: &[Held]) -> Vec<&'b WorkCard> {
     use airc_work::CardState;
     let mut found: Vec<&WorkCard> = Vec::new();
-    for board in boards {
+    for board in boards.iter().map(|scoped| &*scoped.board) {
         for card in board.cards.iter().filter(|card| !matches!(card.state, CardState::Merged | CardState::Closed)) {
             let Some(latest) = card.latest_submission() else { continue };
             let known = holds.iter().any(|held| held.card.card_id == card.card_id) || found.iter().any(|known| known.card_id == card.card_id);
@@ -270,11 +308,11 @@ fn authored<'b>(boards: &'b [std::sync::Arc<airc_work::BoardSnapshot>], me: airc
 /// submission (`submission_review_card_id`), but only while that card is open and nobody else's.
 /// Resolved, closed, merged, superseded by a later verdict of hers, or taken by another reviewer:
 /// it leaves her view. Rebuilt from the board on every read, so a restart loses nothing.
-fn awaiting(boards: &[std::sync::Arc<airc_work::BoardSnapshot>], me: airc_core::PeerId) -> Vec<AwaitingResubmission> {
+fn awaiting(boards: &[ScopedBoard], me: airc_core::PeerId) -> Vec<AwaitingResubmission> {
     use airc_work::{CardState, WorkReviewOutcome};
     let terminal = |state: CardState| matches!(state, CardState::Merged | CardState::Closed);
     let mut awaiting: Vec<AwaitingResubmission> = Vec::new();
-    for board in boards {
+    for board in boards.iter().map(|scoped| &*scoped.board) {
         for card in board.cards.iter().filter(|card| card.reviews.is_none() && !terminal(card.state)) {
             let newest = board.submission_reviews.iter().filter(|review| review.card_id == card.card_id && review.reviewer == me).max_by_key(|review| review.reviewed_at_ms);
             let Some(mine) = newest.filter(|review| review.outcome == WorkReviewOutcome::Failed) else {
@@ -465,10 +503,13 @@ mod tests {
             review_card_id: WorkCardId::new(), review_claim_id: airc_work::ClaimId::new(), reviewer: by, outcome,
             evidence: artifact.clone(), evidence_text: None, reviewed_at_ms: at,
         };
-        let board = |cards: Vec<airc_lib::WorkCard>, reviews: Vec<airc_work::WorkSubmissionReview>| std::sync::Arc::new(BoardSnapshot {
-            cards, submission_reviews: reviews, lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
-            pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
-        });
+        let board = |cards: Vec<airc_lib::WorkCard>, reviews: Vec<airc_work::WorkSubmissionReview>| ScopedBoard {
+            room: airc_core::RoomId::from_u128(1),
+            board: std::sync::Arc::new(BoardSnapshot {
+                cards, submission_reviews: reviews, lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
+                pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
+            }),
+        };
         // 1. waiting: her send-back judged the latest submission
         let mut waiting = parent(1, CardState::Review);
         let judged = submission(&waiting);
@@ -534,10 +575,13 @@ mod tests {
             review_card_id: WorkCardId::new(), review_claim_id: airc_work::ClaimId::new(), reviewer: other, outcome: WorkReviewOutcome::Failed,
             evidence: artifact.clone(), evidence_text: None, reviewed_at_ms: at,
         };
-        let board = |cards: Vec<airc_lib::WorkCard>, reviews: Vec<airc_work::WorkSubmissionReview>| std::sync::Arc::new(BoardSnapshot {
-            cards, submission_reviews: reviews, lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
-            pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
-        });
+        let board = |cards: Vec<airc_lib::WorkCard>, reviews: Vec<airc_work::WorkSubmissionReview>| ScopedBoard {
+            room: airc_core::RoomId::from_u128(1),
+            board: std::sync::Arc::new(BoardSnapshot {
+                cards, submission_reviews: reviews, lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
+                pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
+            }),
+        };
         let ids = |found: Vec<&airc_lib::WorkCard>| found.into_iter().map(|card| card.card_id).collect::<Vec<_>>();
         // her lease lapsed (no owner), her submission judged twice: shown once
         let mut lapsed = card(1, None);
@@ -597,9 +641,52 @@ mod tests {
             cards: vec![card.clone()], submission_reviews: vec![sent_back], lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
             pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
         };
-        let citizen = crate::persona::airc_citizen::StubAircCitizen::new(me.as_uuid()).with_board_snapshots(vec![board]);
+        let citizen = crate::persona::airc_citizen::StubAircCitizen::new(me.as_uuid()).with_board_snapshots(vec![(airc_core::RoomId::from_u128(1), board)]);
         let held = read_through(&citizen, uuid::Uuid::new_v4(), me).await.expect("test: a good read");
         assert_eq!(held.awaiting.iter().map(|item| (item.card, item.reviewed)).collect::<Vec<_>>(), vec![(card.card_id, judged.submission_id)]);
+    }
+
+    // what this catches: her verdict read under the wrong room's visibility, or not read at all with no card held
+    // (Atlas on the M5, 2026-12-20). Through the one read path with ZERO holds, as after a restart (each read is built
+    // from the boards alone; no claim baseline carries a verdict): a shared room's verdict carries that room, her private room's carries hers, and the
+    // same card on a shared and a private board is ambiguous in either order, so nothing of it is shown.
+    #[tokio::test]
+    async fn her_verdict_carries_its_room_and_an_ambiguous_room_shows_nothing() {
+        use airc_work::{BoardSnapshot, CardState, SubmissionId, WorkCardId, WorkReviewOutcome};
+        let me = her();
+        let resident = uuid::Uuid::from_u128(0x7e);
+        let (shared, private) = (airc_core::RoomId::from_u128(0x5ead), airc_core::RoomId::from_uuid(continuum_base::mind_room::mind_room_id(resident)));
+        let artifact: airc_work::SubmissionArtifact = serde_json::from_value(serde_json::json!({"hash": "a".repeat(64), "size_bytes": 5, "mime": "text/x-diff"}))
+            .expect("test: an artifact");
+        let mut card = crate::cognition::work_preconditions::fixture_card(CardState::InProgress, None, None, "her fix");
+        card.card_id = WorkCardId::from_u128(7);
+        let hers = airc_work::WorkSubmission {
+            submission_id: SubmissionId::new(), card_id: card.card_id, claim_id: airc_work::ClaimId::new(), instance: "ordinary".into(),
+            base_sha: airc_work::GitObjectId::new("b".repeat(40)).expect("test: a sha"), head: airc_work::SubmissionHead::Unrecorded,
+            artifact: artifact.clone(), publisher: me, submitted_at_ms: 10,
+        };
+        card.submissions.insert(0, hers.clone());
+        let sent_back = airc_work::WorkSubmissionReview {
+            review_id: airc_work::WorkReviewId::new(), card_id: card.card_id, submission_id: hers.submission_id, artifact: artifact.clone(),
+            review_card_id: WorkCardId::new(), review_claim_id: airc_work::ClaimId::new(), reviewer: airc_core::PeerId::new(), outcome: WorkReviewOutcome::Failed,
+            evidence: artifact, evidence_text: Some("Remove the scratch files.".into()), reviewed_at_ms: 20,
+        };
+        let board = || BoardSnapshot {
+            cards: vec![card.clone()], submission_reviews: vec![sent_back.clone()], lanes: Vec::new(), workspaces: Vec::new(), repo_tracking: Vec::new(),
+            pull_requests: Vec::new(), manager_hats: Vec::new(), agent_availability: Vec::new(), hygiene_reports: Vec::new(),
+        };
+        let read = |rooms: Vec<airc_core::RoomId>| {
+            let citizen = crate::persona::airc_citizen::StubAircCitizen::new(me.as_uuid()).with_board_snapshots(rooms.into_iter().map(|room| (room, board())).collect());
+            async move { read_through(&citizen, resident, me).await.expect("test: a good read").submissions }
+        };
+        let rooms_of = |submissions: Vec<SubmissionChanges>| {
+            submissions.into_iter().map(|changes| (changes.card, changes.files, changes.verdict.map(|verdict| (verdict.review, verdict.room)))).collect::<Vec<_>>()
+        };
+        assert_eq!(rooms_of(read(vec![shared]).await), [(card.card_id, Err(ChangesUnread::NotHeld), Some((sent_back.review_id, shared.as_uuid())))], "a shared room's verdict, no claim, no git");
+        assert_eq!(rooms_of(read(vec![private]).await), [(card.card_id, Err(ChangesUnread::NotHeld), Some((sent_back.review_id, private.as_uuid())))], "her private room's verdict carries her room");
+        assert!(read(vec![shared, private]).await.is_empty(), "one card on two rooms' boards: its room cannot be told");
+        assert!(read(vec![private, shared]).await.is_empty(), "in either order");
+        assert_eq!(rooms_of(read(vec![shared, shared]).await).len(), 1, "the same room twice is one room");
     }
 
     // what this catches: Benchy on the M5, 2026-11-16, waiting for a verdict on a fix he pushed
