@@ -32,7 +32,7 @@ pub struct Judged<T> {
     /// Who may read it (its item's visibility).
     visibility: crate::perceived::Visibility,
     /// Where its item came from, if its source named it.
-    #[serde(default, deserialize_with = "crate::attribution::read")]
+    #[serde(default)]
     attribution: Option<Box<crate::attribution::Attribution>>,
     /// What her prompt shows of it.
     pub text: T,
