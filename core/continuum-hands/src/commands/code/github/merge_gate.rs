@@ -61,7 +61,7 @@ fn named(pr: &PrAtHead, state: GithubCheckState) -> Vec<String> {
 
 /// Whether `pr`, read at its head, merges now given what the boards say (`review`). Pure: every
 /// fact was read once, from the same view the merge will pin its head to.
-pub fn judge(pr: &PrAtHead, review: LinkedReview) -> Result<(), MergeRefusal> {
+pub fn judge(pr: &PrAtHead, review: &LinkedReview) -> Result<(), MergeRefusal> {
     let number = pr.number;
     if pr.state != GithubPrState::Open {
         return Err(MergeRefusal::NotOpen { number, state: pr.state });
@@ -85,7 +85,7 @@ pub fn judge(pr: &PrAtHead, review: LinkedReview) -> Result<(), MergeRefusal> {
         _ => {}
     }
     match review {
-        LinkedReview::Gap { card, gap } => Err(MergeRefusal::Review { number, card, gap }),
+        LinkedReview::Gap { card, gap } => Err(MergeRefusal::Review { number, card: *card, gap: gap.clone() }),
         LinkedReview::NotLinked | LinkedReview::Passed { .. } => Ok(()),
     }
 }
@@ -157,11 +157,11 @@ mod tests {
     // PR passes; a PR with no CI at all is judged by the rest.
     #[test]
     fn the_gate_refuses_each_unsafe_merge_and_passes_a_green_one() {
-        assert!(judge(&green(), LinkedReview::NotLinked).is_ok());
-        assert!(judge(&green(), LinkedReview::Passed { card: Uuid::from_u128(1), reviewer: Uuid::from_u128(2) }).is_ok());
-        assert!(judge(&PrAtHead { checks: Vec::new(), ..green() }, LinkedReview::NotLinked).is_ok(), "no CI configured is not a red check");
+        assert!(judge(&green(), &LinkedReview::NotLinked).is_ok());
+        assert!(judge(&green(), &LinkedReview::Passed { card: Uuid::from_u128(1), reviewer: Uuid::from_u128(2) }).is_ok());
+        assert!(judge(&PrAtHead { checks: Vec::new(), ..green() }, &LinkedReview::NotLinked).is_ok(), "no CI configured is not a red check");
 
-        let refused = |pr: PrAtHead, review: LinkedReview| judge(&pr, review).expect_err("refused");
+        let refused = |pr: PrAtHead, review: LinkedReview| judge(&pr, &review).expect_err("refused");
         assert!(matches!(refused(PrAtHead { state: GithubPrState::Merged, ..green() }, LinkedReview::NotLinked), MergeRefusal::NotOpen { .. }));
         assert!(matches!(refused(PrAtHead { merge_state: MergeState::Draft, ..green() }, LinkedReview::NotLinked), MergeRefusal::Draft { .. }));
         let red = PrAtHead { checks: vec![check("build", GithubCheckState::Passed), check("test", GithubCheckState::Failed), check("lint", GithubCheckState::Pending)], ..green() };

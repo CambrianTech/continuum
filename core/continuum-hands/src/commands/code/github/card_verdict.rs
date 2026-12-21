@@ -29,11 +29,45 @@ pub enum BoardsUnread {
     Board(#[source] airc_lib::AircError),
 }
 
-/// The boards the caller can read: every room she is subscribed to. Bound at boot by the layer that
-/// holds her airc identity.
+/// A pull request GitHub confirmed merged at the head its linked card's review covered: the fact the board records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPr<'a> {
+    pub card: Uuid,
+    /// `owner/name`, as GitHub names it.
+    pub repo: &'a str,
+    pub number: u64,
+    /// GitHub's own time of the merge.
+    pub at_ms: u64,
+}
+
+/// The board took the merge fact, or already had it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeRecorded {
+    Recorded,
+    /// The card already reads merged: nothing is published twice.
+    AlreadyRecorded,
+}
+
+/// Why the board did not take a confirmed merge's fact. The merge stands; recording it again is safe.
+#[derive(Debug, thiserror::Error)]
+pub enum MergeUnrecorded {
+    #[error(transparent)]
+    Unread(#[from] BoardsUnread),
+    #[error("card {card} is on none of the caller's boards")]
+    NotOnHerBoards { card: Uuid },
+    #[error("card {card} no longer links pull request #{number} of {repo}")]
+    Unlinked { card: Uuid, repo: String, number: u64 },
+    #[error("the board did not take the merge fact")]
+    Publish(#[source] airc_lib::AircError),
+}
+
+/// The boards the caller can read, every room she is subscribed to, and the one write the merge gate makes on them:
+/// a confirmed merge recorded on the card that allowed it. Bound at boot by the layer that holds her airc identity.
 #[async_trait::async_trait]
 pub trait CardBoards: Send + Sync {
     async fn boards(&self, ctx: &Ctx) -> Result<Vec<Arc<BoardSnapshot>>, BoardsUnread>;
+    /// Record `merged` on its card, in the room whose board carries it; a card already merged publishes nothing.
+    async fn record_merged(&self, ctx: &Ctx, merged: &MergedPr<'_>) -> Result<MergeRecorded, MergeUnrecorded>;
 }
 
 /// A review's verdict.
