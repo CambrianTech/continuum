@@ -58,6 +58,8 @@ pub(super) enum TurnError {
     NothingDecoded,
     #[error("the caller released this turn")]
     CallerReleased,
+    #[error("her cooled rung's file could not be read back into memory")]
+    RungFileUnreadable,
 }
 
 impl TurnError {
@@ -118,6 +120,7 @@ mod arrival;
 mod compute_watch;
 mod ending;
 mod history;
+mod rung_cooling;
 mod lane;
 mod learning;
 mod lesson_stream;
