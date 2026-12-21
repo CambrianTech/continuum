@@ -19,11 +19,15 @@
 //! ## What this module provides
 //!
 //! - Device classes as data — the node's hardware probe classifies them at the call site;
-//!   this module holds no OS branches and invents no default micro-batch of its own
+//!   this module holds no OS branches, and every number here is a measurement or absent
 //! - The one MEASURED watchdog bound (`B`) — the Intel Mac's bench data; every other class
 //!   imposes no bound until it is measured, because an invented number is worse than none
 //! - `max_ubatch_from_prefill_tps` applying the formula: `Some(bound)`, or `None` when no
 //!   usable bound exists (unmeasured rate, or a class with no measured command-buffer watchdog)
+//! - `safe_start_batch` — the batch MEASURED to pass where a model has no own rate yet: on a
+//!   class with a watchdog, a cold start never reads absence as "ceiling governs"
+//! - `launch_batch_for` — the pure launch seam: the chosen batch lowered by the bound (formula
+//!   where an own rate exists, safe start where none does), unchanged where no bound is measured
 
 // ─── Device classification ────────────────────────────────────────────────
 
@@ -94,6 +98,39 @@ pub fn max_ubatch_from_prefill_tps(prefill_tps: f64, device_class: DeviceClass) 
     Some(if floored < 1.0 { 1 } else { floored as u32 })
 }
 
+// ─── Cold start ──────────────────────────────────────────────────────────────
+
+/// The batch MEASURED to pass on this device class — the known-safe START where a model has no rate of its own yet,
+/// not the ceiling and not a guess. `None` for classes with nothing measured here.
+///
+/// IntelMac: at -ub 512 one buffer ran ~39 s and passed; at -ub 2048 it ran ~175 s and hit the watchdog
+/// (card 42b8c483, 12-05 llama-bench). That number was measured on a 4B Q4_K_M — say so wherever it is used:
+/// a model far slower per row than that one could still exceed the bound at 512 until its own rate is measured
+/// (the first completed prefill feeds `prefill_rate::observe`, and from then on the formula governs).
+pub fn safe_start_batch(device_class: DeviceClass) -> Option<u32> {
+    match device_class {
+        // Measured to pass at -ub 512 (~39 s/buffer) on a Radeon Pro 560X with a 4B Q4_K_M.
+        DeviceClass::MetalIntelMac => Some(512),
+        DeviceClass::MetalAppleSilicon | DeviceClass::Cuda | DeviceClass::Cpu => None,
+    }
+}
+
+/// The batch a launch may use for one model on this node: `chosen` lowered (never raised) by the device-class
+/// watchdog bound. Pure — the caller supplies the class and the model's OWN measured rate (`None` when it has
+/// none); this module reads no globals. A class with no measured command-buffer watchdog keeps `chosen` as is;
+/// a class with one bounds it by the formula where an own rate exists, and otherwise starts from
+/// [`safe_start_batch`] — a cold start is when the failure happened (Fable's re-review of 23f255e0), so absence
+/// never reads as "ceiling governs" there.
+pub fn launch_batch_for(chosen: u32, own_rate_tps: Option<f64>, device_class: DeviceClass) -> u32 {
+    if watchdog_bound_secs(device_class).is_none() {
+        return chosen; // no measured command-buffer watchdog on this class: the ceiling governs
+    }
+    match own_rate_tps.filter(|t| t.is_finite() && *t > 0.0) {
+        Some(tps) => max_ubatch_from_prefill_tps(tps, device_class).map_or(chosen, |bound| chosen.min(bound)),
+        None => safe_start_batch(device_class).map_or(chosen, |start| chosen.min(start)),
+    }
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -147,5 +184,35 @@ mod tests {
         // With r ≈ 0.0846: max_ubatch = floor(44 / (0.9 * 0.0846)) = floor(578) ≈ 512-578 range
         assert!(computed_ub >= 512 && computed_ub <= 600,
             "formula should permit ub=512 pass case; got {}", computed_ub);
+    }
+
+    #[test]
+    fn intel_mac_without_an_own_rate_starts_below_the_ceiling() {
+        // Fable's re-review item 1: on a cold start the trusted-rate gate reads None, and unwrapping to the
+        // ceiling would run the ~175 s buffer that timed out on 12-05. With no own rate the chosen batch must
+        // NOT be the ceiling — it starts from the batch measured to pass there.
+        let chosen = launch_batch_for(2048, None, DeviceClass::MetalIntelMac);
+        assert_ne!(chosen, 2048, "a cold Intel Mac start must not run the ceiling batch");
+        assert_eq!(chosen, 512, "the measured safe start governs first launches");
+    }
+
+    #[test]
+    fn stale_rate_still_bounds() {
+        // A persisted-but-stale point of this model ranks above having none: it bounds as a fresh one would.
+        assert_eq!(launch_batch_for(2048, Some(20.0), DeviceClass::MetalIntelMac), 977);
+    }
+
+    #[test]
+    fn ceiling_below_the_safe_start_is_kept() {
+        // The bound only ever LOWERS: a catalog ceiling under the safe start governs unchanged.
+        assert_eq!(launch_batch_for(256, None, DeviceClass::MetalIntelMac), 256);
+    }
+
+    #[test]
+    fn unbounded_classes_keep_the_chosen_batch() {
+        // No measured watchdog: neither a rate nor the safe start touches the answer.
+        assert_eq!(launch_batch_for(2048, Some(1.0), DeviceClass::MetalAppleSilicon), 2048);
+        assert_eq!(launch_batch_for(2048, None, DeviceClass::Cuda), 2048);
+        assert_eq!(launch_batch_for(2048, Some(0.5), DeviceClass::Cpu), 2048);
     }
 }
