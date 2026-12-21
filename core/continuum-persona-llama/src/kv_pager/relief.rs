@@ -114,6 +114,37 @@ pub(super) fn runs(mut pages: Vec<u32>) -> Vec<PageRun> {
     runs
 }
 
+/// The bytes of `runs` whose residency is now `now` and was not before: what a change did, read back from the fork,
+/// never what was planned (Codex on 233668f02d: a refused or partial release counted as given admitted returns against
+/// room that never opened).
+pub(super) fn changed_bytes(before: &[Page], after: &[Page], runs: &[PageRun], now: bool) -> u64 {
+    runs.iter().flat_map(|run| (run.first..run.first.saturating_add(run.count)).filter_map(|page| usize::try_from(page).ok()))
+        .filter_map(|page| before.get(page).zip(after.get(page)))
+        .filter(|(was, is)| was.resident != now && is.resident == now)
+        .map(|(_, is)| is.bytes)
+        .sum()
+}
+
+/// Which pass and which parking a bring-back was planned in: a unit planned before a newer pass, or before she was
+/// bound and parked again, is not done (readiness keeps a preparing unit across acts, readiness/part.rs `follow`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    pub pass: u64,
+    pub parked: u64,
+}
+
+/// Whether a unit stamped `work` is still the plan for her: she is parked in the same parking, not bound, and the plan
+/// for her now is the one it was made from.
+pub(super) fn current(work: Stamp, parked: u64, bound: bool, planned: Option<Stamp>) -> bool {
+    !bound && work.parked == parked && planned == Some(work)
+}
+
+/// What may come back this pass: the plan's returns only when every planned release landed. A release refused or
+/// short leaves the room unopened, so nothing is brought into it; the next pass plans again from what is resident.
+pub(super) fn admitted(bring: HashMap<PersonaId, Vec<PageRun>>, planned: u64, given: u64) -> HashMap<PersonaId, Vec<PageRun>> {
+    if given >= planned { bring } else { HashMap::new() }
+}
+
 /// The bytes of the least-worth resident pages that `asked` covers whole: what the host's ask lets go. An ask smaller
 /// than a page waits until it has grown to one (the M5 12-17: a host at warn short of 62 MB let a 0.9-3.3 GB mind go).
 pub(super) fn whole_pages(slots: &[Slot], asked: u64) -> u64 {
@@ -219,6 +250,40 @@ mod tests {
         let order = slots(&[her], &HashMap::from([(her, pages(4, GB, true))]));
         assert_eq!(whole_pages(&order, GB - 1), 0);
         assert_eq!(whole_pages(&order, 2 * GB + 5), 2 * GB);
+    }
+
+    // what this catches (Codex on 233668f02d): planned bytes counted as given. Only pages whose residency the fork
+    // shows changed count: a page refused (still resident) or already let go counts nothing
+    #[test]
+    fn given_and_brought_are_read_back_never_planned() {
+        let before = vec![Page { bytes: GB, resident: true }, Page { bytes: GB, resident: true }, Page { bytes: GB, resident: false }];
+        let after = vec![Page { bytes: GB, resident: false }, Page { bytes: GB, resident: true }, Page { bytes: GB, resident: false }];
+        let run = [PageRun { first: 0, count: 3 }];
+        assert_eq!(changed_bytes(&before, &after, &run, false), GB, "one page went; one refused; one was already gone");
+        assert_eq!(changed_bytes(&after, &before, &run, true), GB, "partial bring: only what came back");
+        assert_eq!(changed_bytes(&before, &after, &[PageRun { first: 2, count: 9 }], false), 0, "past her pages: nothing");
+    }
+
+    // what this catches (Codex on 233668f02d): a release refused (she was bound since) while another mind's return was
+    // planned into the room it would have opened
+    #[test]
+    fn nothing_comes_back_into_room_a_release_did_not_open() {
+        let her = mind();
+        let bring = HashMap::from([(her, vec![PageRun { first: 0, count: 2 }])]);
+        assert!(admitted(bring.clone(), 2 * GB, GB).is_empty(), "short: nothing comes back this pass");
+        assert_eq!(admitted(bring.clone(), 2 * GB, 2 * GB), bring);
+    }
+
+    // what this catches (Codex on 233668f02d): a bring-back unit kept across acts (readiness keeps a preparing unit)
+    // acting after she was bound and parked again, after a newer plan replaced it, or while she is bound
+    #[test]
+    fn a_stale_unit_is_never_done() {
+        let unit = Stamp { pass: 4, parked: 7 };
+        assert!(current(unit, 7, false, Some(unit)));
+        assert!(!current(unit, 9, false, Some(Stamp { pass: 4, parked: 9 })), "parked again since");
+        assert!(!current(unit, 7, false, Some(Stamp { pass: 5, parked: 7 })), "a newer plan");
+        assert!(!current(unit, 7, false, None), "nothing planned for her now");
+        assert!(!current(unit, 7, true, Some(unit)), "bound: her bind brought her");
     }
 
     // what this catches: unreached pages (0 bytes) planned as moves, and adjacent pages moved one call each

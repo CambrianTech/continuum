@@ -19,7 +19,7 @@
 mod arrival;
 mod relief;
 pub use arrival::{Answer, Coming, KvRoom, KV_ROOM};
-use relief::{Seen, Slot};
+use relief::{Seen, Slot, Stamp};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -52,14 +52,22 @@ pub enum KvAct {
     Left(PersonaId),
 }
 
-/// The KV pager never refuses a mind: one it cannot bring back now waits for room, and her bind brings her back.
+/// The KV pager never refuses a mind: one it cannot bring back now waits for room, and her bind brings her back. A unit
+/// it does not finish says why, so readiness asks again at the next act and never counts it as moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KvRefusal {}
+pub enum KvRefusal {
+    /// Planned in an older pass, or before she was bound and parked again: the newer plan is asked for.
+    Superseded,
+    /// The fork brought back less than planned (`None`: her pages could not be read back after).
+    Short { brought: Option<u64>, planned: u64 },
+}
 
 struct Held {
     residency: ResidencyHandle,
     reached: u64,
     bound: bool,
+    /// Which parking this is (the pager's count of departures when she parked): a plan for an older one is stale.
+    parked: u64,
 }
 
 /// The leaf: every mind it was told of, the horizon's order, and who relief keeps.
@@ -70,8 +78,10 @@ pub struct KvPager {
     order: Vec<PersonaId>,
     /// How soon each mind on the horizon steps again: the order relief keeps pages in (relief.rs).
     seen: HashMap<PersonaId, Seen>,
-    /// The let-go pages relief brings back, each mind's as runs.
-    bring: HashMap<PersonaId, Vec<PageRun>>,
+    /// The let-go pages relief brings back, each mind's as runs, with the pass and parking they were planned in.
+    bring: HashMap<PersonaId, (Stamp, Vec<PageRun>)>,
+    /// Relief's passes: what a bring-back's stamp names.
+    pass: u64,
     /// Pages the fork could not read or change since relief last said so, and the last refusal: carried by the next
     /// `relieved` row, so no refusal passes unsaid.
     unread: Unread,
@@ -146,20 +156,35 @@ impl KvPager {
         let plan = relief::plan(&slots, room);
         let (mut ended, mut given, mut refusals) = (0u32, 0u64, Vec::new());
         for (mind, runs) in &plan.let_go {
-            let (Some(held), Some(hers)) = (self.held.get(mind), pages.get(mind)) else { continue };
+            let (Some(held), Some(before)) = (self.held.get(mind), pages.get(mind)) else { continue };
             for run in runs {
                 match held.residency.set_pages(*run, false) {
-                    Ok(changed) => {
-                        ended += changed;
-                        given += run_bytes(hers, *run);
-                    }
+                    Ok(changed) => ended += changed,
                     // bound since she parked (her bind told us after): her pages stay, and the next fact says so
                     Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => {}
                     Err(refused) => refusals.push((*mind, refused)), // they stay resident
                 }
             }
+            // what was given is read back, never planned: a refused or partial release opened less room
+            match held.residency.pages() {
+                Ok(after) => given += relief::changed_bytes(before, &after, runs, false),
+                Err(ResidencyRefused::Gone) => {}
+                Err(refused) => refusals.push((*mind, refused)), // unknown: counted as nothing given
+            }
         }
-        self.bring = plan.bring;
+        self.pass += 1;
+        let pass = self.pass;
+        // an unchanged return keeps its stamp, so a unit already preparing it is still this plan's
+        let before = std::mem::take(&mut self.bring);
+        self.bring = relief::admitted(plan.bring, plan.given, given).into_iter()
+            .filter_map(|(mind, runs)| self.held.get(&mind).map(|held| {
+                let stamp = match before.get(&mind) {
+                    Some((was, same)) if *same == runs && was.parked == held.parked => *was,
+                    _ => Stamp { pass, parked: held.parked },
+                };
+                (mind, (stamp, runs))
+            }))
+            .collect();
         for (mind, refused) in refusals {
             self.unread.saw(mind, refused);
         }
@@ -240,9 +265,9 @@ impl Readies for KvPager {
     /// Her let-go pages to bring back: she is parked and relief found room for them.
     fn needs(&mut self, mind: PersonaId) -> Needs<Bring> {
         let Some(held) = self.held.get(&mind).filter(|held| !held.bound) else { return Needs::Nothing };
-        let Some(runs) = self.bring.get(&mind).filter(|runs| !runs.is_empty()) else { return Needs::Nothing };
+        let Some((stamp, runs)) = self.bring.get(&mind).filter(|(_, runs)| !runs.is_empty()) else { return Needs::Nothing };
         match held.residency.pages() {
-            Ok(pages) => Needs::Work(Bring { runs: runs.clone(), bytes: runs.iter().map(|run| run_bytes(&pages, *run)).sum() }),
+            Ok(pages) => Needs::Work(Bring { stamp: *stamp, runs: runs.clone(), bytes: runs.iter().map(|run| run_bytes(&pages, *run)).sum() }),
             Err(ResidencyRefused::Gone) => Needs::Nothing, // freed: nothing of hers to bring
             Err(refused) => {
                 self.unread.saw(mind, refused); // her bind requests every page
@@ -255,33 +280,51 @@ impl Readies for KvPager {
         work.bytes
     }
 
-    /// Her pages made resident ahead of her bind, a run at a time, on this worker while the Core decodes another. The
-    /// refault cost per byte is in each row (`took` over `bytes`), so relief's ranking can be checked against it.
+    /// Her pages made resident ahead of her bind, a run at a time, on this worker while the Core decodes another. A unit
+    /// planned in an older pass or parking is not done: readiness keeps a preparing unit across acts, so it may arrive
+    /// after a newer plan, a bind or another parking (Codex on 233668f02d). What came back is read back from the fork.
+    /// `request_took` is the request's own time; her first use after it (the step that reads her) is the bind's
+    /// `blocks.moved` and her first `step_split`, so the two are never one number.
     async fn advance(&mut self, mind: PersonaId, work: Bring) -> Advanced<Bring, KvRefusal> {
-        let Some(held) = self.held.get(&mind) else { return Advanced::Done };
-        let brought = std::time::Instant::now();
+        let planned = self.bring.get(&mind).map(|(stamp, _)| *stamp);
+        let Some(held) = self.held.get(&mind).filter(|held| relief::current(work.stamp, held.parked, held.bound, planned)) else {
+            return Advanced::Refused(KvRefusal::Superseded);
+        };
+        let requested = std::time::Instant::now();
+        let before = held.residency.pages();
         let mut changed = 0u32;
         for run in &work.runs {
             match held.residency.set_pages(*run, true) {
                 Ok(n) => changed += n,
-                Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => return Advanced::Done, // her bind brought her
+                Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => return Advanced::Refused(KvRefusal::Superseded), // her bind brought her
                 Err(refused) => self.unread.saw(mind, refused), // her bind requests them
             }
         }
-        self.bring.remove(&mind);
+        let request_took = requested.elapsed();
+        let brought = match (before, held.residency.pages()) {
+            (Ok(before), Ok(after)) => Some(relief::changed_bytes(&before, &after, &work.runs, true)),
+            (Err(refused), _) | (_, Err(refused)) => {
+                self.unread.saw(mind, refused);
+                None
+            }
+        };
+        self.bring.remove(&mind); // this plan's, as checked above
         if changed > 0 {
-            continuum_base::probe!(class = "persona.kv_pager.brought", key = ?mind, bytes = work.bytes, pages = changed, runs = work.runs.len() as u64,
-                took = ?brought.elapsed(), "the KV pager brought a parked mind's pages back ahead of her bind");
+            continuum_base::probe!(class = "persona.kv_pager.brought", key = ?mind, planned = work.bytes, brought = ?brought, pages = changed,
+                runs = work.runs.len() as u64, request_took = ?request_took, "the KV pager brought a parked mind's pages back ahead of her bind");
         }
-        Advanced::Done
+        match brought {
+            Some(bytes) if bytes >= work.bytes => Advanced::Done,
+            brought => Advanced::Refused(KvRefusal::Short { brought, planned: work.bytes }),
+        }
     }
 
     fn act(&mut self, act: KvAct) -> Option<(PersonaId, Advanced<u64, KvRefusal>)> {
         match act {
             KvAct::Parked { mind, residency, reached } => {
-                self.held.insert(mind, Held { residency, reached, bound: false });
-                self.bound.remove(&mind);
                 self.gone += 1;
+                self.held.insert(mind, Held { residency, reached, bound: false, parked: self.gone });
+                self.bound.remove(&mind);
             }
             KvAct::Bound(mind) => {
                 if let Some(held) = self.held.get_mut(&mind) {
@@ -350,6 +393,7 @@ impl Unread {
 /// What a parked mind's let-go pages bring back: her runs, and their bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bring {
+    stamp: Stamp,
     runs: Vec<PageRun>,
     bytes: u64,
 }
