@@ -9,7 +9,7 @@
 //! replicated windows at a matched stratum, with its uncertainty and its out-of-sample error said.
 //!
 //! The engine's record worker folds each batch step once (never once per member) into a
-//! [`WindowAccumulator`]; a closed window becomes a [`WindowStat`] in the [`Profile`].
+//! [`WindowAccumulator`]; a closed window becomes a [`Window`] in the [`Profile`].
 
 pub mod key;
 pub mod observation;
@@ -17,6 +17,6 @@ pub mod profile;
 pub mod verdict;
 
 pub use key::{DeviceKey, EngineKey, ServingKey};
-pub use observation::{BatchObservation, ObservationRefused, Stratum, WorkMix};
-pub use profile::{Profile, WindowAccumulator, WindowStat};
+pub use observation::{ActiveKind, ActiveMix, BatchObservation, ObservationRefused, Stratum, WorkMix};
+pub use profile::{BucketStat, Nanos, Profile, Window, WindowAccumulator};
 pub use verdict::{Comparison, WidthVerdict};
