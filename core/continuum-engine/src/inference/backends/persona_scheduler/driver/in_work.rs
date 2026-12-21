@@ -19,6 +19,7 @@ use super::super::preserve::Preserved;
 
 pub(super) mod kept;
 mod pace;
+pub(super) use pace::Tail;
 
 /// A mind's learning this run: her shadow's growth, one for every stream of hers, held by the driver under her id
 /// (`Driver::shadows`), never in a stream's unit. What she learned before is her own record's (`kept.rs`), read when
@@ -86,8 +87,8 @@ impl Driver<'_, '_> {
     /// What her prefill step learns, growing her shadow first if she has none: her newest rows at her pace, `None` on a
     /// step her pace skips, when the engine has no policy, or when `stream` is not the mind bound. Her shadow is
     /// `owner`'s, one for every stream of hers (IN-PROCESS-LEARNING, "One shadow for all of her streams"): it rides
-    /// whichever of them is on the Core.
-    pub(super) fn in_work_learns(&mut self, stream: PersonaId, owner: PersonaId) -> Option<continuum_persona_llama::Learns> {
+    /// whichever of them is on the Core. `tail` is what this step has to learn from.
+    pub(super) fn in_work_learns(&mut self, stream: PersonaId, owner: PersonaId, tail: Tail) -> Option<continuum_persona_llama::Learns> {
         let policy = Arc::clone(self.in_work.as_ref()?);
         let allowed = self.lane.slack_beside(stream); // a learning step holds the Core: it fits every other mind's slack
         self.engine.active_mut().filter(|her| her.id() == stream)?;
@@ -114,7 +115,7 @@ impl Driver<'_, '_> {
             self.shadows.entry(owner).or_default().now = now;
         }
         match &mut self.shadows.get_mut(&owner)?.now {
-            Growth::Learning { shadow, pace, .. } => pace.this_step(allowed).map(|newest| continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest }),
+            Growth::Learning { shadow, pace, .. } => pace.this_step(allowed, tail).map(|newest| continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest }),
             Growth::Ungrown { .. } => None,
         }
     }
@@ -130,7 +131,7 @@ impl Driver<'_, '_> {
             pace.served(rows, took);
             return;
         };
-        let added = pace.learned(rows, labelled.get().min(rows), took);
+        let added = pace.learned(rows, labelled, took);
         let (shadow, said_before) = (Arc::clone(shadow), *said);
         // learning's share of the Core is the lane's to keep (its background class): what this step added is charged there
         self.lane.learned_in_work(added);

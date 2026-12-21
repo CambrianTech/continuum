@@ -13,23 +13,101 @@
 //! grew only when a step came in under budget, which a step of fixed cost never does, so 27 of her 45 commits in that
 //! window learned one row each at the full fixed cost.
 //!
+//! One row count measured has no fixed part to read: it is its own case (`Line::OneWidth`), never a line through zero.
+//! Read as one, a row's whole time was priced per row, so two rows were quoted at twice a step they cost 1.5 of, and a
+//! mind squeezed to one row stayed there once her wider steps aged out of the newest eight (the M5, 2026-12-21
+//! 19:18:00-19:18:12Z). One more row is tried only where its dearest price fits (`RowCost::probe`), so a test never
+//! spends a waiting mind's slack; and each row count keeps its newest cost, so a squeeze forgets nothing.
+//!
 //! Rows grow at most to twice the most measured (a price is never extrapolated past what one doubling tests), and never
 //! past one ubatch (`ceiling`, `in_work.rs`).
 
-use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-/// Her newest learning steps the line is fitted to: enough to follow her window growing, few enough to drop old prices.
-const PRICED: usize = 8;
+use continuum_sage::decide::cases::lane::{ProbeLimit, RowCost};
+
+/// The row counts her pace keeps a cost for, the least recently measured leaving first: a doubling a step reaches 128
+/// rows within them.
+const WIDTHS: usize = 8;
+
+/// The rows of her prefill step that could learn, and how deep in her context they start.
+#[derive(Debug, Clone, Copy)]
+pub(in super::super) struct Tail {
+    pub rows: NonZeroU32,
+    pub depth: u32,
+}
+
+/// What held a learning step to the rows it took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Nothing was measured yet: one row, to price a step.
+    Unpriced,
+    /// The rows she had to learn from, or one ubatch.
+    Eligible,
+    /// What serving had paid for.
+    Paid,
+    /// The least slack of the minds waiting.
+    Slack,
+    /// One test past what was measured.
+    Tested,
+}
+
+impl From<ProbeLimit> for Held {
+    fn from(limit: ProbeLimit) -> Self {
+        match limit {
+            ProbeLimit::Eligible => Self::Eligible,
+            ProbeLimit::Paid => Self::Paid,
+            ProbeLimit::Slack => Self::Slack,
+        }
+    }
+}
+
+/// A step her pace let learn: what it was asked under and what bounded it, said with what it cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Granted {
+    rows: NonZeroU32,
+    held: Held,
+    allowed: Option<Duration>,
+    eligible: NonZeroU32,
+    depth: u32,
+}
+
+/// The newest cost of one row count, and how deep her context was: a backward reads her whole window, so a cost read
+/// at a shallower one is dearer now.
+#[derive(Debug, Clone, Copy)]
+struct Sample {
+    cost: RowCost,
+    depth: u32,
+}
+
+impl Sample {
+    /// Its cost at `depth`, never less than measured: grown with her window where that grew, and standing where it
+    /// shrank, until the row count is measured again.
+    fn at_depth(self, depth: u32) -> RowCost {
+        let grown = (f64::from(depth) / f64::from(self.depth.max(1))).max(1.0);
+        RowCost { rows: self.cost.rows, service: self.cost.service.mul_f64(grown) }
+    }
+}
 
 pub(in super::super) struct LearnPace {
     /// The most rows one step labels: one ubatch (`in_work.rs`).
     ceiling: NonZeroU32,
     /// The serving this cycle spent since her last learning step: its rows and its milliseconds.
     served: (u64, f64),
-    /// Her newest learning steps: rows labelled, milliseconds learning added.
-    priced: VecDeque<(u32, f64)>,
+    /// What learning added at each row count, each its newest, the least recently measured first.
+    priced: Vec<Sample>,
+    /// The step last let learn, until what it cost is known.
+    granted: Option<Granted>,
+}
+
+/// What her measured steps say a step costs.
+#[derive(Debug, Clone, Copy)]
+enum Line {
+    /// One row count measured: its cost, and nothing about how it splits.
+    OneWidth(RowCost),
+    /// Two or more: a fixed part and a part per row.
+    Fitted(Price),
 }
 
 /// A learning step's time as a line in its rows: fixed milliseconds, plus milliseconds a row.
@@ -42,62 +120,105 @@ struct Price {
 impl Price {
     /// The most rows, up to `most`, a step of at most `ms` milliseconds learns: none when its fixed part and one row do
     /// not fit, `most` when rows cost nothing measurable.
-    fn within(self, ms: f64, most: u64) -> u64 {
+    fn within(self, ms: f64, most: NonZeroU32) -> Option<NonZeroU32> {
         let left = ms - self.fixed_ms;
         if left < self.per_row_ms.max(0.0) {
-            return 0;
+            return None;
         }
         if self.per_row_ms <= 0.0 {
-            return most;
+            return Some(most);
         }
-        ((left / self.per_row_ms) as u64).min(most) // as u64: a non-negative row count, saturating
+        NonZeroU32::new((left / self.per_row_ms) as u32).map(|rows| rows.min(most)) // as u32: a non-negative row count, saturating
     }
 
     /// What a step of `rows` costs, in milliseconds.
-    fn at(self, rows: u32) -> f64 {
-        (self.fixed_ms + self.per_row_ms * f64::from(rows)).max(self.fixed_ms)
+    fn at(self, rows: NonZeroU32) -> f64 {
+        (self.fixed_ms + self.per_row_ms * f64::from(rows.get())).max(self.fixed_ms)
     }
 }
 
 impl LearnPace {
     /// Nothing priced yet: her first learning step is one row, after a step served alone.
     pub(in super::super) fn within(ceiling: NonZeroU32) -> Self {
-        Self { ceiling, served: (0, 0.0), priced: VecDeque::with_capacity(PRICED) }
+        Self { ceiling, served: (0, 0.0), priced: Vec::with_capacity(WIDTHS), granted: None }
     }
 
-    /// Whether this prefill step learns, and how many of her newest rows, when the step may hold the Core for
-    /// `allowed` (every other mind's least slack before her wait bound; `None` when nobody else waits): `None` while the
-    /// serving since her last learning step has not paid for the step, or while its own time does not fit `allowed`.
+    /// Whether this prefill step learns, and how many of `tail`'s rows, when the step may hold the Core for `allowed`
+    /// (every other mind's least slack before her wait bound; `None` when nobody else waits): `None` while the serving
+    /// since her last learning step has not paid for the step, or while its own time does not fit `allowed`.
     ///
     /// Elastic both ways (Joel 12-09, "elastic or Goldilocks"): a step's rows a second rise with its rows, its fixed
-    /// part paid once, but a step holds the Core while it runs, so its size is the most rows whose priced time fits
-    /// what the minds waiting can still bear. Minds waiting shrink the step (or it waits, serving on, when even its
-    /// fixed part does not fit); nobody waiting grows it back. Sized from the lane's token count instead, a mind whose
-    /// serving was small tail steps priced a row of serving at its step overhead and allowed a 12.2 s learning step
-    /// while another mind had waited past her bound (the M5 12-09 02:35Z: 20.4 s wait, 15.9 s of it learning).
-    pub(in super::super) fn this_step(&mut self, allowed: Option<Duration>) -> Option<NonZeroU32> {
+    /// part paid once, but a step holds the Core while it runs, so its size is the most rows whose whole time, their
+    /// own serving with what learning adds, fits what the minds waiting can still bear. Minds waiting shrink the step
+    /// (or it waits, serving on, when even its fixed part does not fit); nobody waiting grows it back. Sized from the
+    /// lane's token count instead, a mind whose serving was small tail steps priced a row of serving at its step
+    /// overhead and allowed a 12.2 s learning step while another mind had waited past her bound (the M5 12-09 02:35Z:
+    /// 20.4 s wait, 15.9 s of it learning).
+    pub(in super::super) fn this_step(&mut self, allowed: Option<Duration>, tail: Tail) -> Option<NonZeroU32> {
         // a step that learns is priced against what serving costs, so nothing learns before a step served alone (the
         // M5 07:33Z: every step learned from the first, the cost never measured: 1,024 rows with one labelled took 19-23 s)
-        if self.served.0 == 0 {
+        let row_ms = self.served_row_ms()?;
+        let eligible = tail.rows.min(self.ceiling);
+        let (rows, held) = match self.line(tail.depth) {
+            None => (NonZeroU32::MIN, Held::Unpriced),
+            Some(Line::OneWidth(known)) => self.beside(known, row_ms, allowed, eligible)?,
+            Some(Line::Fitted(price)) => self.on(price, row_ms, allowed, eligible)?,
+        };
+        self.granted = Some(Granted { rows, held, allowed, eligible, depth: tail.depth });
+        Some(rows)
+    }
+
+    /// One row count known: one more row where its dearest price is paid for and fits the slack, else the known one.
+    fn beside(&self, known: RowCost, row_ms: f64, allowed: Option<Duration>, eligible: NonZeroU32) -> Option<(NonZeroU32, Held)> {
+        let paid = ms(self.served.1);
+        // the slack left for what learning adds, once the rows' own serving is out of it
+        let slack = |rows: NonZeroU32| allowed.map(|allowed| allowed.saturating_sub(ms(row_ms * f64::from(rows.get()))));
+        let next = known.rows.saturating_add(1);
+        let limit = match known.probe(paid, slack(next), eligible) {
+            Ok(rows) => return Some((rows, Held::Tested)),
+            Err(limit) => limit,
+        };
+        // only the serving is short: she serves on until it has paid for the test. One row at a time instead, the
+        // serving is spent at every step and the test is never paid for.
+        if limit == ProbeLimit::Paid && known.probe(Duration::MAX, slack(next), eligible).is_ok() {
             return None;
         }
-        let Some(price) = self.price() else { return Some(NonZeroU32::MIN) }; // the first step prices one row
-        let allowed_ms = match allowed {
-            Some(allowed) => allowed.as_secs_f64() * 1e3,
-            None => f64::INFINITY, // no wait bound on this step: the price alone limits it
+        let held = if limit == ProbeLimit::Paid { Held::Slack } else { limit.into() };
+        // fewer rows than the known count cost at most what it did
+        let rows = known.rows.min(eligible);
+        let fits = match slack(rows) {
+            Some(slack) => known.service <= slack,
+            None => true,
         };
-        // never priced past twice the most measured (at least one row): the line is trusted only one doubling beyond
-        // what tested it
-        let widest = self.priced.iter().map(|&(rows, _)| rows).fold(1, u32::max);
-        let priced = price.within(allowed_ms, u64::from(widest) * 2);
-        // her ceiling bounds it; a price past every u32 is past her ceiling too
-        let rows = match u32::try_from(priced) {
-            Ok(rows) => rows.min(self.ceiling.get()),
-            Err(_) => self.ceiling.get(),
+        (fits && known.service <= paid).then_some((rows, held))
+    }
+
+    /// The line known: the most rows whose whole step fits, up to twice the most measured, once serving has paid for
+    /// what learning them adds.
+    fn on(&self, price: Price, row_ms: f64, allowed: Option<Duration>, eligible: NonZeroU32) -> Option<(NonZeroU32, Held)> {
+        // never priced past twice the most measured: the line is trusted only one doubling beyond what tested it
+        let widest = self.priced.iter().map(|sample| sample.cost.rows).fold(NonZeroU32::MIN, NonZeroU32::max);
+        let tested = widest.saturating_mul(TWICE);
+        let most = tested.min(eligible);
+        let rows = match allowed {
+            Some(allowed) => Price { fixed_ms: price.fixed_ms, per_row_ms: price.per_row_ms.max(0.0) + row_ms }.within(allowed.as_secs_f64() * 1e3, most)?,
+            None => most, // nobody waits: what serving paid for alone limits it
         };
-        let rows = NonZeroU32::new(rows)?;
+        let held = if rows == eligible {
+            Held::Eligible
+        } else if rows == tested {
+            Held::Tested
+        } else {
+            Held::Slack
+        };
         // learned once the serving spent has paid for it: learning adds at most the serving time it follows
-        (self.served.1 >= price.at(rows.get())).then_some(rows)
+        (self.served.1 >= price.at(rows)).then_some((rows, held))
+    }
+
+    /// A row's own serving this cycle, in milliseconds: none before a step served alone.
+    fn served_row_ms(&self) -> Option<f64> {
+        let (rows, spent) = self.served;
+        (rows > 0).then(|| spent / rows as f64) // as f64: a row count, exact to 2^53
     }
 
     /// A prefill step that learned nothing: `rows` served in `took`, counted into the cycle.
@@ -107,39 +228,51 @@ impl LearnPace {
 
     /// A step of `rows`, `labelled` of them learning, in `took`: what learning added is priced, and the next cycle
     /// starts. Returns what learning added: the lane charges it to learning.
-    pub(in super::super) fn learned(&mut self, rows: u32, labelled: u32, took: Duration) -> Duration {
-        let (served_rows, cycle_ms) = std::mem::replace(&mut self.served, (0, 0.0));
-        if served_rows == 0 {
-            return took; // nothing served to set it against: all of it is learning's (this_step never learns before a served step)
+    pub(in super::super) fn learned(&mut self, rows: u32, labelled: NonZeroU32, took: Duration) -> Duration {
+        let row_ms = self.served_row_ms();
+        let (_, cycle_ms) = std::mem::replace(&mut self.served, (0, 0.0));
+        let (Some(row_ms), Some(granted)) = (row_ms, self.granted.take()) else {
+            return took; // nothing served to set it against, or no step granted: all of it is learning's
+        };
+        let added = took.saturating_sub(ms(f64::from(rows) * row_ms));
+        self.priced.retain(|sample| sample.cost.rows != labelled);
+        if self.priced.len() == WIDTHS {
+            self.priced.remove(0);
         }
-        let added_ms = (took.as_secs_f64() * 1e3 - f64::from(rows) * cycle_ms / served_rows as f64).max(0.0); // as f64: a row count, exact to 2^53
-        if self.priced.len() == PRICED {
-            self.priced.pop_front();
-        }
-        self.priced.push_back((labelled.max(1), added_ms));
-        let price = self.price();
-        continuum_base::probe!(class = "learning.pace", rows, labelled, added_ms, cycle_ms,
-            fixed_ms = price.map(|price| price.fixed_ms), per_row_ms = price.map(|price| price.per_row_ms),
-            "a learning step's added time against its cycle's serving cost, and the line its rows are priced on");
-        Duration::from_secs_f64((added_ms / 1e3).min(took.as_secs_f64()))
+        self.priced.push(Sample { cost: RowCost { rows: labelled, service: added }, depth: granted.depth });
+        let fitted = match self.line(granted.depth) {
+            Some(Line::Fitted(price)) => Some(price),
+            Some(Line::OneWidth(_)) | None => None,
+        };
+        continuum_base::probe!(class = "learning.pace", rows, labelled = labelled.get(), added_ms = added.as_secs_f64() * 1e3, cycle_ms,
+            granted = granted.rows.get(), held = ?granted.held, allowed_ms = granted.allowed.map(|allowed| allowed.as_secs_f64() * 1e3),
+            eligible = granted.eligible.get(), depth = granted.depth, widths = self.priced.len() as u64,
+            fixed_ms = fitted.map(|price| price.fixed_ms), per_row_ms = fitted.map(|price| price.per_row_ms),
+            "a learning step's added time against its cycle's serving cost, what held its rows, and the line they are priced on");
+        added
     }
 
-    /// The line through her newest learning steps (least squares). One row count measured prices every row as it did:
-    /// all of the time per row, the dearer reading, until a second row count separates the fixed part.
-    fn price(&self) -> Option<Price> {
-        let n = self.priced.len() as f64; // as f64: at most PRICED
-        if self.priced.is_empty() {
-            return None;
+    /// What her row counts' newest costs say at `depth`: least squares through two or more.
+    fn line(&self, depth: u32) -> Option<Line> {
+        let first = self.priced.first()?.at_depth(depth);
+        if self.priced.len() == 1 {
+            return Some(Line::OneWidth(first));
         }
-        let mean_rows = self.priced.iter().map(|&(rows, _)| f64::from(rows)).sum::<f64>() / n;
-        let mean_ms = self.priced.iter().map(|&(_, ms)| ms).sum::<f64>() / n;
-        let spread = self.priced.iter().map(|&(rows, _)| (f64::from(rows) - mean_rows).powi(2)).sum::<f64>();
-        if spread == 0.0 {
-            return Some(Price { fixed_ms: 0.0, per_row_ms: mean_ms / mean_rows });
-        }
-        let per_row_ms = self.priced.iter().map(|&(rows, ms)| (f64::from(rows) - mean_rows) * (ms - mean_ms)).sum::<f64>() / spread;
-        Some(Price { fixed_ms: (mean_ms - per_row_ms * mean_rows).max(0.0), per_row_ms })
+        let points = || self.priced.iter().map(|sample| sample.at_depth(depth)).map(|cost| (f64::from(cost.rows.get()), cost.service.as_secs_f64() * 1e3));
+        let n = self.priced.len() as f64; // as f64: at most WIDTHS
+        let mean_rows = points().map(|(rows, _)| rows).sum::<f64>() / n;
+        let mean_ms = points().map(|(_, ms)| ms).sum::<f64>() / n;
+        let spread = points().map(|(rows, _)| (rows - mean_rows).powi(2)).sum::<f64>(); // over 0: the row counts are distinct
+        let per_row_ms = points().map(|(rows, ms)| (rows - mean_rows) * (ms - mean_ms)).sum::<f64>() / spread;
+        Some(Line::Fitted(Price { fixed_ms: (mean_ms - per_row_ms * mean_rows).max(0.0), per_row_ms }))
     }
+}
+
+const TWICE: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
+
+/// `value` milliseconds, none when it is not a time.
+fn ms(value: f64) -> Duration {
+    Duration::from_secs_f64((value / 1e3).max(0.0))
 }
 
 #[cfg(test)]
@@ -153,6 +286,9 @@ mod tests {
         ms: u64,
     }
 
+    /// Rows to spare, deep in a context that does not grow.
+    const DEEP: Tail = Tail { rows: NonZeroU32::MAX, depth: 135_000 };
+
     /// Serve `chunk`s until a step learns, then learn it at `cost(labelled)` ms: the rows learned.
     fn cycle(pace: &mut LearnPace, chunk: Chunk, cost: impl Fn(u32) -> u64) -> u32 {
         cycle_allowed(pace, chunk, None, cost)
@@ -161,9 +297,9 @@ mod tests {
     /// As `cycle`, with a step allowed to hold the Core for `allowed`.
     fn cycle_allowed(pace: &mut LearnPace, chunk: Chunk, allowed: Option<Duration>, cost: impl Fn(u32) -> u64) -> u32 {
         loop {
-            match pace.this_step(allowed) {
+            match pace.this_step(allowed, DEEP) {
                 Some(newest) => {
-                    pace.learned(newest.get(), newest.get(), Duration::from_millis(cost(newest.get())));
+                    pace.learned(newest.get(), newest, Duration::from_millis(cost(newest.get())));
                     return newest.get();
                 }
                 None => pace.served(chunk.rows, Duration::from_millis(chunk.ms)),
@@ -180,9 +316,9 @@ mod tests {
     #[test]
     fn nothing_learns_before_a_step_served_alone() {
         let mut pace = LearnPace::within(NonZeroU32::MAX);
-        assert_eq!(pace.this_step(None), None, "the first step serves");
+        assert_eq!(pace.this_step(None, DEEP), None, "the first step serves");
         pace.served(1024, Duration::from_millis(5_000));
-        assert_eq!(pace.this_step(None), NonZeroU32::new(1), "then one row learns, to price a step");
+        assert_eq!(pace.this_step(None, DEEP), NonZeroU32::new(1), "then one row learns, to price a step");
     }
 
     // what this catches (the M5 12-08 22:26-23:01Z, 27 of 45 commits one row at ~2.7 s each): a step of fixed cost
@@ -193,19 +329,19 @@ mod tests {
         let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
         let learned: Vec<u32> = (0..10).map(|_| cycle(&mut pace, Chunk { rows: 512, ms: 1_000 }, m5)).collect();
         assert!(learned[6..].iter().all(|&rows| rows >= 64), "priced, a step learns many rows: {learned:?}");
-        let price = pace.price().expect("test: priced");
+        let Some(Line::Fitted(price)) = pace.line(DEEP.depth) else { panic!("test: two row counts are priced") };
         assert!((price.fixed_ms - 2_700.0).abs() < 300.0 && (price.per_row_ms - 80.0).abs() < 10.0, "the line is found: {price:?}");
         // every learning step's time is within what serving spent before it
         let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
         for _ in 0..10 {
             let mut spent = 0;
             loop {
-                match pace.this_step(None) {
+                match pace.this_step(None, DEEP) {
                     Some(newest) => {
                         // what learning added: the step less its rows' own serving at the chunks' rate (1,000 ms a 512 rows)
                         let added = m5(newest.get()) - u64::from(newest.get()) * 1_000 / 512;
                         assert!(added <= spent.max(m5(1)), "{newest} rows added {added} ms over {spent} ms served");
-                        pace.learned(newest.get(), newest.get(), Duration::from_millis(m5(newest.get())));
+                        pace.learned(newest.get(), newest, Duration::from_millis(m5(newest.get())));
                         break;
                     }
                     None => {
@@ -224,7 +360,7 @@ mod tests {
         let mut pace = LearnPace::within(NonZeroU32::MAX);
         cycle(&mut pace, Chunk { rows: 4, ms: 20 }, |_| 60_000);
         let mut served = 0;
-        while pace.this_step(None).is_none() {
+        while pace.this_step(None, DEEP).is_none() {
             pace.served(4, Duration::from_millis(20));
             served += 20;
         }
@@ -252,9 +388,64 @@ mod tests {
         assert!(waited < roomy && (1..=20).contains(&waited), "{waited} rows while a mind waits, {roomy} idle");
         // a lane that allows less than the fixed part: she serves, and learns nothing that step
         for _ in 0..100 {
-            assert_eq!(pace.this_step(Some(Duration::from_millis(900))), None, "a step whose fixed part does not fit waits");
+            assert_eq!(pace.this_step(Some(Duration::from_millis(900)), DEEP), None, "a step whose fixed part does not fit waits");
             pace.served(512, Duration::from_millis(1_000));
         }
         assert_eq!(cycle(&mut pace, Chunk { rows: 512, ms: 1_000 }, m5), roomy, "nobody waiting: the step grows back");
+    }
+
+    /// The M5's line and serving at 2f50b223's 244k window, 2026-12-21 19:18:16Z.
+    fn at_244k(rows: u32) -> u64 {
+        300 + 373 * u64::from(rows)
+    }
+    const SERVES: Chunk = Chunk { rows: 512, ms: 1_500 };
+    const SHORT: Option<Duration> = Some(Duration::from_millis(1_200));
+
+    fn steps(pace: &mut LearnPace, allowed: Option<Duration>, n: usize) -> Vec<u32> {
+        (0..n).map(|_| cycle_allowed(pace, SERVES, allowed, at_244k)).collect()
+    }
+
+    // what this catches (the M5 2026-12-21 19:18Z, one row a step): one row count read as a line through zero, so two
+    // rows never fit a slack they do fit. Slack that does not cover the dearest price of two is never spent on a test;
+    // the first step with nobody waiting tests them, and the line it finds holds under the same slack.
+    #[test]
+    fn a_wider_step_is_tested_when_nobody_waits_and_kept_when_minds_do() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        assert_eq!(steps(&mut pace, SHORT, 4), [1; 4], "two rows could cost 1,340 ms: not known to fit 1,200");
+        assert_eq!(steps(&mut pace, None, 1), [2], "nobody waits: two are tested");
+        assert_eq!(steps(&mut pace, SHORT, 4), [2; 4], "two cost 1,040: they fit");
+    }
+
+    // what this catches: a squeeze to one row pushing every wider cost out of what she remembers
+    #[test]
+    fn a_squeeze_to_one_row_forgets_no_wider_step() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        assert_eq!(steps(&mut pace, None, 4), [1, 2, 4, 8]);
+        assert_eq!(steps(&mut pace, Some(Duration::from_millis(700)), 10), [1; 10], "only one row fits 700 ms");
+        assert_eq!(steps(&mut pace, SHORT, 1), [2], "the slack is back, and so are the rows");
+    }
+
+    // what this catches: a step with one row to learn read as one the price or the waiters held to one row
+    #[test]
+    fn a_step_with_one_row_to_learn_says_so() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        steps(&mut pace, None, 3);
+        pace.served(SERVES.rows, Duration::from_millis(SERVES.ms));
+        assert_eq!(pace.this_step(None, Tail { rows: NonZeroU32::MIN, depth: DEEP.depth }), Some(NonZeroU32::MIN));
+        assert_eq!(pace.granted.map(|granted| granted.held), Some(Held::Eligible));
+    }
+
+    // what this catches: a cost read at a shallower window quoted as today's, a step that then overruns a waiting mind
+    #[test]
+    fn a_cost_from_a_shallower_window_is_quoted_dearer() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        steps(&mut pace, None, 2);
+        let mut asked = |depth| {
+            pace.served(SERVES.rows, Duration::from_millis(SERVES.ms));
+            pace.this_step(SHORT, Tail { rows: NonZeroU32::MAX, depth })
+        };
+        assert_eq!(asked(DEEP.depth), NonZeroU32::new(2), "measured here, two fit");
+        assert_eq!(asked(DEEP.depth / 2), NonZeroU32::new(2), "a shallower window is no dearer");
+        assert_eq!(asked(DEEP.depth * 3 / 2), NonZeroU32::new(1), "half as deep again, one row is all that fits");
     }
 }

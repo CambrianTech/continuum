@@ -237,13 +237,16 @@ impl Driver<'_, '_> {
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
         let lived = !turn.one_off && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
-        let learns = match turn.owner() {
-            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
-            Some(_) | None => None,
-        };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
         // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
-        let end = if learns.is_some() && end == turn.prompt.len() { end - 1 } else { end };
+        let learnable = if end == turn.prompt.len() { end - 1 } else { end };
+        let tail = NonZeroU32::new(u32::try_from(learnable.saturating_sub(pos)).map_err(|_| TurnError::TooLong)?);
+        let depth = u32::try_from(pos).map_err(|_| TurnError::TooLong)?;
+        let learns = match (turn.owner(), tail) {
+            (Some(owner), Some(rows)) if lived => self.in_work_learns(turn.id, owner, in_work::Tail { rows, depth }),
+            (Some(_) | None, _) => None,
+        };
+        let end = if learns.is_some() { learnable } else { end };
         // a step that learns carries only its labelled rows: their gradient flows back through every row of the step,
         // and rows already in her cache cost the backward nothing (the M5 07:33Z: one labelled row at the end of a
         // 1,024-row step took 19-23 s); the rest of the chunk serves in her next step
