@@ -13,7 +13,7 @@ use continuum_persona_engine::residency::{By, Direction, Landed, Traffic};
 use llama::ResidencyRefused;
 
 use super::{Blocks, Stream, UnifiedTier};
-use crate::kv_pager::{pages_reached, resident_within, Price};
+use crate::kv_pager::{pages_reached, Price, Reached};
 
 /// What a mind holds of her own beside her KV, charged to her: her lived routing while she is not bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,16 +28,16 @@ impl UnifiedTier<'_, '_> {
     /// reaches 0 where the device does not view her storage (its memory is the context's own, already allocated).
     pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> Price {
         let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
-        let Some(blocks) = blocks else { return Price { reach, resident: None, pages: None } }; // her first bind: nothing of hers is resident
+        let Some(blocks) = blocks else { return Price { reach, read: None } }; // her first bind: nothing of hers is resident
         match blocks.native.residency().pages() {
             // her reach in her own pages' bytes, the same account her residency is read in
             Ok(pages) => {
                 let reached = self.page_rows.map_or(pages.len(), |page_rows| pages_reached(page_rows, rows, pages.len())); // wrapped whole: all of it
-                Price { reach: reach_in_pages(&pages, reached, reach), resident: Some(resident_within(&pages, reached)), pages: Some(reached) }
+                Price { reach: reach_in_pages(&pages, reached, reach), read: Some(Reached::of(&pages, reached)) }
             }
             // freed: nothing of hers is resident. Unreadable: her bind requests every page, so her reach is her arrival,
             // and that bind's `missed` row carries the refusal.
-            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => Price { reach, resident: None, pages: None },
+            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => Price { reach, read: None },
         }
     }
 }
@@ -201,7 +201,7 @@ mod tests {
         let need = |mask: &[bool], rows: usize| {
             let pages: [llama::Page; 16] = std::array::from_fn(|p| llama::Page { bytes: if p < mask.len() { one } else { 0 }, resident: mask.get(p) == Some(&true) });
             let reached = page.map_or(pages.len(), |page| pages_reached(page, rows, pages.len()));
-            Price { reach: reach_in_pages(&pages, reached, estimate), resident: Some(resident_within(&pages, reached)), pages: Some(reached) }.need()
+            Price { reach: reach_in_pages(&pages, reached, estimate), read: Some(Reached::of(&pages, reached)) }.need()
         };
         assert_eq!(need(&[true; 6], 331_635), 0, "every page she reaches is resident");
         assert_eq!(need(&[true; 6], 400_000), one, "a page not reached yet costs one of hers");
