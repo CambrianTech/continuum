@@ -91,8 +91,9 @@ pub enum ObservationRefused {
     /// Its participants or decoded rows do not equal its width: a decode-only step decodes one row
     /// for each of its `width` participants.
     WidthMismatch { width: u16, participants: usize, decoded: u32 },
-    /// Its physical batch id is not past the last one folded: each batch folds once, in order.
-    OutOfOrder { last: u64, batch: u64 },
+    /// Its physical batch id is below `floor`, the next id the profile accepts: each batch folds
+    /// once, in order, from the profile's start.
+    OutOfOrder { floor: u64, batch: u64 },
     /// It ran under another geometry than the profile measures.
     UnmatchedGeometry { measured: Geometry, stepped: Geometry },
 }

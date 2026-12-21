@@ -8,8 +8,8 @@
 //! [`WidthVerdict::Unmeasured`] and borrows nothing, and a width wins only on independent,
 //! replicated windows at a matched stratum, with its uncertainty and its out-of-sample error said.
 //!
-//! The engine's record worker folds each batch step once (never once per member) into a
-//! [`WindowAccumulator`]; a closed window becomes a [`Window`] in the [`Profile`].
+//! The engine's record worker folds each batch step once (never once per member) into the key's
+//! [`Profile`], which closes a [`Window`] only when a batch past its span arrives.
 
 pub mod key;
 pub mod observation;
@@ -18,5 +18,5 @@ pub mod verdict;
 
 pub use key::{DeviceKey, EngineKey, ServingKey};
 pub use observation::{ActiveKind, ActiveMix, BatchObservation, ObservationRefused, Stratum, WorkMix};
-pub use profile::{BucketStat, Nanos, Profile, Window, WindowAccumulator};
+pub use profile::{BucketStat, Nanos, Profile, Window};
 pub use verdict::{Comparison, WidthVerdict};

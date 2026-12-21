@@ -117,23 +117,21 @@ pub fn verdict(profile: &Profile, stratum: Stratum) -> WidthVerdict {
 mod tests {
     use super::*;
     use crate::inference::serving_cost::profile::tests::{obs, profile, STRATUM};
-    use crate::inference::serving_cost::profile::WindowAccumulator;
-    use std::num::NonZeroU64;
 
     fn w(n: u16) -> NonZeroU16 {
         NonZeroU16::new(n).expect("test: nonzero width")
     }
 
-    /// A profile with one window per entry of `windows`; each entry lists (width, step ms) batches.
+    /// A profile with one closed window per entry of `windows`; each entry lists (width, step ms) batches.
     fn ran(windows: &[&[(u16, u64)]]) -> Profile {
-        let mut p = profile(64);
-        let mut acc = WindowAccumulator::new(NonZeroU64::new(100).expect("test: nonzero"), 0);
+        let mut p = profile(100, 64);
         for (i, batches) in windows.iter().enumerate() {
             for (j, &(width, ms)) in batches.iter().enumerate() {
-                acc.fold(&mut p, i as u64 * 100 + j as u64, &obs(width, STRATUM, ms * 1_000_000)).expect("test: admitted");
+                p.fold(i as u64 * 100 + j as u64, &obs(width, STRATUM, ms * 1_000_000)).expect("test: admitted");
             }
         }
-        acc.close_into(&mut p);
+        // a batch past the last span closes it; its own window stays open and is never counted
+        p.fold(windows.len() as u64 * 100, &obs(1, STRATUM, 1)).expect("test: admitted");
         p
     }
 
@@ -141,7 +139,7 @@ mod tests {
     // cross-model borrow), one width promoted over nothing, and fewer matched windows than validate.
     #[test]
     fn nothing_measured_is_unmeasured_one_width_is_alone_and_two_windows_cannot_promote() {
-        assert_eq!(verdict(&profile(4), STRATUM), WidthVerdict::Unmeasured);
+        assert_eq!(verdict(&profile(100, 4), STRATUM), WidthVerdict::Unmeasured);
         assert_eq!(verdict(&ran(&[&[(2, 50)], &[(2, 50)], &[(2, 50)]]), STRATUM), WidthVerdict::Alone { width: w(2) });
         assert_eq!(
             verdict(&ran(&[&[(1, 40), (2, 50)], &[(1, 40), (2, 50)]]), STRATUM),
