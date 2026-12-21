@@ -488,9 +488,12 @@ impl SemanticDistiller {
 
     /// Whether a belief review can list `belief` for a verdict beside its own whole reading: what one generation
     /// reads holds both. One that cannot is beyond any review at this window, and is never selected for one.
+    /// Measured with the same assembly a review runs.
     pub(super) fn can_review(&self, belief: &Engram) -> bool {
-        let line = format!("1. {}\n", belief.content.trim()).len();
-        2 * line + PRIOR_BELIEFS.len() <= self.max_observation_chars
+        let reading = self.max_observation_chars - self.max_observation_chars / 4;
+        let (block, read) = Self::observations_block(std::slice::from_ref(belief), reading);
+        let line = format!("1. {}\n", belief.content.trim());
+        read == 1 && block.len() + PRIOR_BELIEFS.len() + line.len() <= self.max_observation_chars
     }
 
     /// Union of every source's recall keys, first-seen order preserved.
