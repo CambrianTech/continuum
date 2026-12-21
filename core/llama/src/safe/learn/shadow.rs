@@ -109,6 +109,8 @@ fn text(ptr: *const c_char) -> String {
 struct Measured {
     rows: Vec<MemoryRow>,
     unknown: Vec<String>,
+    /// Rows native code reported that could not be recorded (recording one panicked): the measurement is partial.
+    lost: u32,
 }
 
 impl Measured {
@@ -120,6 +122,9 @@ impl Measured {
         if call(step, &sink, measure)? == Answer::Refused {
             return Err(refused());
         }
+        if measured.lost > 0 {
+            return Err(LearnRefusal { step, message: format!("{} measured rows could not be recorded: a partial measurement is refused", measured.lost) });
+        }
         if measured.unknown.is_empty() {
             return Ok(measured.rows);
         }
@@ -128,7 +133,7 @@ impl Measured {
 }
 
 /// Where native code says why THIS call failed (`learn_boundary.cpp` `continuum_said`): the [`Option<String>`] the
-/// call's own [`call`] reads when it returns. A panic here cannot unwind into C++: it aborts, it is never dropped.
+/// call's own [`call`] reads when it returns. A panic here cannot unwind into C++: it is caught and said as the reason.
 #[repr(C)]
 struct Said {
     text: unsafe extern "C" fn(text: *const c_char, data: *mut c_void),
@@ -151,18 +156,30 @@ struct StateFile {
 }
 
 unsafe extern "C" fn said_text(said: *const c_char, data: *mut c_void) {
-    // SAFETY: the Option lives in `call`'s frame for the synchronous call that hands it over.
-    *unsafe { &mut *data.cast::<Option<String>>() } = Some(text(said));
+    // SAFETY: the text is native code's for the call; the Option lives in `call`'s frame for the synchronous call.
+    let read = std::panic::catch_unwind(|| text(said));
+    let reason = match read {
+        Ok(reason) => reason,
+        Err(_panic) => "native code threw, and its reason could not be read".to_owned(),
+    };
+    *unsafe { &mut *data.cast::<Option<String>>() } = Some(reason);
 }
 
 unsafe extern "C" fn measured_row(row: *const Row, data: *mut c_void) {
-    // SAFETY: the row and the Measured live for the synchronous call that handed them over. A panic here aborts (it
-    // cannot unwind through C++), so a row is recorded or the process says why it stopped; it is never silently lost.
-    let (row, measured) = unsafe { (&*row, &mut *data.cast::<Measured>()) };
-    let role = if row.role.is_null() { Some(MemoryRole::Weights) } else { MemoryRole::of(unsafe { CStr::from_ptr(row.role) }) };
-    match role {
-        Some(role) => measured.rows.push(MemoryRow { device: text(row.device), buffer_type: text(row.buffer_type), role, bytes: row.bytes as u64, host: row.host }),
-        None => measured.unknown.push(text(row.role)),
+    // SAFETY: the row and the Measured live for the synchronous call that handed them over.
+    let measured = data.cast::<Measured>();
+    let recorded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (row, measured) = unsafe { (&*row, &mut *measured) };
+        let role = if row.role.is_null() { Some(MemoryRole::Weights) } else { MemoryRole::of(unsafe { CStr::from_ptr(row.role) }) };
+        match role {
+            Some(role) => measured.rows.push(MemoryRow { device: text(row.device), buffer_type: text(row.buffer_type), role, bytes: row.bytes as u64, host: row.host }),
+            None => measured.unknown.push(text(row.role)),
+        }
+    }));
+    // A panic cannot unwind into C++; it is counted, and `Measured::through` refuses the partial measurement.
+    if let Err(_panic) = recorded {
+        let measured = unsafe { &mut *measured };
+        measured.lost = measured.lost.saturating_add(1);
     }
 }
 
@@ -350,7 +367,7 @@ mod tests {
         // A file that cannot be read is no "not finite": it fails, and says what native code threw, through `call`.
         for failed in [cut, finite(&native, "test")] {
             let refusal = failed.expect_err("test: an unreadable file is a failure, not an answer");
-            assert!(refusal.message.contains("native code threw: the adapter file could not be read"), "{}", refusal.message);
+            assert!(refusal.message.contains("native code threw: the adapter file could not be read;"), "{}", refusal.message);
         }
     }
 }

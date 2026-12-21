@@ -146,7 +146,7 @@ extern "C" int continuum_adapter_file_finite(const char *path, const continuum_c
         const gguf_context_ptr file(gguf_init_from_file(path, {/*.no_alloc =*/false, /*.ctx =*/&tensors}));
         const ggml_context_ptr held(tensors);
         if (!file || !held) {
-            throw std::runtime_error(std::string("the adapter file could not be read: ") + path);
+            throw std::runtime_error("the adapter file could not be read"); // no path: reasons reach shared probes
         }
         for (int64_t i = 0; i < gguf_get_n_tensors(file.get()); ++i) {
             const char *name = gguf_get_tensor_name(file.get(), i);
@@ -189,9 +189,16 @@ extern "C" int continuum_opt_shadow_state_write_path(llama_context *ctx, const l
     return guarded(channels, [&] {
         std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(into->path, "wb"), &std::fclose);
         if (!file) {
-            throw std::runtime_error(std::string("the optimizer state file could not be opened for writing: ") + into->path);
+            throw std::runtime_error("the optimizer state file could not be opened for writing"); // no path: shared probes
         }
         const bool written = llama_opt_shadow_state_write(ctx, shadow, file.get(), into->binding);
-        return std::fclose(file.release()) == 0 && written; // closed and checked on every path that returns
+        const bool closed = std::fclose(file.release()) == 0; // closed on every path, and checked
+        if (!written) {
+            return false; // the write's own cause (llama_opt_failure) is this call's, whatever the close did
+        }
+        if (!closed) {
+            throw std::runtime_error("the optimizer state file was written but could not be closed: its bytes may not be on disk");
+        }
+        return true;
     });
 }
