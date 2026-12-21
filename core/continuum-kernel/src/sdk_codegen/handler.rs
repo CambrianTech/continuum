@@ -70,6 +70,12 @@ pub enum CommandError {
     Denied(String),
     /// Anything else — an internal failure.
     Internal(String),
+    /// A bounded read exceeded its measured bound before it could answer. Typed so callers can
+    /// branch on the timeout itself — retry, back off, or name the blocking room to her — instead
+    /// of parsing prose: the board resolver's edges used to flatten their typed timeout into an
+    /// `Internal` string indistinguishable from any other failure. `blocked_room` names the room
+    /// whose read was still in flight when a per-room probe could identify it.
+    TimedOut { waited_ms: u64, blocked_room: Option<String> },
 }
 
 impl CommandError {
@@ -81,6 +87,7 @@ impl CommandError {
             CommandError::NotFound(_) => "not_found",
             CommandError::Denied(_) => "denied",
             CommandError::Internal(_) => "internal",
+            CommandError::TimedOut { .. } => "timed_out",
         }
     }
 }
@@ -92,6 +99,18 @@ impl std::fmt::Display for CommandError {
             CommandError::Refused(refusal) => write!(f, "[{}] {refusal}", self.category()),
             CommandError::Invalid(m) | CommandError::NotFound(m) | CommandError::Denied(m) | CommandError::Internal(m) => {
                 write!(f, "[{}] {m}", self.category())
+            }
+            CommandError::TimedOut { waited_ms, blocked_room } => {
+                let room = match blocked_room {
+                    Some(room) => format!(" (room {room:?}'s board was still being read)"),
+                    None => String::new(),
+                };
+                write!(
+                    f,
+                    "[{}] bounded read timed out after {waited_ms} ms{room} — a board did not respond; \
+                     this is a read failure, not an absence: retry before concluding anything from the miss",
+                    self.category()
+                )
             }
         }
     }
