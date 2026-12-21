@@ -33,7 +33,8 @@ pub struct Coming {
 pub struct Price {
     /// Every byte resident once she is bound: her storage through the pages her prompt reaches.
     pub reach: u64,
-    /// Her resident bytes as read. `None`: she has no blocks, or they could not be read.
+    /// Her resident bytes within that reach as read ([`resident_within`]): a resident page past it is no part of her
+    /// bind. `None`: she has no blocks, or they could not be read.
     pub resident: Option<u64>,
 }
 
@@ -51,6 +52,22 @@ impl Price {
     pub(super) fn beyond(&self, parked: u64) -> u64 {
         parked.saturating_sub(self.reach)
     }
+}
+
+/// The bytes of her first pages, in order, that make up `reach`: a page her rows have not reached yet costs the largest page
+/// she has (the tier prices it so, unified_tier/paging.rs). Her reach is a prefix of her pages, never a sum of any.
+pub(crate) fn reached(pages: &[Page], reach: u64) -> impl Iterator<Item = &Page> {
+    let unreached = pages.iter().map(|page| page.bytes).max().map_or(0, |largest| largest); // map_or: no pages, nothing reached
+    pages.iter().scan(0u64, move |taken, page| {
+        *taken = taken.saturating_add(if page.bytes > 0 { page.bytes } else { unreached });
+        (*taken <= reach).then_some(page)
+    })
+}
+
+/// Her resident bytes among the pages `reach` covers: what her bind already has. A resident page past her reach (a shorter
+/// prompt than her last) does not lower her need for a cold page inside it (Codex on 3dbf8506b9).
+pub(crate) fn resident_within(pages: &[Page], reach: u64) -> u64 {
+    reached(pages, reach).filter(|page| page.resident).map(|page| page.bytes).sum()
 }
 
 /// The bytes of `pages` the device is asked to keep resident.
