@@ -13,7 +13,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use super::card_verdict::BoardsUnread;
-use super::merge_fact::{merge, GithubMergeBoard, GithubMergeLanding, OnGithub};
+use super::merge_fact::{merge, GithubMergeCard, GithubMergeLanding, OnGithub};
 use super::merge_gate::{refused, MergeRefusal};
 use super::pr_head::PrAddress;
 use super::workspace_root_for;
@@ -62,7 +62,7 @@ impl GithubPrMergeParams {
     }
 }
 
-/// The board card's passing review that let a linked pull request merge.
+/// A board card's passing review that let a linked pull request merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubMergeReview.ts")]
 pub struct GithubMergeReview {
@@ -81,12 +81,11 @@ pub struct GithubPrMergeResult {
     pub method: GithubMergeMethod,
     /// The head commit that landed: the one its checks and its review covered.
     pub head: String,
-    /// The linked card's passing review, when a card links the pull request.
-    #[ts(optional)]
-    pub review: Option<GithubMergeReview>,
+    /// Each linked card's passing review; empty when no card links the pull request.
+    pub reviews: Vec<GithubMergeReview>,
     pub landing: GithubMergeLanding,
-    /// The card that allowed the merge, as its board now holds it.
-    pub board: GithubMergeBoard,
+    /// Each card that allowed the merge, as its board now holds it.
+    pub cards: Vec<GithubMergeCard>,
 }
 
 crate::action_command! {

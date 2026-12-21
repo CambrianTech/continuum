@@ -10,7 +10,9 @@
 
 use std::sync::Arc;
 
-use airc_work::{BoardSnapshot, GitObjectId, WorkReviewOutcome};
+use airc_core::RoomId;
+use airc_work::model::BranchName;
+use airc_work::{BoardSnapshot, GitObjectId, SubmissionId, WorkReviewOutcome};
 use uuid::Uuid;
 
 use crate::sdk_codegen::{CommandError, Ctx};
@@ -29,10 +31,29 @@ pub enum BoardsUnread {
     Board(#[source] airc_lib::AircError),
 }
 
-/// A pull request GitHub confirmed merged at the head its linked card's review covered: the fact the board records.
+/// One board, with the room whose board it is: a card's facts are true of the room they were read in.
+#[derive(Debug, Clone)]
+pub struct ScopedBoard {
+    pub room: RoomId,
+    pub board: Arc<BoardSnapshot>,
+}
+
+/// A linked card's passing review, with everything a merge must match for the board to record it: the room it was
+/// read in, the submission reviewed, the head that submission ends at, and the branch the card's link targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    pub room: RoomId,
+    pub card: Uuid,
+    pub submission: SubmissionId,
+    pub head: GitObjectId,
+    pub base: BranchName,
+    pub reviewer: Uuid,
+}
+
+/// A pull request GitHub confirmed merged at an approval's head and base: the fact its card's board records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergedPr<'a> {
-    pub card: Uuid,
+    pub approval: &'a Approval,
     /// `owner/name`, as GitHub names it.
     pub repo: &'a str,
     pub number: u64,
@@ -44,29 +65,44 @@ pub struct MergedPr<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeRecorded {
     Recorded,
-    /// The card already reads merged: nothing is published twice.
+    /// The card, as approved, already reads merged: nothing is published twice.
     AlreadyRecorded,
 }
 
-/// Why the board did not take a confirmed merge's fact. The merge stands; recording it again is safe.
+/// Why the board did not take a confirmed merge's fact. The merge stands; asking again records it when the card still
+/// is what was approved.
 #[derive(Debug, thiserror::Error)]
 pub enum MergeUnrecorded {
     #[error(transparent)]
     Unread(#[from] BoardsUnread),
-    #[error("card {card} is on none of the caller's boards")]
-    NotOnHerBoards { card: Uuid },
-    #[error("card {card} no longer links pull request #{number} of {repo}")]
-    Unlinked { card: Uuid, repo: String, number: u64 },
+    #[error("room {room} is not one of the caller's rooms")]
+    RoomNotHers { room: RoomId },
+    #[error("room {room}'s board did not read")]
+    Read {
+        room: RoomId,
+        #[source]
+        error: airc_lib::AircError,
+    },
+    #[error("card {card} is not on room {room}'s board")]
+    NotOnBoard { card: Uuid, room: RoomId },
+    #[error("card {card} no longer links pull request #{number} of {repo} into {base}")]
+    Unlinked { card: Uuid, repo: String, number: u64, base: String },
+    #[error("card {card}'s newest submission is no longer the one reviewed ({approved}): the merge is not its work")]
+    Superseded { card: Uuid, approved: SubmissionId },
+    #[error("card {card}'s lifecycle lock was not taken: {why}")]
+    Lock { card: Uuid, why: String },
     #[error("the board did not take the merge fact")]
     Publish(#[source] airc_lib::AircError),
 }
 
 /// The boards the caller can read, every room she is subscribed to, and the one write the merge gate makes on them:
-/// a confirmed merge recorded on the card that allowed it. Bound at boot by the layer that holds her airc identity.
+/// a confirmed merge recorded on a card that allowed it. Bound at boot by the layer that holds her airc identity.
 #[async_trait::async_trait]
 pub trait CardBoards: Send + Sync {
-    async fn boards(&self, ctx: &Ctx) -> Result<Vec<Arc<BoardSnapshot>>, BoardsUnread>;
-    /// Record `merged` on its card, in the room whose board carries it; a card already merged publishes nothing.
+    async fn boards(&self, ctx: &Ctx) -> Result<Vec<ScopedBoard>, BoardsUnread>;
+    /// Record `merged` on its approval's card, in its approval's room, only while that card still links the pull
+    /// request into the approved base and its newest submission is the one reviewed; one already merged publishes
+    /// nothing, and asks at once publish one fact.
     async fn record_merged(&self, ctx: &Ctx, merged: &MergedPr<'_>) -> Result<MergeRecorded, MergeUnrecorded>;
 }
 
@@ -90,16 +126,20 @@ pub struct Verdict {
 /// A card's latest submission and its reviews.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submitted {
+    pub submission: SubmissionId,
     /// The commit its patch ends at; `None` for a submission made before heads were recorded.
     pub head: Option<GitObjectId>,
     pub author: Uuid,
     pub reviews: Vec<Verdict>,
 }
 
-/// A card that links the pull request.
+/// A card that links the pull request, in the room it was read in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedCard {
+    pub room: RoomId,
     pub card: Uuid,
+    /// The branch the card's link targets: what the merge must land on.
+    pub base: BranchName,
     /// Its newest submission; `None` when it has none.
     pub latest: Option<Submitted>,
 }
@@ -112,6 +152,8 @@ pub enum ReviewGap {
     HeadMoved { reviewed: GitObjectId, pr: GitObjectId },
     NoIndependentReview,
     LatestReview(VerdictOutcome),
+    /// The same card is on two boards: which room's card the merge is the work of cannot be said.
+    OnTwoBoards { rooms: Vec<RoomId> },
 }
 
 impl std::fmt::Display for ReviewGap {
@@ -122,6 +164,7 @@ impl std::fmt::Display for ReviewGap {
             Self::HeadMoved { reviewed, pr } => write!(f, "the review covers {reviewed}, and the PR's head moved on to {pr}: the new head needs its own review"),
             Self::NoIndependentReview => f.write_str("no one but its author has reviewed the latest submission"),
             Self::LatestReview(outcome) => write!(f, "the latest independent review is {outcome:?}, not Passed"),
+            Self::OnTwoBoards { rooms } => write!(f, "the card is on the boards of {} rooms, so the merge cannot be tied to one: {rooms:?}", rooms.len()),
         }
     }
 }
@@ -131,8 +174,8 @@ impl std::fmt::Display for ReviewGap {
 pub enum LinkedReview {
     /// No card links it: CI and mergeability alone decide.
     NotLinked,
-    /// Every linked card's latest submission ends at the head and passed an independent review.
-    Passed { card: Uuid, reviewer: Uuid },
+    /// Every linked card's latest submission ends at the head and passed an independent review: each one's approval.
+    Passed(Vec<Approval>),
     /// A linked card's verdict does not cover the head.
     Gap { card: Uuid, gap: ReviewGap },
 }
@@ -145,17 +188,19 @@ fn outcome(outcome: WorkReviewOutcome) -> VerdictOutcome {
     }
 }
 
-/// The cards on `boards` that link pull request `number` of `repo` (`owner/name`, compared as
-/// GitHub does, without case), each with its newest submission and that submission's reviews.
-pub fn linked_cards(boards: &[Arc<BoardSnapshot>], repo: &str, number: u64) -> Vec<LinkedCard> {
+/// The cards on `boards` that link pull request `number` of `repo` (`owner/name`, compared as GitHub does, without
+/// case), each in the room it was read in, with its newest submission and that submission's reviews. A card on two
+/// boards is listed twice, so the verdict can refuse it.
+pub fn linked_cards(boards: &[ScopedBoard], repo: &str, number: u64) -> Vec<LinkedCard> {
     let mut linked: Vec<LinkedCard> = Vec::new();
-    for board in boards {
+    for scoped in boards {
+        let board = &scoped.board;
         for card in &board.cards {
-            let links = card.pull_request.as_ref().is_some_and(|pr| pr.number == number && pr.repo.as_str().eq_ignore_ascii_case(repo));
-            if !links || linked.iter().any(|seen| seen.card == card.card_id.as_uuid()) {
+            let Some(link) = card.pull_request.as_ref().filter(|pr| pr.number == number && pr.repo.as_str().eq_ignore_ascii_case(repo)) else {
                 continue;
-            }
+            };
             let latest = card.submissions.first().map(|newest| Submitted {
+                submission: newest.submission_id,
                 head: newest.head.commit().cloned(),
                 author: newest.publisher.as_uuid(),
                 reviews: board
@@ -165,15 +210,15 @@ pub fn linked_cards(boards: &[Arc<BoardSnapshot>], repo: &str, number: u64) -> V
                     .map(|review| Verdict { reviewer: review.reviewer.as_uuid(), outcome: outcome(review.outcome), at_ms: review.reviewed_at_ms })
                     .collect(),
             });
-            linked.push(LinkedCard { card: card.card_id.as_uuid(), latest });
+            linked.push(LinkedCard { room: scoped.room, card: card.card_id.as_uuid(), base: link.base.clone(), latest });
         }
     }
     linked
 }
 
-/// One card's verdict at `head`: its latest independent review passed, at exactly `head`.
-fn card_verdict(latest: Option<&Submitted>, head: &GitObjectId) -> Result<Uuid, ReviewGap> {
-    let submitted = latest.ok_or(ReviewGap::NoSubmission)?;
+/// One card's approval at `head`: its latest independent review passed, at exactly `head`.
+fn card_verdict(linked: &LinkedCard, head: &GitObjectId) -> Result<Approval, ReviewGap> {
+    let submitted = linked.latest.as_ref().ok_or(ReviewGap::NoSubmission)?;
     let reviewed = submitted.head.as_ref().ok_or(ReviewGap::HeadUnrecorded)?;
     let standing = submitted
         .reviews
@@ -182,24 +227,38 @@ fn card_verdict(latest: Option<&Submitted>, head: &GitObjectId) -> Result<Uuid, 
         .max_by_key(|review| review.at_ms)
         .ok_or(ReviewGap::NoIndependentReview)?;
     match standing.outcome {
-        VerdictOutcome::Passed if reviewed == head => Ok(standing.reviewer),
+        VerdictOutcome::Passed if reviewed == head => Ok(Approval {
+            room: linked.room,
+            card: linked.card,
+            submission: submitted.submission,
+            head: reviewed.clone(),
+            base: linked.base.clone(),
+            reviewer: standing.reviewer,
+        }),
         VerdictOutcome::Passed => Err(ReviewGap::HeadMoved { reviewed: reviewed.clone(), pr: head.clone() }),
         other => Err(ReviewGap::LatestReview(other)),
     }
 }
 
-/// What the linked cards say about merging at `head`: the first card whose verdict does not cover
-/// it, else the first card's passing review, else that no card links the PR.
+/// What the linked cards say about merging at `head`: the first card that is on two boards or whose verdict does not
+/// cover it, else every card's approval, else that no card links the PR.
 pub fn verdict_at_head(cards: &[LinkedCard], head: &GitObjectId) -> LinkedReview {
-    let mut passed = None;
+    let mut approvals = Vec::with_capacity(cards.len());
     for linked in cards {
-        match card_verdict(linked.latest.as_ref(), head) {
-            Ok(reviewer) if passed.is_none() => passed = Some(LinkedReview::Passed { card: linked.card, reviewer }),
-            Ok(_) => {}
+        let rooms: Vec<RoomId> = cards.iter().filter(|other| other.card == linked.card).map(|other| other.room).collect();
+        if rooms.len() > 1 {
+            return LinkedReview::Gap { card: linked.card, gap: ReviewGap::OnTwoBoards { rooms } };
+        }
+        match card_verdict(linked, head) {
+            Ok(approval) => approvals.push(approval),
             Err(gap) => return LinkedReview::Gap { card: linked.card, gap },
         }
     }
-    passed.unwrap_or(LinkedReview::NotLinked) // unwrap_or: no card passed because none links the PR
+    if approvals.is_empty() {
+        LinkedReview::NotLinked
+    } else {
+        LinkedReview::Passed(approvals)
+    }
 }
 
 #[cfg(test)]
@@ -216,13 +275,38 @@ mod tests {
 
     const AUTHOR: u128 = 1;
     const REVIEWER: u128 = 2;
+    const SUBMISSION: u128 = 50;
+
+    fn main_branch() -> BranchName {
+        BranchName::new("main").expect("a branch")
+    }
+
+    fn card_in(room: u128, card: u128, head: Option<GitObjectId>, reviews: Vec<Verdict>) -> LinkedCard {
+        LinkedCard {
+            room: RoomId::from_u128(room),
+            card: peer(card),
+            base: main_branch(),
+            latest: Some(Submitted { submission: SubmissionId::from_u128(SUBMISSION + card), head, author: peer(AUTHOR), reviews }),
+        }
+    }
 
     fn card(head: Option<GitObjectId>, reviews: Vec<Verdict>) -> LinkedCard {
-        LinkedCard { card: peer(100), latest: Some(Submitted { head, author: peer(AUTHOR), reviews }) }
+        card_in(7, 100, head, reviews)
     }
 
     fn review(by: u128, outcome: VerdictOutcome, at_ms: u64) -> Verdict {
         Verdict { reviewer: peer(by), outcome, at_ms }
+    }
+
+    fn approval(room: u128, card: u128, head: GitObjectId) -> Approval {
+        Approval {
+            room: RoomId::from_u128(room),
+            card: peer(card),
+            submission: SubmissionId::from_u128(SUBMISSION + card),
+            head,
+            base: main_branch(),
+            reviewer: peer(REVIEWER),
+        }
     }
 
     // what this catches (card 5a94e88e): a merge allowed on anything but a recorded, independent
@@ -233,13 +317,13 @@ mod tests {
         let head = sha('c');
         assert_eq!(verdict_at_head(&[], &head), LinkedReview::NotLinked);
         let passed = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
-        assert_eq!(verdict_at_head(&[passed], &head), LinkedReview::Passed { card: peer(100), reviewer: peer(REVIEWER) });
+        assert_eq!(verdict_at_head(&[passed], &head), LinkedReview::Passed(vec![approval(7, 100, head.clone())]));
 
         let gap = |linked: LinkedCard| match verdict_at_head(&[linked], &head) {
             LinkedReview::Gap { gap, .. } => gap,
             other => panic!("expected a gap, got {other:?}"),
         };
-        assert_eq!(gap(LinkedCard { card: peer(100), latest: None }), ReviewGap::NoSubmission);
+        assert_eq!(gap(LinkedCard { latest: None, ..card(None, Vec::new()) }), ReviewGap::NoSubmission);
         assert_eq!(gap(card(None, vec![review(REVIEWER, VerdictOutcome::Passed, 5)])), ReviewGap::HeadUnrecorded);
         assert_eq!(gap(card(Some(head.clone()), vec![review(AUTHOR, VerdictOutcome::Passed, 5)])), ReviewGap::NoIndependentReview, "her own pass is not a review");
         assert_eq!(
@@ -254,12 +338,27 @@ mod tests {
         );
     }
 
-    // what this catches: one passing card admitting a PR that another linked card has not passed.
+    // what this catches (Codex on #6498): every linked card is judged and every one that passed is approved, each with
+    // its own room and submission, so the merge is recorded on all of them; one unreviewed card still refuses it.
     #[test]
-    fn every_linked_card_must_pass() {
+    fn every_linked_card_must_pass_and_each_carries_its_own_approval() {
         let head = sha('c');
-        let passed = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
-        let unreviewed = LinkedCard { card: peer(200), latest: Some(Submitted { head: Some(head.clone()), author: peer(AUTHOR), reviews: Vec::new() }) };
-        assert_eq!(verdict_at_head(&[passed, unreviewed], &head), LinkedReview::Gap { card: peer(200), gap: ReviewGap::NoIndependentReview });
+        let passes = |room, card| card_in(room, card, Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
+        assert_eq!(
+            verdict_at_head(&[passes(7, 100), passes(8, 200)], &head),
+            LinkedReview::Passed(vec![approval(7, 100, head.clone()), approval(8, 200, head.clone())])
+        );
+        let unreviewed = card_in(8, 200, Some(head.clone()), Vec::new());
+        assert_eq!(verdict_at_head(&[passes(7, 100), unreviewed], &head), LinkedReview::Gap { card: peer(200), gap: ReviewGap::NoIndependentReview });
+    }
+
+    // what this catches (Codex on #6498): one card id on two rooms' boards read as one card, so the merge is recorded in
+    // whichever room was read first, possibly against work that is not this merge's.
+    #[test]
+    fn a_card_on_two_boards_is_refused_as_ambiguous() {
+        let head = sha('c');
+        let passes = |room| card_in(room, 100, Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
+        let rooms = vec![RoomId::from_u128(7), RoomId::from_u128(8)];
+        assert_eq!(verdict_at_head(&[passes(7), passes(8)], &head), LinkedReview::Gap { card: peer(100), gap: ReviewGap::OnTwoBoards { rooms } });
     }
 }

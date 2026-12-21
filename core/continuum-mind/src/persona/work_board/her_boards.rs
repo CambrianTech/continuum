@@ -25,6 +25,11 @@ async fn subscribed_rooms(airc: &Airc) -> Result<Vec<Room>, AircError> {
     Ok(airc.subscription_set().await?.all().map(|sub| sub.as_room()).collect())
 }
 
+/// Her subscribed room `room`; `None` when she does not stand in it.
+pub async fn her_room(airc: &Airc, room: airc_core::RoomId) -> Result<Option<Room>, AircError> {
+    Ok(subscribed_rooms(airc).await?.into_iter().find(|subscribed| subscribed.channel == room))
+}
+
 /// What the node knows of `room`'s board: the newest at once, or its first when nobody has followed the room yet.
 async fn known(airc: &Airc, room: &Room, boards: &Teller<Boards>) -> Option<Arc<RoomBoard>> {
     let mut reader = said(node(), room.channel);
@@ -48,7 +53,7 @@ async fn board_of(airc: &Airc, room: &Room) -> Result<Arc<BoardSnapshot>, AircEr
 }
 
 /// Every board of her subscribed rooms that reads, each with its room: every room at once.
-async fn her_boards(airc: &Airc) -> Result<Vec<(Room, Arc<BoardSnapshot>)>, AircError> {
+pub async fn her_boards(airc: &Airc) -> Result<Vec<(Room, Arc<BoardSnapshot>)>, AircError> {
     let rooms = subscribed_rooms(airc).await?;
     let read = futures::future::join_all(rooms.into_iter().map(|room| async move {
         let board = match node_boards() {

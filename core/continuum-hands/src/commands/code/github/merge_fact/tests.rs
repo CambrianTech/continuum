@@ -1,10 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use airc_work::BoardSnapshot;
+use airc_core::RoomId;
+use airc_work::model::BranchName;
+use airc_work::SubmissionId;
 
 use super::*;
-use crate::commands::code::github::card_verdict::{BoardsUnread, MergeUnrecorded, ReviewGap};
+use crate::commands::code::github::card_verdict::{BoardsUnread, MergeUnrecorded, ReviewGap, ScopedBoard};
 use crate::commands::code::github::pr_head::{MergeState, Mergeable};
 
 const CARD: u128 = 100;
@@ -31,8 +33,19 @@ fn merged(head: GitObjectId) -> ReadBack {
     ReadBack::Merged { head, base: "main".into(), at_ms: 1_797_818_000_000 }
 }
 
+fn approval_of(card: u128) -> Approval {
+    Approval {
+        room: RoomId::from_u128(7),
+        card: Uuid::from_u128(card),
+        submission: SubmissionId::from_u128(50 + card),
+        head: sha('c'),
+        base: BranchName::new("main").expect("test: a branch"),
+        reviewer: Uuid::from_u128(REVIEWER),
+    }
+}
+
 fn passed() -> LinkedReview {
-    LinkedReview::Passed { card: Uuid::from_u128(CARD), reviewer: Uuid::from_u128(REVIEWER) }
+    LinkedReview::Passed(vec![approval_of(CARD)])
 }
 
 fn request() -> GithubPrMergeParams {
@@ -42,20 +55,20 @@ fn request() -> GithubPrMergeParams {
 /// GitHub as the flow sees it: a merge asked for lands as `on_land` reads back, and every later read sees it.
 struct Github {
     head: Mutex<PrAtHead>,
-    back: Mutex<ReadBack>,
+    back: Mutex<Option<ReadBack>>,
     on_land: ReadBack,
     lands: AtomicU32,
 }
 
 impl Github {
     fn new(judged: PrAtHead, on_land: ReadBack) -> Self {
-        Self { head: Mutex::new(judged), back: Mutex::new(ReadBack::Open), on_land, lands: AtomicU32::new(0) }
+        Self { head: Mutex::new(judged), back: Mutex::new(Some(ReadBack::Open)), on_land, lands: AtomicU32::new(0) }
     }
 
     /// A queued merge lands, as GitHub would after the call that asked for it returned.
     fn lands_later(&self, back: ReadBack) {
         self.head.lock().expect("test: head").state = GithubPrState::Merged;
-        *self.back.lock().expect("test: back") = back;
+        *self.back.lock().expect("test: back") = Some(back);
     }
 
     fn judged(&self) -> PrAtHead {
@@ -74,39 +87,41 @@ impl PullRequest for Github {
         if matches!(self.on_land, ReadBack::Merged { .. }) {
             self.head.lock().expect("test: head").state = GithubPrState::Merged;
         }
-        *self.back.lock().expect("test: back") = self.on_land.clone();
+        *self.back.lock().expect("test: back") = Some(self.on_land.clone());
         Ok(())
     }
 
-    async fn read_back(&self) -> Result<ReadBack, GhRunError> {
+    async fn read_back(&self) -> Result<Option<ReadBack>, GhRunError> {
         Ok(self.back.lock().expect("test: back").clone())
     }
 }
 
-/// The card's board: refuses its first write when asked to, and publishes nothing for a card already merged.
+/// The cards' board: refuses its first write when asked to, and publishes nothing for a card already merged.
 #[derive(Default)]
 struct Board {
-    merged: AtomicBool,
+    merged: Mutex<Vec<Uuid>>,
     refuse_next: AtomicBool,
     publishes: AtomicU32,
 }
 
 #[async_trait::async_trait]
 impl CardBoards for Board {
-    async fn boards(&self, _ctx: &Ctx) -> Result<Vec<Arc<BoardSnapshot>>, BoardsUnread> {
+    async fn boards(&self, _ctx: &Ctx) -> Result<Vec<ScopedBoard>, BoardsUnread> {
         Ok(Vec::new())
     }
 
     async fn record_merged(&self, _ctx: &Ctx, merged: &MergedPr<'_>) -> Result<MergeRecorded, MergeUnrecorded> {
-        assert_eq!((merged.card, merged.repo, merged.number), (Uuid::from_u128(CARD), "acme/widgets", 7), "the fact names the card, repo and PR judged");
-        if self.merged.load(Ordering::SeqCst) {
+        assert_eq!((merged.repo, merged.number), ("acme/widgets", 7), "the fact names the repo and PR judged");
+        let card = merged.approval.card;
+        let mut done = self.merged.lock().expect("test: merged");
+        if done.contains(&card) {
             return Ok(MergeRecorded::AlreadyRecorded);
         }
         if self.refuse_next.swap(false, Ordering::SeqCst) {
             return Err(MergeUnrecorded::Unread(BoardsUnread::NoRoster));
         }
         self.publishes.fetch_add(1, Ordering::SeqCst);
-        self.merged.store(true, Ordering::SeqCst);
+        done.push(card);
         Ok(MergeRecorded::Recorded)
     }
 }
@@ -128,12 +143,12 @@ async fn a_merge_reaches_its_card_once_and_asking_again_records_it_without_mergi
     let board = Board { refuse_next: AtomicBool::new(true), ..Board::default() };
     let first = ask(&github, &board, passed()).await.expect("test: the merge lands");
     assert_eq!(first.landing, GithubMergeLanding::Landed);
-    assert!(matches!(first.board, GithubMergeBoard::Unrecorded { card: c, .. } if c == card()), "a refused write is said, never swallowed: {:?}", first.board);
+    assert!(matches!(first.cards.as_slice(), [GithubMergeCard::Unrecorded { card: c, .. }] if *c == card()), "a refused write is said, never swallowed: {:?}", first.cards);
 
     let second = ask(&github, &board, passed()).await.expect("test: the repair");
-    assert_eq!((second.landing, second.board), (GithubMergeLanding::AlreadyMerged, GithubMergeBoard::Recorded { card: card() }));
+    assert_eq!((second.landing, second.cards), (GithubMergeLanding::AlreadyMerged, vec![GithubMergeCard::Recorded { card: card() }]));
     let third = ask(&github, &board, passed()).await.expect("test: a third ask");
-    assert_eq!(third.board, GithubMergeBoard::AlreadyRecorded { card: card() });
+    assert_eq!(third.cards, vec![GithubMergeCard::AlreadyRecorded { card: card() }]);
     assert_eq!((github.lands.load(Ordering::SeqCst), board.publishes.load(Ordering::SeqCst)), (1, 1), "one merge, one fact");
 }
 
@@ -144,25 +159,31 @@ async fn a_queued_merge_is_recorded_only_once_it_lands() {
     let github = Github::new(open_at(sha('c')), ReadBack::Open);
     let board = Board::default();
     let queued = ask(&github, &board, passed()).await.expect("test: the merge is queued");
-    assert_eq!((queued.landing, queued.board), (GithubMergeLanding::Queued, GithubMergeBoard::Pending { card: card() }));
+    assert_eq!((queued.landing, queued.cards), (GithubMergeLanding::Queued, vec![GithubMergeCard::Pending { card: card() }]));
     assert_eq!(board.publishes.load(Ordering::SeqCst), 0);
 
     github.lands_later(merged(sha('c')));
     let landed = ask(&github, &board, passed()).await.expect("test: the queue landed it");
-    assert_eq!((landed.landing, landed.board), (GithubMergeLanding::AlreadyMerged, GithubMergeBoard::Recorded { card: card() }));
+    assert_eq!((landed.landing, landed.cards), (GithubMergeLanding::AlreadyMerged, vec![GithubMergeCard::Recorded { card: card() }]));
     assert_eq!(github.lands.load(Ordering::SeqCst), 1, "a landed merge is recorded, never merged again");
 }
 
-// what this catches: a fact recorded for a head nobody reviewed: GitHub merging a head pushed after the review (or a
-// base other than the one judged), or an already merged pull request whose review does not cover its head.
+// what this catches: a fact recorded for work nobody reviewed: GitHub merging a head pushed after the review, or into a
+// branch other than the card's link targets, including on the retry, where the merged pull request's own base must not
+// stand in for the approved one; and an already merged pull request whose review does not cover its head.
 #[tokio::test]
-async fn no_fact_is_recorded_for_a_head_or_base_the_review_did_not_cover() {
-    let github = Github::new(open_at(sha('c')), merged(sha('d')));
+async fn no_fact_is_recorded_for_a_head_or_base_the_approval_did_not_cover() {
     let board = Board::default();
-    let replaced = ask(&github, &board, passed()).await.expect("test: the merge landed elsewhere");
-    assert!(matches!(&replaced.board, GithubMergeBoard::Diverged { merged_head, .. } if *merged_head == sha('d').to_string()), "{:?}", replaced.board);
-    let rebased = Github::new(open_at(sha('c')), ReadBack::Merged { head: sha('c'), base: "release".into(), at_ms: 1 });
-    assert!(matches!(ask(&rebased, &board, passed()).await.expect("test: landed").board, GithubMergeBoard::Diverged { .. }));
+    let replaced = Github::new(open_at(sha('c')), merged(sha('d')));
+    let cards = ask(&replaced, &board, passed()).await.expect("test: the merge landed elsewhere").cards;
+    assert!(matches!(cards.as_slice(), [GithubMergeCard::Diverged { merged_head, .. }] if *merged_head == sha('d').to_string()), "{cards:?}");
+
+    let elsewhere = ReadBack::Merged { head: sha('c'), base: "release".into(), at_ms: 1 };
+    let retargeted = Github::new(PrAtHead { base: "release".into(), ..open_at(sha('c')) }, elsewhere);
+    for _ in 0..2 {
+        let cards = ask(&retargeted, &board, passed()).await.expect("test: landed, then asked again").cards;
+        assert!(matches!(cards.as_slice(), [GithubMergeCard::Diverged { merged_base, .. }] if merged_base == "release"), "{cards:?}");
+    }
     assert_eq!(board.publishes.load(Ordering::SeqCst), 0);
 
     let merged_before = Github::new(PrAtHead { state: GithubPrState::Merged, ..open_at(sha('c')) }, merged(sha('c')));
@@ -171,15 +192,25 @@ async fn no_fact_is_recorded_for_a_head_or_base_the_review_did_not_cover() {
     assert_eq!((merged_before.lands.load(Ordering::SeqCst), board.publishes.load(Ordering::SeqCst)), (0, 0));
 }
 
+// what this catches (Codex on #6498): only the first linked card recorded when several approved the merge.
+#[tokio::test]
+async fn every_card_that_approved_the_merge_is_recorded() {
+    let github = Github::new(open_at(sha('c')), merged(sha('c')));
+    let board = Board::default();
+    let both = LinkedReview::Passed(vec![approval_of(CARD), approval_of(200)]);
+    let cards = ask(&github, &board, both).await.expect("test: landed").cards;
+    assert_eq!(cards, vec![GithubMergeCard::Recorded { card: card() }, GithubMergeCard::Recorded { card: Uuid::from_u128(200) }]);
+    assert_eq!(board.publishes.load(Ordering::SeqCst), 2);
+}
+
 // what this catches: the read back misread: an open or closed pull request read as merged, a merged one without its
 // merge time accepted (the fact would carry a time GitHub never gave), or gh's jq projection drifting from the row.
 #[test]
 fn the_read_back_is_merged_only_with_its_head_and_time() {
     let head = "c".repeat(40);
     let row = |state: &str, at: &str| format!(r#"{{"state":"{state}","head":"{head}","base":"main","merged_at_ms":{at}}}"#);
-    assert_eq!(read_back_of(&row("MERGED", "1797818000000")), Ok(merged(sha('c'))));
-    assert_eq!(read_back_of(&row("OPEN", "null")), Ok(ReadBack::Open));
-    assert_eq!(read_back_of(&row("CLOSED", "null")), Ok(ReadBack::Closed));
+    assert_eq!(read_back_of(&row("MERGED", "1797818000000")), Ok(Some(merged(sha('c')))));
+    assert_eq!(read_back_of(&row("OPEN", "null")), Ok(Some(ReadBack::Open)));
+    assert_eq!(read_back_of(&row("CLOSED", "null")), Ok(None), "closed unmerged is no merge");
     assert!(read_back_of(&row("MERGED", "null")).is_err());
-    assert_eq!(settle(None, &open_at(sha('c')), &ReadBack::Closed), None, "closed unmerged is no merge");
 }

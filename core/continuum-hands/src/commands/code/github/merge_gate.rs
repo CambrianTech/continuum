@@ -86,7 +86,7 @@ pub fn judge(pr: &PrAtHead, review: &LinkedReview) -> Result<(), MergeRefusal> {
     }
     match review {
         LinkedReview::Gap { card, gap } => Err(MergeRefusal::Review { number, card: *card, gap: gap.clone() }),
-        LinkedReview::NotLinked | LinkedReview::Passed { .. } => Ok(()),
+        LinkedReview::NotLinked | LinkedReview::Passed(_) => Ok(()),
     }
 }
 
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn the_gate_refuses_each_unsafe_merge_and_passes_a_green_one() {
         assert!(judge(&green(), &LinkedReview::NotLinked).is_ok());
-        assert!(judge(&green(), &LinkedReview::Passed { card: Uuid::from_u128(1), reviewer: Uuid::from_u128(2) }).is_ok());
+        assert!(judge(&green(), &LinkedReview::Passed(Vec::new())).is_ok());
         assert!(judge(&PrAtHead { checks: Vec::new(), ..green() }, &LinkedReview::NotLinked).is_ok(), "no CI configured is not a red check");
 
         let refused = |pr: PrAtHead, review: LinkedReview| judge(&pr, &review).expect_err("refused");
