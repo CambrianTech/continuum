@@ -14,6 +14,8 @@ use std::collections::{HashMap, HashSet};
 use continuum_base::mind_room::{mind_room_id, Stream};
 use uuid::Uuid;
 
+mod archive;
+
 use super::served_rooms::Served;
 use super::PreservedMind;
 

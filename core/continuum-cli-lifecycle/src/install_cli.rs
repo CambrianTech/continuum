@@ -54,11 +54,7 @@ pub enum CliDrift {
 }
 
 pub fn digest_file(path: &Path) -> Result<String, String> {
-    use sha2::Digest;
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let mut h = sha2::Sha256::new();
-    h.update(&bytes);
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    continuum_host::durable::digest(path).map(|digest| digest.hex()).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// The drift of the PATH copies from `slot_cli`. `user_path` is the user's PATH

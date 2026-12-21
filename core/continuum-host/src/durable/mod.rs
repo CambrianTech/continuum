@@ -20,6 +20,8 @@ mod os;
 pub mod fault_injection;
 
 mod held_open;
+mod digest;
+pub use digest::{digest, FileDigest};
 pub use held_open::keep_newest_beside;
 mod staging;
 pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};

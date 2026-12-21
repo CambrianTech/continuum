@@ -30,8 +30,7 @@ pub(crate) fn read_bound_plan(plan_path: &Path, plan_sha: &str) -> Result<Teardo
 
 /// The digest gate itself, over bytes rather than a path.
 pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    Ok(digest(&bytes))
+    continuum_host::durable::digest(path).map(|digest| digest.hex()).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------
