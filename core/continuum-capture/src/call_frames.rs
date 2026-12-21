@@ -30,7 +30,6 @@ pub enum CallStatus {
     Failed,
     Cancelled,
     Incomplete,
-    Legacy,
 }
 
 /// Input-only diagnostic provenance; hashes precede normal replay identity overrides.
@@ -66,7 +65,27 @@ pub struct ReplaySource {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CallKey {
     pub session_id: Uuid,
-    pub request_id: String,
+    pub request_id: continuum_engine::ai::RequestId,
+}
+
+/// The terms a call was dispatched under, as a replay needs them: her think, and the generation of hers it
+/// continues (its messages are then only her turn's tail). The admission guard is not kept: a grant is this
+/// process's, and a replay's engine admits by its own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedTerms {
+    pub think: continuum_engine::ai::types::Think,
+    pub after: Option<continuum_engine::ai::RequestId>,
+}
+
+impl CapturedTerms {
+    pub fn of(terms: &continuum_engine::ai::types::DispatchTerms) -> Self {
+        Self { think: terms.think, after: terms.after }
+    }
+
+    /// The terms to dispatch a replay under: what the call ran under, with the replay engine's own admission.
+    pub fn terms(self) -> continuum_engine::ai::types::DispatchTerms {
+        continuum_engine::ai::types::DispatchTerms { admission: None, think: self.think, after: self.after }
+    }
 }
 
 /// A submission's typed fields.
@@ -86,6 +105,10 @@ pub struct SubmittedHead {
     /// no thread (and in a frame written before this field existed: none was recorded).
     #[serde(default)]
     pub thread: Option<ThreadRef>,
+    /// The terms it was dispatched under. Absent in a frame written before they were recorded: a replay refuses
+    /// such a call rather than guess them.
+    #[serde(default)]
+    pub terms: Option<CapturedTerms>,
 }
 
 /// Which room thread a request was rendered from (Fable's thread-history slice sets it).
@@ -192,6 +215,8 @@ pub fn read(frame: &FrameRef<'_>) -> Result<CallFrame, FrameError> {
         }
         FrameKind::Terminal => CallFrame::Terminal { head: frame.header()?, response: part(&frame.runs, 0)?, wire: part(&frame.runs, 1)? },
         FrameKind::Incomplete => CallFrame::Incomplete(frame.header()?),
+        // a decision or account frame lives in its own log, never a call's: here it is not a call frame
+        kind @ (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord) => return Err(FrameError::UnknownKind(kind as u8)),
     })
 }
 
@@ -215,7 +240,7 @@ mod tests {
     fn a_submission_names_its_thread_and_an_older_frame_reads_as_having_none() {
         let thread = ThreadRef { room: airc_core::RoomId::new(), revision: 7, events: vec![airc_core::EventId::new(), airc_core::EventId::new()] };
         let head = SubmittedHead {
-            key: CallKey { session_id: Uuid::new_v4(), request_id: "r-t".into() },
+            key: CallKey { session_id: Uuid::new_v4(), request_id: continuum_engine::ai::RequestId::mint() },
             build_sha: "abc".into(),
             room_id: Uuid::new_v4(),
             cycle_id: Some(1),
@@ -224,8 +249,9 @@ mod tests {
             cause_root: None,
             model: None,
             thread: Some(thread.clone()),
+            terms: None,
         };
-        let request = TextGenerationRequest::default();
+        let request = TextGenerationRequest::mint(Vec::new());
         let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 1).expect("test: record");
         let CallFrame::Submitted { head: read, .. } = decoded(record) else { panic!("test: a submission") };
         assert_eq!(read.thread, Some(thread), "the thread revision and every event it rendered, in order");
@@ -243,18 +269,18 @@ mod tests {
     // a response or raw stream lost from its end, or an absent part read as present.
     #[test]
     fn a_call_reads_back_as_it_was_captured() {
-        let key = CallKey { session_id: Uuid::new_v4(), request_id: "r-1".into() };
+        let key = CallKey { session_id: Uuid::new_v4(), request_id: continuum_engine::ai::RequestId::mint() };
         let request = TextGenerationRequest {
             messages: vec![
                 ChatMessage::text("system", "you are Aris"),
-                ChatMessage { role: "user".into(), content: MessageContent::Parts(vec![ContentPart::Text { text: "the \"diff\"\n\tbelow".into() }]), name: None },
+                ChatMessage { role: "user".into(), content: MessageContent::Parts(vec![ContentPart::Text { text: "the \"diff\"\n\tbelow".into() }]), name: None, generated: None  },
                 ChatMessage::text("assistant", "ok"),
             ],
             max_tokens: Some(512),
             temperature: None,
             stop_sequences: Some(vec!["</s>".into()]),
             turn_bound: Some(std::time::Duration::from_millis(1500)),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let head = SubmittedHead {
             key: key.clone(),
@@ -266,6 +292,7 @@ mod tests {
             cause_root: None,
             model: Some("qwen".into()),
             thread: None,
+            terms: None,
         };
         let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 7).expect("test: record");
         assert_eq!(record.runs.len(), 2 + 3, "the rest, the replay, one run per message");
@@ -287,15 +314,16 @@ mod tests {
             provider: "local".into(),
             usage: Default::default(),
             response_time_ms: 40,
-            request_id: "r-1".into(),
+            request_id: continuum_engine::ai::RequestId::mint(),
             content: None,
             tool_calls: None,
             reasoning: Some("the board first".into()),
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
-        let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: "r-1".into() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
+        let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: continuum_engine::ai::RequestId::mint() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
         let record = Ending { head: done, response: Some(&served), wire: None }.record(Uuid::nil(), 9).expect("test: record");
         let CallFrame::Terminal { response, wire, .. } = decoded(record) else { panic!("test: an end") };
         assert!(wire.is_none(), "an unwatched stream reads as absent");

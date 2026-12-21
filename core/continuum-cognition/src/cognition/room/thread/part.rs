@@ -90,18 +90,17 @@ pub struct Thread {
     /// Rooms taken since her last input: their first revision is published and their page read
     /// on her next input (a constructor has no context to do either).
     unread: Vec<Uuid>,
-    /// The last feed revision she heard: a later one that skips past it is a gap.
-    heard_through: u64,
-    /// How many of the feed's events she keeps unheard while busy.
-    window: std::num::NonZeroUsize,
+    /// How many of the feed's events she keeps unheard while busy, and the last revision she heard: a
+    /// later one that skips past it is a gap, and the window grows by what it missed.
+    slack: continuum_sage::component::Slack,
 }
 
 impl Thread {
-    /// Her threads on `bus`, hearing the one feed with `window` of slack, already threading `rooms`
-    /// (the rooms her saved mind state holds), so no line in them can arrive before she threads it.
-    pub fn new(bus: Arc<Bus>, reader: Option<Arc<dyn AircTranscriptReader>>, window: std::num::NonZeroUsize, rooms: &[Uuid]) -> Result<Self, continuum_sage::component::Taken> {
+    /// Her threads on `bus`, hearing the one feed with the slack her lag has needed, already threading
+    /// `rooms` (the rooms her saved mind state holds), so no line in them can arrive before she threads it.
+    pub fn new(bus: Arc<Bus>, reader: Option<Arc<dyn AircTranscriptReader>>, rooms: &[Uuid]) -> Result<Self, continuum_sage::component::Taken> {
         let forward = bus.emitter::<Threaded>(THREADED)?;
-        let mut thread = Self { bus, reader, forward, rooms: HashMap::new(), unread: Vec::new(), heard_through: 0, window };
+        let mut thread = Self { bus, reader, forward, rooms: HashMap::new(), unread: Vec::new(), slack: continuum_sage::component::Slack::default() };
         for room in rooms {
             thread.take(*room);
         }
@@ -169,10 +168,10 @@ impl Thread {
     }
 
     fn heard(&mut self, event: Event<Arrival>, ctx: &mut Ctx<Self>) {
-        let through = event.revision.through;
-        if self.heard_through != 0 && through > self.heard_through + 1 {
-            // She missed feed events: any of her rooms may lack lines until read again.
-            continuum_base::probe!(class = "mind.thread.gap", missed = through - self.heard_through - 1, "her feed window overran; her threads read their rooms again");
+        if let Some(overrun) = self.slack.heard(event.revision.through) {
+            // She missed feed events: any of her rooms may lack lines until read again, and her window grows by them.
+            ctx.resize(FEED, overrun.holds);
+            continuum_base::probe!(class = "mind.thread.gap", missed = overrun.missed, holds = overrun.holds.get() as u64, "her feed window overran: it grows by what it missed, and her threads read their rooms again");
             let rooms: Vec<Uuid> = self.rooms.keys().copied().collect();
             for room in rooms {
                 if let Some(entry) = self.rooms.get_mut(&room) {
@@ -182,7 +181,6 @@ impl Thread {
                 self.read(room, ctx);
             }
         }
-        self.heard_through = through;
         let room = event.value.event.event().room_id.as_uuid();
         let Some(entry) = self.rooms.get_mut(&room) else { return };
         if let Some(next) = line(event.value.event.event()).and_then(|line| entry.now.with([line], continuum_context::history::ROOM_HISTORY_NEED)) {
@@ -206,7 +204,7 @@ impl Component for Thread {
     const QOS: Qos = Qos::Interactive;
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
-        wiring.hear_on::<Arrival>(crate::cognition::room::feed::node_bus(), FEED, self.window);
+        wiring.hear_on::<Arrival>(crate::cognition::room::feed::node_bus(), FEED, self.slack.holds());
     }
 
     async fn handle(&mut self, input: Threading, ctx: &mut Ctx<Self>) {
@@ -217,6 +215,12 @@ impl Component for Thread {
         }
         self.read_taken(ctx);
     }
+}
+
+/// Her thread is a Sense: each room's thread reaches that room's members; the line it hands on stays hers.
+impl continuum_sage::mind::MindPart for Thread {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] = &[continuum_sage::mind::Says::room(THREAD), continuum_sage::mind::Says::her(THREADED)];
 }
 
 #[cfg(test)]

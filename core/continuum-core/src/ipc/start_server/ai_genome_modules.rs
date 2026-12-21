@@ -58,11 +58,6 @@ pub(super) fn register_ai_provider_and_genome_modules(
         runtime.register(Arc::new(
             crate::modules::genome_fitness_sentinel::GenomeFitnessSentinel::new(),
         ));
-        log_info!(
-            "ipc",
-            "server",
-            "GenomeFitnessSentinel: registered (observe-only value-density fitness landscape, 5-min tick)"
-        );
 
         // TrainingTriggerModule: the journal curriculum producers submit to (teacher synthesis,
         // the hippocampus's noteworthy drain, settled cards, operator submits), learned in place
@@ -76,7 +71,7 @@ pub(super) fn register_ai_provider_and_genome_modules(
         // The serving engine's gene catalog changes only through the genome's owner of loaded genes,
         // under the same authority and custody as learning (CONTINUUM-ENGINE 4.10 P4a).
         if crate::inference::llama_server::genome_catalog::install(
-            crate::genome::gene_residency::catalog::GeneCatalog::new(authority()),
+            crate::genome::gene_catalog::GeneCatalog::new(authority()),
         )
         .is_err()
         {
@@ -96,10 +91,5 @@ pub(super) fn register_ai_provider_and_genome_modules(
                 "the trainer's topics are claimed elsewhere on the node bus: nothing learns in place this boot"),
         }
         runtime.register(trigger);
-        log_info!(
-            "ipc",
-            "server",
-            "TrainingTriggerModule: registered (genome/training-trigger/*)"
-        );
     }
 }

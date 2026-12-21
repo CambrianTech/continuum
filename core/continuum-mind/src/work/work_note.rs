@@ -78,10 +78,18 @@ impl From<HypothesisParam> for crate::experience::ledger::LedgerHypothesis {
     }
 }
 
+/// What her note did to the card's ledger.
 #[derive(Debug, Clone, Serialize, TS)]
-pub struct WorkNoteResult {
-    pub recorded: bool,
-    pub room: String,
+#[serde(tag = "noted", rename_all = "snake_case")]
+pub enum WorkNoteResult {
+    /// Written: the card's ledger now says this.
+    Recorded { room: String },
+    /// She wrote this same ledger for this card at `since_ms`: nothing was published again.
+    Unchanged {
+        room: String,
+        #[ts(type = "number")]
+        since_ms: u64,
+    },
 }
 
 #[async_trait]
@@ -116,6 +124,16 @@ impl ActionCommand for WorkNote {
             at_ms: EpochMs::now().millis(),
             by: airc.peer_id().as_uuid(),
         };
+        if let Some(since_ms) = crate::cognition::handoff::noted_already(ledger.by, &ledger) {
+            continuum_base::probe!(
+                class = "work.ledger.unchanged",
+                card = %short8(card_id.as_uuid()),
+                by = %short8(ledger.by),
+                since_ms = since_ms,
+                "a note saying what the card's ledger already says: nothing published again"
+            );
+            return Ok(WorkNoteResult::Unchanged { room: room.name.clone(), since_ms });
+        }
         crate::experience::ledger::WallLedgerStore::new(airc.clone())
             .write(&room, &ledger)
             .await
@@ -132,9 +150,6 @@ impl ActionCommand for WorkNote {
             has_next = !ledger.next_test.trim().is_empty(),
             "the card's ledger was written — the next turn opens from it"
         );
-        Ok(WorkNoteResult {
-            recorded: true,
-            room: room.name.clone(),
-        })
+        Ok(WorkNoteResult::Recorded { room: room.name.clone() })
     }
 }

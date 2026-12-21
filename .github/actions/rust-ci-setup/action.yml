@@ -77,7 +77,10 @@ runs:
         # The shared target cache is built cold at one canary commit by the warming job; its key
         # ends with that commit, which is what `settle` diffs against. A toolchain change starts
         # a new line. ImageOS/ImageVersion are runner machine variables (not in the env context).
-        echo "prefix=continuum-rust-target-v3-${RUNNER_OS}-$(sha256sum rust-toolchain.toml | cut -c1-16)-" >> "$GITHUB_OUTPUT"
+        # The warmer and test runners can have different CPU features. Build the shared
+        # native libraries with the release CPU baseline and exclude old host-tuned objects.
+        echo "CONTINUUM_PORTABLE_CPU=1" >> "$GITHUB_ENV"
+        echo "prefix=continuum-rust-target-v4-portable-${RUNNER_OS}-${RUNNER_ARCH}-$(sha256sum rust-toolchain.toml | cut -c1-16)-" >> "$GITHUB_OUTPUT"
         apt="apt-debs-${ImageOS}-$(sha256sum "$GITHUB_ACTION_PATH/action.yml" | cut -c1-16)-"
         echo "apt-prefix=$apt" >> "$GITHUB_OUTPUT"
         echo "apt=$apt${ImageVersion}" >> "$GITHUB_OUTPUT"

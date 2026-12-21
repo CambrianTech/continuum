@@ -60,8 +60,8 @@ mod turn_settle;
 use turn_settle::*;
 mod beat_outcome;
 pub(crate) use beat_outcome::*;
-mod burst_fingerprint;
-use burst_fingerprint::*;
+mod self_cycle;
+use self_cycle::*;
 
 #[cfg(test)]
 mod tests;

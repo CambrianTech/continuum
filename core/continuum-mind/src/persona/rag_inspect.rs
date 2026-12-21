@@ -430,6 +430,7 @@ async fn run_inference_probe(
             role: "user".to_string(),
             content: MessageContent::Text(item.content.clone()),
             name: None,
+            generated: None,
         })
         .collect();
 
@@ -457,6 +458,9 @@ async fn run_inference_probe(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
+        shown: None,
+        fresh: None,
         tool_choice: None,
         // The substrate's cognition contract: JSON-grammar-constrained
         // output. LlamaCpp wires this to GBNF grammar so the sampler
@@ -465,44 +469,13 @@ async fn run_inference_probe(
         // this in `inference/llamacpp_adapter.rs`).
         response_format: Some(ResponseFormat::JsonObject),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("persona_decide_and_respond".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
-
-    let items_count = items.len();
-    let total_item_tokens: u32 = items.iter().map(|i| i.tokens).sum();
-    let prompt_chars = prompt_text.chars().count();
-    // Sizes, not a cut of the text: the items themselves are in the prompt capture.
-    let last_item_tokens = items.last().map_or(0, |i| i.tokens); // map_or: no items, nothing delivered
-
-    tracing::info!(
-        persona = %persona_name,
-        items_count,
-        total_item_tokens,
-        prompt_chars,
-        last_item_tokens,
-        "rag_inspect cognition turn — input shape before LLM call"
-    );
-
-    for (idx, item) in items.iter().enumerate() {
-        // Per [[observability-is-half-the-architecture]] this is the
-        // mechanic-grade rationale ("why this item, why not that
-        // one") and stays callable. INFO would spam ~12 lines per
-        // cognition turn though, so it lives at DEBUG by default
-        // and lights up under `RUST_LOG=continuum_core::persona::rag_inspect=debug`
-        // when diagnosing a coherence regression.
-        tracing::debug!(
-            persona = %persona_name,
-            idx,
-            tokens = item.tokens,
-            content = %item.content,
-            "rag_inspect item delivered to LLM"
-        );
-    }
 
     // No think: today's behaviour (its JSON format closed the think), now stated by the one owner.
     let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::Budget(crate::ai::types::ThinkBudget(0)));
@@ -511,16 +484,6 @@ async fn run_inference_probe(
         .await
         .map_err(|e| format!("rag_inspect inference probe failed: {e}"))?;
 
-    tracing::info!(
-        persona = %persona_name,
-        adapter_id = %adapter_id,
-        model = %model,
-        finish_reason = %response.finish_reason,
-        output_tokens = response.usage.output_tokens,
-        response_time_ms = response.response_time_ms,
-        raw_response = %response.text,
-        "rag_inspect raw model output (pre-parse) — diagnostic for [[no-if-statements-use-llms-for-cognition]] cognition contract"
-    );
 
     let (will_respond, response_text) = parse_decide_and_respond(&response.text).map_err(|e| {
         format!(

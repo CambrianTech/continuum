@@ -102,7 +102,7 @@ fn merge_base_in(base: &str, request: &GithubPrMergeParams) -> Result<NextMoves,
 /// `cause` as the refusal she reads, with the move that makes progress.
 pub fn refused(cause: MergeRefusal, request: &GithubPrMergeParams) -> CommandError {
     let checks = || {
-        NextCall::new(PR_CHECKS, &GithubPrChecksParams { repo: request.repo.clone(), number: request.number }, "each check at the head, failures first with their annotations and failing-step log")
+        NextCall::new(PR_CHECKS, &GithubPrChecksParams { repo: request.repo.clone(), number: request.number, log: super::pr_head::GithubLogDetail::Failure }, "each check at the head, failures first with their annotations and failing-step log")
             .map(NextMoves::call)
     };
     let next = match &cause {

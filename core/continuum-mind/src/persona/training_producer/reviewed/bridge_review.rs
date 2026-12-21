@@ -346,7 +346,7 @@ pub struct CreditTransferAcceptance {
 #[entity(collection = "credit_generation_reservation")]
 pub struct CreditGenerationReservation {
     #[entity(primary_key)]
-    pub id: String,
+    pub id: crate::ai::RequestId,
     #[entity(foreign_key("credit_transfer_intent.id", on_delete = "restrict"))]
     pub revision_id: Uuid,
     pub work_submission_id: Option<Uuid>,
@@ -445,7 +445,7 @@ pub struct StagedCreditEvidence {
     pub generation_count: usize,
     /// Join keys into the existing capture owner, in dispatch order. Snapshot
     /// write time is not their dispatch time; an absent capture stays unknown.
-    pub generation_request_ids: Vec<String>,
+    pub generation_request_ids: Vec<crate::ai::RequestId>,
     pub matches_submission_claim: bool,
     pub predates_submission: bool,
 }
@@ -517,9 +517,9 @@ pub enum CreditBindingError {
     #[error(
         "generation {0} must identify exactly one staged revision for this persona, card and claim"
     )]
-    AmbiguousGeneration(String),
+    AmbiguousGeneration(crate::ai::RequestId),
     #[error("generation {generation} was staged as evidence for card {card}, not this submission's")]
-    StagedElsewhere { generation: String, card: Uuid },
+    StagedElsewhere { generation: crate::ai::RequestId, card: Uuid },
     #[error("selected credit does not belong to this persona, card and accepted claim")]
     WrongSelection,
     #[error("submission {0} is already bound to another immutable selection")]

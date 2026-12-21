@@ -47,6 +47,10 @@ pub struct Item<T> {
     /// beside the rest at their floor, charged to that grant like any item, and never folds past it
     /// (`view::allot`). Mid-epoch it arrives as any item does.
     pub(crate) in_hand: bool,
+    /// Who may read its content: everyone who reads her view, or her alone (made in her mind room).
+    /// A private item is in her own view; a capture or any other reader of what she was sent gets
+    /// it projected away (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4).
+    pub(crate) visibility: crate::perceived::Visibility,
 }
 
 /// Where a non-resident whole lives and what it costs, measured when it was stored.
@@ -69,7 +73,7 @@ impl<T: Block> Item<T> {
     /// cannot build an element without saying what it follows from.
     pub fn whole(id: ElementId, cause: Cause, key: impl Into<String>, full: T) -> Self {
         let content = Content::Hashed(ContentHash::of(full.text()));
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false }
+        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared }
     }
 
     /// An occurrence about nothing but itself (a thought, a settled answer): keyed by its id, so no
@@ -83,7 +87,7 @@ impl<T: Block> Item<T> {
     /// is held, so two equal outcomes compare equal whatever their labels say. `Absent` when the
     /// whole is not held.
     pub fn rendered(id: ElementId, cause: Cause, key: impl Into<String>, full: T, content: Content) -> Self {
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false }
+        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared }
     }
 
     /// Its pointer level: what it costs once collapsed, and how to reopen it. `None` when it
@@ -109,6 +113,17 @@ impl<T: Block> Item<T> {
     pub fn with_act(mut self, act: Act) -> Self {
         self.act = Some(act);
         self
+    }
+
+    /// Who may read it: private when it was made in her mind room.
+    pub fn with_visibility(mut self, visibility: crate::perceived::Visibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// Who may read it.
+    pub fn visibility(&self) -> crate::perceived::Visibility {
+        self.visibility
     }
 
     /// Her work in hand holds it open (`Item::in_hand`).
@@ -217,6 +232,15 @@ pub trait Source<T: Block> {
         None
     }
 
+    /// How `item` shrinks in this source's domain, most detail first ([`crate::ladder::Rungs`]). The default is the
+    /// item's own levels: whole, its summary, its pointer (an item with no pointer leaves her view when collapsed,
+    /// `Item::pointer`). A source whose items shrink otherwise answers its own.
+    fn ladder(&self, item: &Item<T>, cost: &dyn crate::cost::Estimate<T>) -> crate::ladder::Rungs {
+        use crate::level::Level;
+        let summary = item.summary.as_ref().map(|summary| (cost.block(summary), Level::Summary));
+        crate::ladder::Rungs::tagged(item.whole_cost(cost), summary.into_iter().chain([(item.pointer_cost(cost), Level::Pointer)]))
+    }
+
     /// One block standing for `folded`, the contiguous oldest run of this source's items at a
     /// start: the range it covers and how to reopen one, its length independent of the run's
     /// (never a list of ids). It reads only the run's ends, O(1) in the run: a start asks once
@@ -235,6 +259,26 @@ pub trait Source<T: Block> {
     /// always render as themselves.
     fn repeat(&self, _item: &Item<T>, _ancestor: &Item<T>) -> Option<T> {
         None
+    }
+}
+
+impl<T: Block> Item<T> {
+    /// What its whole level costs: its stored size when the whole is not resident, else its resident text. The one
+    /// owner of a whole's price; the allocation never reads a stored body.
+    pub fn whole_cost(&self, cost: &dyn crate::cost::Estimate<T>) -> usize {
+        match self.stored.as_ref() {
+            Some(stored) => cost.stored(&self.full, stored.chars),
+            None => cost.block(&self.full),
+        }
+    }
+
+    /// What its pointer level costs: the one owner of a collapsed item's price. An item with no pointer leaves her view
+    /// when collapsed, so it renders, and costs, nothing.
+    pub fn pointer_cost(&self, cost: &dyn crate::cost::Estimate<T>) -> usize {
+        match self.pointer.as_ref() {
+            Some(pointer) => cost.block(pointer),
+            None => 0,
+        }
     }
 }
 

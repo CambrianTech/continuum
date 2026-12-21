@@ -198,13 +198,6 @@ impl Faculty for DeferredFaculty {
             // A directed run's fresh finding is published as last-good too: the next ambient
             // tick serves it non-blocking instead of a cold miss.
             let found = self.run_now(ws).await;
-            continuum_base::probe!(
-                class = "deferred.serve",
-                faculty = %self.id.as_str(),
-                mode = "sync-directed",
-                found = found.is_some(),
-                "orienting response: inner ran synchronously"
-            );
             return found;
         }
         // Hand the current world to the stage's background run (latest wins, never blocks). A
@@ -236,13 +229,6 @@ impl Faculty for DeferredFaculty {
             let published = self.runner.latest().map(|published| published.output);
             match published.as_ref().map(Option::as_ref) {
                 Some(None) => {
-                    continuum_base::probe!(
-                        class = "deferred.serve",
-                        faculty = %self.id.as_str(),
-                        mode = "last-good-empty",
-                        found = false,
-                        "deferred lane served"
-                    );
                     return None;
                 }
                 Some(Some(found))
@@ -250,23 +236,9 @@ impl Faculty for DeferredFaculty {
                         && found.activity_room_id == ws.activity_room_id =>
                 {
                     let served = Some(reproject_to_now(found, ws));
-                    continuum_base::probe!(
-                        class = "deferred.serve",
-                        faculty = %self.id.as_str(),
-                        mode = "last-good",
-                        found = true,
-                        "deferred lane served"
-                    );
                     return served;
                 }
                 Some(Some(_)) => {
-                    continuum_base::probe!(
-                        class = "deferred.serve",
-                        faculty = %self.id.as_str(),
-                        mode = "other-room-withheld",
-                        found = false,
-                        "deferred lane served"
-                    );
                     return None;
                 }
                 None => true,
@@ -284,13 +256,6 @@ impl Faculty for DeferredFaculty {
         // The warm finding is published as last-good, so the NEXT ambient tick serves it
         // non-blocking: the cold cost is paid exactly once.
         let found = self.run_now(ws).await;
-        continuum_base::probe!(
-            class = "deferred.serve",
-            faculty = %self.id.as_str(),
-            mode = "cold-start-sync",
-            found = found.is_some(),
-            "deferred lane self-warmed on first tick"
-        );
         found
     }
 

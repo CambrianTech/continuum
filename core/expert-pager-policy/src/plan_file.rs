@@ -79,8 +79,11 @@ pub struct PlanFileDocument {
     pub version: u32,
     /// Host-cache byte budget the mechanism enforces.
     pub budget_bytes: u64,
-    /// Recency window length in tokens.
-    pub window_k: u32,
+    /// Recency window length in tokens, as MEASURED from the routed-expert
+    /// trace (how long an expert stays in use). `None` = not measured yet:
+    /// serde omits the key and the mechanism keeps its own pin bias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_k: Option<u32>,
     /// Experts to keep resident ALWAYS (the guaranteed-hit tier — the
     /// 184 shared experts first).
     pub pin_list: Vec<PlanPin>,
@@ -121,7 +124,7 @@ pub struct PlanFileDocument {
 }
 
 impl PlanFileDocument {
-    pub fn new(budget_bytes: u64, window_k: u32, pin_list: Vec<PlanPin>) -> Self {
+    pub fn new(budget_bytes: u64, window_k: Option<u32>, pin_list: Vec<PlanPin>) -> Self {
         Self {
             version: PLAN_FILE_VERSION,
             budget_bytes,
@@ -191,7 +194,7 @@ mod tests {
                 "plan-v1.json",
                 PlanFileDocument::new(
                     40_000_000_000,
-                    24,
+                    Some(24),
                     vec![PlanPin::residency(3, 101), PlanPin::residency(7, 202)],
                 ),
             ),
@@ -199,7 +202,7 @@ mod tests {
                 "plan-tiered.json",
                 PlanFileDocument::new(
                     1_000_000_000,
-                    8,
+                    Some(8),
                     vec![PlanPin::tiered(1, 10, 0), PlanPin::tiered(2, 20, 0)],
                 )
                 .with_default_tier(2),
@@ -229,7 +232,7 @@ mod tests {
     fn wire_field_names_are_pinned_literally() {
         let doc = PlanFileDocument::new(
             42_949_672_960,
-            24,
+            Some(24),
             vec![PlanPin::residency(0, 7), PlanPin::residency(25, 183)],
         );
         let json = serde_json::to_string(&doc).expect("serialize");
@@ -255,14 +258,14 @@ mod tests {
     /// Additive-optional or lockstep — this enforces additive.
     #[test]
     fn device_budget_is_optional_on_the_wire_and_prior_documents_still_parse() {
-        let plain = PlanFileDocument::new(1_000, 8, vec![]);
+        let plain = PlanFileDocument::new(1_000, Some(8), vec![]);
         let json = serde_json::to_string(&plain).expect("serialize");
         assert!(
             !json.contains("device_budget_bytes"),
             "absent budget must not serialize: {json}"
         );
 
-        let with = PlanFileDocument::new(1_000, 8, vec![]).with_device_budget(16_106_127_360);
+        let with = PlanFileDocument::new(1_000, Some(8), vec![]).with_device_budget(16_106_127_360);
         let json = serde_json::to_string(&with).expect("serialize");
         assert!(
             json.contains("\"device_budget_bytes\":16106127360"),
@@ -278,7 +281,7 @@ mod tests {
 
         // resident_tier (split policy, #40 seam): same optional-wire contract —
         // absent never serializes, set round-trips by literal name, old docs None.
-        let with = PlanFileDocument::new(1_000, 8, vec![]).with_resident_tier("q4-resident");
+        let with = PlanFileDocument::new(1_000, Some(8), vec![]).with_resident_tier("q4-resident");
         let json = serde_json::to_string(&with).expect("serialize");
         assert!(
             json.contains("\"resident_tier\":\"q4-resident\""),
@@ -288,7 +291,7 @@ mod tests {
         assert_eq!(back.resident_tier.as_deref(), Some("q4-resident"));
         let back: PlanFileDocument = serde_json::from_str(old).expect("old wire parses");
         assert_eq!(back.resident_tier, None);
-        let plain_json = serde_json::to_string(&PlanFileDocument::new(1, 1, vec![])).expect("ser");
+        let plain_json = serde_json::to_string(&PlanFileDocument::new(1, Some(1), vec![])).expect("ser");
         assert!(!plain_json.contains("resident_tier"), "absent must not serialize");
     }
 
@@ -303,7 +306,7 @@ mod tests {
     fn tier_is_optional_on_the_wire_and_v1_documents_still_parse() {
         let doc = PlanFileDocument::new(
             1_000,
-            8,
+            Some(8),
             vec![PlanPin::residency(3, 44), PlanPin::tiered(3, 45, 2)],
         );
         let json = serde_json::to_string(&doc).expect("serialize");
@@ -333,7 +336,7 @@ mod tests {
     /// as the per-pin tier: absent = byte-identical v1.
     #[test]
     fn default_tier_is_optional_on_the_wire() {
-        let plain = PlanFileDocument::new(500, 4, vec![PlanPin::residency(0, 1)]);
+        let plain = PlanFileDocument::new(500, Some(4), vec![PlanPin::residency(0, 1)]);
         let plain_json = serde_json::to_string(&plain).expect("serialize");
         assert!(
             !plain_json.contains("default_tier"),
@@ -341,7 +344,7 @@ mod tests {
         );
 
         let tiered =
-            PlanFileDocument::new(500, 4, vec![PlanPin::tiered(0, 1, 0)]).with_default_tier(2);
+            PlanFileDocument::new(500, Some(4), vec![PlanPin::tiered(0, 1, 0)]).with_default_tier(2);
         let json = serde_json::to_string(&tiered).expect("serialize");
         assert!(
             json.contains("\"default_tier\":2"),
@@ -362,7 +365,7 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("moe-plan.json");
 
-        let first = PlanFileDocument::new(1_000, 8, vec![PlanPin::residency(1, 2)]);
+        let first = PlanFileDocument::new(1_000, Some(8), vec![PlanPin::residency(1, 2)]);
         write_plan_file(&path, &first).expect("first write");
         let read1: PlanFileDocument =
             serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
@@ -374,7 +377,7 @@ mod tests {
 
         let second = PlanFileDocument::new(
             2_000,
-            16,
+            Some(16),
             (0..184).map(|e| PlanPin::residency(0, e)).collect(),
         );
         write_plan_file(&path, &second).expect("rewrite");

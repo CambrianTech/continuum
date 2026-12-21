@@ -62,14 +62,14 @@
             crate::runtime::command_executor::CommandExecutor::new(dummy_registry),
         );
 
-        let result = PersonaAircRuntime::bootstrap(
-            Uuid::new_v4(),
-            "maya",
-            root,
-            PathBuf::from("/nonexistent/daemon.sock"),
-            crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
-            dummy_executor,
-        )
+        let result = PersonaAircRuntime::bootstrap(AircBirth {
+            persona_id: Uuid::new_v4(),
+            agent_name: "maya".to_owned(),
+            continuum_root: root,
+            daemon_socket: PathBuf::from("/nonexistent/daemon.sock"),
+            source: crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
+            executor: dummy_executor,
+        })
         .await;
 
         // `PersonaAircRuntime` doesn't impl Debug (Arc<dyn ...>
@@ -78,7 +78,6 @@
             Err(PersonaAircRuntimeError::LegacyLayoutDetected {
                 legacy: l,
                 new,
-                new_parent,
             }) => {
                 assert_eq!(l, legacy);
                 assert_eq!(
@@ -87,10 +86,6 @@
                         .join("personas")
                         .join("maya")
                         .join("airc")
-                );
-                assert_eq!(
-                    new_parent,
-                    root.join("citizens").join("personas").join("maya")
                 );
             }
             Err(other) => panic!(

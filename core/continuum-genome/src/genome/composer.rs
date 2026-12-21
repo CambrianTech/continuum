@@ -262,15 +262,12 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
             return None;
         }
     };
-    let residency = crate::genome::gene_residency::GeneResidency::global();
-    let now_ms = continuum_base::time::EpochMs::now().millis();
     let all = crate::genome::gene_trial::her_genes(&trials, persona, &base);
     let blocks = held_phenotype(persona, all.iter().map(|(gene, _)| gene));
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> =
         all.into_iter().filter(|(_, standing)| standing.may_run()).map(|(gene, _)| gene).collect();
     if genes.is_empty() {
-        residency.record_turn(persona, &Phenotype::default(), now_ms);
         return Some(Composed { proposed: Phenotype::default(), held: blocks });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
@@ -298,19 +295,12 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
     } else {
         None
     };
-    let need = embedded.as_ref().map(|(id, vector, null)| Need {
-        embedder_id: id,
-        vector,
-        unrelated_null: *null,
-    });
+    let need = embedded.as_ref().and_then(|(id, vector, null)| perceived(persona, id, vector, *null));
     let held = Held::of(persona);
-    // Capacity: every gene she may run. Each is loaded in the engine (her trial loaded it), and
-    // one in host RAM pages back in on demand; the residency owner keeps her current ones on the
-    // device and pages the cold ones out under the one device budget.
+    // Capacity: every gene she may run. The engine loads one when a turn first wears it and leases its
+    // memory on the node's board (`llamacpp/gene_load.rs`).
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
-    residency.record_turn(persona, &selection.phenotype, now_ms);
-    residency.schedule_reconcile();
     Some(Composed { proposed: selection.phenotype, held: blocks })
 }
 
@@ -338,6 +328,21 @@ fn held_phenotype<'a>(persona: Uuid, pool: impl Iterator<Item = &'a ActiveAdapte
         gene.map(|gene| ActiveAdapterRequest { scale: f64::from(held.scale), ..gene.clone() })
     });
     genes.collect::<Option<Vec<_>>>().map(|genes| Phenotype { genes })
+}
+
+/// The turn's perception as the composer reads it, or `None` when the embed failed. A failed embed
+/// returns an empty vector; read as a perception, no signature matched it and every gene ran
+/// unrouted at 1.0, a new gene signature, so the engine threw away her whole context and
+/// re-prefilled it (the M5, 2026-11-29 17:39:05: the embedder's 40 MiB VRAM lease refused at 0
+/// available; Atlas and Benchy went unrouted, then flipped back at 18:04, 131,083 tokens
+/// re-prefilled on one turn). No perception: her genes keep their held scales (`Route::Kept`).
+fn perceived<'a>(persona: Uuid, embedder_id: &'a str, vector: &'a [f32], unrelated_null: Option<(f32, f32)>) -> Option<Need<'a>> {
+    if vector.is_empty() {
+        continuum_base::probe!(class = "genome.select.unperceived", persona = %persona, embedder = embedder_id,
+            "the turn's perception did not embed: her genes keep their held scales");
+        return None;
+    }
+    Some(Need { embedder_id, vector, unrelated_null })
 }
 
 /// `genome.select`: every gene considered, its similarity, floor, leave edge, depth and the

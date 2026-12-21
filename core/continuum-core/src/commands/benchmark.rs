@@ -53,3 +53,10 @@ mod benchmark_fetch;
 
 #[cfg(test)]
 mod tests;
+
+// Each module registers its command from inside (register_stateless_command!); nothing outside
+// names these types, so there is no glob re-export — an unused one is a lint warning the
+// warnings ratchet counts.
+mod resolve_roster;
+mod settle_artifact;
+mod settle_all;

@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use crate::cause::{Cause, Content, ContentHash, ElementId, Fingerprint, ToolEffect};
+use crate::cause::{Cause, Content, ContentHash, ElementId, Fingerprint, RefusalKey, ToolEffect};
 use crate::epoch::Block;
 use crate::source::{Item, Source};
 
@@ -98,12 +98,25 @@ fn ancestors<T>(
         .collect()
 }
 
-/// An item's repeat identity, only for an act whose tool declares it observes and whose content is
-/// hashed. Anything else is never a repeat and never repeated.
-fn observed<T>(item: &Item<T>) -> Option<(Fingerprint, ContentHash)> {
+/// What a repeat must match beside the request: the same observation, or the same refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// A tool that only observes saw content with this hash.
+    Observed(ContentHash),
+    /// Its producer refused it before any effect, with this typed key (THE-WHOLE-MIND.md §7, "One history").
+    Refused(RefusalKey),
+}
+
+/// An item's repeat identity: an act its producer refused before any effect, whatever its tool declares; or an act
+/// whose tool declares it observes and whose content is hashed. Anything else (a change, an undeclared call, an error
+/// after dispatch) is never a repeat and never repeated.
+fn observed<T>(item: &Item<T>) -> Option<(Fingerprint, Outcome)> {
     let act = item.act?;
-    match (act.effect, item.content) {
-        (ToolEffect::Observes | ToolEffect::Reopens, Content::Hashed(hash)) => Some((act.fingerprint, hash)),
-        _ => None,
+    match (act.refused, act.effect, item.content) {
+        (Some(key), _, _) => Some((act.fingerprint, Outcome::Refused(key))),
+        (None, ToolEffect::Observes | ToolEffect::Reopens, Content::Hashed(hash)) => {
+            Some((act.fingerprint, Outcome::Observed(hash)))
+        }
+        (None, _, _) => None,
     }
 }

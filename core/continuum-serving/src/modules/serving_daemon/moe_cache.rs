@@ -2,15 +2,26 @@
 
 use super::*;
 
-/// Sticky-lease hysteresis band for the host-cache budget: 1/8 of the published
-/// value (move only on >12.5% change). Same band shape as the plan hysteresis —
-/// KV-sample flutter must not churn the plan file's mtime under her per-token poll.
-pub(super) const HOST_CACHE_LEASE_BAND_DIVISOR: u64 = 8;
-/// Recency-window tokens carried on the published plan document. Inert while
-/// `pin_list` is empty (v1 publishes budget-only); matches the golden v1 wire
-/// fixture so the C++ consumer's parse sees the shape it was validated against.
-// context-budget-exempt: the EXPERT PAGER's recency window (thousands of tokens of routing history for the pin list), part of the published plan wire format the C++ consumer validates against — not the prompt
-pub(super) const MOE_PLAN_WINDOW_K: u32 = 8;
+/// The pins' recency window in tokens, measured from the routed-expert trace: an
+/// expert that recurs into the next token with probability `r` stays in use for
+/// 1/(1-r) tokens on average (geometric run length), so that is the window the
+/// pager should keep a pin biased for. Never longer than the trace observed: a
+/// window of every observed token (`r` = 100%) is all the evidence supports.
+/// `None` before two decode tokens are scored — the plan omits the key and the
+/// mechanism keeps its own pin bias.
+pub(super) fn measured_recency_window(
+    repeat_recall_x100: Option<u32>,
+    tokens_observed: u64,
+) -> Option<u32> {
+    let recall = repeat_recall_x100?;
+    // Saturate: a run past u32 tokens is still "every observed token"; `min` first,
+    // so the cast never truncates.
+    let observed = tokens_observed.min(u64::from(u32::MAX)) as u32;
+    Some(match 100u32.checked_sub(recall) {
+        Some(miss) if miss > 0 => 100u32.div_ceil(miss).min(observed),
+        _ => observed,
+    })
+}
 
 /// What the serve's working set costs HOST RAM, by memory topology.
 ///
@@ -52,29 +63,6 @@ pub(super) fn host_os_floor_bytes(physical_bytes: u64) -> u64 {
     (physical_bytes / 8).max(2 * 1024 * 1024 * 1024)
 }
 
-/// Windows only: the system-wide commit charge (`GetPerformanceInfo`), the number
-/// the pagefile-overcommit clamp binds against — a Windows box under load can have
-/// commit far above what a "free RAM" read suggests, and pagefile overcommit
-/// thrashes SILENTLY (the 2026-08-01 incident: 95.9GB commit on a 63GB box, fetch
-/// collapsed 2.5GB/s→205MB/s with no OOM anywhere). `None` on read failure — the
-/// lease then falls back to the headroom bound alone, which is honest but looser.
-#[cfg(windows)]
-pub(super) fn system_commit_charge_bytes() -> Option<u64> {
-    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
-    // SAFETY: PERFORMANCE_INFORMATION is a plain C struct; zeroed is a valid
-    // initial state, and GetPerformanceInfo only writes within `cb` bytes.
-    let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
-    info.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
-    let ok = unsafe { GetPerformanceInfo(&mut info, info.cb) };
-    (ok != 0).then(|| (info.CommitTotal as u64).saturating_mul(info.PageSize as u64))
-}
-
-/// macOS/Linux: commit is not the binding regime (no silent pagefile ballooning of
-/// this shape) — the lease's headroom arithmetic is the bound. See the law's doc.
-#[cfg(not(windows))]
-pub(super) fn system_commit_charge_bytes() -> Option<u64> {
-    None
-}
 
 /// Assemble the host-cache lease inputs for a MoE serve from quantities the planner
 /// ALREADY budgets — every term justified, none invented, none read from a
@@ -166,6 +154,19 @@ impl ServingDaemonModule {
                 _ => return, // dense model (or stale context) — no governed cache to lease
             }
         };
+        // The consumers' quanta — the smallest lease change each can act on, so the
+        // sticky leases hold anything smaller: the host cache retains whole tokens'
+        // expert sets, a device slot holds one expert record (one expert, one layer).
+        let per_token_ws = crate::capacity::host_cache_lease::per_token_expert_working_set_bytes(
+            expert_bytes_total,
+            n_experts_per_layer,
+            top_k,
+        );
+        let Some(record_bytes) =
+            expert_bytes_total.checked_div(u64::from(n_layers) * u64::from(n_experts_per_layer))
+        else {
+            return; // no expert geometry: nothing to lease
+        };
         let Some(model) = (self.model_resolver)(&active) else {
             return;
         };
@@ -184,13 +185,13 @@ impl ServingDaemonModule {
             live.served_context_window,
             live.lanes,
             physical,
-            system_commit_charge_bytes(),
-            // The running engine's grant; an adopted lane (unknown, 0) accounts the
-            // declared prior, as the cold-start derivation does.
+            continuum_host::commit_charge::commit_charge_bytes(),
+            // The running engine's grant; an adopted lane (0: launched by someone else)
+            // accounts what a launch here would grant it now, the one derivation.
             if live.host_prompt_cache_mib > 0 {
                 live.host_prompt_cache_mib
             } else {
-                crate::inference::lane_args::CACHE_RAM_MIB
+                self.prompt_cache_for(&model, &fp, live.served_context_window, live.lanes).mib
             },
         ) else {
             return;
@@ -205,7 +206,7 @@ impl ServingDaemonModule {
             let Ok(mut sticky) = self.host_cache_lease.lock() else {
                 return;
             };
-            match sticky.observe(derived) {
+            match sticky.observe(derived, per_token_ws) {
                 Some(published) => (published, true),
                 None => (sticky.published_bytes(), false),
             }
@@ -221,13 +222,13 @@ impl ServingDaemonModule {
         // number". Sticky like the host axis; a zero publishes as ABSENT
         // (the mechanism keeps its own sizing), never as a zero budget.
         let device_derived = governed_vram_ceiling(&self.resource_daemon)
-            .unwrap_or(0)
+            .unwrap_or(0) // unwrap_or: no governed VRAM ceiling = nothing to lease; a zero publishes as ABSENT below
             .saturating_sub(EXPERT_PLACEMENT_MARGIN_BYTES);
         let (device_budget_bytes, device_moved) = {
             let Ok(mut sticky) = self.device_budget_lease.lock() else {
                 return;
             };
-            match sticky.observe(device_derived) {
+            match sticky.observe(device_derived, record_bytes) {
                 Some(published) => (published, true),
                 None => (sticky.published_bytes(), false),
             }
@@ -296,7 +297,7 @@ impl ServingDaemonModule {
         let pins_count = pins.len();
         let mut doc = crate::capacity::plan_file::PlanFileDocument::new(
             budget_bytes,
-            MOE_PLAN_WINDOW_K,
+            measured_recency_window(repeat_recall, tokens_observed),
             pins,
         );
         if device_budget_bytes > 0 {
@@ -310,25 +311,8 @@ impl ServingDaemonModule {
         // buys NOTHING — every token evicts the previous token's experts (the
         // resident=0 thrash) — and the lease is honest about it instead of
         // looking healthy while thrashing silently.
-        let per_token_ws = crate::capacity::host_cache_lease::per_token_expert_working_set_bytes(
-            expert_bytes_total,
-            n_experts_per_layer,
-            top_k,
-        );
         let retention_x100 =
             crate::capacity::host_cache_lease::retention_tokens_x100(budget_bytes, per_token_ws);
-        if retention_x100 < 100 {
-            continuum_base::probe!(
-                target: "continuum_core::modules::serving_daemon", class = "serving.moe_host_cache_retention",
-                model = active.as_str(),
-                budget_bytes,
-                per_token_ws_bytes = per_token_ws,
-                retention_tokens_x100 = retention_x100,
-                "lease retains LESS than one token's expert working set — the \
-                 cache thrashes (zero cross-token reuse); free host RAM or accept \
-                 streaming-only decode",
-            );
-        }
         match crate::capacity::plan_file::write_plan_file(&gb.plan, &doc) {
             Ok(()) => continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.moe_host_cache_lease",
@@ -344,9 +328,9 @@ impl ServingDaemonModule {
                 pins = pins_count as u64,
                 trace_tokens = tokens_observed,
                 warm_start = boundary_crossed,
-                repeat_recall_x100 = repeat_recall.unwrap_or(0) as u64,
-                predicted_delta_recall_x100 = delta_recall.unwrap_or(0) as u64,
-                schedulable_coverage_x100 = coverage.unwrap_or(0) as u64,
+                repeat_recall_x100 = repeat_recall.unwrap_or(0) as u64, // unwrap_or: 0 = no trace measured yet, a receipt field only
+                predicted_delta_recall_x100 = delta_recall.unwrap_or(0) as u64, // unwrap_or: 0 = no trace measured yet, a receipt field only
+                schedulable_coverage_x100 = coverage.unwrap_or(0) as u64, // unwrap_or: 0 = no trace measured yet, a receipt field only
                 plan = gb.plan.display().to_string().as_str(),
                 "published governed host-cache lease: {} GiB (raw {} GiB, retains \
                  {}.{:02} tokens' expert set)",

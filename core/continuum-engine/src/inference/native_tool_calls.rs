@@ -6,7 +6,22 @@
 use continuum_tool_protocol::{GenerationEnd, ToolCall, UnparsedArguments};
 use serde_json::Value;
 
-use crate::ai::types::ContentPart;
+use crate::ai::types::{ContentPart, TextGenerationRequest};
+
+/// The calls her turn made: the engine's own calls when it read any, else the calls written in her
+/// text, read against the tools her request offered. A model whose template or gateway leaves its
+/// call in the content still acts (#293: four residents looped for hours on a lane declared native
+/// while the model wrote its calls as text), and every provider reads it here, once, so nothing
+/// downstream parses her text again to find a call. `None` when she made none.
+pub(crate) fn settle(native: Option<Vec<ToolCall>>, text: &str, request: &TextGenerationRequest) -> Option<Vec<ToolCall>> {
+    match native {
+        Some(calls) if !calls.is_empty() => Some(calls),
+        _ => {
+            let written = crate::ai::json_in_prompt_tools::read_calls(text, request.offered_tools());
+            (!written.is_empty()).then_some(written)
+        }
+    }
+}
 
 /// A response's content blocks: her visible text, then each call as a `ToolUse` part. `None` when
 /// she wrote nothing and called nothing.
@@ -53,4 +68,22 @@ pub(crate) fn assemble(raw: impl IntoIterator<Item = StreamToolAccum>, end: Gene
         })
         .collect();
     (!calls.is_empty()).then_some(calls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches: #293 starvation — a lane declared native while the model wrote its call as
+    // text; the call must still be read (and only when the engine read none of its own).
+    #[test]
+    fn a_call_written_as_text_is_read_when_the_engine_read_none() {
+        let request = TextGenerationRequest::mint(Vec::new());
+        let text = "Let me check.\n```json\n{\"function\": \"code/list\", \"path\": \".\"}\n```";
+        let Some(calls) = settle(None, text, &request) else { panic!("her written call was not read") };
+        assert!(matches!(calls.as_slice(), [call] if call.name == "code/list" && call.input == serde_json::json!({ "path": "." })), "{calls:?}");
+        let native = vec![ToolCall { id: "n".into(), name: "code/read".into(), input: serde_json::json!({}) }];
+        assert_eq!(settle(Some(native.clone()), text, &request), Some(native), "the engine's own calls win");
+        assert_eq!(settle(None, "just words", &request), None);
+    }
 }

@@ -91,5 +91,5 @@ pub(crate) fn member_unit(
 /// The roster's members who are paged out: the most recently seen stand, the rest one node.
 fn away_group() -> continuum_context::nav::Group {
     use continuum_context::nav::{Expand, Fold, Group};
-    Group { label: "away", expand: Expand::verb("room/members"), fold: Fold::Recent }
+    Group { label: "away", expand: Expand::verb("room/members"), fold: Fold::Recent, cursor: None }
 }

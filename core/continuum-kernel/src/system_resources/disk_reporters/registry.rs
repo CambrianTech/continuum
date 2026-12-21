@@ -344,6 +344,13 @@ impl Registry {
         self.register_resolved(physical, None)
     }
 
+    /// A tree found on disk joins its owner like any observed root: not permanent, so once it is gone
+    /// it retires.
+    async fn adopt(&self, path: &Path) -> Result<Arc<TrackedDir>, String> {
+        let physical = self.resolve_within(path, ADMISSION_BOUND).await?;
+        self.register_resolved(physical, None)
+    }
+
     fn register_resolved(&self, physical: std::path::PathBuf, citizen: Option<uuid::Uuid>) -> Result<Arc<TrackedDir>, String> {
         let mut state = self.0.lock();
         if let Some(dir) = state
@@ -505,12 +512,15 @@ impl Registry {
                 .collect::<Vec<_>>()
         };
         for (path, before) in candidates {
-            let Ok(observation) = self.path_work(&path, PathWork::Empty).await else {
-                continue;
+            // A root whose directory is gone owns nothing: no custody to take, no device to compare.
+            // It retires; a writer that recreates it is admitted again and discovery finds it again
+            // (the M5, 2026-12-16: ~60 vanished roots asked by every relief pass, each giving 0).
+            let _observation = match self.path_work(&path, PathWork::Empty).await {
+                Ok(observation) if observation.empty_custody.is_some() && observation.volume == before.volume_id => Some(observation),
+                Ok(_) => continue,
+                Err(_) if std::fs::symlink_metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => None,
+                Err(_) => continue,
             };
-            if observation.empty_custody.is_none() || observation.volume != before.volume_id {
-                continue;
-            }
             // The filesystem custody guards stay in observation through the
             // transaction. Admission takes this same durable lock before its hold.
             let mut durable = self.1.lock().await;
@@ -714,6 +724,46 @@ pub async fn register_cargo_target(path: &Path) -> Result<(), String> {
         registry.register(path).await?;
     }
     Ok(())
+}
+
+/// Build trees agents named for themselves under continuum's cache and airc's (`CARGO_TARGET_DIR` per
+/// session; airc's own cache held 38 GB in one unseen tree on the M5, 2026-12-16), found by
+/// what cargo wrote, never by name, and registered with the same owner so pressure can evict them. Run
+/// at boot AND on every scanner tick: a tree made after boot was never registered, so on the M5
+/// (2026-12-15) an 85 GB `cache/cargo-target-flash-volumes` filled the disk while relief asked only the
+/// trees boot had found, and the core's logs, saves and a resident's board cache failed for 2.5 h.
+/// Only trees the registry does not hold are resolved (a resolution per known root per tick was 78% of
+/// the core's log lines on 2026-11-10).
+pub async fn adopt_discovered_cargo_trees() {
+    let Some(registry) = TRACKED_DIRS.get() else {
+        return;
+    };
+    let roots = match super::build_tree_roots() {
+        Ok(roots) => roots,
+        Err(error) => {
+            continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "no home to discover build trees under; the registered trees stand");
+            return;
+        }
+    };
+    let found = match tokio::task::spawn_blocking(move || {
+        roots.iter().flat_map(|root| super::super::cargo_discovery::cargo_targets_under(root)).collect::<Vec<_>>()
+    })
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "build-tree discovery did not finish; the registered trees stand");
+            return;
+        }
+    };
+    let known: std::collections::HashSet<std::path::PathBuf> =
+        registry.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect();
+    for tree in found.into_iter().filter(|tree| !known.contains(tree)) {
+        match registry.adopt(&tree).await {
+            Ok(_) => continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), "a build tree cargo wrote joined the eviction owner"),
+            Err(error) => continuum_base::probe!(class = "disk.cargo.adopt_refused", path = %tree.display(), %error, "a discovered build tree could not be registered; the next scan tries again"),
+        }
+    }
 }
 
 pub(super) async fn observe_citizen_target(path: &Path, peer: uuid::Uuid) -> Result<Arc<TrackedDir>, String> {

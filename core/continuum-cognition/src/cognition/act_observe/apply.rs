@@ -3,10 +3,12 @@
 //! return the observation text so the caller can fold it into the next perception.
 //! Extracted verbatim from `act_observe` (pure code-motion, #386 decomposition).
 
+use continuum_airc_protocol::LineKind;
 use continuum_base::time::EpochMs;
 use uuid::Uuid;
 
 use crate::ai::types::{ToolCall, ToolResult};
+use crate::cognition::extensions::RoomReceipt;
 use crate::cognition::workspace_cycle::WorkspaceCycle;
 
 use super::observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
@@ -114,7 +116,7 @@ pub async fn apply_act(
     room_id: Uuid,
     chain: &ActChain,
     hands: Option<crate::identity::hands_context::HandsContext>,
-    issuing_generation: Option<String>,
+    issuing_generation: Option<crate::ai::RequestId>,
 ) -> ActOutcome {
     // no hands → cannot act (and tools were never offered)
     let Some(body) = cycle.acting() else {
@@ -249,12 +251,6 @@ pub async fn apply_act(
                          on it — the result will appear in my working memory when it completes, and \
                          I can carry on meanwhile."
                     ));
-                    continuum_base::probe!(
-                        class = "persona.act.dispatched_background",
-                        persona = %body.persona_name,
-                        command = %cmd,
-                        "long-running command dispatched fire-and-poll; result streams back to working memory"
-                    );
                 } else {
                     fg.push(call.clone());
                 }
@@ -514,59 +510,28 @@ pub async fn apply_act(
         // 6; Joel: "Why would thinking be broadcast?"). Her reasoning reaches her own next
         // turn through working memory and the human through the act receipt above. A batch
         // she said nothing about leads with its acts.
-        let mut lines: Vec<String> = Vec::with_capacity(acts.len() + 1);
-        // Her words without any call she wrote in them: the call is its own act line below, and in
-        // her words it would reach every roommate as a call to copy (the IntelMac, 2026-11-22).
-        let said = body.working_memory.action_statement(room_id).map(|said| crate::ai::json_in_prompt_tools::without_calls(&said));
-        if let Some(said) = said.filter(|said| !said.is_empty()) {
-            lines.push(crate::cognition::presence_glyph::said_line(&said));
-        }
-        lines.extend(acts.iter().map(|obs| {
-                let object = act_object(obs);
-                crate::cognition::presence_glyph::act_line(
-                    &obs.call.name,
-                    &object,
-                    // The command's own word where it gave one; the transport bool
-                    // only where it did not (an unprojected command is unchanged).
-                    if obs.output.verdict == crate::sdk_codegen::ActVerdict::Unprojected
-                        && obs.output.result.is_error == Some(true)
-                    {
-                        crate::sdk_codegen::ActVerdict::Declared(
-                            crate::sdk_codegen::ToolVerdict::Failed,
-                        )
-                    } else {
-                        obs.output.verdict
-                    },
-                )
-            }));
+        let said = body.working_memory.action_statement(room_id);
+        let super::receipt_lines::BatchLines { said, acts: took } = super::receipt_lines::batch_lines(said.as_deref(), &acts);
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
+        // How each call went, for her parts (Curiosity): private acts included, they are hers.
+        super::observed::say(body.persona_id, &acts);
         // Receipts radiate into the CARD's activity room when a held card
         // rooted her hands — the room her reviewer and teammates watch — not
         // the room whose line triggered the turn (`acting_card_of`).
         let receipt_room = room_id;
         if private {
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
-        } else if !lines.is_empty() {
-            if let Some(published) =
-                crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, lines.join("\n")).await
-            {
-                match published {
-                    Ok(()) => continuum_base::probe!(
-                        class = "room.work_receipt.published",
-                        room = %receipt_room,
-                        actor = %body.persona_id,
-                        acts = lines.len() as u64,
-                        "act receipts radiated into the activity transcript — roommates see the work"
-                    ),
-                    Err(e) => continuum_base::probe!(
-                        class = "room.work_receipt.failed",
-                        room = %room_id,
-                        actor = %body.persona_id,
-                        error = %e,
-                        "act receipts did not reach the room transcript — console feed unaffected"
-                    ),
+        } else {
+            let receipts = took.len() as u64;
+            let trace = (!took.is_empty()).then(|| took.join("\n"));
+            // Her words are conversation; her acts are a trace, which wakes nobody (#6383).
+            for (line, text) in [(LineKind::Spoken, said), (LineKind::Receipt, trace)] {
+                let Some(text) = text else { continue };
+                let receipt = RoomReceipt { persona: body.persona_id, room: receipt_room, line, text };
+                if let Some(published) = crate::cognition::extensions::publish_in_room(receipt).await {
+                    receipt_probe(ReceiptProbe { persona_id: body.persona_id, room: receipt_room, line, acts: receipts, published: &published });
                 }
             }
         }
@@ -813,10 +778,44 @@ mod tests {
     }
 }
 
+/// One probe per published line; `line` says what it was published as, and `acts` counts the batch's act
+/// lines on both planes (a said-only receipt still reports the batch it rode). Fable's #6383 review:
+/// the two match blocks differed only by line and acts — one site now says it once. The five values
+/// travel together, so they travel together in a struct — the very rule this helper was added under.
+struct ReceiptProbe<'a> {
+    persona_id: Uuid,
+    room: Uuid,
+    line: LineKind,
+    acts: u64,
+    published: &'a Result<(), crate::cognition::extensions::InRoomError>,
+}
+
+fn receipt_probe(p: ReceiptProbe<'_>) {
+    match p.published {
+        Ok(()) => continuum_base::probe!(
+            class = "room.work_receipt.published",
+            room = %p.room,
+            actor = %p.persona_id,
+            acts = p.acts,
+            line = ?p.line,
+            "act receipt radiated on its plane — words as conversation, acts as a trace no agent is woken by"
+        ),
+        Err(e) => continuum_base::probe!(
+            class = "room.work_receipt.failed",
+            room = %p.room,
+            actor = %p.persona_id,
+            error = %e,
+            acts = p.acts,
+            line = ?p.line,
+            "act receipt did not reach the room transcript"
+        ),
+    }
+}
+
 /// The human object of an act, for the clients' act line and presence glyph: its first extracted
 /// path (a read, a write, an edit), else its shell command, else empty, never raw JSON arguments.
 /// Whole: how much of it a client shows is that client's rendering, not a cut made here.
-fn act_object(obs: &Observation) -> String {
+pub(super) fn act_object(obs: &Observation) -> String {
     obs.output
         .paths
         .first()

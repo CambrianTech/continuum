@@ -2,11 +2,8 @@ use super::*;
 
 impl WorkspaceCycle {
 
-    /// The full cognitive tick. [`TurnFraming`] is set on the [`Workspace`] so the
-    /// deliberation faculty knows whether to offer the silence escape (see
-    /// [`Workspace::directed_at_self`]) and whether to frame the turn as the
-    /// persona's own time (see [`Workspace::self_initiated`]); everything else is
-    /// identical across framings. Attention also preserves resource priority.
+    /// The full cognitive tick. [`TurnFraming`] is set on the [`Workspace`]: its attention is
+    /// resource priority, and what she is told is identical across framings (law 9).
     pub(super) async fn run_inner(
         &self,
         burst: Burst,
@@ -44,9 +41,7 @@ impl WorkspaceCycle {
         let mut ws = Workspace::from_burst(burst)
             .with_cycle(cycle)
             .with_attention(framing.attention)
-            .self_initiated(framing.self_initiated)
             .workspace_deliverable(framing.workspace_deliverable)
-            .initiative(framing.initiative)
             .room_affordances(room_affordances)
             .held_work(held.unwrap_or_default()) // unwrap_or_default: no read this tick carries no held work, never a fabricated board
             // #169: hand this turn the live streaming sink if the caller set one

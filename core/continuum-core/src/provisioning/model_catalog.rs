@@ -56,7 +56,7 @@ impl GgufCandidate {
 /// that looks like a quant tag (`Q4_K_M`, `IQ3_XXS`, `F16`, `BF16`, `Q8_0`). Returns the
 /// tag verbatim (upper-cased), or None if the name carries no recognizable quant.
 pub fn parse_quant(filename: &str) -> Option<String> {
-    let stem = filename.strip_suffix(".gguf").unwrap_or(filename);
+    let stem = filename.trim_end_matches(".gguf");
     // Tokens are separated by '-' or '.'; scan right-to-left so `…-Instruct-Q4_K_M`
     // returns the quant, not an earlier token.
     for token in stem.rsplit(['-', '.']) {
@@ -148,14 +148,12 @@ pub struct ModelFetchPlan {
     pub quant: Option<String>,
 }
 
-/// Normalize a `gguf_hint` to a bare `org/name` HF repo id (strip scheme + host + slashes).
+/// Normalize a `gguf_hint` to a bare `org/name` HF repo id (strip scheme + host + slashes, and a served form named
+/// after the repo, `…/X-GGUF:Q4_K_M`).
 pub fn normalize_repo(hint: &str) -> String {
-    hint.trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("huggingface.co/")
-        .trim_matches('/')
-        .to_string()
+    let repo = hint.trim().trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("huggingface.co/");
+    let repo = repo.split_once(':').map_or(repo, |(repo, _form)| repo);
+    repo.trim_matches('/').to_string()
 }
 
 /// The direct download URL for one file in a repo (main branch).
@@ -334,10 +332,12 @@ pub async fn plan_family_fetch(
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or(CatalogError::NoneFit {
-            repo: family.name.to_string(),
-            budget: budget_for_mode(total_memory_bytes, mode),
-        }))
+        Err(match last_err {
+            // the smallest rung's refusal says why nothing fit
+            Some(refused) => refused,
+            // a family with no ladder has nothing to fit
+            None => CatalogError::NoneFit { repo: family.name.to_string(), budget: budget_for_mode(total_memory_bytes, mode) },
+        })
     } else {
         // Everyday: the default size, sized to the mode's budget.
         plan_model_fetch(
@@ -451,6 +451,7 @@ mod tests {
             "bartowski/Foo-GGUF"
         );
         assert_eq!(normalize_repo("bartowski/Foo-GGUF/"), "bartowski/Foo-GGUF");
+        assert_eq!(normalize_repo("huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"), "ggml-org/Qwen4-35B-A3B-GGUF");
         assert_eq!(
             resolve_file_url("huggingface.co/bartowski/Foo-GGUF", "Foo-Q4_K_M.gguf"),
             "https://huggingface.co/bartowski/Foo-GGUF/resolve/main/Foo-Q4_K_M.gguf"

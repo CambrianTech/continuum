@@ -24,14 +24,14 @@ use crate::orm::{
 mod acceptance_receipt;
 pub(in crate::modules::training_trigger) use acceptance_receipt::*;
 mod arrivals;
-pub(crate) use arrivals::Arrival;
+pub(crate) use arrivals::{Arrival, Counted, JournalRead};
 mod learn_checkpoint;
 mod reclaim;
 mod rekey;
 pub(crate) use rekey::{CheckpointedSides, RekeyCandidate, RekeyCounts, RekeyFilter, RekeyRefused, Rekeyed};
 mod transfer;
 pub(crate) use transfer::{Carried, TransferRefused};
-pub(crate) use learn_checkpoint::{Generation, LearnCheckpoint, Position};
+pub(crate) use learn_checkpoint::{Generation, GenerationsRefused, LearnCheckpoint, Position};
 mod training_trigger_state;
 mod training_trigger_state_2;
 mod training_trigger_state_3;

@@ -40,6 +40,7 @@ mod the_newest_result_over_her_window {
     use crate::ai::types::{ContentPart, MessageContent, ResultCustody};
     use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
     use crate::cognition::working_memory::WorkingMemory;
+    use continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture;
 
     /// Her slot on the M5 (2026-10-26).
     // context-budget-exempt: the MEASURED served window in Aris's incident (serving/status on the M5,
@@ -196,8 +197,9 @@ mod the_newest_result_over_her_window {
     // 'prompt capacity 43448 > 32768 ... parked'): a newest result with no saved whole had no page,
     // was charged whole as her least, and refused every act while it stayed newest. Saved when it
     // must page, it comes in as its first page naming the output it was saved as, and the act goes.
-    #[test]
-    fn an_unsaved_newest_result_is_saved_and_pages_instead_of_refusing() {
+    #[tokio::test]
+    async fn an_unsaved_newest_result_is_saved_and_pages_instead_of_refusing() {
+        prepare_writer_fixture().await;
         let whole = evidence_answer(578);
         let faculty = faculty_with(memory_with(&whole, None, ResultCustody::Unsaved));
         let ws = Workspace::new("what does the evidence say?");
@@ -257,7 +259,7 @@ mod the_newest_result_over_her_window {
         let ws = Workspace::new("what does the file say?");
         let view = alone.prompt_view_with_visual_feedback(&ws, WINDOW, PromptCalibration::default(), None);
         assert!(view.capacity_error.is_none(), "alone, the result fits whole: {:?}", view.capacity_error);
-        assert_eq!(tool_results(&view), vec![("call-aris".to_owned(), whole.clone())], "and is untouched");
+        assert!(tool_results(&view).iter().map(|(id, text)| (id.as_str(), text.as_str())).eq([("call-aris", whole.as_str())]), "and is untouched");
         let beside = faculty_at(&whole, Arc::new(HeuristicInferenceAdapter::new()), WINDOW);
         let memory = beside.working_memory.as_ref().expect("test: her memory"); // JUSTIFIED: test fixture
         for n in 0..60 {
@@ -335,7 +337,7 @@ mod the_newest_result_over_her_window {
         let ws = Workspace::new("what does the evidence say?");
         let view = faculty.prompt_view_with_visual_feedback(&ws, ARIS_WINDOW, aris_calibration(), None);
         assert!(view.capacity_error.is_none());
-        assert_eq!(tool_results(&view), vec![("call-aris".to_owned(), small)]);
+        assert!(tool_results(&view).iter().map(|(id, text)| (id.as_str(), text.as_str())).eq([("call-aris", small.as_str())]));
     }
 
     /// Her refusal on the M5 (2026-10-27 04:29Z), exactly as the engine counted it.

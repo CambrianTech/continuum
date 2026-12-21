@@ -51,13 +51,14 @@ pub mod interface;
 pub mod ipc;
 pub mod modules;
 pub mod provisioning;
+pub mod self_stop;
 #[cfg(test)]
 pub(crate) mod test_env;
 
 
 pub use continuum_kernel::concurrency::*;
 pub use live::VoiceOrchestrator;
-pub use cognition::conversation::types::{InboxMessage, InboxTask, Modality, Mood, PersonaState, QueueItem, SenderType};
+pub use cognition::conversation::types::{InboxMessage, InboxTask, Modality, QueueItem, SenderType};
 pub use persona::{CognitionDecision, PersonaCognitionEngine, PersonaInbox, PriorityScore};
 // Easy logging macros - auto-route to proper log files based on module_path!()
 // Usage: clog_info!("Session started"); clog_warn!("Warning"); etc.

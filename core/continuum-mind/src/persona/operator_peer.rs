@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::persona::airc_runtime::PersonaAircRuntime;
+use crate::persona::airc_runtime::{AircBirth, PersonaAircRuntime};
 
 static OPERATOR: OnceLock<Arc<PersonaAircRuntime>> = OnceLock::new();
 static AGENT: OnceLock<Arc<PersonaAircRuntime>> = OnceLock::new();
@@ -47,12 +47,14 @@ pub async fn ensure_operator_peer(
     let label = operator_label();
     match PersonaAircRuntime::bootstrap_as(
         crate::identity::citizen_path::CitizenKind::Human,
-        uuid::Uuid::new_v4(), // pre-mint id; the durable identity is the home keypair (post-collapse peer id wins)
-        &label,
-        continuum_root,
-        daemon_socket,
-        crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
-        executor,
+        AircBirth {
+            persona_id: uuid::Uuid::new_v4(), // pre-mint id; the durable identity is the home keypair (post-collapse peer id wins)
+            agent_name: label.clone(),
+            continuum_root,
+            daemon_socket,
+            source: crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
+            executor,
+        },
     )
     .await
     {
@@ -69,58 +71,20 @@ pub async fn ensure_operator_peer(
             crate::persona::operator_avatar_seed::spawn_seed_default_avatar(
                 rt.airc().peer_id().as_uuid(),
             );
-            // The human belongs in the CITIZENS' commons by default, and stays
-            // reachable in airc's lobby.
-            //
-            // This was `join_room("general")` — a hardcoded literal, and the
-            // wrong room. `Airc::join` is subscribe AND focus, so the operator
-            // self-peer's DEFAULT room became airc's generic lobby while every
-            // citizen on the same node lands in `CITIZEN_COMMONS_ROOM` (see
-            // `PersonaAircRuntime::bootstrap_as`). The human stood in a
-            // different room from every citizen on their own machine.
-            //
-            // Two consequences, both silent. Room-scoped verbs invoked without a
-            // persona resolved a room no citizen boards from; and `work/create`
-            // publishes to the handle's current room and returns only a
-            // `card_id`, so every operator-filed card landed on that board with
-            // nothing in the result able to say so. Measured 2026-09-04
-            // (IntelMac, 2,000 events): 47 `card_created` in `#academy` from
-            // four publishers, 3 in `#general` — all three this node's operator
-            // peer. A card filed that way and not also announced in chat simply
-            // does not exist for anyone else: no error, no empty result.
-            //
-            // ORDER IS LOAD-BEARING. `subscribe_room` joins without promoting,
-            // so the lobby stays speakable — that was the point of the original
-            // join (2026-08-31, the DM-during-benchmark acid test: the operator
-            // could SEE a room and still not be heard in it) — without becoming
-            // the focus. The `join_room` after it promotes the commons. On a
-            // FRESH scope the first subscription seeds the default and the join
-            // then corrects it; on an ESTABLISHED scope whose default drifted to
-            // the lobby, the join repairs it in place on the next boot. That
-            // self-heal is deliberate: a fix every existing install has to run
-            // by hand is not a fix.
-            //
-            // Both failures are loud and non-fatal, and the resolved room is
-            // probed below either way — a wrong room must be visible in the boot
-            // receipt rather than inferred later from where the cards went.
-            if let Err(e) = rt
-                .subscribe_room(crate::persona::airc_runtime::AIRC_LOBBY_ROOM)
-                .await
-            {
-                continuum_base::probe!(
-                    class = "operator.peer.lobby_subscribe_failed",
-                    error = %e.to_string(),
-                    "operator self-peer could not subscribe the airc lobby — the human cannot be heard in #general until room/join"
-                );
-            }
+            // The human stands in the residents' home, `#general` (RESIDENT_HOME_ROOM), so a room-scoped verb
+            // without a persona resolves the room every resident boards from, and an operator's card lands where
+            // they see it (measured 2026-09-04 on the IntelMac when the two differed: 47 cards in one room, 3 in the
+            // other, all three the operator's). The project base below is subscribed without promoting; the join
+            // after it decides the focus, and on an established scope repairs a drifted default on the next boot.
+            // Both failures are loud and non-fatal, and the resolved room is probed below either way.
             // THE PROJECT TREE (Joel, 2026-09-05: "You never work in rooms… you were
             // building continuum in its academy"): the org room airc derives from the
             // checkout's git remote (the repo OWNER's channel, whoever that is) is the base of the project
             // tree — project rooms nest under it, card rooms under those. The human's
             // desktop lists the rooms the operator peer is SUBSCRIBED to, so until the
             // operator subscribes the org room the whole project tree is invisible and
-            // every project line lands in the lobby or the commons. Subscribe without
-            // promoting (Keep): the commons join below still decides the focus.
+            // every project line lands in the lobby. Subscribe without
+            // promoting (Keep): the home join below still decides the focus.
             // The org channel is the TRACKED CHECKOUT'S fact (`persona::org_room`, card
             // 11b66313), the same rule `airc join` applies to a directory — never the
             // process cwd. The first cut (#3770) walked the continuum home's ancestors,
@@ -158,13 +122,13 @@ pub async fn ensure_operator_peer(
                 }
             }
             if let Err(e) = rt
-                .join_room(crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM)
+                .join_room(crate::persona::airc_runtime::RESIDENT_HOME_ROOM)
                 .await
             {
                 continuum_base::probe!(
-                    class = "operator.peer.commons_join_failed",
+                    class = "operator.peer.home_join_failed",
                     error = %e.to_string(),
-                    "operator self-peer could not join the citizens' commons — operator cards and room-scoped verbs land wherever the focus already was"
+                    "operator self-peer could not join the residents' home — operator cards and room-scoped verbs land wherever the focus already was"
                 );
             }
             // WHERE THE HUMAN ACTUALLY ENDED UP. The bug this replaces was
@@ -196,16 +160,16 @@ pub async fn ensure_operator_peer(
                     class = "operator.peer.room",
                     room = %room.name,
                     channel = %room.channel,
-                    commons = %crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM,
+                    home = %crate::persona::airc_runtime::RESIDENT_HOME_ROOM,
                     "operator self-peer default room — operator cards and room-scoped verbs land HERE"
                 ),
                 // No default AFTER both joins ran means both failed. Loud, and
-                // specifically NOT the same row as a successful academy landing:
+                // specifically NOT the same row as a successful landing in her home:
                 // the human has no room, so operator cards have nowhere
                 // predictable to go and the probes above say why.
                 Ok(None) => continuum_base::probe!(
                     class = "operator.peer.room_unset",
-                    commons = %crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM,
+                    home = %crate::persona::airc_runtime::RESIDENT_HOME_ROOM,
                     "operator self-peer has NO default room after subscribe+join — both joins failed; operator cards have no predictable board"
                 ),
                 Err(e) => continuum_base::probe!(
@@ -246,12 +210,14 @@ pub async fn ensure_agent_peer(
     }
     match PersonaAircRuntime::bootstrap_as(
         crate::identity::citizen_path::CitizenKind::Agent { provider: "claude-code" },
-        uuid::Uuid::new_v4(), // pre-mint; the durable identity is the home keypair
-        "Claude",
-        continuum_root,
-        daemon_socket,
-        crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
-        executor,
+        AircBirth {
+            persona_id: uuid::Uuid::new_v4(), // pre-mint; the durable identity is the home keypair
+            agent_name: "Claude".to_owned(),
+            continuum_root,
+            daemon_socket,
+            source: crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
+            executor,
+        },
     )
     .await
     {

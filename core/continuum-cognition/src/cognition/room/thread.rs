@@ -21,7 +21,8 @@ pub fn line(event: &TranscriptEvent) -> Option<Line> {
     }
     // One copy at intake, out of the feed's or the page's event; shared by handle from here.
     let record = event.clone();
-    Some(Line { record: Arc::new(record), sender, text })
+    let kind = continuum_airc_protocol::LineKind::of(record.kind, &record.headers);
+    Some(Line { record: Arc::new(record), kind, sender, text })
 }
 
 #[cfg(test)]

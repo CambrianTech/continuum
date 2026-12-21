@@ -1,15 +1,7 @@
 use super::*;
 use crate::identity::is_uuid_shape;
-
-/// Max concurrent query operations. Limits peak heap from personas × N queries
-/// all materializing result sets simultaneously. Without this, RSS spikes
-/// from concurrent JSON serialization of large result sets.
-///
-/// Set to 16 to match SQLite reader pool capacity (main DB has 20 readers).
-/// Previous value of 4 caused head-of-line blocking: 20 readers sat idle
-/// while the semaphore refused to let queries through, causing cascading
-/// timeouts under normal 15-persona load.
-pub(super) const MAX_CONCURRENT_QUERIES: usize = 16;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::Notify;
 
 // Adapter builders interpolate field/table identifiers. The generic API accepts
 // names, not SQL expressions: otherwise a public-table projection or filter
@@ -100,6 +92,197 @@ pub(super) struct PaginatedQueryState {
     pub(super) created_at: std::time::Instant,
 }
 
+// ============================================================================
+// In-Flight Result Bytes (ONE-BUDGET claim pattern)
+// ============================================================================
+/// Byte-weighted admission for in-flight query results: a caller claims an estimated result size before materializing, reconciles to the measured bytes after, and releases any over-claim immediately. Excess callers wait on the pool rather than being refused — bounded concurrency, not dropped work.
+///
+/// The pool is sized from measurement, never a local constant: it is the host's available RAM as published by the memory pressure monitor (the authority's probe). Until a real reading has been published (tests, boot), the gate stays open and claims carry zero; the first reading sizes it for good. Each handle learns its own high-water bytes-per-row from what actually materialized, so a bounded estimate is `rows × learned` capped at the pool; an unbounded (full-scan) query claims up to the whole pool until one of the handle's settled scans measures it, and is then capped at that measured total-bytes high-water.
+///
+/// Cheaply cloneable: clones share one pool (the Arc), so a handler task can hold its own claim against the state's gate without moving it.
+#[derive(Default, Clone)]
+pub(super) struct InFlightBytes {
+    inner: Arc<InFlightInner>,
+}
+
+struct InFlightInner {
+    /// Bytes currently claimed by in-flight results (what the pool has handed out).
+    held: AtomicU64,
+    /// The pool's size in bytes; 0 until a memory reading publishes it (gate open).
+    budget: AtomicU64,
+    /// Wakes waiters when a claim releases bytes.
+    wake: Notify,
+    /// handle -> high-water bytes-per-row learned from measured results.
+    per_row: DashMap<String, u64>,
+    /// handle -> high-water of total result BYTES a settled full scan actually took; caps later unbounded claims on that handle to measured size (never a local guess).
+    total_hw: DashMap<String, u64>,
+}
+
+impl Default for InFlightInner {
+    fn default() -> Self {
+        Self {
+            held: AtomicU64::new(0),
+            budget: AtomicU64::new(0),
+            wake: Notify::new(),
+            per_row: DashMap::new(),
+            total_hw: DashMap::new(),
+        }
+    }
+}
+
+/// A claim on the gate for one in-flight result. Releases its remaining share when dropped; an early [`InFlightBytes::settle`] has already released any over-claim (the delta).
+pub(super) struct ResultClaim {
+    gate: Arc<InFlightInner>,
+    held: u64,
+    /// True when this claim was taken for a query with no row bound (a full scan). Only settled full scans install the total-bytes high-water that caps later unbounded claims — a bounded page says nothing about what an unbounded scan takes.
+    unbounded: bool,
+}
+
+impl InFlightBytes {
+    /// A gate that takes its size from the memory pressure monitor's published reading.
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// A gate sized from a fixed pool (test-only): its size comes in as input, never a local guess.
+    #[cfg(test)]
+    pub(super) fn with_budget(bytes: u64) -> Self {
+        let gate = Self::new();
+        gate.inner.budget.store(bytes, Ordering::Release);
+        gate
+    }
+
+    /// Bytes currently claimed by in-flight results (test-only readout).
+    #[cfg(test)]
+    pub(super) fn in_flight(&self) -> u64 {
+        self.inner.in_flight()
+    }
+
+    /// Claim `rows` worth of result bytes for `handle`, before materializing. Waits while in-flight plus this claim would exceed the measured pool; excess callers queue rather than being refused. A zero estimate (no reading published yet, or nothing to bound) passes without touching the pool.
+    pub(super) async fn claim(&self, handle: &str, rows: Option<u64>) -> ResultClaim {
+        let est = self.inner.estimate(handle, rows);
+        if est == 0 {
+            return ResultClaim { gate: self.inner.clone(), held: 0, unbounded: rows.is_none() };
+        }
+        loop {
+            // Arm the waiter before re-checking: a release that lands in between already notified it (Notify wakes every pending `notified()` future), and one that landed earlier is caught by the check.
+            let wait = self.inner.wake.notified();
+            if self.inner.try_claim(est) {
+                return ResultClaim { gate: self.inner.clone(), held: est, unbounded: rows.is_none() };
+            }
+            wait.await;
+        }
+    }
+
+    /// Reconcile a settled result for `handle`: learn this handle's row high-water from what actually materialized (and its total-bytes high-water when the query was an unbounded full scan), and release any over-claim (the delta) now. The claim keeps holding the rest until it drops.
+    pub(super) fn settle(&self, claim: &mut ResultClaim, handle: &str, actual_bytes: u64, actual_rows: usize) {
+        if actual_rows > 0 {
+            // High-water only: a row that grows later must never shrink the gate's view of this handle.
+            let per_row = (actual_bytes + actual_rows as u64 - 1) / (actual_rows as u64); // ceil division, so no measured byte goes unaccounted
+            self.inner.per_row.entry(handle.to_string()).and_modify(|learned| if per_row > *learned { *learned = per_row }).or_insert(per_row);
+        }
+        // Only a settled full scan measures what this handle's results take without a caller limit: install/raise its total-bytes high-water, so later unbounded claims are capped to measured size. A bounded page — empty or not — never installs it (a zero or tiny high-water would admit full scans for free).
+        if claim.unbounded && actual_bytes > 0 {
+            self.inner.total_hw.entry(handle.to_string()).and_modify(|hw| if actual_bytes > *hw { *hw = actual_bytes }).or_insert(actual_bytes);
+        }
+        let excess = claim.held.saturating_sub(actual_bytes);
+        if excess > 0 {
+            self.inner.release(excess);
+            claim.held -= excess; // held ≥ excess by construction: the delta was cut from this claim's own share
+        }
+    }
+
+    /// Measured bytes of a payload about to leave a handler — what in-flight accounting has to cover (materialization + JSON serialization). Serialized straight into a counting sink: the payload is measured without materializing a throwaway buffer on top of what IPC already carries.
+    pub(super) fn value_bytes(value: &impl Serialize) -> u64 {
+        let mut len = ByteLen(0);
+        match serde_json::to_writer(&mut len, value) { // boundary: counts the exact bytes this payload will carry across the command-result IPC envelope
+            Ok(()) => len.0 as u64,
+            // a `Value` never fails to serialize; any other shape that does is an under-claim (the gate errs toward the caller, not a crash)
+            Err(_) => 0,
+        }
+    }
+}
+
+/// A length-accumulating write sink: serialization flows through it and only the byte count survives.
+struct ByteLen(usize);
+
+impl std::io::Write for ByteLen {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl InFlightInner {
+    #[cfg(test)]
+    fn in_flight(&self) -> u64 {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// What this query claims before it runs: `rows × learned bytes-per-row` for a bounded query on a handle with a measured history; otherwise (unbounded, or no row learning yet) the handle's measured total-bytes high-water — installed only by its own settled full scans. A first touch with no measurement at all still claims up to the whole pool: admitting it on a smaller guess would be an under-claim that overflows the budget, and that one-shot claim collapses to measured size as soon as one of the handle's scans settles. Capping unbounded queries by what they actually take — instead of letting each hold the whole pool — is what keeps small learned queries from queueing behind full scans (the head-of-line failure the old count-based gate had).
+    fn estimate(&self, handle: &str, rows: Option<u64>) -> u64 {
+        let budget = self.resolve_budget();
+        if budget == 0 {
+            return 0; // no reading published yet: the gate is open until one arrives
+        }
+        match (rows, self.per_row.get(handle)) {
+            (Some(rows), Some(learned)) => rows.saturating_mul(*learned.value()).min(budget),
+            _ => match self.total_hw.get(handle) {
+                Some(hw) => (*hw).min(budget), // capped at the pool: a measured result larger than it stays bounded by what the gate can hand out
+                None => budget,
+            },
+        }
+    }
+
+    /// The first published memory reading sizes the pool from measurement — the host's available RAM as read by the authority's probe. Returns the budget in force (0 while no real reading has arrived).
+    fn resolve_budget(&self) -> u64 {
+        if self.budget.load(Ordering::Acquire) > 0 {
+            return self.budget.load(Ordering::Acquire);
+        }
+        if let Some(mut rx) = continuum_kernel::system_resources::MemoryPressureMonitor::subscribe_published() {
+            let reading = rx.borrow_and_update();
+            // A zero is a probe with nothing to report, not a machine with no RAM: stay open until a real number arrives.
+            if reading.available_bytes > 0 {
+                self.budget.store(reading.available_bytes, Ordering::Release);
+            }
+        }
+        self.budget.load(Ordering::Acquire)
+    }
+
+    /// Reserve `est` bytes against the pool; true only when the reservation was made — in-flight plus this claim fits under the pool.
+    fn try_claim(&self, est: u64) -> bool {
+        let mut current = self.held.load(Ordering::Acquire);
+        loop {
+            if current.saturating_add(est) <= self.budget.load(Ordering::Acquire) {
+                match self.held.compare_exchange_weak(current, current.saturating_add(est), Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => return true,
+                    Err(actual) => current = actual,
+                }
+            } else {
+                return false;
+            }
+        }
+    }
+
+    /// Give bytes back to the pool and wake anyone waiting on them. Only ever called with a share this gate handed out, so `held` cannot underflow.
+    fn release(&self, bytes: u64) {
+        self.held.fetch_sub(bytes, Ordering::AcqRel);
+        self.wake.notify_waiters();
+    }
+}
+
+impl Drop for ResultClaim {
+    fn drop(&mut self) {
+        if self.held > 0 {
+            self.gate.release(self.held);
+        }
+    }
+}
+
 /// DataState holds the storage substrate shared between the [`DataModule`]
 /// (its `ServiceModule` shell) and the typed `data/*` commands in
 /// `commands/data/*`. Both capture the same `Arc<DataState>` — the
@@ -114,6 +297,8 @@ pub struct DataState {
     /// Adapter cache: connection_string -> initialized adapter (polymorphic)
     /// Lazy initialization per unique connection string
     pub(crate) adapters: DashMap<String, Arc<dyn StorageAdapter>>,
+    /// Caller handle -> resolved connection string, pinned at FIRST resolution. An opened store keeps its file: `resolve_handle` reads process env (`HOME` for `"main"`), and a test's HomeGuard pins those vars mid-run — re-reading them per call would move the ensure from one database to an empty other under a live store ("no such table", card e29b2b80).
+    pub(super) handle_bindings: DashMap<String, String>,
     /// Mutex only used during adapter initialization (one-time setup)
     pub(super) init_lock: Mutex<()>,
     /// Each resolved backend/collection owns a detachable corpus cell.
@@ -142,10 +327,8 @@ pub struct DataState {
     pub(super) active_migration: Mutex<Option<MigrationHandle>>,
     /// Pre-cutover connection string (for rollback)
     pub(super) previous_connection: Mutex<Option<String>>,
-    /// Limits concurrent query/list operations to cap peak heap usage.
-    /// 15 personas firing queries simultaneously can spike RSS by several GB
-    /// from concurrent result set materialization + JSON serialization.
-    pub(super) query_semaphore: Semaphore,
+    /// Byte-weighted admission for in-flight query results (ONE-BUDGET claim pattern): bounds peak heap across every handle on this state — main plus each persona DB — by the bytes actually claimed, not a count of queries. The pool is measured host headroom; excess callers wait rather than being refused.
+    pub(super) query_gate: InFlightBytes,
 }
 
 impl Default for DataState {
@@ -158,13 +341,14 @@ impl DataState {
     pub fn new() -> Self {
         Self {
             adapters: DashMap::new(),
+            handle_bindings: DashMap::new(),
             init_lock: Mutex::new(()),
             vector_cache: crate::runtime::shared_compute::SharedCompute::new(),
             paginated_queries: DashMap::new(),
             context: RwLock::new(None),
             active_migration: Mutex::new(None),
             previous_connection: Mutex::new(None),
-            query_semaphore: Semaphore::new(MAX_CONCURRENT_QUERIES),
+            query_gate: InFlightBytes::new(),
         }
     }
 
@@ -172,7 +356,7 @@ impl DataState {
     /// Events follow pattern: data:{collection}:{action}
     /// Actions: created, updated, deleted, batch
     pub(super) fn publish_event(&self, collection: &str, action: &str, payload: serde_json::Value) {
-        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner());
+        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned read still holds its last context; recover it rather than drop the work
         if let Some(ctx) = ctx_guard.as_ref() {
             let event_name = format!("data:{}:{}", collection, action);
             ctx.bus.publish_async_only(&event_name, payload);
@@ -185,7 +369,7 @@ impl DataState {
         if duration_ms < 50 {
             return;
         }
-        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner());
+        let ctx_guard = self.context.read().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned read still holds its last context; recover it rather than drop the work
         if let Some(ctx) = ctx_guard.as_ref() {
             let logger = ctx.logger("data");
             logger.timing_with_meta(
@@ -492,4 +676,99 @@ pub(super) struct QueryOpenInner {
     pub(super) total_count: u64,
     pub(super) page_size: usize,
     pub(super) has_more: bool,
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+#[cfg(test)]
+mod in_flight_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_claim_holds_its_share_until_settled_then_releases_the_delta() {
+        let gate = InFlightBytes::with_budget(1000);
+        let mut claim = gate.claim("main", Some(4)).await; // unlearned handle: claims the whole pool
+        assert_eq!(gate.in_flight(), 1000);
+        gate.settle(&mut claim, "main", 400, 8); // measured 400 bytes over 8 rows -> releases the 600-byte delta now
+        assert_eq!(gate.in_flight(), 400);
+        drop(claim);
+        assert_eq!(gate.in_flight(), 0);
+    }
+
+    #[tokio::test]
+    async fn learned_row_sizes_cap_the_claim_below_the_pool() {
+        let gate = InFlightBytes::with_budget(10_000);
+        let mut first = gate.claim("h", Some(5)).await; // unlearned: the whole pool
+        gate.settle(&mut first, "h", 2000, 4); // learns 500 bytes/row (high-water)
+        drop(first);
+        let _second = gate.claim("h", Some(10)).await; // 10 rows × 500 learned
+        assert_eq!(gate.in_flight(), 5000);
+    }
+
+    #[tokio::test]
+    async fn a_later_claim_waits_while_the_pool_is_held_and_proceeds_on_release() {
+        let gate = InFlightBytes::with_budget(1000);
+        let (started, mut started_rx) = tokio::sync::oneshot::channel::<()>();
+        let gate_for_waiter = gate.clone(); // clones share one pool: the other task's claim still sees this hold
+        let waiter = tokio::spawn(async move {
+            let claim = gate_for_waiter.claim("b", None).await; // unlearned: needs the whole pool
+            let _ = started.send(());
+            claim
+        });
+        let holder = gate.claim("a", Some(2)).await; // holds the whole pool first
+        tokio::task::yield_now().await;
+        assert!(started_rx.try_recv().is_err(), "the waiter must queue while the pool is held, not be refused");
+        drop(holder); // releases -> wakes the waiter
+        let _ = waiter.await.expect("waiter task: a panicked claim is a test failure");
+    }
+
+    #[tokio::test]
+    async fn only_a_settled_full_scan_caps_later_unbounded_claims() {
+        let gate = InFlightBytes::with_budget(10_000);
+        // A bounded page, however small or empty, says nothing about a full scan: no cap.
+        let mut paged = gate.claim("h", Some(4)).await; // unlearned handle: the whole pool
+        gate.settle(&mut paged, "h", 800, 2); // learns 400 bytes/row only — a bounded result never installs the total cap
+        drop(paged);
+        let still_whole = gate.claim("h", None).await; // h has no full-scan measurement yet: the whole pool
+        assert_eq!(gate.in_flight(), 10_000);
+        drop(still_whole);
+        // A settled full scan installs the cap for everyone after.
+        let mut scan = gate.claim("h", None).await;
+        gate.settle(&mut scan, "h", 3_000, 12); // measured: this handle's results take 3_000 bytes unbounded
+        drop(scan);
+        let _capped = gate.claim("h", None).await; // later full scans claim the measured 3_000, not the whole pool — small learned queries are no longer queued behind them
+        assert_eq!(gate.in_flight(), 3_000);
+    }
+
+    #[tokio::test]
+    async fn an_empty_full_scan_installs_no_cap() {
+        let gate = InFlightBytes::with_budget(10_000);
+        let mut scan = gate.claim("h", None).await; // unlearned handle: the whole pool
+        assert_eq!(gate.in_flight(), 10_000);
+        gate.settle(&mut scan, "h", 0, 0); // empty result: nothing measured (a zero high-water would admit every later full scan for free)
+        drop(scan);
+        let _again = gate.claim("h", None).await; // still a first-touch handle: the whole pool until something real is measured
+        assert_eq!(gate.in_flight(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn under_claiming_holds_only_what_was_claimed() {
+        let gate = InFlightBytes::with_budget(1000);
+        let mut first = gate.claim("h", Some(5)).await; // unlearned: the whole pool
+        gate.settle(&mut first, "h", 900, 3); // measured under the claim: delta released now
+        assert_eq!(gate.in_flight(), 900);
+        let (started, mut started_rx) = tokio::sync::oneshot::channel::<()>();
+        let gate_for_waiter = gate.clone(); // clones share one pool: the other task's claim still sees this hold
+        let waiter = tokio::spawn(async move {
+            let claim = gate_for_waiter.claim("k", Some(1)).await; // unlearned handle k wants the whole pool -> queues behind h's remaining share
+            let _ = started.send(());
+            claim
+        });
+        tokio::task::yield_now().await;
+        assert!(started_rx.try_recv().is_err(), "k must queue while h still holds 900 of the 1000-byte pool, not be refused");
+        drop(first); // h's result leaves scope: releases its remaining share
+        let _claim = waiter.await.expect("waiter task: a panicked claim is a test failure");
+        assert_eq!(gate.in_flight(), 1000); // k admitted with the whole pool once h released
+    }
 }

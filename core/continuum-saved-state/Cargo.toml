@@ -6,11 +6,13 @@ publish = false
 description = "The one contract for state that outlives a process: an owner declares its kind, format, typed key, validity contract, medium and retention; every load returns a typed Loaded verdict, probed when it changes, from the disk once per key per process, every save is one atomic envelope. Sits on continuum-base and continuum-host only, so every crate may use it."
 
 [dependencies]
+thiserror = { workspace = true }
 continuum-base = { workspace = true } # probe!, EpochMs
 continuum-host = { workspace = true } # durable::write_replace: the one atomic placement
 serde = { workspace = true }
 tracing = { workspace = true } # the probe! macro expands to tracing events
-serde_json = { workspace = true }
+serde_json = { workspace = true } # MIGRATION, ONE RELEASE: reads the JSON files from before the binary envelope (card bf0574a4)
+rmp-serde = { workspace = true } # `positional`: a structured value written by position, no field names
 uuid = { workspace = true } # a persona-keyed kind's typed key
 sha2 = { workspace = true } # the save receipt names the bytes it placed
 parking_lot = { workspace = true } # the process's copy of each key (`memory`): no poisoning, no unwrap on a lock

@@ -1,23 +1,26 @@
-//! One mind's files across a restart (UNIFIED-PAGING slice 2, custody by rename): her record, her KV file
-//! and her token history, moved under her custody lock. A restore checks everything it can before her KV
-//! file moves (her token history's exact length here; her record's owner, epoch, generation, layout and
-//! storage bytes in the fork, read over her file mapped where it lies), then renames it into this core's
-//! directory, so a refused restore leaves the last generation whole and a crash after the move leaves her
-//! cold and named. A stop writes her history, then hands her blocks over: her record made durable, her
+//! One mind's files across a restart (UNIFIED-PAGING slice 2): her record, her KV file and her token history,
+//! under her custody lock. A restore runs her on a clone of her KV file in this core's directory, checked first
+//! (her token history's exact length here; her record's owner, epoch, generation, layout and storage bytes in the
+//! fork), so the last generation stays whole through a refused restore and through a core that dies: she comes back
+//! as the last stop left her. A filesystem that clones no files has her one copy renamed instead, after the checks,
+//! and there a crash starts her cold. A stop writes her history, then hands her blocks over: her record made durable, her
 //! file synced, unmapped and renamed into the preserved directory. Only once every mind's files are
-//! durable is the manifest naming them published (`Preserved::publish`). Her view-end checkpoint travels
-//! the same way, written beside her record while it is still valid against her blocks and read back into
-//! her restored blocks, so her first turn after a restart rewinds to it instead of re-prefilling.
+//! durable is the manifest naming them published (`Preserved::publish`). Her checkpoints (view ends, learned
+//! prefixes, ladder) travel the same way, each written beside her record while it is still valid against her blocks
+//! and read back into her restored blocks, so a turn after a restart rewinds near where her prompt changed instead of
+//! re-prefilling it.
 
 use std::io;
 use std::path::PathBuf;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::TierRefusal;
-use continuum_persona_llama::{Blocks, HandOverRefusal, UnifiedTier};
+use continuum_persona_llama::{Blocks, HandOverRefusal, KeptAt, Seal, UnifiedTier};
 use llama::{PersonaCheckpoint, PersonaRefusal};
 
-use super::{Generation, Preserved, PreservedCheckpoint, PreservedMind, Tokens};
+use crate::inference::backends::persona_scheduler::driver::history::{CheckpointBody, PendingProof};
+
+use super::{companion_bytes, companion_name, companion_record, CheckpointSlot, Generation, Preserved, PreservedCheckpoint, PreservedMind, Tokens};
 
 /// Bytes of one token in her history file: a raw `i32`.
 const TOKEN_BYTES: usize = std::mem::size_of::<i32>();
@@ -32,8 +35,24 @@ pub(in crate::inference::backends::persona_scheduler) enum RestoreRefusal {
     Tokens { path: PathBuf, source: io::Error },
     #[error("her token history {} holds {found} bytes, the manifest's {count} tokens take {expected}", path.display())]
     TokenLength { path: PathBuf, found: u64, count: u64, expected: u64 },
+    /// The KV file her entry names is gone: her checkpoints hold only her recurrent rows, so nothing of her blocks
+    /// can come back.
+    #[error("her KV file {} is gone", path.display())]
+    KvGone { path: PathBuf },
     #[error(transparent)]
     Tier(#[from] TierRefusal),
+}
+
+impl RestoreRefusal {
+    /// Her token history or her KV file is gone: the entry names nothing she can come back from, so holding it
+    /// protects nothing.
+    pub(in crate::inference::backends::persona_scheduler) fn names_nothing(&self) -> bool {
+        match self {
+            Self::Tokens { source, .. } => source.kind() == io::ErrorKind::NotFound,
+            Self::KvGone { .. } => true,
+            Self::Custody(_) | Self::TokenLength { .. } | Self::Tier(_) => false,
+        }
+    }
 }
 
 /// Why a stop did not hand a mind over. Her entry from the last complete generation stands.
@@ -55,27 +74,34 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub genes: &'a [crate::inference::backends::persona_scheduler::Gene],
     pub blocks: Blocks,
     pub held: &'a [i32],
-    /// Her view-end checkpoint, when she keeps one under the genes her blocks were computed under.
-    pub checkpoint: Option<LeavingCheckpoint<'a>>,
+    /// Every checkpoint she keeps under the genes her blocks were computed under.
+    pub checkpoints: Vec<LeavingCheckpoint>,
+    /// The generation her blocks end with, while they do (`History::ends_with`).
+    pub answered: Option<(crate::ai::RequestId, usize)>,
 }
 
-/// Her checkpoint as a stop hands it over: its rows and the tokens it holds through (exclusive end).
-pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint<'a> {
-    pub blocks: &'a PersonaCheckpoint,
+/// Her checkpoint as a stop hands it over: its body — a warm handle with rows of its own, or her header plus the
+/// committed extent her taken rows lie in (card ef91d28c) — the tokens it holds through (exclusive end), and its place.
+pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint {
     pub end: usize,
+    pub slot: CheckpointSlot,
+    pub body: CheckpointBody,
 }
 
-/// What a restore brings back: her blocks, her token history, and her checkpoint when it came back too.
+/// What a restore brings back: her blocks, her token history, and each of her checkpoints that came back too.
 pub(in crate::inference::backends::persona_scheduler) struct Restored {
     pub blocks: Blocks,
     pub held: Vec<i32>,
-    pub checkpoint: Option<RestoredCheckpoint>,
+    pub checkpoints: Vec<RestoredCheckpoint>,
 }
 
-/// Her checkpoint back from a restart, bound to her restored cells.
+/// Her checkpoint back from a restart, bound to her restored cells, with its place: a warm handle read from her `.ckp`
+/// file as ever, or — when her stop sealed it and its companion record came back whole — her header plus the adopted
+/// extent her rows lie in (card ef91d28c).
 pub(in crate::inference::backends::persona_scheduler) struct RestoredCheckpoint {
-    pub blocks: PersonaCheckpoint,
     pub end: usize,
+    pub slot: CheckpointSlot,
+    pub body: CheckpointBody,
 }
 
 /// Why her checkpoint did not cross a restart. Her blocks and history do either way; only the rewind past
@@ -88,6 +114,8 @@ enum CheckpointLoss {
     Position { pos: Option<u32>, end: usize },
     #[error("no memory for its rows")]
     NoMemory,
+    #[error("a taken point's handle says nothing of itself")]
+    NoHeader,
     #[error(transparent)]
     Fork(#[from] PersonaRefusal),
     #[error(transparent)]
@@ -106,10 +134,34 @@ fn holds_exactly(checkpoint: &PersonaCheckpoint, end: usize, held: usize) -> Res
     Ok(())
 }
 
+/// What a manifest entry's companion record says it is (Codex on #6502): parsed bytes that NAME THIS ENTRY — slot and
+/// end compared here, before `restore_kept` could adopt another point's rows under these coordinates. A swapped or
+/// mismatched companion is refused at the door; pure over its inputs, so the proofs run without a fork.
+enum CompanionClass {
+    Sealed(KeptAt),
+    Refused(String), // cold: built only when a companion refuses its entry
+}
+
+fn classify_companion(bytes: &[u8], entry_slot: u32, entry_end: u64) -> CompanionClass {
+    match companion_record(bytes) {
+        None => CompanionClass::Refused("her companion record is not one of ours".to_string()), // cold: a refusal path at a restore from disk
+        Some(record) if record.slot == entry_slot && record.end == entry_end => CompanionClass::Sealed(record),
+        Some(_) => CompanionClass::Refused("her companion record names another point than the manifest entry does".to_string()), // cold: a refusal path at a restore from disk
+    }
+}
+
+/// A stateful header whose handle holds no rows of its own is a sealed point's file with its companion gone (§548's
+/// proof, Codex on #6502): it can never rewind from itself, so it does not come back as Warm via NotFound. Stateless
+/// points hold no state and pass; ordinary warm takes hold their rows and pass. Pure over its inputs: the proof runs
+/// without a fork.
+fn sealed_header_without_rows(header_has_state: Option<bool>, handle_bytes: usize) -> bool {
+    header_has_state == Some(true) && handle_bytes == 0
+}
+
 impl Preserved {
     /// Hold `persona`'s custody for the rest of this process: an OS lock beside her files, taken without
     /// waiting, so a core that finds it held leaves her files alone. Held already is held.
-    fn take_custody(&mut self, persona: uuid::Uuid) -> io::Result<()> {
+    pub(in crate::inference::backends::persona_scheduler) fn take_custody(&mut self, persona: uuid::Uuid) -> io::Result<()> {
         if self.custody.contains_key(&persona) {
             return Ok(());
         }
@@ -121,22 +173,70 @@ impl Preserved {
     /// Her blocks and token history back from the files `mind` names, under her custody.
     pub(in crate::inference::backends::persona_scheduler) fn restore(&mut self, tier: &mut UnifiedTier<'_, '_>, mind: &PreservedMind) -> Result<Restored, RestoreRefusal> {
         self.take_custody(mind.persona).map_err(RestoreRefusal::Custody)?;
-        let held = match &mind.tokens {
-            Tokens::File { name, count } => self.read_tokens(name, *count)?,
-            Tokens::Migrating(held) => held.clone(),
-        };
+        let held = self.read_tokens(&mind.tokens.name, mind.tokens.count)?;
         let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
+        if let Some(path) = kv.as_ref().filter(|path| matches!(path.try_exists(), Ok(false))) {
+            return Err(RestoreRefusal::KvGone { path: path.clone() }); // cold: refusal path of a restore
+        }
         let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
-        let checkpoint = mind.checkpoint.as_ref().and_then(|kept| {
+        // each checkpoint alone: one that does not come back is a probe, and the rest still do. A sealed point's
+        // companion record — derived from her `.ckp` name through the one file owner (Codex's Q2 ruling) — says which
+        // slab file its rows lie in, and it must NAME THIS ENTRY: slot and end are compared here, before `restore_kept`
+        // could adopt another point's rows under these coordinates. A stateful header that comes back holding no rows
+        // of its own is a sealed point whose companion is gone — it never serves as Warm. Verification itself stays
+        // lazy (§548, Codex on #6502): each adopted point carries its proof to its first rewind; boot reads no row for
+        // a digest. An interrupted pair loses its point by probe, never her blocks or history.
+        let lost = |slot: u32, end: usize, why: String| {
+            continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, slot = ?slot, why = %why, "a checkpoint of hers did not come back; a rewind past it re-prefills from the one below")
+        }; // cold: a restore-time loss, once per point that does not come back — the ONE site every refusal names
+        let mut restored: Vec<Option<RestoredCheckpoint>> = mind.checkpoints.iter().map(|_| None).collect(); // cold: sized to her entries at a restore from disk
+        let mut sealed_ats: Vec<(usize, KeptAt)> = Vec::new();
+        for (at, kept) in mind.checkpoints.iter().enumerate() {
             let end = kept.end as usize;
-            let restored = self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len());
-            restored
-                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, why = %lost, "her checkpoint did not come back; her first turn re-prefills"))
-                .ok()
-                .map(|blocks| RestoredCheckpoint { blocks, end })
-        });
-        Ok(Restored { blocks, held, checkpoint })
+            match std::fs::read(self.path(&companion_name(&kept.file))) {
+                Ok(bytes) => match classify_companion(&bytes, kept.slot.index(), kept.end) {
+                    CompanionClass::Sealed(record) => sealed_ats.push((at, record)), // her rows are adopted below, once for the stream
+                    CompanionClass::Refused(why) => lost(kept.slot.index(), end, why),
+                },
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                    // no companion: a warm entry — unless the header that comes back says it is a sealed point's file
+                    match self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len()) {
+                        Ok(handle) if sealed_header_without_rows(handle.header().map(|header| header.has_state), handle.bytes()) => lost(kept.slot.index(), end, "her sealed header came back without its companion; a stateful point holds no rows of its own".to_string()), // cold: an interrupted pair at a restore from disk
+                        Ok(handle) => restored[at] = Some(RestoredCheckpoint { body: CheckpointBody::Warm(handle), end, slot: kept.slot }),
+                        Err(reason) => lost(kept.slot.index(), end, reason.to_string()), // cold: a restore-time loss
+                    }
+                }
+                Err(source) => lost(kept.slot.index(), end, format!("her companion record could not be read: {source}")), // cold: a restore-time loss
+            }
+        }
+        if !sealed_ats.is_empty() {
+            let ats: Vec<KeptAt> = sealed_ats.iter().map(|(_, at)| *at).collect(); // cold: a restore from disk at engine start
+            let taken = blocks.restore_kept(&ats, &self.dir, mind.generation);
+            for refused in taken.lost {
+                for point in refused.points {
+                    lost(point.slot, point.end as usize, refused.why.to_string()); // cold: a restore-time loss — through the one site above
+                }
+            }
+            for point in taken.points {
+                let Some((entry, record)) = sealed_ats.iter().find(|(_, recorded)| recorded.slot == point.at.slot && recorded.end == point.at.end) else { continue }; // a point with no entry of hers binds to nothing — cold: never today
+                let (kept, end) = (&mind.checkpoints[*entry], record.end as usize);
+                // Her header file read back binds the handle to her restored cells exactly as a take would (the fork's
+                // file version 3 says where the rows are). The proof travels with the point to its first rewind (§548,
+                // lazy per Codex on #6502): boot reads no row for a digest here.
+                let bound = self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len())
+                    .and_then(|handle| handle.header().map(|header| (handle, header)).ok_or(CheckpointLoss::NoHeader));
+                match bound {
+                    Ok((handle, header)) => restored[*entry] = Some(RestoredCheckpoint {
+                        body: CheckpointBody::Sealed { blocks: handle, rows: point.rows, pending: Some(PendingProof { generation: mind.generation, persona: mind.persona, epoch: mind.epoch, slot: record.slot, end: record.end, basis: mind.basis.clone(), header, digest: record.digest }) }, // cold: a restore from disk at engine start — the proof is owned once here
+                        end,
+                        slot: kept.slot,
+                    }),
+                    Err(reason) => lost(kept.slot.index(), end, reason.to_string()), // cold: a restore-time loss
+                }
+            }
+        }
+        Ok(Restored { blocks, held, checkpoints: restored.into_iter().flatten().collect() }) // cold: a restore from disk at engine start
     }
 
     /// Her checkpoint from `kept`, read into her restored blocks and holding exactly its end within her history.
@@ -152,7 +252,7 @@ impl Preserved {
     fn read_tokens(&self, name: &str, count: u64) -> Result<Vec<i32>, RestoreRefusal> {
         use std::io::Read;
         let path = self.path(name);
-        let refused = |source| RestoreRefusal::Tokens { path: path.clone(), source };
+        let refused = |source| RestoreRefusal::Tokens { path: path.clone(), source }; // cold: built only when a restore is refused
         let mut file = std::fs::File::open(&path).map_err(refused)?;
         let found = file.metadata().map_err(refused)?.len();
         let expected = count.saturating_mul(TOKEN_BYTES as u64);
@@ -167,20 +267,75 @@ impl Preserved {
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoint } = her;
+        let Leaving { persona, epoch, basis, genes, mut blocks, held, checkpoints, answered } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
         continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held)).map_err(HandOverError::Tokens)?;
-        // her checkpoint before her blocks go: the fork checks it against them as they are
-        let checkpoint = checkpoint.and_then(|kept| {
-            let file = generation.checkpoint(persona);
-            let written = holds_exactly(kept.blocks, kept.end, held.len()).and_then(|()| blocks.hand_over_checkpoint(kept.blocks, &self.path(&file), generation.number()).map_err(CheckpointLoss::from));
-            written
-                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = kept.end as u64, why = %lost, "her checkpoint was not handed over; her first turn after the restart re-prefills"))
-                .ok()
-                .map(|()| PreservedCheckpoint { file, end: kept.end as u64 })
-        });
+        // her checkpoints before her blocks go: the fork checks each against them as they are; one that is not written
+        // is a probe, and the rest still go
+        let began = std::time::Instant::now();
+        // A sealed point crosses this stop as its extent does (card ef91d28c; Codex on #6451: no new fork verb — a
+        // start reads the header back and rewinds from the adopted extent's bytes). Her `.ckp` header file is written
+        // first while the fork still checks it against her blocks as they are, then every surrendered extent goes to
+        // `Blocks::hand_over_kept` in one call: each point ends kept or lost by name, and each kept point's companion
+        // record is durable beside its header before the manifest can name them (Codex's Q2 ruling). Her warm
+        // boundaries cross as ever; nothing of hers is read into memory for any handover.
+        let generation_number = generation.number();
+        let bytes: u64 = checkpoints.iter().map(|kept| match &kept.body { CheckpointBody::Warm(warm) => warm.bytes() as u64, CheckpointBody::Sealed { rows, .. } => rows.len() as u64 }).sum(); // cold: a stop, once per mind
+        let mut sealed: Vec<continuum_persona_llama::Leaving<'_>> = Vec::new();
+        let mut crossed: Vec<PreservedCheckpoint> = Vec::new();
+        let mut losses: Vec<(u64, u32, String)> = Vec::new(); // cold: a stop's refused points, named at the one probe below
+        for LeavingCheckpoint { end, slot, body } in checkpoints {
+            match body {
+                CheckpointBody::Warm(warm) => {
+                    let file = generation.checkpoint(persona, end);
+                    let written = holds_exactly(&warm, end, held.len()).and_then(|()| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from));
+                    match written {
+                        Ok(()) => crossed.push(PreservedCheckpoint { file, end: end as u64, slot }),
+                        Err(why) => losses.push((end as u64, slot.index(), why.to_string())), // cold: a stop-time loss, collected for the one probe below
+                    }
+                }
+                // A restored point's proof travels with its extent but is stale once she surrenders it: the next
+                // stop's handover recomputes the digest under this generation's seal, and `..` drops what remains.
+                CheckpointBody::Sealed { blocks: warm, rows, .. } => {
+                    let file = generation.checkpoint(persona, end);
+                    let written = holds_exactly(&warm, end, held.len())
+                        .and_then(|()| warm.header().ok_or(CheckpointLoss::NoHeader))
+                        .and_then(|header| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from).map(|()| header));
+                    match written {
+                        Ok(header) => sealed.push(continuum_persona_llama::Leaving {
+                            seal: Seal { generation: generation_number, mind: MindId { persona: PersonaId(persona), epoch: Epoch(epoch) }, slot: slot.index(), end: end as u64, basis: &basis, header },
+                            rows,
+                        }),
+                        // A point that would not write loses by name; its extent drops with this arm and its run
+                        // returns to her slab. Her `.ckp` was never written, so no pair is interrupted here.
+                        Err(why) => losses.push((end as u64, slot.index(), why.to_string())), // cold: a stop-time loss, collected for the one probe below
+                    }
+                }
+            }
+        }
+        let handed = blocks.hand_over_kept(sealed, &self.dir, generation_number); // cold: a hand-over to disk at a stop or fault
+        for at in handed.kept {
+            let Some(slot) = CheckpointSlot::from_index(at.slot) else { continue }; // a number we did not issue is not ours — cold: never today
+            let file = generation.checkpoint(persona, at.end as usize);
+            match continuum_host::durable::write_replace(&self.path(&companion_name(&file)), &companion_bytes(&at)) {
+                Ok(()) => crossed.push(PreservedCheckpoint { file, end: at.end, slot }),
+                // The pair is interrupted: the manifest names neither file, and the header this publish's sweep
+                // reclaims — one point lost by name, never her blocks.
+                Err(source) => losses.push((at.end, at.slot, source.to_string())), // cold: a stop-time loss, collected for the one probe below
+            }
+        }
+        for refused in handed.lost {
+            for point in refused.points {
+                losses.push((point.end, point.slot, refused.why.to_string())); // cold: a stop-time loss, collected for the one probe below
+            }
+        }
+        for (end, slot, why) in losses {
+            continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end, slot = ?slot, why = %why, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"); // cold: a stop-time loss, once per point
+        }
+        let checkpoints = crossed; // cold: every point the manifest will name is durable beside its header before it can
+        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
         Ok(PreservedMind {
@@ -191,8 +346,9 @@ impl Preserved {
             generation: generation.number(),
             record,
             kv: in_kv.then_some(kv),
-            tokens: Tokens::File { name: tokens, count: held.len() as u64 },
-            checkpoint,
+            tokens: Tokens { name: tokens, count: held.len() as u64 },
+            checkpoints,
+            answered: answered.map(|(request, end)| super::PreservedAnswer { request, end: end as u64 }),
         })
     }
 }
@@ -228,8 +384,39 @@ mod tests {
         let preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let held: [i32; 3] = [151_644, -1, 7];
         std::fs::write(preserved.path("her.tok"), bytemuck::cast_slice(&held)).expect("test: write"); // expect: the test's own precondition
-        assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held.to_vec()); // expect: the test's own precondition
+        assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held); // expect: the test's own precondition
         let torn = preserved.read_tokens("her.tok", 4).expect_err("test: torn is refused"); // expect: the test's own precondition
         assert!(matches!(torn, RestoreRefusal::TokenLength { found: 12, count: 4, expected: 16, .. }), "{torn}");
+        assert!(!torn.names_nothing(), "a torn history is still on disk: its entry is held");
+        // regression for the M5 2026-12-12: entries naming histories deleted at 14:02Z were refused and held at every start
+        let gone = preserved.read_tokens("gone.tok", 3).expect_err("test: a missing history is refused"); // expect: the test's own precondition
+        assert!(gone.names_nothing(), "a history that is gone names nothing: its entry is retired, never held");
+        assert!(RestoreRefusal::KvGone { path: preserved.path("gone.kv") }.names_nothing(), "a KV file that is gone names nothing either");
+    }
+
+    // what this catches (Codex on #6502): a companion record that does not NAME its entry — swapped between two
+    // points, or stamped under another manifest slot — adopted before `restore_kept` ever sees it. The comparison is
+    // pure over its inputs: these proofs run without a fork.
+    #[test]
+    fn a_companion_that_names_another_point_is_refused_before_adoption() {
+        let at = KeptAt { slot: 2, end: 40, slab: 0, slab_bytes: 128, place: continuum_blocks::slab::Place { at: 0, len: 64 }, digest: [7; 32] };
+        let bytes = companion_bytes(&at); // expect: the record her stop would have written
+        assert!(matches!(classify_companion(&bytes, at.slot, at.end), CompanionClass::Sealed(_)), "the entry it was written for adopts it");
+        let mismatched = classify_companion(&bytes, 3, at.end); // expect: a companion stamped under another manifest slot
+        assert!(matches!(&mismatched, CompanionClass::Refused(why) if why.contains("another point")), "a mismatched slot refuses: a swapped companion binds nothing");
+        assert!(matches!(classify_companion(&bytes, at.slot, 80), CompanionClass::Refused(_)), "a mismatched end refuses");
+        assert!(matches!(classify_companion(b"not a companion record", 2, 40), CompanionClass::Refused(_)), "foreign bytes refuse — an interrupted pair's half is a probe, never a guess");
+        assert!(matches!(classify_companion(&bytes[..75], 2, 40), CompanionClass::Refused(_)), "a torn record refuses");
+    }
+
+    // what this catches (Codex on #6502): a missing `.kept` for a sealed header accepted as Warm via NotFound — the
+    // point would serve a rewind that must refuse by type. A stateful header holding no rows of its own is refused;
+    // a stateless point (no recurrent rows) and an ordinary warm take (rows in hand) both pass.
+    #[test]
+    fn a_sealed_header_without_rows_is_never_accepted_as_warm() {
+        assert!(sealed_header_without_rows(Some(true), 0), "a stateful header with no rows of its own is a sealed point's file");
+        assert!(!sealed_header_without_rows(Some(true), 64), "an ordinary warm take holds its rows");
+        assert!(!sealed_header_without_rows(Some(false), 0), "a stateless point rewinds from no bytes and passes as Warm");
+        assert!(!sealed_header_without_rows(None, 0), "nothing taken says nothing either way — the caller's own checks name it");
     }
 }

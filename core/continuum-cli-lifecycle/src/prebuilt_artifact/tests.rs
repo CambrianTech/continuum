@@ -321,10 +321,10 @@
                 if key == "unreadable" { return Err("publication transport unavailable".into()); }
                 Ok(self.published[self.keys.iter().position(|k| k == key).unwrap()])
             }
-            async fn checks(&self, key: &str) -> Result<crate::deploy_tracker::Checks, String> {
+            async fn checks(&self, key: &str) -> Result<crate::deploy_tracker::Checks, crate::deploy_tracker::ChecksFault> {
                 let verdict = self.verdicts[self.keys.iter().position(|k| k == key).unwrap()];
                 // None exercises a failed read; Some(Unknown) tests an explicit unknown verdict.
-                verdict.ok_or_else(|| "CI source unavailable".into())
+                verdict.ok_or(crate::deploy_tracker::ChecksFault::NoRuntime)
             }
             async fn fetch(&self, key: &str) -> Result<Option<String>, PublishedCoreError> {
                 self.fetched.lock().unwrap().push(key.to_string());
@@ -417,7 +417,7 @@
                 self.pending.as_ref().filter(|(waiting, _)| waiting == key).map(|(_, d)| d.clone())
             }
             async fn published(&self, _: &str) -> Result<bool, String> { Ok(true) }
-            async fn checks(&self, _: &str) -> Result<Checks, String> { Ok(Checks::Green) }
+            async fn checks(&self, _: &str) -> Result<Checks, crate::deploy_tracker::ChecksFault> { Ok(Checks::Green) }
             async fn fetch(&self, key: &str) -> Result<Option<String>, PublishedCoreError> {
                 self.fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(Some(key.into()))
