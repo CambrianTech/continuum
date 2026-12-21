@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::residence::{Demanded, Generation, Gone, Refused, Residence, Residency, Stale};
+use super::residence::{Arrival, Demanded, Foreign, Generation, Gone, Refused, Release, Residence, Residency};
 use super::Placement;
 
 /// The moves a block keeps in its record: enough to see out-and-back, small enough to live in every block.
@@ -81,6 +81,13 @@ impl Paged {
     }
 }
 
+/// Its residence and its totals, as one reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagingNow {
+    pub residence: Residence,
+    pub total: Paged,
+}
+
 /// A move as its maker reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moving {
@@ -118,9 +125,10 @@ impl Paging {
         self.reads.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Where it is now.
-    pub fn residence(&self) -> Residence {
-        self.kept.lock().residency.now()
+    /// Where it is now and what its moves have cost, read together under its one lock.
+    pub fn now(&self) -> PagingNow {
+        let kept = self.kept.lock();
+        PagingNow { residence: kept.residency.now(), total: kept.total }
     }
 
     /// Something will read it: a new request, a join of one in flight, a demand kept through a release, or nothing.
@@ -128,40 +136,40 @@ impl Paging {
         self.kept.lock().residency.demand()
     }
 
-    /// The pager claimed room for a requested generation and started it moving in.
-    pub fn arriving(&self, generation: Generation) -> Result<(), Refused> {
-        self.kept.lock().residency.arriving(generation)
+    /// The pager claimed room for its request and starts it moving in.
+    pub fn arriving(&self) -> Result<Arrival, Refused> {
+        self.kept.lock().residency.arriving()
     }
 
-    /// A transfer in landed: usable now, and the move recorded with it.
-    pub fn arrived(&self, generation: Generation, m: Moving) -> Result<(), Stale> {
+    /// Its transfer in landed: usable now, and the move recorded with it. Another block's transfer changes nothing.
+    pub fn arrived(&self, t: Arrival, m: Moving) -> Result<(), Foreign<Arrival>> {
         let mut kept = self.kept.lock();
-        kept.residency.arrived(generation)?;
+        kept.residency.arrived(t)?;
         self.record(&mut kept, m);
         Ok(())
     }
 
-    /// A transfer in failed: the demand stands as a new generation.
-    pub fn failed(&self, generation: Generation) -> Result<Generation, Stale> {
-        self.kept.lock().residency.failed(generation)
+    /// Its transfer in failed: the demand stands as a new generation.
+    pub fn failed(&self, t: Arrival) -> Result<Generation, Foreign<Arrival>> {
+        self.kept.lock().residency.failed(t)
     }
 
-    /// The pager started a release.
-    pub fn releasing(&self) -> Result<Generation, Refused> {
+    /// The pager starts a release.
+    pub fn releasing(&self) -> Result<Release, Refused> {
         self.kept.lock().residency.releasing()
     }
 
-    /// A release completed: gone, or requested anew if wanted meanwhile; the move recorded with it.
-    pub fn released(&self, generation: Generation, m: Moving) -> Result<Gone, Stale> {
+    /// Its release completed: gone, or requested anew if wanted meanwhile; the move recorded with it.
+    pub fn released(&self, t: Release, m: Moving) -> Result<Gone, Foreign<Release>> {
         let mut kept = self.kept.lock();
-        let gone = kept.residency.released(generation)?;
+        let gone = kept.residency.released(t)?;
         self.record(&mut kept, m);
         Ok(gone)
     }
 
-    /// The device refused a release: it stayed resident.
-    pub fn kept(&self, generation: Generation) -> Result<(), Stale> {
-        self.kept.lock().residency.kept(generation)
+    /// The device refused its release: it stayed resident.
+    pub fn kept(&self, t: Release) -> Result<(), Foreign<Release>> {
+        self.kept.lock().residency.kept(t)
     }
 
     /// It moved.

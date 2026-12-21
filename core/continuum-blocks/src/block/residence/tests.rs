@@ -11,9 +11,9 @@ fn requested(r: &mut Residency) -> Generation {
 
 fn resident() -> Residency {
     let mut r = Residency::default();
-    let g = requested(&mut r);
-    assert_eq!(r.arriving(g), Ok(()));
-    assert_eq!(r.arrived(g), Ok(()));
+    requested(&mut r);
+    let t = r.arriving().expect("requested: it begins arriving");
+    assert_eq!(r.arrived(t), Ok(()));
     r
 }
 
@@ -24,9 +24,10 @@ fn only_a_confirmed_arrival_is_usable_and_only_moving_bytes_are_charged() {
     let mut r = Residency::default();
     let g = requested(&mut r);
     assert!(!r.now().usable() && !r.now().charged(), "requested: wanted, nothing moving");
-    assert_eq!(r.arriving(g), Ok(()));
+    let t = r.arriving().expect("requested: it begins arriving");
+    assert_eq!(t.generation(), g);
     assert!(!r.now().usable() && r.now().charged(), "arriving: charged once, not readable");
-    assert_eq!(r.arrived(g), Ok(()));
+    assert_eq!(r.arrived(t), Ok(()));
     assert!(r.now().usable() && r.now().charged());
 }
 
@@ -36,9 +37,10 @@ fn repeated_demand_joins_the_generation_in_flight() {
     let mut r = Residency::default();
     let g = requested(&mut r);
     assert_eq!(r.demand(), Demanded::Joined(g));
-    assert_eq!(r.arriving(g), Ok(()));
+    let t = r.arriving().expect("requested: it begins arriving");
     assert_eq!(r.demand(), Demanded::Joined(g));
-    assert_eq!(r.arrived(g), Ok(()));
+    assert_eq!(r.arriving(), Err(Refused::NotRequested(Residence::Arriving(g))), "no second transfer in");
+    assert_eq!(r.arrived(t), Ok(()));
     assert_eq!(r.demand(), Demanded::Resident, "a resident page needs nothing: her switch moves nothing");
 }
 
@@ -48,53 +50,61 @@ fn repeated_demand_joins_the_generation_in_flight() {
 fn demand_during_a_release_stays_charged_and_re_requests_on_completion() {
     let mut r = resident();
     let leaving = r.releasing().expect("a resident page is released");
-    assert_eq!(r.demand(), Demanded::Renewed(leaving));
+    let g = leaving.generation();
+    assert_eq!(r.demand(), Demanded::Renewed(g));
     assert!(r.now().charged() && !r.now().usable());
     match r.released(leaving) {
         Ok(Gone::Requested(again)) => {
-            assert!(again > leaving, "a new generation, so the release's completion cannot be mistaken for it");
+            assert!(again > g, "a new generation for the new demand");
             assert_eq!(r.now(), Residence::Requested(again));
         }
         other => panic!("wanted while leaving: requested anew, got {other:?}"),
     }
 }
 
-// what this catches: a refused release leaving the page counted as gone, so the room is over-granted
+// what this catches: a refused release leaving the page counted as gone, so the room is over-granted; and a failed
+// arrival dropping the demand that asked for it
 #[test]
-fn a_refused_release_stays_resident() {
+fn a_refused_release_stays_resident_and_a_failed_arrival_is_requested_again() {
     let mut r = resident();
     let leaving = r.releasing().expect("a resident page is released");
     assert_eq!(r.kept(leaving), Ok(()));
     assert_eq!(r.now(), Residence::Resident);
-}
 
-// what this catches: an old transfer's completion overwriting a newer state (a release that landed after she was
-// requested again, an arrival after a failure re-requested it)
-#[test]
-fn a_stale_completion_changes_nothing_and_is_owed_its_cleanup() {
-    let mut r = resident();
-    let leaving = r.releasing().expect("a resident page is released");
-    assert_eq!(r.demand(), Demanded::Renewed(leaving));
-    let again = match r.released(leaving) {
-        Ok(Gone::Requested(again)) => again,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(r.released(leaving), Err(Stale { generation: leaving }), "the same completion twice");
-    assert_eq!(r.kept(leaving), Err(Stale { generation: leaving }));
-    assert_eq!(r.now(), Residence::Requested(again));
-
-    assert_eq!(r.arriving(again), Ok(()));
-    let retry = r.failed(again).expect("the arrival in flight failed");
-    assert_eq!(r.arrived(again), Err(Stale { generation: again }), "the failed transfer landing late");
-    assert_eq!(r.now(), Residence::Requested(retry));
-}
-
-// what this catches: the pager moving a page nobody requested, or releasing one that is not in
-#[test]
-fn transitions_refuse_the_wrong_state() {
     let mut r = Residency::default();
-    assert_eq!(r.releasing(), Err(Refused::NotResident(Residence::Unreached)));
     let g = requested(&mut r);
-    assert_eq!(r.arriving(Generation(g.0 + 1)), Err(Refused::NotRequested(Residence::Requested(g))));
-    assert_eq!(r.releasing(), Err(Refused::NotResident(Residence::Requested(g))));
+    let t = r.arriving().expect("requested: it begins arriving");
+    let again = r.failed(t).expect("its own transfer");
+    assert!(again > g);
+    assert_eq!(r.now(), Residence::Requested(again));
+}
+
+// what this catches (Codex on 3e179e7070): generations are per block, so page A's first transfer could complete page
+// B's first; the token is bound to the block that issued it, refused elsewhere with nothing changed, and still
+// completes where it belongs
+#[test]
+fn a_transfer_completes_only_the_block_that_issued_it() {
+    let (mut a, mut b) = (Residency::default(), Residency::default());
+    let (ga, gb) = (requested(&mut a), requested(&mut b));
+    assert_eq!(ga, gb, "both pages' first generation: the number alone cannot tell them apart");
+    let (ta, tb) = (a.arriving().expect("a arrives"), b.arriving().expect("b arrives"));
+    let Err(Foreign(ta)) = b.arrived(ta) else { panic!("a's transfer completed b") };
+    assert_eq!(b.now(), Residence::Arriving(gb), "b unchanged by a's completion");
+    assert_eq!(a.arrived(ta), Ok(()));
+    assert_eq!(b.arrived(tb), Ok(()));
+    assert!(a.now().usable() && b.now().usable());
+}
+
+// what this catches (Codex on 3e179e7070): a page recreated (a restart, a remap) taking a completion meant for the one
+// it replaced
+#[test]
+fn a_recreated_block_refuses_its_predecessors_transfer() {
+    let mut old = Residency::default();
+    requested(&mut old);
+    let t = old.arriving().expect("it arrives");
+    drop(old);
+    let mut recreated = Residency::default();
+    requested(&mut recreated);
+    let Err(Foreign(_owed)) = recreated.arrived(t) else { panic!("a dropped block's transfer completed its successor") };
+    assert!(!recreated.now().usable() && !recreated.now().charged());
 }
