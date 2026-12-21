@@ -143,22 +143,19 @@ impl KvPager {
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
-        let taken = match coming {
-            Some(coming) => match pages.get(&coming.mind) {
-                Some(hers) => coming.need.saturating_add(resident_of(hers)),
-                None => coming.need, // not parked here: nothing of hers is resident to keep
+        let arriving = coming.map(|coming| Arriving {
+            need: coming.need,
+            resident: match pages.get(&coming.mind) {
+                Some(hers) => resident_of(hers),
+                None => 0, // not parked here: nothing of hers is resident to keep
             },
-            None => 0, // nobody coming takes nothing
-        };
+        });
         let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
             .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect(); // cold: once a relief pass
         let slots = relief::slots(&relief::ranked(&weighed), &pages);
         let host = continuum_host::host_memory::read();
-        let room = match host.and_then(|reading| host_room(reading, self.displaced.unanswered(reading), resident, &slots)) {
-            Some(host) => room(device, parked).min(host),
-            None => room(device, parked),
-        };
-        let room = relief::plannable(room.saturating_sub(taken), unread_reach);
+        let asked = host.map(|reading| (reading, self.displaced.unanswered(reading)));
+        let room = relief::plannable(room_left(room(device, parked), asked, resident, &slots, arriving), unread_reach);
         let plan = relief::plan(&slots, room);
         let (mut ended, mut given, mut refusals) = (0u32, 0u64, Vec::new());
         for (mind, runs) in &plan.let_go {
@@ -419,6 +416,34 @@ fn room(device: DeviceMemory, parked: u64) -> u64 {
     (device.working_set as u64).saturating_sub(others)
 }
 
+/// The arriving mind, as the parked minds' room sees her: the bytes her bind adds, and those of hers already resident.
+#[derive(Debug, Clone, Copy)]
+struct Arriving {
+    need: u64,
+    resident: u64,
+}
+
+/// What `device_room` and the host leave the parked minds beside `arriving`. Her resident pages are hers under either
+/// bound. Her need is the device's to fit. The host's bound is what it asked back, so her need is no part of it, except
+/// at critical, where nothing may grow: charged at warn, every bind let go what the last had brought (the M5,
+/// 2026-12-21 18:06Z: 76.4 GB let go and 72.7 GB requested back in 110 s, 42 GB allocated of 55.7, the host asking nothing).
+fn room_left(device_room: u64, asked: Option<(HostMemoryReading, u64)>, resident: u64, slots: &[Slot], arriving: Option<Arriving>) -> u64 {
+    let (need, hers) = match arriving {
+        Some(arriving) => (arriving.need, arriving.resident),
+        None => (0, 0), // nobody coming takes nothing
+    };
+    let device_room = device_room.saturating_sub(need);
+    let host = asked.and_then(|(reading, unanswered)| {
+        let bound = host_room(reading, unanswered, resident, slots)?;
+        Some(if reading.pressure == Some(OsMemoryPressure::Critical) { bound.saturating_sub(need) } else { bound })
+    });
+    match host {
+        Some(host) => device_room.min(host),
+        None => device_room,
+    }
+    .saturating_sub(hers)
+}
+
 /// What the OS displaced (compressed, or swapped out and not back in) that relief has not answered with pages of its own.
 #[derive(Debug, Default)]
 struct Displaced {
@@ -509,6 +534,23 @@ mod tests {
         assert_eq!(host_room(warn, 1, 4_246, &order), Some(4_246), "one byte: nothing goes");
         assert_eq!(host_room(warn, 3_302, 4_246, &order), Some(4_246), "a more-reused, smaller page never goes in its place");
         assert_eq!(host_room(warn, 3_303, 4_246, &order), Some(943), "asked for all of it: the least-reused page goes");
+    }
+
+    // what this catches (the M5, 2026-12-21 18:06:40Z, its own bytes): an arrival's need charged to a host at warn that
+    // asked for nothing, so three minds taking turns let each other's pages go at every bind with 13 GB of the device free
+    #[test]
+    fn an_arrival_takes_the_devices_room_and_the_hosts_only_at_critical() {
+        const PAGE: u64 = 471_859_200;
+        let parked = minds(&[PAGE; 15]);
+        let resident = 15 * PAGE;
+        let arriving = Some(Arriving { need: 1_903_984_640, resident: 0 });
+        let warn = reading(10, 5, OsMemoryPressure::Warn);
+        let critical = reading(10, 5, OsMemoryPressure::Critical);
+        assert_eq!(room_left(20 * GB as u64, Some((warn, 0)), resident, &parked, arriving), resident, "the host asked for nothing: nothing goes");
+        assert_eq!(room_left(20 * GB as u64, Some((warn, PAGE)), resident, &parked, arriving), resident - PAGE, "its ask is still answered");
+        assert_eq!(room_left(resident, Some((warn, 0)), resident, &parked, arriving), resident - 1_903_984_640, "a full device makes room for her");
+        assert_eq!(room_left(20 * GB as u64, Some((critical, 0)), resident, &parked, arriving), resident - 1 - 1_903_984_640, "at critical nothing grows");
+        assert_eq!(room_left(20 * GB as u64, Some((warn, 0)), resident + PAGE, &parked, Some(Arriving { need: 0, resident: PAGE })), resident, "her resident pages stay hers");
     }
 
     // what this catches: an ask answered twice (every pass letting another mind go for the same displaced bytes), and one
