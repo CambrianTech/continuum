@@ -55,16 +55,25 @@ pub(in crate::inference::backends::persona_scheduler) enum Unplaced {
     NoServedRoom { stream: Uuid, generation: u64 },
     #[error("stream {stream} at generation {generation} is named with {rooms} different rooms")]
     Ambiguous { stream: Uuid, generation: u64, rooms: usize },
-    #[error("{entries} entries would move to stream {to}")]
+    #[error("{entries} entries would hold stream {to} (moved there, or kept there unplaced)")]
     Collides { to: Uuid, entries: usize },
+    #[error("stream {stream} is both a citizen's id and a citizen's mind room on the roster")]
+    TwoIdentities { stream: Uuid },
+    #[error("open stream {stream} at generation {generation} is recorded as serving its owner's private room, which format 11 never did")]
+    ServedPrivateRoom { stream: Uuid, generation: u64 },
 }
 
 /// Each entry of the manifest, in its order, with its place or why it has none.
 pub(in crate::inference::backends::persona_scheduler) fn plan(manifest: &[PreservedMind], served: &[Served], roster: &Roster) -> Vec<Result<Placed, Unplaced>> {
     let decided: Vec<Result<Placed, Unplaced>> = manifest.iter().map(|mind| place(mind, served, roster)).collect(); // cold: once, at a migration
+    // every stream id format 12 will hold: where each placed entry goes, and where each unplaced one stays (Codex)
     let mut at: HashMap<Uuid, usize> = HashMap::new();
-    for placed in decided.iter().flatten() {
-        *at.entry(placed.to).or_default() += 1;
+    for (mind, decided) in manifest.iter().zip(&decided) {
+        let held = match decided {
+            Ok(placed) => placed.to,
+            Err(_) => mind.persona,
+        };
+        *at.entry(held).or_default() += 1;
     }
     decided
         .into_iter()
@@ -80,6 +89,9 @@ pub(in crate::inference::backends::persona_scheduler) fn plan(manifest: &[Preser
 
 fn place(mind: &PreservedMind, served: &[Served], roster: &Roster) -> Result<Placed, Unplaced> {
     let stream = mind.persona;
+    if roster.personas.contains(&stream) && roster.private.contains_key(&stream) {
+        return Err(Unplaced::TwoIdentities { stream });
+    }
     if let Some(&owner) = roster.private.get(&stream) {
         return Ok(Placed { owner, to: stream });
     }
@@ -90,6 +102,7 @@ fn place(mind: &PreservedMind, served: &[Served], roster: &Roster) -> Result<Pla
     let mut each = rooms.iter();
     match (each.next(), each.next()) {
         (None, _) => Err(Unplaced::NoServedRoom { stream, generation: mind.generation }),
+        (Some(&room), None) if room == mind_room_id(stream) => Err(Unplaced::ServedPrivateRoom { stream, generation: mind.generation }),
         (Some(&room), None) => Ok(Placed { owner: stream, to: Stream::of(stream, room).id() }),
         (Some(_), Some(_)) => Err(Unplaced::Ambiguous { stream, generation: mind.generation, rooms: rooms.len() }),
     }
@@ -141,5 +154,20 @@ mod tests {
         let both = [Served { stream: aris, generation: 6, room: general }, Served { stream: aris, generation: 7, room: general }];
         let to = Stream::of(aris, general).id();
         assert_eq!(plan(&held, &both, &roster), vec![Err(Unplaced::Collides { to, entries: 2 }), Err(Unplaced::Collides { to, entries: 2 })]);
+
+        // an open stream recorded as serving her own private room contradicts what format 11 was: never merged into it
+        let contradicts = [mind(aris, 7), mind(mind_room_id(aris), 7)];
+        let private_served = [Served { stream: aris, generation: 7, room: mind_room_id(aris) }];
+        assert_eq!(plan(&contradicts, &private_served, &roster)[0], Err(Unplaced::ServedPrivateRoom { stream: aris, generation: 7 }));
+
+        // an id the roster names twice (a persona and someone's mind room) is no owner
+        let twice = Roster { personas: [aris, mind_room_id(benchy)].into(), private: [(mind_room_id(benchy), benchy)].into() };
+        assert_eq!(plan(&[mind(mind_room_id(benchy), 1)], &[], &twice)[0], Err(Unplaced::TwoIdentities { stream: mind_room_id(benchy) }));
+
+        // a move onto an id an unplaced entry keeps: the move is refused, and the kept entry keeps its own reason, so
+        // neither file set is published over the other
+        let kept_there = Stream::of(aris, general).id();
+        let onto = [mind(aris, 7), mind(kept_there, 1)];
+        assert_eq!(plan(&onto, &served, &roster), vec![Err(Unplaced::Collides { to: kept_there, entries: 2 }), Err(Unplaced::NotOnRoster { stream: kept_there })]);
     }
 }
