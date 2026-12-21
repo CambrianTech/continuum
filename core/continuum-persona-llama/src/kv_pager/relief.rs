@@ -41,7 +41,7 @@ pub(super) fn ranked(seen: &HashMap<PersonaId, Seen>) -> Vec<PersonaId> {
     let mut measured: Vec<u64> = seen.values().filter_map(|seen| match seen {
         Seen::Waiting { unserved: Measured::Value(frames), .. } => Some(*frames),
         _ => None,
-    }).collect();
+    }).collect(); // cold: one read of the horizon per relief pass, on the pager's worker, never the Core's step
     measured.sort_unstable();
     let prior = measured.get(measured.len().saturating_sub(1) / 2).copied(); // the lower median: a newcomer is never ranked colder than half the node
     let mut minds: Vec<(u8, u64, Option<Slack>, PersonaId)> = seen.iter().map(|(&mind, seen)| match *seen {
@@ -51,9 +51,9 @@ pub(super) fn ranked(seen: &HashMap<PersonaId, Seen>) -> Vec<PersonaId> {
             None => (0, 0, Some(slack), mind), // no mind measured yet: every one is equally unknown, and slack orders them
         },
         Seen::Off => (1, 0, None, mind),
-    }).collect();
+    }).collect(); // cold: the sort key per parked mind, once a relief pass on the pager's worker
     minds.sort_by_key(|&(off, frames, slack, mind)| (off, frames, slack, mind.0));
-    minds.into_iter().map(|(_, _, _, mind)| mind).collect()
+    minds.into_iter().map(|(_, _, _, mind)| mind).collect() // cold: the ranked minds, once a relief pass
 }
 
 /// Every reached page of the parked minds, most worth keeping first: minds by `ranked`, and within a mind her newest
@@ -63,7 +63,7 @@ pub(super) fn slots(ranked: &[PersonaId], pages: &HashMap<PersonaId, Vec<Page>>)
         pages.iter().enumerate().rev().filter(|(_, page)| page.bytes > 0).filter_map(move |(page, held)| {
             u32::try_from(page).ok().map(|page| Slot { mind, page, bytes: held.bytes, resident: held.resident })
         })
-    }).collect()
+    }).collect() // cold: every parked page once a relief pass (16 a mind at most), on the pager's worker
 }
 
 /// What relief does: the pages it lets go and brings back, each mind's as runs, and the bytes it keeps resident.
@@ -95,17 +95,21 @@ pub(super) fn plan(slots: &[Slot], room: u64) -> Plan {
             coming.entry(slot.mind).or_default().push(slot.page);
         }
     }
-    plan.let_go = going.into_iter().map(|(mind, pages)| (mind, runs(pages))).collect();
-    plan.bring = coming.into_iter().map(|(mind, pages)| (mind, runs(pages))).collect();
+    for (mind, mut pages) in going {
+        plan.let_go.insert(mind, runs(&mut pages));
+    }
+    for (mind, mut pages) in coming {
+        plan.bring.insert(mind, runs(&mut pages));
+    }
     plan
 }
 
 /// Pages as the fewest runs: one residency change per run of adjacent pages.
-pub(super) fn runs(mut pages: Vec<u32>) -> Vec<PageRun> {
+pub(super) fn runs(pages: &mut Vec<u32>) -> Vec<PageRun> {
     pages.sort_unstable();
     pages.dedup();
     let mut runs: Vec<PageRun> = Vec::new();
-    for page in pages {
+    for &page in pages.iter() {
         match runs.last_mut() {
             Some(run) if run.first + run.count == page => run.count += 1,
             _ => runs.push(PageRun { first: page, count: 1 }),
@@ -306,7 +310,7 @@ mod tests {
     // what this catches: unreached pages (0 bytes) planned as moves, and adjacent pages moved one call each
     #[test]
     fn pages_move_as_runs_and_unreached_pages_never_move() {
-        assert_eq!(runs(vec![5, 1, 2, 3, 7, 6]), vec![PageRun { first: 1, count: 3 }, PageRun { first: 5, count: 3 }]);
+        assert_eq!(runs(&mut vec![5, 1, 2, 3, 7, 6]), vec![PageRun { first: 1, count: 3 }, PageRun { first: 5, count: 3 }]);
         let her = mind();
         let held = vec![Page { bytes: GB, resident: true }, Page { bytes: 0, resident: true }];
         assert_eq!(slots(&[her], &HashMap::from([(her, held)])).len(), 1);

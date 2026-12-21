@@ -79,7 +79,7 @@ pub struct KvPager {
     /// How soon each mind on the horizon steps again: the order relief keeps pages in (relief.rs).
     seen: HashMap<PersonaId, Seen>,
     /// The let-go pages relief brings back, each mind's as runs, with the pass and parking they were planned in.
-    bring: HashMap<PersonaId, (Stamp, Vec<PageRun>)>,
+    bring: HashMap<PersonaId, (Stamp, Arc<[PageRun]>)>,
     /// Relief's passes: what a bring-back's stamp names.
     pass: u64,
     /// Pages the fork could not read or change since relief last said so, and the last refusal: carried by the next
@@ -144,11 +144,14 @@ impl KvPager {
         let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
         let taken = match coming {
-            Some(coming) => coming.need.saturating_add(pages.get(&coming.mind).map_or(0, |hers| resident_of(hers))),
+            Some(coming) => match pages.get(&coming.mind) {
+                Some(hers) => coming.need.saturating_add(resident_of(hers)),
+                None => coming.need, // not parked here: nothing of hers is resident to keep
+            },
             None => 0, // nobody coming takes nothing
         };
         let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
-            .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect();
+            .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect(); // cold: once a relief pass
         let slots = relief::slots(&relief::ranked(&weighed), &pages);
         let host = continuum_host::host_memory::read();
         let room = match host.and_then(|reading| host_room(reading, self.displaced.unanswered(reading), resident, &slots)) {
@@ -180,15 +183,14 @@ impl KvPager {
         let pass = self.pass;
         // an unchanged return keeps its stamp, so a unit already preparing it is still this plan's
         let before = std::mem::take(&mut self.bring);
-        self.bring = relief::admitted(plan.bring, plan.given, given).into_iter()
-            .filter_map(|(mind, runs)| self.held.get(&mind).map(|held| {
-                let stamp = match before.get(&mind) {
-                    Some((was, same)) if *same == runs && was.parked == held.parked => *was,
-                    _ => Stamp { pass, parked: held.parked },
-                };
-                (mind, (stamp, runs))
-            }))
-            .collect();
+        for (mind, runs) in relief::admitted(plan.bring, plan.given, given) {
+            let Some(held) = self.held.get(&mind) else { continue };
+            let stamp = match before.get(&mind) {
+                Some((was, same)) if **same == *runs && was.parked == held.parked => *was,
+                _ => Stamp { pass, parked: held.parked },
+            };
+            self.bring.insert(mind, (stamp, Arc::from(runs)));
+        }
         for (mind, refused) in refusals {
             self.unread.saw(mind, refused);
         }
@@ -263,7 +265,8 @@ impl Readies for KvPager {
         minds.sort_by_key(|&(slack, unserved, _)| (slack, unserved));
         self.order.clear();
         self.order.extend(minds.into_iter().map(|(_, _, mind)| mind));
-        self.seen = horizon.minds.iter().map(|upcoming| (upcoming.mind, Seen::Waiting { unserved: upcoming.unserved, slack: upcoming.slack })).collect();
+        self.seen.clear();
+        self.seen.extend(horizon.minds.iter().map(|upcoming| (upcoming.mind, Seen::Waiting { unserved: upcoming.unserved, slack: upcoming.slack })));
         self.relieve();
     }
 
@@ -272,7 +275,7 @@ impl Readies for KvPager {
         let Some(held) = self.held.get(&mind).filter(|held| !held.bound) else { return Needs::Nothing };
         let Some((stamp, runs)) = self.bring.get(&mind).filter(|(_, runs)| !runs.is_empty()) else { return Needs::Nothing };
         match held.residency.pages() {
-            Ok(pages) => Needs::Work(Bring { stamp: *stamp, runs: runs.clone(), bytes: runs.iter().map(|run| run_bytes(&pages, *run)).sum() }),
+            Ok(pages) => Needs::Work(Bring { stamp: *stamp, runs: Arc::clone(runs), bytes: runs.iter().map(|run| run_bytes(&pages, *run)).sum() }),
             Err(ResidencyRefused::Gone) => Needs::Nothing, // freed: nothing of hers to bring
             Err(refused) => {
                 self.unread.saw(mind, refused); // her bind requests every page
@@ -298,7 +301,7 @@ impl Readies for KvPager {
         let requested = std::time::Instant::now();
         let before = held.residency.pages();
         let mut changed = 0u32;
-        for run in &work.runs {
+        for run in work.runs.iter() {
             match held.residency.set_pages(*run, true) {
                 Ok(n) => changed += n,
                 Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => return Advanced::Refused(KvRefusal::Superseded), // her bind brought her
@@ -399,7 +402,7 @@ impl Unread {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bring {
     stamp: Stamp,
-    runs: Vec<PageRun>,
+    runs: Arc<[PageRun]>,
     bytes: u64,
 }
 
