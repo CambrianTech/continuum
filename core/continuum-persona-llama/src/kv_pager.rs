@@ -254,7 +254,7 @@ impl KvPager {
     fn answer(&mut self, answer: Option<Answer>) {
         if self.room.answer != answer {
             if let Some(Answer { coming, short, leave, .. }) = answer.as_ref().filter(|answer| answer.short > 0) {
-                continuum_base::probe!(class = "persona.kv_pager.short", key = ?coming.mind, need = arriving.need, priced = coming.price.need(), short = *short, leave = leave.len() as u64,
+                continuum_base::probe!(class = "persona.kv_pager.short", key = ?coming.mind, need = coming.price.need(), short = *short, leave = leave.len() as u64,
                     "a mind about to be bound does not fit after every parked mind that could go has gone");
             }
             self.room = Arc::new(KvRoom { answer });
