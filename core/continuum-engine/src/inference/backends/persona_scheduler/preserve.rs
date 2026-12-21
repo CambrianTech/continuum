@@ -91,6 +91,82 @@ pub(super) enum CheckpointSlot {
     Rung,
 }
 
+impl CheckpointSlot {
+    /// The number a seal carries for this place (card ef91d28c): declaration order, and once issued never renumbered —
+    /// a digest covers it, so an existing number keeps its meaning across versions.
+    pub(super) fn index(self) -> u32 {
+        match self {
+            Self::View => 0,
+            Self::PreviousView => 1,
+            Self::Learned => 2,
+            Self::EarliestLearned => 3,
+            Self::Settled => 4,
+            Self::Rung => 5,
+        }
+    }
+
+    /// The place a seal's number names, when it is one of ours.
+    pub(super) fn from_index(index: u32) -> Option<Self> {
+        match index {
+            0 => Some(Self::View),
+            1 => Some(Self::PreviousView),
+            2 => Some(Self::Learned),
+            3 => Some(Self::EarliestLearned),
+            4 => Some(Self::Settled),
+            5 => Some(Self::Rung),
+            _ => None,
+        }
+    }
+}
+
+/// The name of a sealed point's companion record (card ef91d28c, Codex's Q2 ruling on #6451): derived from the `.ckp`
+/// header file's name through this one file owner — no second pathname embedded anywhere, and nothing parsed out of a
+/// name. Its staging temp carries the same suffix plus `.tmp`, like every other write here.
+pub(super) fn companion_name(checkpoint_file: &str) -> String {
+    format!("{}.kept", checkpoint_file.strip_suffix(".ckp").unwrap_or(checkpoint_file))
+}
+
+/// A sealed point's companion record (card ef91d28c): what her stop recorded for one kept point — the slab file its
+/// rows lie in, that file's exact length, where the run is inside it, and the digest they must hash to. Fixed-layout
+/// little-endian bytes under their own format number, written beside her `.ckp` header file (the manifest's FORMAT 11
+/// struct stays as Codex ruled); never rows — a start reads them back into `Blocks::restore_kept`.
+const COMPANION_FORMAT: u32 = 1;
+
+pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Vec<u8> {
+    let mut out = Vec::with_capacity(76);
+    out.extend_from_slice(&COMPANION_FORMAT.to_le_bytes());
+    out.extend_from_slice(&at.slot.to_le_bytes());
+    out.extend_from_slice(&at.end.to_le_bytes());
+    out.extend_from_slice(&at.slab.to_le_bytes());
+    out.extend_from_slice(&at.slab_bytes.to_le_bytes());
+    out.extend_from_slice(&(at.place.at as u64).to_le_bytes());
+    out.extend_from_slice(&(at.place.len as u64).to_le_bytes());
+    out.extend_from_slice(&at.digest);
+    out
+}
+
+/// Her companion record back: `None` when the bytes are not one of ours (length or format), which loses the point —
+/// an interrupted pair is a probe, never a guess.
+pub(super) fn companion_record(bytes: &[u8]) -> Option<continuum_persona_llama::KeptAt> {
+    fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+        bytes[at..at + 4].try_into().ok().map(u32::from_le_bytes)
+    }
+    fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+        bytes[at..at + 8].try_into().ok().map(u64::from_le_bytes)
+    }
+    if bytes.len() != 76 || u32_at(bytes, 0)? != COMPANION_FORMAT {
+        return None;
+    }
+    Some(continuum_persona_llama::KeptAt {
+        slot: u32_at(bytes, 4)?,
+        end: u64_at(bytes, 8)?,
+        slab: u32_at(bytes, 16)?,
+        slab_bytes: u64_at(bytes, 20)?,
+        place: continuum_blocks::slab::Place { at: u64_at(bytes, 28)? as usize, len: u64_at(bytes, 36)? as usize },
+        digest: bytes[44..76].try_into().ok()?,
+    })
+}
+
 /// Her token history, as the manifest names it: raw `i32`s in their own file, `count` of them, one write of the bytes
 /// she holds, never an encoding.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -186,17 +262,18 @@ pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], writ
 /// The files in `dir` that `manifest` does not name: removable once it is published. Records, KV files
 /// and token histories (and a record's own staging), never a custody lock or the live directory.
 fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<PathBuf>> {
-    let named: HashSet<&str> = manifest.iter().flat_map(PreservedMind::files).collect();
+    let named: HashSet<String> = manifest.iter().flat_map(PreservedMind::files).collect();
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         // every file of ours is named in UTF-8: any other name is not ours to sweep
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
-        // `.ckpr` (card ef91d28c) is a runtime rung's file, never named by any manifest: every publish reclaims the
-        // ones this run's ladder left and the ones dead runs left; what cleanup cannot do rides this function's own
-        // channel — named, never fatal. A copy of us stopping beside a serving core would sweep her live rungs with
-        // it too: her next rewind refuses by type — a depth lost, never corruption.
-        let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".ckpr"].iter().any(|suffix| name.ends_with(suffix));
+        // `.kept` (card ef91d28c) is a sealed point's companion record, named beside its `.ckp` through the one file
+        // owner; a manifest that names the pair protects both, and an interrupted pair's half is ours-and-unnamed, so
+        // every publish reclaims it. `.ckpr` was a file-cooled rung's file under the interim slice (#6451), since
+        // replaced by an extent of her slab; no manifest names one and this build writes none, so dead runs' leftovers
+        // ride the same channel. What cleanup cannot do rides this function's own channel — named, never fatal.
+        let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".kept", ".kept.tmp", ".ckpr"].iter().any(|suffix| name.ends_with(suffix));
         if ours && !named.contains(name) {
             out.push(path);
         }
@@ -205,10 +282,18 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
 }
 
 impl PreservedMind {
-    /// Every file of hers the manifest names.
-    fn files(&self) -> impl Iterator<Item = &str> {
-        let checkpoints = self.checkpoints.iter().map(|checkpoint| checkpoint.file.as_str());
-        std::iter::once(self.record.as_str()).chain(self.kv.as_deref()).chain([self.tokens.name.as_str()]).chain(checkpoints)
+    /// Every file of hers the manifest names, and every companion record derived from a checkpoint's name (card
+    /// ef91d28c): a sealed point stands on two files — its `.ckp` header and its `.kept` record — and neither may be
+    /// swept while her entry does.
+    fn files(&self) -> Vec<String> {
+        let mut out = vec![self.record.clone()];
+        out.extend(self.kv.iter().cloned());
+        out.push(self.tokens.name.clone());
+        for checkpoint in &self.checkpoints {
+            out.push(checkpoint.file.clone());
+            out.push(companion_name(&checkpoint.file));
+        }
+        out
     }
 }
 
@@ -483,13 +568,14 @@ mod tests {
 
     // what this catches: publishing removing a file the manifest names (her record, KV file or history),
     // removing a custody lock (deleting a lock file races the next locker), or leaving a file it no
-    // longer names to fill the disk (her checkpoint of an older generation, or a torn one, included).
-    // After a publish only the named files and the locks remain.
+    // longer names to fill the disk (her checkpoint of an older generation, a torn one, a sealed point's
+    // companion whose entry was lost — Codex on #6451's interrupted pair — and a dead run's `.ckpr` are
+    // all included). After a publish only the named files, their derived companions, and the locks remain.
     #[test]
     fn a_publish_removes_only_what_it_no_longer_names() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
-        let files = ["a.g1.cpb", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "a.g2.ckp", "a.g1.kv", "a.g1.tok", "a.g1.ckp", "a.g2.ckp.tmp", "b.g1.cpb", "b.g2.cpb.tmp", "a.custody"];
+        let files = ["a.g1.cpb", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "a.g2.ckp", "a.g1.kv", "a.g1.tok", "a.g1.ckp", "a.g2.ckp.tmp", "b.g1.cpb", "b.g2.cpb.tmp", "a.custody", "a.g2.kept", "b.g1.kept", "a.g0.ckpr"];
         for file in files {
             std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
         }
@@ -498,6 +584,6 @@ mod tests {
         assert!(kept.is_empty(), "{kept:?}");
         let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();
-        assert_eq!(left, ["a.custody", "a.g2.ckp", "a.g2.cpb", "a.g2.kv", "a.g2.tok", "b.g1.cpb"].map(str::to_owned));
+        assert_eq!(left, ["a.custody", "a.g2.ckp", "a.g2.cpb", "a.g2.kept", "a.g2.kv", "a.g2.tok", "b.g1.cpb"].map(str::to_owned));
     }
 }

@@ -15,10 +15,12 @@ use std::path::PathBuf;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::TierRefusal;
-use continuum_persona_llama::{Blocks, HandOverRefusal, UnifiedTier};
+use continuum_persona_llama::{Blocks, HandOverRefusal, KeptAt, Seal, UnifiedTier};
 use llama::{PersonaCheckpoint, PersonaRefusal};
 
-use super::{CheckpointSlot, Generation, Preserved, PreservedCheckpoint, PreservedMind, Tokens};
+use crate::inference::backends::persona_scheduler::driver::history::CheckpointBody;
+
+use super::{companion_bytes, companion_name, companion_record, CheckpointSlot, Generation, Preserved, PreservedCheckpoint, PreservedMind, Tokens};
 
 /// Bytes of one token in her history file: a raw `i32`.
 const TOKEN_BYTES: usize = std::mem::size_of::<i32>();
@@ -73,16 +75,17 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub blocks: Blocks,
     pub held: &'a [i32],
     /// Every checkpoint she keeps under the genes her blocks were computed under.
-    pub checkpoints: Vec<LeavingCheckpoint<'a>>,
+    pub checkpoints: Vec<LeavingCheckpoint>,
     /// The generation her blocks end with, while they do (`History::ends_with`).
     pub answered: Option<(crate::ai::RequestId, usize)>,
 }
 
-/// Her checkpoint as a stop hands it over: its rows, the tokens it holds through (exclusive end), and its place.
-pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint<'a> {
-    pub blocks: &'a PersonaCheckpoint,
+/// Her checkpoint as a stop hands it over: its body — a warm handle with rows of its own, or her header plus the
+/// committed extent her taken rows lie in (card ef91d28c) — the tokens it holds through (exclusive end), and its place.
+pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint {
     pub end: usize,
     pub slot: CheckpointSlot,
+    pub body: CheckpointBody,
 }
 
 /// What a restore brings back: her blocks, her token history, and each of her checkpoints that came back too.
@@ -92,11 +95,13 @@ pub(in crate::inference::backends::persona_scheduler) struct Restored {
     pub checkpoints: Vec<RestoredCheckpoint>,
 }
 
-/// Her checkpoint back from a restart, bound to her restored cells, with its place.
+/// Her checkpoint back from a restart, bound to her restored cells, with its place: a warm handle read from her `.ckp`
+/// file as ever, or — when her stop sealed it and its companion record came back whole — her header plus the adopted
+/// extent her rows lie in (card ef91d28c).
 pub(in crate::inference::backends::persona_scheduler) struct RestoredCheckpoint {
-    pub blocks: PersonaCheckpoint,
     pub end: usize,
     pub slot: CheckpointSlot,
+    pub body: CheckpointBody,
 }
 
 /// Why her checkpoint did not cross a restart. Her blocks and history do either way; only the rewind past
@@ -109,6 +114,8 @@ enum CheckpointLoss {
     Position { pos: Option<u32>, end: usize },
     #[error("no memory for its rows")]
     NoMemory,
+    #[error("a taken point's handle says nothing of itself")]
+    NoHeader,
     #[error(transparent)]
     Fork(#[from] PersonaRefusal),
     #[error(transparent)]
@@ -149,16 +156,63 @@ impl Preserved {
             return Err(RestoreRefusal::KvGone { path: path.clone() }); // cold: refusal path of a restore
         }
         let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
-        // each checkpoint alone: one that does not come back is a probe, and the rest still do
-        let checkpoints = mind.checkpoints.iter().filter_map(|kept| {
+        // each checkpoint alone: one that does not come back is a probe, and the rest still do. A sealed point's
+        // companion record — derived from her `.ckp` name through the one file owner (Codex's Q2 ruling) — says which
+        // slab file its rows lie in; an interrupted pair (one of the two files there) loses its point by probe, never
+        // her blocks or history. All sealed points are adopted by ONE `restore_kept` call: a second for a slab already
+        // live is refused, and each header read back is verified against the recorded digest before any rewind could
+        // read its rows — a mismatch loses that point, probed, and the rest still come back.
+        let lost = |slot: CheckpointSlot, end: usize, why: String| {
+            continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, slot = ?slot, why = %why, "a checkpoint of hers did not come back; a rewind past it re-prefills from the one below")
+        }; // cold: a restore-time loss, once per point that does not come back
+        let mut restored: Vec<Option<RestoredCheckpoint>> = mind.checkpoints.iter().map(|_| None).collect();
+        let mut sealed_ats: Vec<(usize, KeptAt)> = Vec::new();
+        for (at, kept) in mind.checkpoints.iter().enumerate() {
             let end = kept.end as usize;
-            let restored = self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len());
-            restored
-                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, slot = ?kept.slot, why = %lost, "a checkpoint of hers did not come back; a rewind past it re-prefills from the one below"))
-                .ok()
-                .map(|blocks| RestoredCheckpoint { blocks, end, slot: kept.slot })
-        }).collect(); // cold: a restore from disk at engine start
-        Ok(Restored { blocks, held, checkpoints })
+            match std::fs::read(self.path(&companion_name(&kept.file))) {
+                Ok(bytes) => match companion_record(&bytes) {
+                    Some(record) => sealed_ats.push((at, record)), // her rows are adopted below, once for the stream
+                    None => lost(kept.slot, end, "her companion record is not one of ours".to_string()),
+                },
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                    // no companion: a warm entry, as ever — read back into her restored blocks
+                    match self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len()) {
+                        Ok(handle) => restored[at] = Some(RestoredCheckpoint { body: CheckpointBody::Warm(handle), end, slot: kept.slot }),
+                        Err(reason) => lost(kept.slot, end, reason.to_string()),
+                    }
+                }
+                Err(source) => lost(kept.slot, end, format!("her companion record could not be read: {source}")),
+            }
+        }
+        if !sealed_ats.is_empty() {
+            let ats: Vec<KeptAt> = sealed_ats.iter().map(|(_, at)| *at).collect(); // cold: a restore from disk at engine start
+            let taken = blocks.restore_kept(&ats, &self.dir, mind.generation);
+            for refused in taken.lost {
+                for point in refused.points {
+                    continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = point.end, slot = point.slot, why = %refused.why, "a checkpoint of hers did not come back; a rewind past it re-prefills from the one below"); // cold: a restore-time loss
+                }
+            }
+            for point in taken.points {
+                let Some((entry, record)) = sealed_ats.iter().find(|(_, recorded)| recorded.slot == point.at.slot && recorded.end == point.at.end) else { continue }; // a point with no entry of hers binds to nothing — cold: never today
+                let (kept, end) = (&mind.checkpoints[*entry], record.end as usize);
+                // Her header file read back binds the handle to her restored cells exactly as a take would (the fork's
+                // file version 3 says where the rows are); the digest then proves these are the rows her stop sealed.
+                let bound = self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len())
+                    .and_then(|handle| handle.header().map(|header| (handle, header)).ok_or(CheckpointLoss::NoHeader));
+                match bound {
+                    Ok((handle, header)) => {
+                        let seal = Seal { generation: mind.generation, mind: MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) }, slot: record.slot, end: record.end, basis: &mind.basis, header };
+                        if point.sealed_by(&seal) {
+                            restored[*entry] = Some(RestoredCheckpoint { body: CheckpointBody::Sealed { blocks: handle, rows: point.rows }, end, slot: kept.slot });
+                        } else {
+                            lost(kept.slot, end, "her rows are not the ones her stop sealed".to_string()); // the extent drops with this arm: its run returns to her slab
+                        }
+                    }
+                    Err(reason) => lost(kept.slot, end, reason.to_string()),
+                }
+            }
+        }
+        Ok(Restored { blocks, held, checkpoints: restored.into_iter().flatten().collect() }) // cold: a restore from disk at engine start
     }
 
     /// Her checkpoint from `kept`, read into her restored blocks and holding exactly its end within her history.
@@ -189,7 +243,7 @@ impl Preserved {
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoints, answered } = her;
+        let Leaving { persona, epoch, basis, genes, mut blocks, held, checkpoints, answered } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
@@ -197,15 +251,60 @@ impl Preserved {
         // her checkpoints before her blocks go: the fork checks each against them as they are; one that is not written
         // is a probe, and the rest still go
         let began = std::time::Instant::now();
-        let bytes: u64 = checkpoints.iter().map(|kept| kept.blocks.bytes() as u64).sum();
-        let checkpoints: Vec<PreservedCheckpoint> = checkpoints.into_iter().filter_map(|kept| {
-            let file = generation.checkpoint(persona, kept.end);
-            let written = holds_exactly(kept.blocks, kept.end, held.len()).and_then(|()| blocks.hand_over_checkpoint(kept.blocks, &self.path(&file), generation.number()).map_err(CheckpointLoss::from));
-            written
-                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = kept.end as u64, slot = ?kept.slot, why = %lost, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"))
-                .ok()
-                .map(|()| PreservedCheckpoint { file, end: kept.end as u64, slot: kept.slot })
-        }).collect(); // cold: a hand-over to disk at a stop or fault
+        // A sealed point crosses this stop as its extent does (card ef91d28c; Codex on #6451: no new fork verb — a
+        // start reads the header back and rewinds from the adopted extent's bytes). Her `.ckp` header file is written
+        // first while the fork still checks it against her blocks as they are, then every surrendered extent goes to
+        // `Blocks::hand_over_kept` in one call: each point ends kept or lost by name, and each kept point's companion
+        // record is durable beside its header before the manifest can name them (Codex's Q2 ruling). Her warm
+        // boundaries cross as ever; nothing of hers is read into memory for any handover.
+        let generation_number = generation.number();
+        let bytes: u64 = checkpoints.iter().map(|kept| match &kept.body { CheckpointBody::Warm(warm) => warm.bytes() as u64, CheckpointBody::Sealed { rows, .. } => rows.len() as u64 }).sum(); // cold: a stop, once per mind
+        let mut sealed: Vec<continuum_persona_llama::Leaving<'_>> = Vec::new();
+        let mut crossed: Vec<PreservedCheckpoint> = Vec::new();
+        for LeavingCheckpoint { end, slot, body } in checkpoints {
+            match body {
+                CheckpointBody::Warm(warm) => {
+                    let file = generation.checkpoint(persona, end);
+                    let written = holds_exactly(&warm, end, held.len()).and_then(|()| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from));
+                    match written {
+                        Ok(()) => crossed.push(PreservedCheckpoint { file, end: end as u64, slot }),
+                        Err(lost) => continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end as u64, slot = ?slot, why = %lost, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"), // cold: a stop-time loss, once per point that would not write
+                    }
+                }
+                CheckpointBody::Sealed { blocks: warm, rows } => {
+                    let file = generation.checkpoint(persona, end);
+                    let written = holds_exactly(&warm, end, held.len())
+                        .and_then(|()| warm.header().ok_or(CheckpointLoss::NoHeader))
+                        .and_then(|header| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from).map(|()| header));
+                    match written {
+                        Ok(header) => sealed.push(continuum_persona_llama::Leaving {
+                            seal: Seal { generation: generation_number, mind: MindId { persona: PersonaId(persona), epoch: Epoch(epoch) }, slot: slot.index(), end: end as u64, basis: &basis, header },
+                            rows,
+                        }),
+                        // A point that would not write loses by probe; its extent drops with this arm and its run
+                        // returns to her slab. Her `.ckp` was never written, so no pair is interrupted here.
+                        Err(lost) => continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end as u64, slot = ?slot, why = %lost, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"), // cold: a stop-time loss, once per point that would not write
+                    }
+                }
+            }
+        }
+        let handed = blocks.hand_over_kept(sealed, &self.dir, generation_number); // cold: a hand-over to disk at a stop or fault
+        for at in handed.kept {
+            let Some(slot) = CheckpointSlot::from_index(at.slot) else { continue }; // a number we did not issue is not ours — cold: never today
+            let file = generation.checkpoint(persona, at.end as usize);
+            match continuum_host::durable::write_replace(&self.path(&companion_name(&file)), &companion_bytes(&at)) {
+                Ok(()) => crossed.push(PreservedCheckpoint { file, end: at.end, slot }),
+                // The pair is interrupted: the manifest names neither file, and the header this publish's sweep
+                // reclaims — one point lost by probe, never her blocks.
+                Err(source) => continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = at.end, slot = at.slot, why = %source, "a sealed point's companion record was not written; the point does not cross this stop"), // cold: a stop-time loss, once per refused write
+            }
+        }
+        for refused in handed.lost {
+            for point in refused.points {
+                continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = point.end, slot = point.slot, why = %refused.why, "a sealed point did not cross this stop; a rewind past it after the restart re-prefills from the one below"); // cold: a stop-time loss
+            }
+        }
+        let checkpoints = crossed; // cold: every point the manifest will name is durable beside its header before it can
         continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
