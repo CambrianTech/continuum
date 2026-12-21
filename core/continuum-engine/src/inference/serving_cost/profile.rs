@@ -48,10 +48,18 @@ pub struct BucketStat {
     pub step_latency: Nanos,
     /// Each step's elapsed time over its rows: the amortized cost of a row, never a latency.
     pub row_cost: Nanos,
+    /// The sum of each step's offset from its window's first id: where in the window this width ran,
+    /// so a comparison can see when widths ran in one order only (`verdict`).
+    pub offsets: u64,
 }
 
 impl BucketStat {
-    const EMPTY: Self = Self { steps: 0, decoded: 0, service_ns: 0, step_latency: Nanos::EMPTY, row_cost: Nanos::EMPTY };
+    const EMPTY: Self = Self { steps: 0, decoded: 0, service_ns: 0, step_latency: Nanos::EMPTY, row_cost: Nanos::EMPTY, offsets: 0 };
+
+    /// The mean offset of this width's steps in its window, in ids; `None` with no step.
+    pub fn mean_offset(&self) -> Option<f64> {
+        (self.steps > 0).then(|| self.offsets as f64 / f64::from(self.steps))
+    }
 
     /// Total successful decoded rows over summed service time, in rows per second.
     pub fn rate(&self) -> Option<f64> {
@@ -140,6 +148,7 @@ impl Profile {
         stat.service_ns = stat.service_ns.saturating_add(elapsed);
         stat.step_latency.add(elapsed, 1);
         stat.row_cost.add(elapsed / u64::from(step.decoded.get()), step.decoded.get());
+        stat.offsets = stat.offsets.saturating_add(batch - self.from_batch);
         Ok(())
     }
 

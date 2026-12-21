@@ -115,15 +115,16 @@ impl ServingDaemonModule {
         // unclamped roster seats nothing that does not fit.
         let knee = model_for_knee.as_deref().and_then(crate::inference::decode_knee::knee_for);
         if knee.is_none() {
-            static SAID: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+            // the model last said: `None` until the first saying, so an unknown model is said too
+            static SAID: parking_lot::Mutex<Option<Option<String>>> = parking_lot::Mutex::new(None);
             let mut said = SAID.lock();
-            if said.as_deref() != model_for_knee.as_deref() {
+            if said.as_ref() != Some(&model_for_knee) {
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.decode_knee.unmeasured",
                     model = ?model_for_knee,
                     "no decode knee measured for this model: the roster stands, unclamped, until its own engine measures one"
                 );
-                *said = model_for_knee.clone();
+                *said = Some(model_for_knee.clone());
             }
         }
         // THE PREFILL KNEE (card d4d2ef4a): on a CPU seat the shared prefill rate, not memory

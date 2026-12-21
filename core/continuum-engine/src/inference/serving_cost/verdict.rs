@@ -46,6 +46,9 @@ pub enum WidthVerdict {
     Alone { width: NonZeroU16 },
     /// Too few windows ran every width.
     Insufficient { widths: Vec<NonZeroU16>, matched: usize, need: usize },
+    /// Two widths ran in one order only across the matched windows (`first` always before
+    /// `second`): a drift within the window cannot be told from a width effect, so no verdict.
+    Unbalanced { first: NonZeroU16, second: NonZeroU16 },
     /// The newest matched window's lead falls outside what the earlier ones predicted.
     Unstable { over: NonZeroU16, held_out_error: f64, bound: f64 },
     /// Some lead's bound reaches zero: no width is proven better.
@@ -65,9 +68,26 @@ fn spread(xs: &[f64]) -> Option<(f64, f64)> {
     Some((mean, (var / n as f64).sqrt()))
 }
 
-/// Each width's rate in `window` at `stratum`, when the window ran all of `widths`.
-fn matched(window: &Window, stratum: Stratum, widths: &[NonZeroU16]) -> Option<Vec<f64>> {
-    widths.iter().map(|&w| window.bucket(stratum, w).and_then(|b| b.rate())).collect()
+/// Each width's rate and mean offset in `window` at `stratum`, when the window ran all of `widths`.
+fn matched(window: &Window, stratum: Stratum, widths: &[NonZeroU16]) -> Option<Vec<(f64, f64)>> {
+    widths.iter().map(|&w| window.bucket(stratum, w).and_then(|b| b.rate().zip(b.mean_offset()))).collect()
+}
+
+/// The first pair of widths that ran in one order only across `rows`, if any.
+fn one_order(rows: &[Vec<(f64, f64)>], widths: &[NonZeroU16]) -> Option<(NonZeroU16, NonZeroU16)> {
+    for a in 0..widths.len() {
+        for b in a + 1..widths.len() {
+            let before = rows.iter().filter(|r| r[a].1 < r[b].1).count();
+            let after = rows.iter().filter(|r| r[a].1 > r[b].1).count();
+            match (before, after) {
+                (0, 0) => return Some((widths[a], widths[b])), // interleaved to the same mean: no order evidence either way
+                (_, 0) => return Some((widths[a], widths[b])),
+                (0, _) => return Some((widths[b], widths[a])),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// The verdict for `stratum` in `profile`.
@@ -83,15 +103,20 @@ pub fn verdict(profile: &Profile, stratum: Stratum) -> WidthVerdict {
         [width] => return WidthVerdict::Alone { width: *width },
         _ => {}
     }
-    let rows: Vec<Vec<f64>> = profile.windows().filter_map(|w| matched(w, stratum, &widths)).collect();
+    let rows: Vec<Vec<(f64, f64)>> = profile.windows().filter_map(|w| matched(w, stratum, &widths)).collect();
     if rows.len() < REPLICATES {
         return WidthVerdict::Insufficient { widths, matched: rows.len(), need: REPLICATES };
     }
-    let mean_of = |i: usize| rows.iter().map(|r| r[i]).sum::<f64>() / rows.len() as f64;
+    if let Some((first, second)) = one_order(&rows, &widths) {
+        return WidthVerdict::Unbalanced { first, second };
+    }
+    // the leader is chosen on the earlier windows only, so the newest is truly held out
+    let earlier_rows = &rows[..rows.len() - 1];
+    let mean_of = |i: usize| earlier_rows.iter().map(|r| r[i].0).sum::<f64>() / earlier_rows.len() as f64;
     let leader = (0..widths.len()).max_by(|&a, &b| mean_of(a).total_cmp(&mean_of(b))).unwrap_or(0); // unwrap_or: two or more widths by the match above
     let mut leads = Vec::with_capacity(widths.len() - 1);
     for other in (0..widths.len()).filter(|&i| i != leader) {
-        let diffs: Vec<f64> = rows.iter().map(|r| r[leader] - r[other]).collect();
+        let diffs: Vec<f64> = rows.iter().map(|r| r[leader].0 - r[other].0).collect();
         let (earlier, newest) = diffs.split_at(diffs.len() - 1);
         let (Some((earlier_mean, earlier_se)), Some((mean, se))) = (spread(earlier), spread(&diffs)) else {
             return WidthVerdict::Insufficient { widths, matched: rows.len(), need: REPLICATES };
@@ -142,7 +167,7 @@ mod tests {
         assert_eq!(verdict(&profile(100, 4), STRATUM), WidthVerdict::Unmeasured);
         assert_eq!(verdict(&ran(&[&[(2, 50)], &[(2, 50)], &[(2, 50)]]), STRATUM), WidthVerdict::Alone { width: w(2) });
         assert_eq!(
-            verdict(&ran(&[&[(1, 40), (2, 50)], &[(1, 40), (2, 50)]]), STRATUM),
+            verdict(&ran(&[&[(1, 40), (2, 50)], &[(2, 50), (1, 40)]]), STRATUM),
             WidthVerdict::Insufficient { widths: vec![w(1), w(2)], matched: 2, need: REPLICATES }
         );
     }
@@ -155,18 +180,29 @@ mod tests {
         assert_eq!(verdict(&p, STRATUM), WidthVerdict::Insufficient { widths: vec![w(1), w(2)], matched: 0, need: REPLICATES });
     }
 
+    // what this catches (Codex's review of c26fb95c41, within_window_order_drift): the box speeding
+    // up across each window while width 1 always runs first reads as width 2 winning, and the
+    // reverse order as width 1 winning; with no width effect, one order only is no verdict.
+    #[test]
+    fn widths_that_ran_in_one_order_only_get_no_verdict() {
+        // the same per-row time for both widths: 2 rows at 2 x 9 ms equals 1 row at 9 ms
+        let drift = |a: u16, b: u16| ran(&[&[(a, 10 * u64::from(a)), (b, 9 * u64::from(b))], &[(a, 10 * u64::from(a)), (b, 9 * u64::from(b))], &[(a, 10 * u64::from(a)), (b, 9 * u64::from(b))]]);
+        assert_eq!(verdict(&drift(1, 2), STRATUM), WidthVerdict::Unbalanced { first: w(1), second: w(2) });
+        assert_eq!(verdict(&drift(2, 1), STRATUM), WidthVerdict::Unbalanced { first: w(2), second: w(1) });
+    }
+
     // what this catches: a winner picked on overlapping leads, and a lead whose newest matched
     // window contradicts the earlier ones.
     #[test]
     fn a_width_wins_only_on_a_bounded_paired_lead_its_held_out_window_predicted() {
         // width 2: 2 rows in 50 ms = 40 rows/s against width 1's 25 rows/s at 40 ms
-        let lead = ran(&[&[(1, 40), (2, 50)], &[(1, 39), (2, 49)], &[(1, 40), (2, 51)], &[(1, 41), (2, 50)]]);
+        let lead = ran(&[&[(1, 40), (2, 50)], &[(2, 49), (1, 39)], &[(1, 40), (2, 51)], &[(2, 50), (1, 41)]]);
         assert!(matches!(verdict(&lead, STRATUM), WidthVerdict::Measured { width, .. } if width == w(2)), "{:?}", verdict(&lead, STRATUM));
 
-        let overlap = ran(&[&[(1, 40), (2, 80)], &[(1, 80), (2, 60)], &[(1, 50), (2, 90)], &[(1, 70), (2, 70)]]);
+        let overlap = ran(&[&[(1, 40), (2, 80)], &[(2, 60), (1, 80)], &[(1, 50), (2, 90)], &[(2, 70), (1, 70)]]);
         assert!(matches!(verdict(&overlap, STRATUM), WidthVerdict::Undecided { .. }), "{:?}", verdict(&overlap, STRATUM));
 
-        let jumped = ran(&[&[(1, 40), (2, 50)], &[(1, 40), (2, 50)], &[(1, 41), (2, 50)], &[(1, 40), (2, 20)]]);
+        let jumped = ran(&[&[(1, 40), (2, 50)], &[(2, 50), (1, 40)], &[(1, 41), (2, 50)], &[(2, 20), (1, 40)]]);
         assert!(matches!(verdict(&jumped, STRATUM), WidthVerdict::Unstable { over, .. } if over == w(1)), "{:?}", verdict(&jumped, STRATUM));
     }
 }
