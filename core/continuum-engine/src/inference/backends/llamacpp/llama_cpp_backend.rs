@@ -441,8 +441,8 @@ impl LlamaCppBackend {
 
     /// Model's embedded chat template (Jinja-style string). Used by
     /// adapters to render messages through `llama::render_chat`. None
-    /// means the model carries no template — caller decides what to do
-    /// (error, default, etc.) instead of a silent fallback.
+    /// means the model carries no template — callers answer that with an
+    /// error or a repaired artifact; a default format is never served.
     pub fn model_chat_template(&self) -> Option<String> {
         self.model.chat_template()
     }
@@ -452,7 +452,8 @@ impl LlamaCppBackend {
     /// templates load once, at the first turn, and decide there: a GGUF carrying its default OR its
     /// named `tool_use` template loads its own (common/chat promotes a lone named one to default,
     /// and any override would mask it); only a GGUF with neither takes `fallback_template`, which is
-    /// asked for at that one init and never per turn. The lock is held for the render alone, so it
+    /// asked for at that one init and never per turn; with neither and no fallback the templates refuse — upstream's
+    /// chatml renders no reasoning and no tools (Soren's qwen3.5-4b-code-forged, chat_said 9d2d4c883f). The lock is held for the render alone, so it
     /// is released before decode. The returned render keeps its parser for every partial and the
     /// final parse of this request.
     pub fn render_chat_turn(
@@ -464,7 +465,7 @@ impl LlamaCppBackend {
         let templates = self
             .chat
             .get_or_init(|| {
-                let native = self.model.has_chat_template(None) || self.model.has_chat_template(Some(c"tool_use"));
+                let native = self.model.has_chat_format();
                 let fallback = if native { None } else { fallback_template() };
                 llama::ChatTemplates::new(&self.model, fallback.as_deref()).map(Mutex::new)
             })
