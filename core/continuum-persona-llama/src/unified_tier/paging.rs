@@ -29,14 +29,32 @@ impl UnifiedTier<'_, '_> {
     pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> Price {
         let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
         let Some(blocks) = blocks else { return Price { reach, resident: None } }; // her first bind: nothing of hers is resident
-        let resident = match blocks.native.residency().pages() {
-            Ok(pages) => Some(resident_of(&pages)),
+        match blocks.native.residency().pages() {
+            // her reach in her own pages' bytes, the same account her residency is read in
+            Ok(pages) => Price { reach: reach_in_pages(&pages, self.page_rows, rows, reach), resident: Some(resident_of(&pages)) },
             // freed: nothing of hers is resident. Unreadable: her bind requests every page, so her reach is her arrival,
             // and that bind's `missed` row carries the refusal.
-            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => None,
-        };
-        Price { reach, resident }
+            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => Price { reach, resident: None },
+        }
     }
+}
+
+/// The bytes of the pages `rows` reach as the fork measures each (`Page::bytes`): a page her rows have not reached yet
+/// costs the largest page she has, or `estimate`'s share of one where she has none. Pricing a reached page from the
+/// whole storage's proportion counted her unpaged state in every page: on the M5 (2026-12-21) every resident read
+/// short 4,136,960 bytes a page she already held, so each of 2,700 binds in 25 minutes waited on the pager's answer
+/// (p50 268 ms) for nothing.
+fn reach_in_pages(pages: &[llama::Page], page_rows: Option<std::num::NonZeroU32>, rows: usize, estimate: u64) -> u64 {
+    let Some(page) = page_rows else { return estimate }; // wrapped whole: one storage, priced whole
+    if pages.is_empty() {
+        return estimate;
+    }
+    let reached = (rows as u64).div_ceil(u64::from(page.get())).max(1).min(pages.len() as u64); // usize to u64: lossless
+    let unreached = match pages.iter().map(|page| page.bytes).max() {
+        Some(largest) if largest > 0 => largest,
+        Some(_) | None => estimate / reached,
+    };
+    pages.iter().take(reached as usize).map(|page| if page.bytes > 0 { page.bytes } else { unreached }).sum() // u64 to usize: at most pages.len()
 }
 
 /// The bytes of a `window`-row storage of `storage` bytes that `rows` rows reach: whole pages where it is paged, and at
@@ -170,5 +188,22 @@ mod tests {
         assert_eq!(reach_bytes(storage, 262_144, page, 900_000), storage, "never past her window");
         assert_eq!(reach_bytes(storage, 262_144, None, 23), storage, "wrapped whole");
         assert_eq!(reach_bytes(30_000_000_000, 1_048_576, page, 649_436), 30_000_000_000 / 16 * 10);
+    }
+
+    // what this catches (the M5, 2026-12-21): a resident whose six reached pages are all resident read as needing 24.8 MB,
+    // because her reach was her storage's proportion (her unpaged recurrent state spread over every page), so every
+    // switch to her waited on the KV pager's answer
+    #[test]
+    fn a_mind_whose_reached_pages_are_resident_needs_nothing() {
+        let one = 471_859_200u64; // the M5's Qwen4 page, as the fork measured it
+        let page = std::num::NonZeroU32::new(65_536);
+        let held = |n: usize, resident: bool| (0..16).map(|p| llama::Page { bytes: if p < n { one } else { 0 }, resident }).collect::<Vec<_>>();
+        let estimate = reach_bytes(7_615_938_560, 1_048_576, page, 331_635);
+        let pages = held(6, true);
+        let price = Price { reach: reach_in_pages(&pages, page, 331_635, estimate), resident: Some(resident_of(&pages)) };
+        assert_eq!(price.need(), 0, "every page she reaches is resident");
+        assert_eq!(reach_in_pages(&pages, page, 400_000, estimate), 7 * one, "a page not reached yet costs one of hers");
+        let parked = held(6, false);
+        assert_eq!(Price { reach: reach_in_pages(&parked, page, 331_635, estimate), resident: Some(resident_of(&parked)) }.need(), 6 * one);
     }
 }
