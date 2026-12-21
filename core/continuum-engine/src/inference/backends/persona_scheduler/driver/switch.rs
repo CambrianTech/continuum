@@ -13,7 +13,7 @@ impl Driver<'_, '_> {
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
     /// refused copy-out keeps the occupant's stream bound: the next mind waits, and the copy-out is
     /// retried at the start of the next turn.
-    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
+    pub(super) fn switch_to(&mut self, id: PersonaId, tenure: Tenure) -> Result<(), TurnError> {
         self.retire_previous()?;
         self.release_finished_one_off()?;
         if self.engine.active() == Some(id) {
@@ -29,7 +29,6 @@ impl Driver<'_, '_> {
             None => {
                 let first = MindId { persona: id, epoch: Epoch(1) };
                 let blocks = self.engine.blocks_for(first)?;
-                let tenure = if one_off { Tenure::OneOff } else { Tenure::Resident };
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: (), decode: tenure })
             }
         };

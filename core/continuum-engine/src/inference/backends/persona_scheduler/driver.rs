@@ -107,10 +107,11 @@ type Mind = PersonaUnit<Blocks, History, Basis, (), Tenure>;
 type Parts = PersonaParts<Blocks, History, Basis, (), Tenure>;
 
 /// How long she stays: a resident is parked between turns and preserved at a stop; a one-off (no
-/// persona) is dropped, blocks and all, when her turn ends.
+/// persona) is dropped, blocks and all, when her turn ends. A resident names whose stream this is: one citizen holds a
+/// stream per room she acts in, and who she is (her genes said on the node, her learning) is never a stream's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tenure {
-    Resident,
+    Resident { owner: PersonaId },
     OneOff,
 }
 
@@ -166,7 +167,7 @@ fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis) -> reuse::Decision {
 }
 
 fn resident(her: &Mind) -> bool {
-    her.parts().decode == Tenure::Resident
+    matches!(her.parts().decode, Tenure::Resident { .. })
 }
 
 /// The driver's state: the model, the one engine over the one context, and every mind not active.
@@ -272,7 +273,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) { // cold: a restore from disk at engine start
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
-                let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident };
+                let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident { owner: id } };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is

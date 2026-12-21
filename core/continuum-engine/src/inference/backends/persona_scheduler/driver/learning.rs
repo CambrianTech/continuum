@@ -496,7 +496,7 @@ impl Driver<'_, '_> {
 
     fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
-        if let Err(unbound) = self.switch_to(seated.mind, false) {
+        if let Err(unbound) = self.switch_to(seated.mind, super::Tenure::Resident { owner: seated.mind }) {
             return refused(format!("she could not be bound to learn: {unbound}"));
         }
         // her genes and what she holds, read while she is the active mind: a resumed mind's adapters are loaded again

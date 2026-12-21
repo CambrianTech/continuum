@@ -67,7 +67,7 @@ impl Driver<'_, '_> {
     pub(super) fn bind_lesson_stream(&mut self, seat: SeatId) -> Result<PersonaId, super::TurnError> {
         let stream = lesson_stream(seat);
         self.live_one_offs.insert(stream);
-        if let Err(unbound) = self.switch_to(stream, true) {
+        if let Err(unbound) = self.switch_to(stream, super::Tenure::OneOff) {
             self.end_lesson_stream(seat);
             return Err(unbound);
         }

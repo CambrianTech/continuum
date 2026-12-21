@@ -37,6 +37,11 @@ impl Turn {
     pub(super) fn owner(&self) -> Option<PersonaId> {
         self.req.stream.map(|stream| PersonaId(stream.owner()))
     }
+
+    /// How long the stream she runs on stays: a stream of hers is a resident of hers; a turn with none is a one-off.
+    pub(super) fn tenure(&self) -> super::Tenure {
+        self.owner().map_or(super::Tenure::OneOff, |owner| super::Tenure::Resident { owner }) // map_or: a turn naming no stream of hers is a one-off
+    }
 }
 
 /// Where a turn stands.

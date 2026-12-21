@@ -145,7 +145,7 @@ impl Driver<'_, '_> {
         // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
         // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
         if !self.parked.contains_key(&id) {
-            self.switch_to(id, false)?;
+            self.switch_to(id, super::Tenure::Resident { owner: id })?;
             if self.engine.retire_active()?.is_some() {
                 self.retire_previous()?;
             }

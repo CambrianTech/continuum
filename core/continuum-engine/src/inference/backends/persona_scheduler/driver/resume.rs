@@ -56,7 +56,8 @@ impl Driver<'_, '_> {
         if let (Some(stream), Some(store)) = (turn.req.stream, self.store.as_mut()) {
             store.rooms.served(stream.id(), stream.room());
         }
-        her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
+        // her genes are said as hers, whichever of her streams runs: the composer reads them by who she is
+        her.parts_mut().genome = basis.applied(turn.owner().map_or(basis::Holder::OneOff, |owner| basis::Holder::Resident(owner.0))); // map_or: a turn naming no stream of hers is a one-off
         turn.spent.reused = from;
         turn.spent.start = Some(start);
         // a boundary where her prefill starts (a follow appends at its seam) is kept now: no chunk ends there, so it
