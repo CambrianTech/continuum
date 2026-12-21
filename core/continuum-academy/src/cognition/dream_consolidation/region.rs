@@ -101,10 +101,6 @@ pub(super) fn consolidate_cooldown_elapsed(last_ms: Option<u64>, now: u64) -> bo
         None => true,
     }
 }
-/// Default minimum cluster size — below this an episode is not yet a pattern
-/// worth generalizing into a fact.
-const DEFAULT_MIN_CLUSTER: usize = 2;
-
 /// The consolidation/dream region — outlier B of the RAG-as-persistent-cache
 /// architecture, the most-different `BrainRegion` from the no-LLM digest.
 ///
@@ -154,9 +150,6 @@ pub struct DreamConsolidationRegion {
     pub(super) hosts: Arc<dyn HostedStays>,
     /// How many recent engrams to scan per tick for undigested experience.
     pub(super) recall_window: usize,
-    /// Smallest cluster worth distilling — a singleton episode is not yet a
-    /// pattern to generalize.
-    pub(super) min_cluster: usize,
     /// Per-persona memory of episodics already folded into a fact:
     /// clustering-input dedup so the dream does not re-spend inference on
     /// material it has already consolidated. This is an OPTIMIZATION, not the
@@ -201,18 +194,16 @@ pub struct DreamConsolidationRegion {
 static GLOBAL_DREAM_REGION: std::sync::OnceLock<Arc<DreamConsolidationRegion>> =
     std::sync::OnceLock::new();
 
-/// Receipt scheduling cache, not a curriculum or context limit. Excess pending
-/// requests remain retryable from durable credit acceptance; recent completed
-/// entries suppress replays, with engram dedup as the durable guard after eviction.
-pub(super) const REVIEW_BOUNDARY_CAPACITY: usize = 64;
+/// How many boundaries one read of the durable ledger brings back; the next page is read once these are finished.
 pub(super) const REVIEW_RECOVERY_PAGE: usize = 16;
 pub(super) const REVIEW_RECOVERY_IO_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 pub(super) const REVIEW_COMPLETION_IO_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// A hosted mind's accepted reviews: one id each, so what her own work earned bounds them.
 #[derive(Default)]
 pub(super) struct ReviewBoundaries {
     pub(super) pending: HashSet<Uuid>,
-    pub(super) completed: VecDeque<Uuid>,
+    pub(super) completed: HashSet<Uuid>,
     pub(super) recovery_after: Option<String>,
     pub(super) recovery_initialized: bool,
 }
@@ -248,7 +239,6 @@ impl DreamConsolidationRegion {
             source,
             hosts,
             recall_window: DEFAULT_RECALL_WINDOW,
-            min_cluster: DEFAULT_MIN_CLUSTER,
             consolidated: Arc::new(Mutex::new(HashMap::new())),
             passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),
@@ -271,7 +261,6 @@ impl DreamConsolidationRegion {
     pub fn review_boundary_pending(&self, persona: Uuid, review: Uuid) -> bool {
         self.review_boundaries
             .lock()
-            .unwrap()
             .get(&persona)
             .is_some_and(|r| r.pending.contains(&review))
     }
@@ -285,15 +274,10 @@ impl DreamConsolidationRegion {
             return false;
         }
         let inserted = {
-            let mut all = self.review_boundaries.lock().unwrap(); // JUSTIFIED: receipt sets are only changed synchronously under this owner.
+            let mut all = self.review_boundaries.lock();
             all.retain(|id, _| live.contains(id));
             let receipts = all.entry(persona).or_default();
             if receipts.completed.contains(&acceptance) || receipts.pending.contains(&acceptance) {
-                return false;
-            }
-            if receipts.pending.len() >= REVIEW_BOUNDARY_CAPACITY {
-                continuum_base::probe!(class = "dream.review_boundary_deferred", persona = %persona,
-                    acceptance = %acceptance, "receipt scheduling cache full; durable acceptance remains retryable");
                 return false;
             }
             receipts.pending.insert(acceptance)

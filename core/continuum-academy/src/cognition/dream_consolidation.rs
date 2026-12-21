@@ -26,10 +26,11 @@
 //! exact anti-pattern this codebase forbids
 //! (`[[no-hardcoded-heuristics-to-steer-cognition]]`).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -125,10 +126,10 @@ fn sleep() -> TickOutcome {
 }
 
 /// Cluster episodics that share a recall key. Each engram lands in at most one
-/// cluster (its FIRST recall key — deterministic), and only clusters of at least
-/// `min_cluster` survive. Mechanical grouping; the learned step is the
+/// cluster (its FIRST recall key — deterministic), and only a key that recurs is a pattern: one
+/// episode is not. Mechanical grouping; the learned step is the
 /// distillation, not this.
-fn cluster_by_recall_key(episodics: &[Engram], min_cluster: usize) -> Vec<Vec<Engram>> {
+fn cluster_by_recall_key(episodics: &[Engram]) -> Vec<Vec<Engram>> {
     let mut buckets: BTreeMap<String, Vec<Engram>> = BTreeMap::new();
     for e in episodics {
         if let Some(key) = e.recall_keys.first() {
@@ -137,7 +138,7 @@ fn cluster_by_recall_key(episodics: &[Engram], min_cluster: usize) -> Vec<Vec<En
     }
     buckets
         .into_values()
-        .filter(|bucket| bucket.len() >= min_cluster)
+        .filter(|bucket| bucket.len() > 1)
         .collect()
 }
 

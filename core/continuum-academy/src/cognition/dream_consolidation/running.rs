@@ -42,6 +42,8 @@ pub(super) enum Unfinished {
     Undistilled(DistillError),
     /// The fact was produced and her memory did not take it.
     Unadmitted,
+    /// Neither the served engine nor her adapter says how much one generation can read.
+    NoWindow,
     /// The training command did not take her received lessons.
     Undispatched,
 }
@@ -57,6 +59,7 @@ impl Unfinished {
             Self::Undistilled(DistillError::Unmeasured) => "unmeasured",
             Self::Undistilled(DistillError::Schema(_)) => "schema",
             Self::Unadmitted => "unadmitted",
+            Self::NoWindow => "no_window",
             Self::Undispatched => "undispatched",
         }
     }
@@ -110,13 +113,18 @@ pub(super) enum Until {
 impl Until {
     /// `engine` and `after`: the ready watch, and the engine that was ready when the pass began.
     pub(super) fn of(why: &Unfinished, engine: &EngineReady, after: Option<Incarnation>) -> Self {
-        let Unfinished::Undistilled(DistillError::Inference(refused)) = why else { return Self::Asked };
+        let later_engine = || match engine {
+            Some(ready) => Self::Engine { ready: ready.clone(), after }, // cold: a failed pass, its own receiver
+            None => Self::Asked, // no engine owner to hear from: unknown, never read as recovered
+        };
+        let refused = match why {
+            Unfinished::NoWindow => return later_engine(),
+            Unfinished::Undistilled(DistillError::Inference(refused)) => refused,
+            Unfinished::Undistilled(_) | Unfinished::Unadmitted | Unfinished::Undispatched => return Self::Asked,
+        };
         match refused {
             InferenceError::NoPlace { bytes, tier, consumer } => Self::Room { bytes: *bytes as u64, tier: *tier, consumer: *consumer },
-            InferenceError::Unavailable(_) | InferenceError::Transient(_) | InferenceError::StreamCut { .. } => match engine {
-                Some(ready) => Self::Engine { ready: ready.clone(), after }, // cold: a failed pass, its own receiver
-                None => Self::Asked, // no engine owner to hear from: unknown, never read as recovered
-            },
+            InferenceError::Unavailable(_) | InferenceError::Transient(_) | InferenceError::StreamCut { .. } => later_engine(),
             InferenceError::ContextExceeded { .. }
             | InferenceError::Protocol(_)
             | InferenceError::TailToolsUnreachable { .. }

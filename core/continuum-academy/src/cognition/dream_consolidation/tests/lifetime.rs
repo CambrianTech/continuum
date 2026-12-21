@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// Longer than any wall a pass ever had (90 s), on the test's paused clock.
-const SLOW: Duration = Duration::from_secs(600);
+/// One generation's time, longer than any wall a pass ever had (90 s), on the test's own clock.
+fn slow() -> Duration {
+    Duration::from_secs(600)
+}
 
 struct Dreamer {
     region: DreamConsolidationRegion,
@@ -28,16 +30,17 @@ impl Dreamer {
         seeds.push(belief);
         let admission = seeded_admission(&seeds);
         let host = Arc::new(StubHost::hosting());
+        let hosts: Arc<StubHost> = Arc::clone(&host);
         let engine = watch::Sender::new(Some(Incarnation::fixture(1)));
         let asked = Arc::new(AtomicUsize::new(0));
         let source = StubReflectionSource {
             persona_id: persona,
             admission: admission.clone(),
-            adapter: Arc::new(adapter.with_generate_observer(asked.clone())),
+            adapter: Arc::new(adapter.with_generate_observer(Arc::clone(&asked))),
             boundary_store: None,
             credit_unavailable: false,
         };
-        let region = DreamConsolidationRegion::new(Arc::new(source), host.clone(), Some(engine.subscribe()));
+        let region = DreamConsolidationRegion::new(Arc::new(source), hosts, Some(engine.subscribe()));
         Self { region, persona, admission, host, engine, asked }
     }
 
@@ -47,8 +50,19 @@ impl Dreamer {
         self.settle().await;
     }
 
+    /// Every task that can run now has run until it waits.
     async fn settle(&self) {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Time for every generation of a pass, one after another.
+    async fn generations(&self) {
+        for _ in 0..4 {
+            tokio::time::advance(slow()).await;
+            self.settle().await;
+        }
     }
 
     fn asked(&self) -> usize {
@@ -65,18 +79,18 @@ impl Dreamer {
 // again by the ticks that come round while it runs.
 #[tokio::test(start_paused = true)]
 async fn a_slow_generation_finishes_and_ticks_meanwhile_ask_nothing() {
-    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_delay_ms(SLOW.as_millis() as u64));
+    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_delay_ms(slow().as_millis() as u64));
     let review = Uuid::new_v4();
     assert!(her.region.request_reviewed_boundary(her.persona, review));
     for _ in 0..10 {
         her.tick().await;
-        tokio::time::sleep(SLOW / 20).await;
+        tokio::time::advance(slow() / 20).await;
     }
     her.engine.send_replace(Some(Incarnation::fixture(2)));
     her.settle().await;
     assert!(her.region.dreaming(), "still generating: neither a wall nor another engine ends it");
     assert_eq!(her.asked(), 1, "ten ticks, one request");
-    tokio::time::sleep(SLOW * 4).await;
+    her.generations().await;
     assert!(!her.region.dreaming());
     assert_eq!(her.facts(), 1, "her episodes became a fact");
     assert!(!her.region.review_boundary_pending(her.persona, review), "and the boundary finished");
@@ -86,7 +100,7 @@ async fn a_slow_generation_finishes_and_ticks_meanwhile_ask_nothing() {
 // the pass, or a dream started for a mind not hosted here.
 #[tokio::test(start_paused = true)]
 async fn departure_drops_the_request_and_keeps_her_work_pending() {
-    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_delay_ms(SLOW.as_millis() as u64));
+    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_delay_ms(slow().as_millis() as u64));
     let review = Uuid::new_v4();
     assert!(her.region.request_reviewed_boundary(her.persona, review));
     her.tick().await;
@@ -95,17 +109,17 @@ async fn departure_drops_the_request_and_keeps_her_work_pending() {
     her.settle().await;
     assert!(!her.region.dreaming(), "her pass ended with her stay");
     her.tick().await;
-    tokio::time::sleep(SLOW * 4).await;
+    her.generations().await;
     assert_eq!((her.asked(), her.facts()), (1, 0), "nothing answered, and nothing asked while she is away");
     assert!(her.region.review_boundary_pending(her.persona, review));
-    assert!(!her.region.reviewed.lock().unwrap().contains_key(&her.persona), "a belief no verdict reached stays unreviewed"); // unwrap: a test's own lock
+    assert!(!her.region.reviewed.lock().contains_key(&her.persona), "a belief no verdict reached stays unreviewed");
 }
 
 // what this catches: a pass of the slot she left ending the pass of the slot that replaced it, or two passes
 // of hers at once.
 #[tokio::test(start_paused = true)]
 async fn a_rapid_rehost_gives_her_one_new_pass_the_old_one_cannot_end() {
-    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_delay_ms(SLOW.as_millis() as u64));
+    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_delay_ms(slow().as_millis() as u64));
     her.tick().await;
     her.host.rehost();
     her.region.consolidate(her.persona).await; // before the old pass's task has run its end
@@ -115,7 +129,7 @@ async fn a_rapid_rehost_gives_her_one_new_pass_the_old_one_cannot_end() {
     assert_eq!(her.asked(), 2, "her new stay dreams");
     her.settle().await;
     assert!(her.region.dreaming(), "and the old pass's end left it running");
-    tokio::time::sleep(SLOW * 4).await;
+    her.generations().await;
     assert_eq!(her.facts(), 1);
 }
 

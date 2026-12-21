@@ -21,14 +21,11 @@ pub(super) async fn finish_review_boundaries(
             return;
         }
     }
-    let mut all = all.lock().unwrap(); // JUSTIFIED: completion only updates the owner receipt cache synchronously.
+    let mut all = all.lock();
     if let Some(receipts) = all.get_mut(&persona) {
         for review in reviews {
             if receipts.pending.remove(review) {
-                if receipts.completed.len() == REVIEW_BOUNDARY_CAPACITY {
-                    receipts.completed.pop_front();
-                }
-                receipts.completed.push_back(*review);
+                receipts.completed.insert(*review);
                 continuum_base::probe!(class = "dream.review_boundary_processed", persona = %persona,
                     acceptance = %review, eligible_clusters,
                     "eligible episode clusters processed; not a training or adoption receipt");
@@ -93,10 +90,9 @@ pub(super) async fn dream_pass(
     // have no reason to move together. The honest fix is prose that describes what the code
     // does.
     //
-    // The rest (×4 chars/token) goes to observations. When the window is
-    // unknown (mid-relaunch) fall back to the substrate floor MIN_SERVE_CTX (an established
-    // constant, not an invented one), which the next ready tick supersedes.
-    let distiller = distiller_for(&reflector);
+    // The rest (×4 chars/token) goes to observations. An unknown window is unknown: the pass
+    // ends saying so, and is asked again of a later engine.
+    let Some(distiller) = distiller_for(&reflector) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
     let mut published = 0usize;
     let mut unfinished: Option<Unfinished> = None;
     let mut historian_admitted = false;
@@ -118,7 +114,7 @@ pub(super) async fn dream_pass(
         // beliefs per dream, marked reviewed once a verdict on them returned.
         let rotating: Vec<Uuid> = {
             let already: HashSet<Uuid> = {
-                let seen = reviewed.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
+                let seen = reviewed.lock();
                 let mut set = seen.get(&persona_id).cloned().unwrap_or_default(); // JUSTIFIED: no entry for this persona yet means nothing reviewed; the empty set is the true value, not a guess.
                 set.extend(prior_beliefs.iter().map(|e| e.id));
                 set
@@ -155,7 +151,7 @@ pub(super) async fn dream_pass(
                 continue;
             }
         };
-        reviewed.lock().unwrap().entry(persona_id).or_default().extend(rotating); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than write a half-updated ledger.
+        reviewed.lock().entry(persona_id).or_default().extend(rotating);
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
             Ok(AdmissionDecision::Admit { .. }) => {
@@ -242,7 +238,6 @@ pub(super) async fn dream_pass(
     // has a quiet day, and the backlog must not wait for one.
     let already: HashSet<Uuid> = reviewed
         .lock()
-        .unwrap() // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
         .get(&persona_id)
         .cloned()
         .unwrap_or_default(); // JUSTIFIED: no entry for this persona yet means nothing reviewed; the empty set is the true value, not a guess.
@@ -278,14 +273,14 @@ pub(super) async fn dream_pass(
 
 /// Build the pass distiller with its observation budget derived from the LIVE
 /// served window (shared by the consolidation pass and the review-only pass —
-/// one budget rule, [[budget-at-assembly-never-clamp-the-prompt]]).
-fn distiller_for(reflector: &PersonaReflector) -> SemanticDistiller {
+/// one budget rule, [[budget-at-assembly-never-clamp-the-prompt]]). The window is the served
+/// one, or what her adapter declares where nothing is served; `None` when neither says.
+fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
     let live = crate::inference::llama_server::current_serving();
     let obs_budget_chars = {
-        let window = if live.ready && live.served_context_window > 0 {
-            live.served_context_window
-        } else {
-            crate::inference::planning::MIN_SERVE_CTX
+        let window = match live.ready && live.served_context_window > 0 {
+            true => live.served_context_window,
+            false => reflector.adapter.capabilities().max_context_window?,
         };
         let completion_reserve = window / 4;
         (window.saturating_sub(completion_reserve) as usize).saturating_mul(4)
@@ -303,7 +298,7 @@ fn distiller_for(reflector: &PersonaReflector) -> SemanticDistiller {
     } else {
         reflector.model.clone()
     };
-    SemanticDistiller::new(reflector.adapter.clone(), obs_budget_chars).with_model(model)
+    Some(SemanticDistiller::new(reflector.adapter.clone(), obs_budget_chars).with_model(model))
 }
 
 /// Apply the model's supersession verdict: demote each replaced belief to the
@@ -348,7 +343,7 @@ pub(super) async fn review_pass(
     beliefs: Vec<Engram>,
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 ) -> Result<(), Unfinished> {
-    let distiller = distiller_for(reflector);
+    let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
     let mut superseded_n = 0usize;
     match distiller
         .distill_reviewing(LENS_REVIEWER, Some(persona_id), &beliefs, &beliefs)
@@ -392,7 +387,7 @@ pub(super) async fn review_pass(
         }
     }
     {
-        let mut seen = reviewed.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
+        let mut seen = reviewed.lock();
         let entry = seen.entry(persona_id).or_default();
         for b in &beliefs {
             entry.insert(b.id);
@@ -414,7 +409,7 @@ pub(super) fn fresh_episodics(
     persona_id: Uuid,
     episodics: &[Engram],
 ) -> Vec<Engram> {
-    let consolidated = consolidated.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
+    let consolidated = consolidated.lock();
     let seen = consolidated.get(&persona_id);
     episodics
         .iter()
@@ -429,7 +424,7 @@ fn mark_consolidated(
     persona_id: Uuid,
     cluster: &[Engram],
 ) {
-    let mut consolidated = consolidated.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
+    let mut consolidated = consolidated.lock();
     let set = consolidated.entry(persona_id).or_default();
     for e in cluster {
         set.insert(e.id);

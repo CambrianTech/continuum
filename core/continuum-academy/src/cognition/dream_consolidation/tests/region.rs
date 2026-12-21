@@ -118,7 +118,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
     assert!(region.request_reviewed_boundary(persona, review));
     region.consolidate(persona).await;
     drain(&region).await;
-    assert!(region.review_boundaries.lock().unwrap()[&persona]
+    assert!(region.review_boundaries.lock()[&persona]
         .pending
         .contains(&review));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -128,7 +128,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
     admission.admit_reflection(episodic(Uuid::new_v4(), "project observation 3", &["retry"])).expect("test: a new episode");
     region.consolidate(persona).await;
     drain(&region).await;
-    assert!(region.review_boundaries.lock().unwrap()[&persona]
+    assert!(region.review_boundaries.lock()[&persona]
         .completed
         .contains(&review));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -149,16 +149,14 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
         0,
         "optional historian failure must not be reported as an admitted thought"
     );
-    for _ in 0..REVIEW_BOUNDARY_CAPACITY {
-        assert!(region.request_reviewed_boundary(persona, Uuid::new_v4()));
+    let more: Vec<_> = (0..100).map(|_| Uuid::new_v4()).collect();
+    for acceptance in &more {
+        assert!(region.request_reviewed_boundary(persona, *acceptance));
     }
-    let overflow = Uuid::new_v4();
-    assert!(!region.request_reviewed_boundary(persona, overflow));
     region.consolidate(persona).await; // All eligible episodes already processed; no new inference.
-    assert!(region.request_reviewed_boundary(persona, overflow));
-    let all = region.review_boundaries.lock().unwrap();
-    assert_eq!(all[&persona].completed.len(), REVIEW_BOUNDARY_CAPACITY);
-    assert_eq!(all[&persona].pending.len(), 1);
+    assert!(!region.request_reviewed_boundary(persona, more[0]), "a finished acceptance replayed asks nothing");
+    let all = region.review_boundaries.lock();
+    assert_eq!((all[&persona].completed.len(), all[&persona].pending.len()), (1 + more.len(), 0), "every accepted boundary finished");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
@@ -175,7 +173,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
 async fn dream_tick_runs_the_decay_drain() {
     use crate::cognition::recall_metadata::RecallMetadata;
     let persona = measured(Uuid::from_u128(7));
-    // A single episodic so there's a live reflective surface (below min_cluster → the
+    // A single episodic so there's a live reflective surface (alone, no pattern → the
     // consolidation itself sleeps, which is the point: decay runs BEFORE that gate).
     let admission = seeded_admission(&[episodic(Uuid::from_u128(1), "one memory", &["k"])]);
     // An unprotected, decayable engram sitting in the hippocampus (salience 0.8, never
@@ -370,10 +368,10 @@ async fn quiet_day_dream_reviews_old_beliefs_then_sleeps() {
 }
 
 // what this catches: a lone episode is not yet a pattern — below
-// min_cluster the dream waits (sleeps, no inference) rather than
+// two sharing a key the dream waits (sleeps, no inference) rather than
 // distilling a singleton into a spurious "fact".
 #[tokio::test]
-async fn dream_waits_below_min_cluster() {
+async fn a_lone_episode_is_no_pattern_so_the_dream_waits() {
     let persona = measured(Uuid::from_u128(7));
     let seeds = vec![episodic(
         Uuid::from_u128(1),

@@ -24,38 +24,35 @@ impl DreamConsolidationRegion {
             }
         };
         if let Some(store) = &store {
-            let (after, capacity, initialized) = {
-                let mut all = self.review_boundaries.lock().unwrap(); // JUSTIFIED: snapshot paging state; no storage operation holds the guard.
+            let (after, idle, initialized) = {
+                let mut all = self.review_boundaries.lock();
                 let state = all.entry(persona_id).or_default();
                 (
                     state.recovery_after.clone(),
-                    REVIEW_BOUNDARY_CAPACITY - state.pending.len(),
+                    state.pending.is_empty(),
                     state.recovery_initialized,
                 )
             };
-            if capacity > 0 {
+            // A page at a time: the next is read once this one is finished, so recovery never adds to what a
+            // kept pass was already asked.
+            if idle {
                 let recovery = async {
                     if !initialized {
                         store.prepare().await?;
                         self.review_boundaries
                             .lock()
-                            .unwrap() // JUSTIFIED: retain completed schema setup even if this page later times out.
                             .entry(persona_id)
                             .or_default()
                             .recovery_initialized = true;
                     }
-                    store.page(after, capacity.min(REVIEW_RECOVERY_PAGE)).await
+                    store.page(after, REVIEW_RECOVERY_PAGE).await
                 };
                 match tokio::time::timeout(REVIEW_RECOVERY_IO_BUDGET, recovery).await {
                     Ok(Ok(page)) => {
-                        let mut all = self.review_boundaries.lock().unwrap(); // JUSTIFIED: commit one bounded recovered page under the persona permit.
+                        let mut all = self.review_boundaries.lock();
                         let state = all.entry(persona_id).or_default();
-                        // Event intake can fill the bounded queue during the read.
-                        // Do not advance past an ID we could not retain.
-                        if state.pending.len() + page.pending.len() <= REVIEW_BOUNDARY_CAPACITY {
-                            state.pending.extend(page.pending);
-                            state.recovery_after = page.next;
-                        }
+                        state.pending.extend(page.pending);
+                        state.recovery_after = page.next;
                     }
                     error => {
                         continuum_base::probe!(class = "dream.review_recovery_deferred", persona = %persona_id, error = ?error,
@@ -67,7 +64,6 @@ impl DreamConsolidationRegion {
         let boundary_ids: Vec<_> = self
             .review_boundaries
             .lock()
-            .unwrap() // JUSTIFIED: snapshot receipt IDs while the persona permit serializes selection.
             .get(&persona_id)
             .filter(|_| storage_available)
             .map(|r| r.pending.iter().copied().collect())
@@ -154,7 +150,7 @@ impl DreamConsolidationRegion {
             return sleep();
         }
         let fresh = fresh_episodics(&self.consolidated, persona_id, &episodics);
-        if fresh.len() < self.min_cluster {
+        if fresh.len() < 2 {
             if !boundary_ids.is_empty() {
                 finish_review_boundaries(
                     &self.review_boundaries,
@@ -182,7 +178,7 @@ impl DreamConsolidationRegion {
         // distillation, not the grouping). v1 keyword grouping; the
         // semantic-embedding upgrade is gated on the neural embedder (#40) + the
         // recall E2E, never deferred indefinitely.
-        let clusters = cluster_by_recall_key(&fresh, self.min_cluster);
+        let clusters = cluster_by_recall_key(&fresh);
         if clusters.is_empty() {
             if !boundary_ids.is_empty() {
                 finish_review_boundaries(
@@ -248,7 +244,7 @@ impl DreamConsolidationRegion {
         // a back-to-back review storm (see REVIEW_ONLY_COOLDOWN_MS). The first
         // pass (no prior timestamp) is always allowed.
         let now = continuum_base::time::EpochMs::now().millis();
-        if let Some(&last) = self.last_review_ms.lock().unwrap().get(&persona_id) {
+        if let Some(&last) = self.last_review_ms.lock().get(&persona_id) {
             if now.saturating_sub(last) < REVIEW_ONLY_COOLDOWN_MS {
                 return;
             }
@@ -257,10 +253,9 @@ impl DreamConsolidationRegion {
         let already = self
             .reviewed
             .lock()
-            .unwrap()
             .get(&persona_id)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default(); // nothing reviewed yet is the empty set
         let cutoff = now.saturating_sub(REVIEW_MIN_AGE_MS);
         let beliefs = reflector.admission.semantic_beliefs_oldest_excluding(
             &already,
@@ -275,7 +270,7 @@ impl DreamConsolidationRegion {
         // dream-belief-review passes ~4.5 minutes apart, under the 5-minute cooldown). Marked at
         // launch, like the received-lesson gate: a cancelled pass leaves its beliefs unreviewed
         // for the next one.
-        self.last_review_ms.lock().unwrap().insert(persona_id, now);
+        self.last_review_ms.lock().insert(persona_id, now);
         let reviewed = Arc::clone(&self.reviewed);
         self.passes.launch(permit, PassKind::Review, None, async move {
             // Belief hygiene runs while she works, like every dream pass (card a31e72a4); the
@@ -305,7 +300,6 @@ impl DreamConsolidationRegion {
         let last = self
             .last_consolidated_ms
             .lock()
-            .unwrap()
             .get(&persona_id)
             .copied();
         if !consolidate_cooldown_elapsed(last, now) {
@@ -326,10 +320,9 @@ impl DreamConsolidationRegion {
         // pass is a cheap no-op (single caller → mark-then-spawn is race-free).
         self.last_consolidated_ms
             .lock()
-            .unwrap()
             .insert(persona_id, now);
         let watermark = Arc::clone(&self.consolidated_watermark);
-        let since = watermark.lock().unwrap().get(&persona_id).cloned();
+        let since = watermark.lock().get(&persona_id).cloned();
 
         self.passes.launch(permit, PassKind::Received, None, async move {
             // Dispatch `memory/consolidate` AS the persona (its LocalPersona identity;
@@ -360,12 +353,12 @@ impl DreamConsolidationRegion {
                     // Advance the watermark from the receipt so the next pass only sees
                     // lessons newer than this — idempotent self-consolidation.
                     if let Some(ts) = v.get("latest_consolidated_ts").and_then(|t| t.as_str()) {
-                        watermark.lock().unwrap().insert(persona_id, ts.to_string());
+                        watermark.lock().insert(persona_id, ts.to_string());
                     }
                     continuum_base::probe!(
                         class = "dream.consolidate_received",
                         persona = %persona_id,
-                        consolidated = v.get("consolidated").and_then(|c| c.as_u64()).unwrap_or(0),
+                        consolidated = ?v.get("consolidated").and_then(|c| c.as_u64()),
                         "autonomic received-lesson consolidation dispatched to the training flywheel"
                     );
                     PassEnd::Finished
