@@ -103,7 +103,7 @@ impl Driver<'_, '_> {
                 Ok((shadow, ceiling)) => {
                     continuum_base::probe!(class = "learning.in_work.grown", persona = %owner.0, ceiling = ceiling.get(),
                         "her shadow learns: her prefill trains it, at most this many rows a step");
-                    Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0 }
+                    Growth::Learning { shadow, pace: pace::LearnPace::within(owner, ceiling), said: 0, kept: 0 }
                 }
                 Err(why) => {
                     let next = if rank > 1 { shrink + 1 } else { shrink };
