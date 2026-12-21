@@ -33,19 +33,31 @@ pub struct Coming {
 pub struct Price {
     /// Every byte resident once she is bound: her storage through the pages her prompt reaches.
     pub reach: u64,
-    /// Her resident bytes within that reach as read ([`resident_within`]): a resident page past it is no part of her
-    /// bind. `None`: she has no blocks, or they could not be read.
-    pub resident: Option<u64>,
-    /// How many of her pages that reach is, her first ones ([`pages_reached`]): the one geometry the tier priced and the
-    /// pager re-reads by. `None`: her pages could not be read when she was priced.
-    pub pages: Option<usize>,
+    /// Her pages as read when she was priced. `None`: she has no blocks, or they could not be read.
+    pub read: Option<Reached>,
+}
+
+/// Her first pages a bind reaches, as read once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reached {
+    /// How many of her pages ([`pages_reached`]): the one geometry the tier priced and the pager re-reads by.
+    pub pages: usize,
+    /// Her resident bytes among them ([`resident_within`]): a resident page past them is no part of her bind.
+    pub resident: u64,
+}
+
+impl Reached {
+    /// Her first `pages` of these, read now.
+    pub(crate) fn of(pages: &[Page], reached: usize) -> Self {
+        Self { pages: reached, resident: resident_within(pages, reached) }
+    }
 }
 
 impl Price {
     /// The bytes her bind makes resident that are not: all she reaches when what she holds is unknown.
     pub fn need(&self) -> u64 {
-        match self.resident {
-            Some(resident) => self.reach.saturating_sub(resident),
+        match self.read {
+            Some(read) => self.reach.saturating_sub(read.resident),
             None => self.reach,
         }
     }
@@ -143,17 +155,18 @@ mod tests {
     // it. 12 reached with 4 resident needs 8; 4 once 8 are resident, 12 once none are, and all of it when unreadable
     #[test]
     fn her_need_follows_what_is_resident_now() {
-        let priced = Price { reach: 12, resident: Some(4), pages: Some(3) };
+        let at = |resident| Some(Reached { pages: 3, resident });
+        let priced = Price { reach: 12, read: at(4) };
         assert_eq!(priced.need(), 8);
-        let read = |resident| Price { resident, ..priced }.need();
-        assert_eq!((read(Some(8)), read(Some(0)), read(Some(13)), read(None)), (4, 12, 0, 12));
+        let read = |read| Price { read, ..priced }.need();
+        assert_eq!((read(at(8)), read(at(0)), read(at(13)), read(None)), (4, 12, 0, 12));
     }
 
     // what this catches (Codex on 73358e78e1): a mind who parked 16 coming back at 4 and unreadable, counted at 4 while
     // the parked bytes were taken off the device's at 16: 12 that may be resident read as room, and as a fit
     #[test]
     fn an_unread_minds_longer_parking_is_counted_past_her_shorter_prompt() {
-        let unread = Price { reach: 4, resident: None, pages: None };
+        let unread = Price { reach: 4, read: None };
         assert_eq!(unread.need() + unread.beyond(16), 16, "all she may hold, once");
         assert_eq!(Price { reach: 20, ..unread }.beyond(16), 0, "a longer prompt covers it");
         let short = |parked_resident| Fit { working_set: 20, others: 6, parked_resident, need: unread.need() }.short();
