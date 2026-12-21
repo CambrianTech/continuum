@@ -11,7 +11,7 @@
 
 use continuum_flow::dataflow::{OwnerId, Reader, Snapshot};
 use continuum_flow::Qos;
-use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, KV_ROOM};
+use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, Reached, KV_ROOM};
 use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Urgency, Wiring};
 
 use super::*;
@@ -260,7 +260,7 @@ mod tests {
         let bus = continuum_sage::component::Bus::new();
         let mut says = continuum_sage::component::Source::<KvRoom>::on(&bus, KV_ROOM, Key::ONE, "test-room").expect("test: the first claim");
         let (coming, other) = (mind(), mind());
-        let price = Price { reach: 12, resident: Some(4) };
+        let price = Price { reach: 12, read: Some(Reached { pages: 3, resident: 4 }) };
         let arriving = Coming { mind: coming, attempt: 1, price };
         let queue = || [(coming, Urgency::Content)].into_iter();
         let waits = arrivals(&bus, Some((arriving, Held::Room(None))));
@@ -280,7 +280,7 @@ mod tests {
         assert!(said.offers(queue())(coming, Urgency::Content) && !said.waits(), "just said: she asks the room");
         // a prompt that reaches further while her pages came back needs the same 8 bytes, and is another arrival
         assert_eq!(said.said_at(coming, price), Some(arriving));
-        let further = Price { reach: 16, resident: Some(8) };
+        let further = Price { reach: 16, read: Some(Reached { pages: 4, resident: 8 }) };
         assert_eq!(further.need(), price.need());
         assert_eq!((said.said_at(coming, further), said.said_at(other, price)), (None, None));
         let nobody = arrivals(&bus, None);
