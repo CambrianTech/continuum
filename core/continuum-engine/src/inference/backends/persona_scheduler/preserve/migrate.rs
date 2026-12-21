@@ -69,8 +69,8 @@ pub(in crate::inference::backends::persona_scheduler) enum Unplaced {
     Collides { to: Uuid, entries: usize },
     #[error("stream {stream} is both a citizen's id and a citizen's mind room on the roster")]
     TwoIdentities { stream: Uuid },
-    #[error("open stream {stream} at generation {generation} is recorded as serving its owner's private room, which format 11 never did")]
-    ServedPrivateRoom { stream: Uuid, generation: u64 },
+    #[error("open stream {stream} at generation {generation} is recorded as serving mind room {room}, where only its owner is a member and never through an open stream")]
+    ServedMindRoom { stream: Uuid, generation: u64, room: Uuid },
 }
 
 /// Each entry of the manifest, in its order, with its place or why it has none.
@@ -112,7 +112,9 @@ fn place(mind: &PreservedMind, served: &[Served], roster: &Roster) -> Result<Pla
     let mut each = rooms.iter();
     match (each.next(), each.next()) {
         (None, _) => Err(Unplaced::NoServedRoom { stream, generation: mind.generation }),
-        (Some(&room), None) if room == mind_room_id(stream) => Err(Unplaced::ServedPrivateRoom { stream, generation: mind.generation }),
+        // a mind room has one member, its owner, and she is there only on her private stream (PRIVACY-OF-THOUGHT §4
+        // 1c; Benchy and Codex on 5863a1c566): an open stream recorded there, hers or another's, is held as it is
+        (Some(&room), None) if roster.private.contains_key(&room) || roster.contested.contains(&room) => Err(Unplaced::ServedMindRoom { stream, generation: mind.generation, room }),
         (Some(&room), None) => Ok(Placed { owner: stream, to: Stream::of(stream, room).id() }),
         (Some(_), Some(_)) => Err(Unplaced::Ambiguous { stream, generation: mind.generation, rooms: rooms.len() }),
     }
@@ -168,7 +170,12 @@ mod tests {
         // an open stream recorded as serving her own private room contradicts what format 11 was: never merged into it
         let contradicts = [mind(aris, 7), mind(mind_room_id(aris), 7)];
         let private_served = [Served { stream: aris, generation: 7, room: mind_room_id(aris) }];
-        assert_eq!(plan(&contradicts, &private_served, &roster)[0], Err(Unplaced::ServedPrivateRoom { stream: aris, generation: 7 }));
+        assert_eq!(plan(&contradicts, &private_served, &roster)[0], Err(Unplaced::ServedMindRoom { stream: aris, generation: 7, room: mind_room_id(aris) }));
+        // nor into another citizen's mind room, where she was never a member; her private stream is untouched by either
+        let visited = [Served { stream: aris, generation: 7, room: mind_room_id(benchy) }];
+        let refused = plan(&contradicts, &visited, &roster);
+        assert_eq!(refused[0], Err(Unplaced::ServedMindRoom { stream: aris, generation: 7, room: mind_room_id(benchy) }));
+        assert_eq!(refused[1], Ok(Placed { owner: aris, to: mind_room_id(aris) }));
 
         // an id the roster names twice (a persona and someone's mind room) is no owner
         let twice = Roster::of([aris, benchy, mind_room_id(benchy)]);
