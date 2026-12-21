@@ -12,12 +12,14 @@
 //!   itself: the owner's miss, counted by the tier.
 //! - a bound mind is never let go: her residency handle refuses it under the lock her moves hold.
 //!
-//! Its first cut keeps a mind's reached pages as one unit (every attention layer reads all of them each step); the
-//! chapter's next steps (a page's own worth, shared pages held once, the next activity's subtree) refine the unit, and
-//! a discrete device's leaf moves the same decisions by DMA.
+//! Its unit is a page (relief.rs): one run of a mind's rows in every layer's K and V, kept or let go together, so
+//! relief gives back what is lacking and no more, the least-reused minds' pages first. The chapter's next steps (shared
+//! pages held once, the next activity's subtree) refine it, and a discrete device's leaf moves the same decisions by DMA.
 
 mod arrival;
+mod relief;
 pub use arrival::{Answer, Coming, KvRoom, KV_ROOM};
+use relief::{Seen, Slot};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -28,7 +30,7 @@ use continuum_host::host_memory::{HostMemoryReading, OsMemoryPressure};
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::Measured;
 use continuum_sage::readiness::{Advanced, Horizon, Needs, Readies};
-use llama::{DeviceMemory, Residency, ResidencyHandle, ResidencyRefused};
+use llama::{DeviceMemory, Page, PageRun, ResidencyHandle, ResidencyRefused};
 
 /// Where the KV pager's readiness table is published, state keyed `Key::ONE`.
 pub const KV_READINESS: TopicName = TopicName("persona/kv-readiness");
@@ -64,10 +66,15 @@ struct Held {
 #[derive(Default)]
 pub struct KvPager {
     held: HashMap<PersonaId, Held>,
-    /// The horizon's minds, soonest needed first.
+    /// The horizon's minds, soonest needed first: who leaves the Core for an arrival (arrival.rs).
     order: Vec<PersonaId>,
-    /// The parked minds relief keeps resident now.
-    keep: HashSet<PersonaId>,
+    /// How soon each mind on the horizon steps again: the order relief keeps pages in (relief.rs).
+    seen: HashMap<PersonaId, Seen>,
+    /// The let-go pages relief brings back, each mind's as runs.
+    bring: HashMap<PersonaId, Vec<PageRun>>,
+    /// Pages the fork could not read or change since relief last said so, and the last refusal: carried by the next
+    /// `relieved` row, so no refusal passes unsaid.
+    unread: Unread,
     /// What the OS has displaced and relief has not yet answered.
     displaced: Displaced,
     /// Every mind bound now, parked before or not: who could leave for an arrival.
@@ -87,84 +94,100 @@ impl KvPager {
         self.order.iter().copied().filter(|mind| self.held.contains_key(mind)).chain(self.held.keys().copied().filter(|mind| !self.order.contains(mind)))
     }
 
-    /// Relief: keep the soonest-needed parked minds within room, let the rest go.
+    /// Relief: keep the parked minds' most-reused pages within room, let the rest go a page at a time.
     fn relieve(&mut self) {
-        self.held.retain(|_, held| held.residency.resident().is_some()); // her blocks were freed: nothing of hers is held
-        if self.coming.as_ref().is_some_and(|(_, residency)| residency.as_ref().is_some_and(|hers| hers.resident().is_none())) {
+        // each parked mind's pages, read once a pass; a mind whose blocks were freed is held no longer
+        let mut pages: HashMap<PersonaId, Vec<Page>> = HashMap::new();
+        let (mut gone, mut unread) = (Vec::new(), Vec::new());
+        for (mind, held) in &self.held {
+            match held.residency.pages() {
+                Ok(read) => {
+                    if !held.bound {
+                        pages.insert(*mind, read);
+                    }
+                }
+                Err(ResidencyRefused::Gone) => gone.push(*mind),
+                Err(refused) => unread.push((*mind, refused)), // neither kept nor let go this pass
+            }
+        }
+        for mind in gone {
+            self.held.remove(&mind);
+        }
+        for (mind, refused) in unread {
+            self.unread.saw(mind, refused);
+        }
+        if self.coming.as_ref().is_some_and(|(_, residency)| residency.as_ref().is_some_and(|hers| matches!(hers.pages(), Err(ResidencyRefused::Gone)))) {
             self.coming = None; // her blocks were freed before her bind: nobody is coming
         }
         let coming = self.coming.as_ref().map(|(coming, _)| *coming);
         let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|(_, residency)| residency.as_ref()?.device_memory()));
         let Some(device) = device else {
-            self.keep.clear();
-            self.keep.extend(self.held.keys().copied()); // no device here holds pages resident by a view
+            self.bring.clear(); // no device here holds pages resident by a view
             self.answer(coming.map(|coming| Answer { coming, short: 0, leave: Vec::new(), after: self.gone })); // nor bounds a bind
             return;
         };
+        let resident_of = |pages: &[Page]| -> u64 { pages.iter().filter(|page| page.resident).map(|page| page.bytes).sum() };
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
-        let resident: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
+        let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
         let taken = match coming {
-            Some(coming) => {
-                let hers = self.held.get(&coming.mind).filter(|held| !held.bound && held.residency.resident() == Some(true));
-                match hers {
-                    Some(held) => coming.need.saturating_add(held.reached),
-                    None => coming.need,
-                }
-            }
+            Some(coming) => coming.need.saturating_add(pages.get(&coming.mind).map_or(0, |hers| resident_of(hers))),
             None => 0, // nobody coming takes nothing
         };
+        let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
+            .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect();
+        let slots = relief::slots(&relief::ranked(&weighed), &pages);
         let host = continuum_host::host_memory::read();
-        // the resident keep their places before any comes back: minds take the Core in turn, so trading a resident
-        // mind for a sooner-needed one misses at every bind (the M5, 2026-12-12 21:50Z: 77 let go and 77 missed a
-        // minute at a steady room, each miss's step 93 ms against 33)
-        let order: Vec<(PersonaId, u64, bool)> = self.by_need()
-            .filter(|mind| coming.is_none_or(|coming| coming.mind != *mind))
-            .filter_map(|mind| self.held.get(&mind).filter(|held| !held.bound).map(|held| (mind, held.reached, held.residency.resident() == Some(true))))
-            .collect();
-        let room = match host.and_then(|reading| host_room(reading, self.displaced.unanswered(reading), resident, &order)) {
+        let room = match host.and_then(|reading| host_room(reading, self.displaced.unanswered(reading), resident, &slots)) {
             Some(host) => room(device, parked).min(host),
             None => room(device, parked),
         };
         let room = room.saturating_sub(taken);
-        let (mut keep, kept) = keep_within(&order, room);
-        keep.extend(coming.map(|coming| coming.mind));
-        self.keep = keep;
-        let (mut ended, mut away, mut given) = (0u32, 0u64, 0u64);
-        for (mind, reached, _) in order {
-            let Some(held) = self.held.get(&mind).filter(|_| !self.keep.contains(&mind)) else { continue };
-            away += reached;
-            match held.residency.set_resident(false) {
-                Ok(Residency::Changed) => {
-                    ended += 1;
-                    given += reached;
+        let plan = relief::plan(&slots, room);
+        let (mut ended, mut given, mut refusals) = (0u32, 0u64, Vec::new());
+        for (mind, runs) in &plan.let_go {
+            let (Some(held), Some(hers)) = (self.held.get(mind), pages.get(mind)) else { continue };
+            for run in runs {
+                match held.residency.set_pages(*run, false) {
+                    Ok(changed) => {
+                        ended += changed;
+                        given += run_bytes(hers, *run);
+                    }
+                    // bound since she parked (her bind told us after): her pages stay, and the next fact says so
+                    Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => {}
+                    Err(refused) => refusals.push((*mind, refused)), // they stay resident
                 }
-                Ok(Residency::Unchanged) => {}
-                // bound since she parked (her bind told us after): her pages stay, and the next fact says so
-                Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => {}
             }
         }
-        if ended > 0 {
+        self.bring = plan.bring;
+        for (mind, refused) in refusals {
+            self.unread.saw(mind, refused);
+        }
+        if ended > 0 || self.unread.count > 0 {
             self.displaced.answered(given);
+            let unread = std::mem::take(&mut self.unread);
             continuum_base::probe!(
                 class = "persona.kv_pager.relieved",
                 room = room,
-                kept = kept,
-                away = away,
+                kept = plan.kept,
+                planned = plan.given,
                 given = given,
                 ended = ended,
+                minds = plan.let_go.len() as u64,
                 working_set = device.working_set as u64,
                 allocated = device.allocated as u64,
                 host_pressure = ?host.and_then(|reading| reading.pressure),
                 host_shortfall = ?host.map(|reading| reading.shortfall_bytes()),
-                "the KV pager let the latest-needed parked minds' pages go, keeping the soonest within the working set"
+                unread = unread.count,
+                last_unread = ?unread.last,
+                "the KV pager let the least-reused parked pages go, keeping the rest within the working set"
             );
         }
         // her answer credits only what was given back: the device's account and each parked mind's residency, read now
         let answer = coming.map(|coming| {
             let device = self.coming.as_ref().and_then(|(_, residency)| residency.as_ref()?.device_memory()).unwrap_or(device); // unwrap_or: her blocks freed since, the reading above stands
             let others = (device.allocated as u64).saturating_sub(parked);
-            let still: u64 = self.held.values().filter(|held| !held.bound && held.residency.resident() == Some(true)).map(|held| held.reached).sum();
+            let still = resident.saturating_sub(given);
             let short = arrival::Fit { working_set: device.working_set as u64, others, parked_resident: still, need: coming.need }.short();
             let leave = if short > 0 {
                 let by_need: Vec<PersonaId> = self.by_need().collect(); // cold: once per arrival that does not fit
@@ -194,7 +217,7 @@ impl Readies for KvPager {
     const QOS: Qos = Qos::Interactive;
     const TOPIC: TopicName = KV_READINESS;
     type Mind = PersonaId;
-    type Work = u64;
+    type Work = Bring;
     type Refusal = KvRefusal;
     type Act = KvAct;
     type Says = KvRoom;
@@ -210,28 +233,45 @@ impl Readies for KvPager {
         minds.sort_by_key(|&(slack, unserved, _)| (slack, unserved));
         self.order.clear();
         self.order.extend(minds.into_iter().map(|(_, _, mind)| mind));
+        self.seen = horizon.minds.iter().map(|upcoming| (upcoming.mind, Seen::Waiting { unserved: upcoming.unserved, slack: upcoming.slack })).collect();
         self.relieve();
     }
 
-    /// Her pages to bring back: she is parked within room and they were let go.
-    fn needs(&mut self, mind: PersonaId) -> Needs<u64> {
-        match self.held.get(&mind) {
-            Some(held) if !held.bound && self.keep.contains(&mind) && held.residency.resident() == Some(false) => Needs::Work(held.reached),
-            _ => Needs::Nothing,
+    /// Her let-go pages to bring back: she is parked and relief found room for them.
+    fn needs(&mut self, mind: PersonaId) -> Needs<Bring> {
+        let Some(held) = self.held.get(&mind).filter(|held| !held.bound) else { return Needs::Nothing };
+        let Some(runs) = self.bring.get(&mind).filter(|runs| !runs.is_empty()) else { return Needs::Nothing };
+        match held.residency.pages() {
+            Ok(pages) => Needs::Work(Bring { runs: runs.clone(), bytes: runs.iter().map(|run| run_bytes(&pages, *run)).sum() }),
+            Err(ResidencyRefused::Gone) => Needs::Nothing, // freed: nothing of hers to bring
+            Err(refused) => {
+                self.unread.saw(mind, refused); // her bind requests every page
+                Needs::Nothing
+            }
         }
     }
 
-    fn left(work: &u64) -> u64 {
-        *work
+    fn left(work: &Bring) -> u64 {
+        work.bytes
     }
 
-    /// Her pages made resident ahead of her bind, on this worker while the Core decodes another.
-    async fn advance(&mut self, mind: PersonaId, work: u64) -> Advanced<u64, KvRefusal> {
+    /// Her pages made resident ahead of her bind, a run at a time, on this worker while the Core decodes another. The
+    /// refault cost per byte is in each row (`took` over `bytes`), so relief's ranking can be checked against it.
+    async fn advance(&mut self, mind: PersonaId, work: Bring) -> Advanced<Bring, KvRefusal> {
         let Some(held) = self.held.get(&mind) else { return Advanced::Done };
         let brought = std::time::Instant::now();
-        if let Ok(Residency::Changed) = held.residency.set_resident(true) {
-            continuum_base::probe!(class = "persona.kv_pager.brought", key = ?mind, bytes = work, took = ?brought.elapsed(),
-                "the KV pager brought a parked mind's pages back ahead of her bind");
+        let mut changed = 0u32;
+        for run in &work.runs {
+            match held.residency.set_pages(*run, true) {
+                Ok(n) => changed += n,
+                Err(ResidencyRefused::Bound | ResidencyRefused::Gone) => return Advanced::Done, // her bind brought her
+                Err(refused) => self.unread.saw(mind, refused), // her bind requests them
+            }
+        }
+        self.bring.remove(&mind);
+        if changed > 0 {
+            continuum_base::probe!(class = "persona.kv_pager.brought", key = ?mind, bytes = work.bytes, pages = changed, runs = work.runs.len() as u64,
+                took = ?brought.elapsed(), "the KV pager brought a parked mind's pages back ahead of her bind");
         }
         Advanced::Done
     }
@@ -293,17 +333,31 @@ fn unserved(unserved: Measured<u64>) -> Unserved {
     }
 }
 
-/// The parked minds kept within `room`, soonest needed first among the resident and then among the rest, with the
-/// bytes they hold. `order` is (mind, reached bytes, resident), soonest needed first.
-fn keep_within(order: &[(PersonaId, u64, bool)], room: u64) -> (HashSet<PersonaId>, u64) {
-    let (mut keep, mut kept) = (HashSet::new(), 0u64);
-    for &(mind, reached, _) in order.iter().filter(|(_, _, resident)| *resident).chain(order.iter().filter(|(_, _, resident)| !*resident)) {
-        if kept + reached <= room {
-            kept += reached;
-            keep.insert(mind);
-        }
+/// The fork's refusals to read or change pages since relief last said so: how many, and the last.
+#[derive(Debug, Default)]
+struct Unread {
+    count: u64,
+    last: Option<(PersonaId, ResidencyRefused)>,
+}
+
+impl Unread {
+    fn saw(&mut self, mind: PersonaId, refused: ResidencyRefused) {
+        self.count += 1;
+        self.last = Some((mind, refused));
     }
-    (keep, kept)
+}
+
+/// What a parked mind's let-go pages bring back: her runs, and their bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bring {
+    runs: Vec<PageRun>,
+    bytes: u64,
+}
+
+/// The bytes of `run` of her pages.
+fn run_bytes(pages: &[Page], run: PageRun) -> u64 {
+    // u32 to usize: lossless on every target we build
+    pages.iter().skip(run.first as usize).take(run.count as usize).map(|page| page.bytes).sum()
 }
 
 /// What the working set leaves the parked minds: everything else the device has allocated (weights, compute, bound
@@ -340,36 +394,24 @@ impl Displaced {
 }
 
 /// What the host leaves them. On unified memory a parked mind's wired pages are taken from the host and are file-backed,
-/// so they are cheap to give back, but a mind goes and comes back whole: her next bind asks the device for all of her.
-/// - critical: the parked resident bytes less the shortfall and at least one byte, so each pass lets the latest-needed
-///   mind go until it is not;
-/// - warn, or short of the OS's free target: the latest-needed minds whose whole bytes the host asked for, which is its
-///   shortfall and what it displaced unanswered. A smaller ask waits until it has grown to a mind;
+/// so they are cheap to give back, a page at a time (relief.rs):
+/// - critical: the parked resident bytes less the shortfall and at least one byte, so each pass lets the least-reused
+///   page go until it is not;
+/// - warn, or short of the OS's free target: the least-reused pages the host's ask covers whole, which is its shortfall
+///   and what it displaced unanswered. A smaller ask waits until it has grown to a page;
 /// - otherwise unbounded, so they come back.
 ///
-/// `None`: the host bounds nothing; the device's own working set still does. `order` is soonest needed first.
-fn host_room(reading: HostMemoryReading, unanswered: u64, resident: u64, order: &[(PersonaId, u64, bool)]) -> Option<u64> {
+/// `None`: the host bounds nothing; the device's own working set still does. `slots` is most worth keeping first.
+fn host_room(reading: HostMemoryReading, unanswered: u64, resident: u64, slots: &[Slot]) -> Option<u64> {
     let shortfall = reading.shortfall_bytes();
     match reading.pressure {
         Some(OsMemoryPressure::Critical) => Some(resident.saturating_sub(shortfall.max(1))),
-        Some(OsMemoryPressure::Warn) => Some(resident.saturating_sub(whole_minds(order, shortfall.saturating_add(unanswered)))),
+        Some(OsMemoryPressure::Warn) => Some(resident.saturating_sub(relief::whole_pages(slots, shortfall.saturating_add(unanswered)))),
         Some(OsMemoryPressure::Normal) | None if shortfall > 0 => {
-            Some(resident.saturating_sub(whole_minds(order, shortfall.saturating_add(unanswered))))
+            Some(resident.saturating_sub(relief::whole_pages(slots, shortfall.saturating_add(unanswered))))
         }
         Some(OsMemoryPressure::Normal) | None => None,
     }
-}
-
-/// The bytes of the latest-needed resident minds that `asked` covers whole.
-fn whole_minds(order: &[(PersonaId, u64, bool)], asked: u64) -> u64 {
-    let mut given = 0u64;
-    for &(_, reached, _) in order.iter().rev().filter(|(_, _, resident)| *resident) {
-        if given + reached > asked {
-            break;
-        }
-        given += reached;
-    }
-    given
 }
 
 #[cfg(test)]
@@ -391,8 +433,9 @@ mod tests {
         assert_eq!(room(device, 10 * GB as u64), 0);
     }
 
-    fn minds(reached: &[u64]) -> Vec<(PersonaId, u64, bool)> {
-        reached.iter().map(|&bytes| (PersonaId(uuid::Uuid::now_v7()), bytes, true)).collect()
+    /// One resident page per entry, each its own mind, most worth keeping first.
+    fn minds(bytes: &[u64]) -> Vec<Slot> {
+        bytes.iter().map(|&bytes| Slot { mind: PersonaId(uuid::Uuid::now_v7()), page: 0, bytes, resident: true }).collect()
     }
 
     // what this catches: a calm host bounding the parked minds (it never does), or a critical host left unrelieved
@@ -402,19 +445,18 @@ mod tests {
         let order = minds(&[4, 4]);
         assert_eq!(host_room(reading(10, 5, OsMemoryPressure::Normal), 9, 8, &order), None);
         assert_eq!(host_room(reading(10, 5, OsMemoryPressure::Critical), 0, 8, &order), Some(7));
-        assert_eq!(host_room(reading(1, 5, OsMemoryPressure::Normal), 0, 8, &order), Some(4), "short of a whole mind: she goes");
+        assert_eq!(host_room(reading(1, 5, OsMemoryPressure::Normal), 0, 8, &order), Some(4), "short of a whole page: it goes");
     }
 
     // what this catches (the M5, 2026-12-17 16:02Z and 09:22Z): a host at warn and short of nothing, or short 62 MB, let a
-    // whole 0.9-3.3 GB mind go for one displaced byte; her next bind asked for all of her 8 s later, 19 times of 19, and
-    // twice that request never returned
+    // whole 0.9-3.3 GB mind go for one displaced byte; now a page goes only once the host asked for all of it
     #[test]
-    fn a_mind_goes_only_once_the_host_asked_for_all_of_her() {
+    fn a_page_goes_only_once_the_host_asked_for_all_of_it() {
         let order = minds(&[943, 3_303]);
         let warn = reading(10, 5, OsMemoryPressure::Warn);
-        assert_eq!(host_room(warn, 1, 4_246, &order), Some(4_246), "one byte: nobody goes");
-        assert_eq!(host_room(warn, 3_302, 4_246, &order), Some(4_246), "a sooner, smaller mind never goes in her place");
-        assert_eq!(host_room(warn, 3_303, 4_246, &order), Some(943), "asked for all of her: the latest-needed goes");
+        assert_eq!(host_room(warn, 1, 4_246, &order), Some(4_246), "one byte: nothing goes");
+        assert_eq!(host_room(warn, 3_302, 4_246, &order), Some(4_246), "a more-reused, smaller page never goes in its place");
+        assert_eq!(host_room(warn, 3_303, 4_246, &order), Some(943), "asked for all of it: the least-reused page goes");
     }
 
     // what this catches: an ask answered twice (every pass letting another mind go for the same displaced bytes), and one
@@ -429,17 +471,6 @@ mod tests {
         assert_eq!(displaced.unanswered(at(130, 60, 20)), 0);
         assert_eq!(displaced.unanswered(at(110, 60, 60)), 0, "brought back");
         assert_eq!(displaced.unanswered(at(125, 60, 60)), 15, "displaced again since");
-    }
-
-    // what this catches (the M5, 2026-12-12 21:50Z): a steady room refilled soonest-first traded a resident mind for a
-    // sooner-needed one each pass, so with minds taking the Core in turn every bind missed (77 a minute)
-    #[test]
-    fn the_resident_keep_their_places_and_a_parked_mind_comes_back_only_into_free_room() {
-        let (soon, later, last) = (PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()));
-        let order = [(soon, 4, false), (later, 4, true), (last, 4, true)];
-        assert_eq!(keep_within(&order, 8), ([later, last].into_iter().collect(), 8), "full: the resident hold");
-        assert_eq!(keep_within(&order, 12), ([soon, later, last].into_iter().collect(), 12), "room for her: she comes back");
-        assert_eq!(keep_within(&order, 4), ([later].into_iter().collect(), 4), "shrunk: the latest-needed resident goes");
     }
 
     // what this catches: a stale answer read as the newest arrival's (a superseded attempt's "fits" binding the next

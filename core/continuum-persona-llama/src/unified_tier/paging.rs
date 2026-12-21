@@ -10,6 +10,7 @@ use std::time::Duration;
 use continuum_blocks::{Carried, Moving, Placement, TierKind, Way};
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{By, Direction, Landed, Traffic};
+use llama::ResidencyRefused;
 
 use super::{Blocks, Stream, UnifiedTier};
 
@@ -27,9 +28,12 @@ impl UnifiedTier<'_, '_> {
     /// own, already allocated).
     pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> u64 {
         let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
-        match blocks.filter(|blocks| blocks.native.residency().resident() == Some(true)) {
-            Some(resident) => reach.saturating_sub(resident.reached),
-            None => reach, // nothing of hers is resident
+        let Some(blocks) = blocks else { return reach }; // her first bind: nothing of hers is resident
+        match blocks.native.residency().pages() {
+            Ok(pages) => reach.saturating_sub(pages.iter().filter(|page| page.resident).map(|page| page.bytes).sum()),
+            // freed: nothing of hers is resident. Unreadable: her bind requests every page, so her reach is her arrival,
+            // and that bind's `missed` row carries the refusal.
+            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => reach,
         }
     }
 }

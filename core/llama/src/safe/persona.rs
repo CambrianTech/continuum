@@ -37,7 +37,7 @@ pub struct PoolMindsRefused {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("persona move refused: {name}{}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default(), record.as_ref().map(|why| format!(": {why}")).unwrap_or_default())]
+#[error("persona move refused: {name}{}{}", OsSaid(*io), RecordSaid(record.as_deref()))]
 pub struct PersonaRefusal {
     pub status: i32,
     pub name: String,
@@ -46,6 +46,30 @@ pub struct PersonaRefusal {
     /// For a record the fork read and refused: which of its checks refused it (`llama_persona_last_file_refusal`).
     /// `file_mismatch` alone names none of fourteen causes (the M5, 2026-12-10: 56 refused resumes, one status).
     pub record: Option<String>,
+}
+
+/// The OS's part of a refusal's text: the step and its error where the OS refused, nothing where it did not.
+struct OsSaid(Option<IoFailure>);
+
+impl std::fmt::Display for OsSaid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(io) => write!(f, " at {:?}, OS error {}", io.step, io.os_error),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The record's part of a refusal's text: which check refused it, where the fork read one.
+struct RecordSaid<'a>(Option<&'a str>);
+
+impl std::fmt::Display for RecordSaid<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(why) => write!(f, ": {why}"),
+            None => Ok(()),
+        }
+    }
 }
 
 impl PersonaRefusal {
@@ -141,20 +165,46 @@ fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
         .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()), io: None, record: None })
 }
 
-/// What a residency change did.
+/// One page of her storage (UNIFIED-PAGING.md, "The pager"): a run of rows of every layer's K and V, kept resident or
+/// let go together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Residency {
-    Changed,
-    Unchanged,
+pub struct Page {
+    /// Its bytes on the device across every layer; 0 where her rows have not reached it.
+    pub bytes: u64,
+    pub resident: bool,
 }
 
-/// Why her residency could not end.
+/// A run of her pages, `[first, first + count)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRun {
+    pub first: u32,
+    pub count: u32,
+}
+
+/// Why her pages could not be read or changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ResidencyRefused {
     #[error("she is bound: a step reads her pages")]
     Bound,
     #[error("her blocks are freed")]
     Gone,
+    #[error("her attention's and indexer's pages are different runs of rows")]
+    Mismatched,
+    #[error("a run past her pages")]
+    Range,
+    #[error("the fork answered {0}, which it never says")]
+    Unknown(i32),
+}
+
+impl ResidencyRefused {
+    fn of(status: i32) -> Self {
+        match status {
+            -1 => Self::Bound,
+            -2 => Self::Mismatched,
+            -3 => Self::Range,
+            other => Self::Unknown(other),
+        }
+    }
 }
 
 /// The device a mind's storage is paged on: its recommended working set, and every byte it has allocated (resident or
@@ -221,23 +271,32 @@ unsafe impl Send for Native {}
 pub struct ResidencyHandle(Arc<Mutex<Option<Native>>>);
 
 impl ResidencyHandle {
-    /// Her reached pages' residency ended or requested. Ending a bound mind's is refused: a step reads her.
-    pub fn set_resident(&self, resident: bool) -> Result<Residency, ResidencyRefused> {
+    /// Her pages as they are now: each one's bytes and whether it is resident.
+    pub fn pages(&self) -> Result<Vec<Page>, ResidencyRefused> {
         let held = self.0.lock();
         let Some(native) = held.as_ref() else { return Err(ResidencyRefused::Gone) };
-        // SAFETY: her persona is live while the lock holds `Some`; her moves and her free take the same lock.
-        match unsafe { sys::llama_persona_set_resident(native.0.as_ptr(), resident) } {
-            1 => Ok(Residency::Changed),
-            0 => Ok(Residency::Unchanged),
-            _ => Err(ResidencyRefused::Bound),
+        // SAFETY: her persona is live while the lock holds `Some`; a zero cap writes nothing and answers her page count.
+        let count = unsafe { sys::llama_persona_pages(native.0.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+        let n = usize::try_from(count).map_err(|_| ResidencyRefused::of(count))?;
+        let (mut bytes, mut resident) = (vec![0u64; n], vec![false; n]);
+        // SAFETY: as above; both arrays hold `count` entries and the fork writes at most `count`, under the same lock.
+        let said = unsafe { sys::llama_persona_pages(native.0.as_ptr(), count, bytes.as_mut_ptr(), resident.as_mut_ptr()) };
+        if said < 0 {
+            return Err(ResidencyRefused::of(said));
         }
+        Ok(bytes.into_iter().zip(resident).map(|(bytes, resident)| Page { bytes, resident }).collect())
     }
 
-    /// Whether her reached pages are resident; `None` once her blocks are freed.
-    pub fn resident(&self) -> Option<bool> {
+    /// Her pages in `run` made resident or let go; how many changed. Letting a bound mind's go is refused: a step reads
+    /// her.
+    pub fn set_pages(&self, run: PageRun, resident: bool) -> Result<u32, ResidencyRefused> {
         let held = self.0.lock();
-        // SAFETY: as in `set_resident`; the fork only reads her storage's flags.
-        held.as_ref().map(|native| unsafe { sys::llama_persona_resident(native.0.as_ptr()) })
+        let Some(native) = held.as_ref() else { return Err(ResidencyRefused::Gone) };
+        let (first, count) = (i32::try_from(run.first), i32::try_from(run.count));
+        let (Ok(first), Ok(count)) = (first, count) else { return Err(ResidencyRefused::Range) };
+        // SAFETY: her persona is live while the lock holds `Some`; her moves and her free take the same lock.
+        let changed = unsafe { sys::llama_persona_set_pages_resident(native.0.as_ptr(), first, count, resident) };
+        u32::try_from(changed).map_err(|_| ResidencyRefused::of(changed))
     }
 
     /// The device her storage is paged on: its working set and what it has allocated now. `None` where her storage is

@@ -453,8 +453,14 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         }
         if blocks.saved != Saved::Never {
             // the KV pager brings a parked mind's pages back ahead of her bind; one it had not is brought by the bind
-            if blocks.native.residency().resident() == Some(false) {
-                continuum_base::probe!(class = "persona.kv_pager.missed", key = ?mind.persona, bytes = blocks.reached,
+            // what her bind requests is only the pages let go, never her whole reach (the M5 12-21: every miss said 6.6 GB)
+            // unreadable, her bind requests every page, so her whole reach is the miss and the row says why
+            let missed = match blocks.native.residency().pages() {
+                Ok(pages) => pages.iter().filter(|page| !page.resident).fold((0u64, 0u64, None), |(bytes, n, why), page| (bytes + page.bytes, n + 1, why)),
+                Err(unread) => (blocks.reached, 0, Some(unread)),
+            };
+            if let (bytes @ 1.., pages, why) = missed {
+                continuum_base::probe!(class = "persona.kv_pager.missed", key = ?mind.persona, bytes = bytes, pages = pages, reached = blocks.reached, unread = ?why,
                     "a mind bound before the KV pager brought her pages back: her bind requests them");
             }
             blocks.native.bind(self.ctx, stream.seq(), owner_of(mind)).map_err(|e| bind_refused(mind, e))?;
