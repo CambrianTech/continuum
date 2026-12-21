@@ -36,6 +36,9 @@ pub struct Price {
     /// Her resident bytes within that reach as read ([`resident_within`]): a resident page past it is no part of her
     /// bind. `None`: she has no blocks, or they could not be read.
     pub resident: Option<u64>,
+    /// How many of her pages that reach is, her first ones ([`pages_reached`]): the one geometry the tier priced and the
+    /// pager re-reads by. `None`: her pages could not be read when she was priced.
+    pub pages: Option<usize>,
 }
 
 impl Price {
@@ -54,20 +57,18 @@ impl Price {
     }
 }
 
-/// The bytes of her first pages, in order, that make up `reach`: a page her rows have not reached yet costs the largest page
-/// she has (the tier prices it so, unified_tier/paging.rs). Her reach is a prefix of her pages, never a sum of any.
-pub(crate) fn reached(pages: &[Page], reach: u64) -> impl Iterator<Item = &Page> {
-    let unreached = pages.iter().map(|page| page.bytes).max().map_or(0, |largest| largest); // map_or: no pages, nothing reached
-    pages.iter().scan(0u64, move |taken, page| {
-        *taken = taken.saturating_add(if page.bytes > 0 { page.bytes } else { unreached });
-        (*taken <= reach).then_some(page)
-    })
+/// How many of her `pages` pages of `page_rows` rows each her `rows` reach: the one her first row lands in at least, and
+/// never more than she has (none when she has none).
+pub(crate) fn pages_reached(page_rows: std::num::NonZeroU32, rows: usize, pages: usize) -> usize {
+    match std::num::NonZeroUsize::try_from(page_rows) {
+        Ok(page) => rows.div_ceil(page.get()).max(1).min(pages),
+        Err(_) => pages.min(1), // a page wider than any row count: her rows fit in her first
+    }
 }
 
-/// Her resident bytes among the pages `reach` covers: what her bind already has. A resident page past her reach (a shorter
-/// prompt than her last) does not lower her need for a cold page inside it (Codex on 3dbf8506b9).
-pub(crate) fn resident_within(pages: &[Page], reach: u64) -> u64 {
-    reached(pages, reach).filter(|page| page.resident).map(|page| page.bytes).sum()
+/// Her resident bytes among her first `reached` pages: a resident page past them is no part of her bind.
+pub(crate) fn resident_within(pages: &[Page], reached: usize) -> u64 {
+    pages.iter().take(reached).filter(|page| page.resident).map(|page| page.bytes).sum()
 }
 
 /// The bytes of `pages` the device is asked to keep resident.
@@ -142,7 +143,7 @@ mod tests {
     // it. 12 reached with 4 resident needs 8; 4 once 8 are resident, 12 once none are, and all of it when unreadable
     #[test]
     fn her_need_follows_what_is_resident_now() {
-        let priced = Price { reach: 12, resident: Some(4) };
+        let priced = Price { reach: 12, resident: Some(4), pages: Some(3) };
         assert_eq!(priced.need(), 8);
         let read = |resident| Price { resident, ..priced }.need();
         assert_eq!((read(Some(8)), read(Some(0)), read(Some(13)), read(None)), (4, 12, 0, 12));
@@ -152,7 +153,7 @@ mod tests {
     // the parked bytes were taken off the device's at 16: 12 that may be resident read as room, and as a fit
     #[test]
     fn an_unread_minds_longer_parking_is_counted_past_her_shorter_prompt() {
-        let unread = Price { reach: 4, resident: None };
+        let unread = Price { reach: 4, resident: None, pages: None };
         assert_eq!(unread.need() + unread.beyond(16), 16, "all she may hold, once");
         assert_eq!(Price { reach: 20, ..unread }.beyond(16), 0, "a longer prompt covers it");
         let short = |parked_resident| Fit { working_set: 20, others: 6, parked_resident, need: unread.need() }.short();
