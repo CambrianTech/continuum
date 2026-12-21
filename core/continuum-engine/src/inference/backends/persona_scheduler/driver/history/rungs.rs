@@ -7,10 +7,9 @@
 //! The ladder holds one rule, no count: a rung goes when the gap its removal leaves is no wider than its upper
 //! neighbour's depth below her end. Each rung then covers no more than its own depth, so a change at depth `d` below
 //! her end re-prefills at most about `2d` (plus one rung's spacing near the end), and a context of `n` tokens keeps
-//! about `log2(n / spacing)` rungs: ~8 at 154k, each ~63 MiB on the M5's Qwen3.6-35B-A3B (30 recurrent layers of a
-//! 32x128x128 f32 state and a 3x8192 conv row, its GGUF header). A cooled rung (card ef91d28c) counts as nothing she
-//! holds in memory: its bytes lie in her file under the tracked persona-blocks dir, and the stop's publish sweep
-//! reclaims files no manifest names (.ckpr is one of ours) — a rung that leaves the ladder goes with the next stop.
+//! about `log2(n / spacing)` rungs: ~8 at 154k, each a header plus one committed extent of her slab (card
+//! ef91d28c) — no owned buffer per rung, and the bytes weigh where her slab lies. A point that leaves the ladder
+//! returns its run to the slab with its dropped body; nothing outlives its rung.
 
 use std::time::Duration;
 
@@ -31,11 +30,6 @@ pub(super) struct Rungs {
 impl Rungs {
     pub(super) fn iter(&self) -> impl Iterator<Item = &KeptCheckpoint> {
         self.kept.iter()
-    }
-
-    /// Every rung in place, for the stop path's warm-all to put warmed bytes back into (card ef91d28c).
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut KeptCheckpoint> {
-        self.kept.iter_mut()
     }
 
     /// What she holds below `len` stays; a rung past it described tokens she no longer holds.
