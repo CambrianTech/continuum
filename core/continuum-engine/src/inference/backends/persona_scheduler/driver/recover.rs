@@ -70,34 +70,18 @@ impl Driver<'_, '_> {
         let to = match history.deepest_at_or_below(held) {
             Some(end) => {
                 let mut snapshot = history.take_at(end).ok_or(TurnError::NoneActive)?;
-                // A cooled rung's bytes come back before the engine reads them (card ef91d28c); a refusal puts her
-                // rung back exactly as it was and fails this recovery as a failed rewind already does.
-                let was_cold = snapshot.is_cold();
-                if was_cold {
-                    let (file, generation) = snapshot.cold_file().ok_or(TurnError::NoneActive)?;
-                    let file = file.to_path_buf(); // cold: a recovery boundary copies one path; the serving loop does not
-                    match self.engine.bound_mut(turn.id).map(|her| super::rung_cooling::warm(&mut her.parts_mut().blocks, &file, generation, end)) {
-                        Some(Ok(blocks)) => snapshot.materialize(blocks), // the warmed bytes replace the cold body; its file rides the stop's sweep
-                        Some(Err(_)) => {
-                            self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
-                            return Err(TurnError::RungFileUnreadable);
-                        }
-                        None => {
-                            self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
-                            return Err(TurnError::NoneActive);
-                        }
-                    }
+                // §548's check at her first rewind after a restore: a mismatched proof loses this rung — the snapshot
+                // is dropped, never put back — and fails this recovery as a failed rewind already does.
+                if !snapshot.prove_pending() {
+                    return Err(TurnError::RungUnverified);
                 }
-                let rewound = self.engine.rewind_bound(turn.id, snapshot.blocks().ok_or(TurnError::NoneActive)?);
-                if was_cold {
-                    // Her ladder holds the file again once the rewind is done (card ef91d28c). A refused re-cooling
-                    // leaves this rung warm — one mind's worth of memory until her next thinning; a unit gone in
-                    // between loses nothing but the chance. Both are decisions taken at the seam, not failures hidden.
-                    let recool = snapshot.blocks().and_then(|blocks| self.engine.bound_mut(turn.id).map(|her| super::rung_cooling::cool(&her.parts().blocks, blocks, turn.id.0, end)));
-                    if let Some(Ok(cold)) = recool {
-                        snapshot.make_cold(cold);
-                    }
-                }
+                // A sealed point's rows are read where they lie (card ef91d28c): the extent pins her slab for the call.
+                // The body is never taken out, so a refusal puts her rung back exactly as it was and fails this
+                // recovery as a failed rewind already does.
+                let rewound = snapshot.with_body(|body| match body {
+                    super::history::CheckpointBody::Sealed { blocks, rows, .. } => rows.read(|bytes| self.engine.rewind_bound_from(turn.id, blocks, bytes)),
+                    super::history::CheckpointBody::Warm(blocks) => self.engine.rewind_bound(turn.id, blocks),
+                });
                 self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
                 rewound?;
                 end
