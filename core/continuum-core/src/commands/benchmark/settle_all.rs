@@ -44,6 +44,7 @@ pub struct BenchmarkSettleAll;
 #[async_trait]
 impl ActionCommand for BenchmarkSettleAll {
     const NAME: &'static str = "benchmark/settle-all";
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &str = "Settle ALL cards in the current round as patch artifacts. Returns a batch of unified diffs, each tagged with its card ID and optional node info.";
     type Params = SettleAllParams;

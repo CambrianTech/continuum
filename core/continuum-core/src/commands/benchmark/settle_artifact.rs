@@ -82,6 +82,7 @@ pub struct BenchmarkSettle;
 #[async_trait]
 impl ActionCommand for BenchmarkSettle {
     const NAME: &'static str = "benchmark/settle";
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &str = "Capture a card's solution as a patch artifact. Runs git diff --no-color against the solver's workspace (or current directory) and returns a unified diff that can be graded on any node without needing the solver checkout.";
     type Params = SettleArtifactParams;

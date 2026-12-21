@@ -44,6 +44,7 @@ pub struct BenchmarkResolveRoster;
 #[async_trait]
 impl ActionCommand for BenchmarkResolveRoster {
     const NAME: &'static str = "benchmark/resolve-roster";
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &str = "Resolve the live roster for benchmark dispatch. Returns peer IDs, names, and nodes of available citizens.";
     type Params = ResolveRosterParams;
