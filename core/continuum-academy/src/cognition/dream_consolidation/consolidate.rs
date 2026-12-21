@@ -11,10 +11,10 @@ impl DreamConsolidationRegion {
         let Some(stay) = self.hosts.stay(persona_id) else {
             continuum_base::probe!(class = "dream.not_hosted", persona = %persona_id,
                 "a dream was asked for a mind not hosted here; her pending boundaries stay in their ledger");
-            return sleep();
+            return rest();
         };
         // One owner spans selection through task completion, including public calls.
-        let Some(permit) = self.passes.admit(persona_id, stay) else { return sleep() };
+        let Some(permit) = self.passes.admit(persona_id, stay) else { return rest() };
         let (store, storage_available) = match self.source.review_boundary_store(persona_id) {
             Ok(store) => (store, true),
             Err(error) => {
@@ -70,7 +70,7 @@ impl DreamConsolidationRegion {
             .unwrap_or_default(); // No accepted review is pending for this persona.
         let Some(reflector) = self.source.reflector_for(persona_id) else {
             // No live reflective surface for this persona this tick — sleep.
-            return sleep();
+            return rest();
         };
 
         // DRAIN — the other half of the source/drain pair
@@ -127,7 +127,7 @@ impl DreamConsolidationRegion {
             // falls through: distill fails fast there and the protected queue
             // survives.
             if !live.ready && live.active_model.is_some() {
-                return sleep();
+                return rest();
             }
         }
         // EXAM COURTESY (2026-08-24, measured on round 4ae8e14c): while a measured
@@ -147,7 +147,7 @@ impl DreamConsolidationRegion {
                 persona = %persona_id,
                 "measured round in flight — dream deferred (slot KV courtesy)"
             );
-            return sleep();
+            return rest();
         }
         let fresh = fresh_episodics(&self.consolidated, persona_id, &episodics);
         if fresh.len() < 2 {
@@ -160,7 +160,7 @@ impl DreamConsolidationRegion {
                     store.as_ref(),
                 )
                 .await;
-                return sleep(); // No eligible cluster; never force a singleton or a training bucket.
+                return rest(); // No eligible cluster; never force a singleton or a training bucket.
             }
             // Nothing new to digest — a QUIET day. The dream still works. Prefer
             // consolidating what other agents TAUGHT her (received-lesson → genome,
@@ -170,7 +170,7 @@ impl DreamConsolidationRegion {
             if let Some(permit) = self.try_consolidate_received(persona_id, permit) {
                 self.try_review_only(reflector, persona_id, permit);
             }
-            return sleep();
+            return rest();
         }
 
         // Group fresh episodics that share a recall key. Mechanical substrate
@@ -189,10 +189,10 @@ impl DreamConsolidationRegion {
                     store.as_ref(),
                 )
                 .await;
-                return sleep();
+                return rest();
             }
             self.try_review_only(reflector, persona_id, permit);
-            return sleep();
+            return rest();
         }
 
         let asked = Asked {
@@ -201,7 +201,7 @@ impl DreamConsolidationRegion {
         };
         // Asked already, unfinished, and nothing it waits on came back: a tick is no reason to ask again.
         if self.passes.kept(&permit, &asked) {
-            return sleep();
+            return rest();
         }
 
         let consolidated = Arc::clone(&self.consolidated);
@@ -232,7 +232,7 @@ impl DreamConsolidationRegion {
             end
         });
         // Launched, so rest: its results land through admit_reflection, never in this tick's count.
-        sleep()
+        rest()
     }
 
     /// Launch a REVIEW-ONLY dream pass if any sufficiently-old beliefs remain

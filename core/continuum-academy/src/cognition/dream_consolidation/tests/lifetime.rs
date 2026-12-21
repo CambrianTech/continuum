@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 // How long a pass lasts and when the same material is asked again.
 
 use super::*;

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 // A cluster or a belief list larger than one generation: only what the generation was shown is marked.
 
 use super::*;

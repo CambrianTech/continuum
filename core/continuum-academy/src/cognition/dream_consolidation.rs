@@ -111,14 +111,14 @@ impl BrainRegion for DreamConsolidationRegion {
                 )
                 .await
             }
-            None => sleep(),
+            None => rest(),
         }
     }
 }
 
 /// Idle outcome that asks the governor to let the region sleep until experience
 /// accrues — the organism resting, not a clock ticking.
-fn sleep() -> TickOutcome {
+fn rest() -> TickOutcome {
     TickOutcome {
         cadence_hint: Some(CadenceHint::Sleep),
         ..TickOutcome::idle()
