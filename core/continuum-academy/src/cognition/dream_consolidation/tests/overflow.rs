@@ -111,3 +111,18 @@ async fn a_restatement_never_demotes_the_belief_it_duplicates() {
     assert_eq!(salience(), before, "the surviving belief keeps its standing");
     assert!(reviewed.lock()[&persona].contains(&held.id), "the verdict named it");
 }
+
+// what this catches (Codex on 02060287eb): two beliefs each listable alone, together not. The reading took both
+// within its three quarters, the list then had no room for the first, so nothing was judged and the same batch
+// came back every review.
+#[tokio::test]
+async fn a_review_reads_only_the_beliefs_it_can_also_list() {
+    let (first, second) = (belief(&"x".repeat(346)), belief(&"y".repeat(346)));
+    let adapter = HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await]);
+    let distiller = SemanticDistiller::new(Arc::new(adapter), 1_000);
+    assert!(distiller.can_review(&first) && distiller.can_review(&second));
+    assert_eq!(distiller.review_fit(&[first.clone(), second.clone()]), 1);
+    let fact = distiller.review(LENS_REVIEWER, None, &[first.clone(), second]).await;
+    let fact = fact.map_err(|e| e.to_string());
+    assert_eq!(fact.map(|f| (f.source_ids, f.reviewed)), Ok((vec![first.id], vec![first.id])));
+}

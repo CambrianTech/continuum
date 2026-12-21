@@ -486,14 +486,33 @@ impl SemanticDistiller {
         (block, kept)
     }
 
-    /// Whether a belief review can list `belief` for a verdict beside its own whole reading: what one generation
-    /// reads holds both. One that cannot is beyond any review at this window, and is never selected for one.
-    /// Measured with the same assembly a review runs.
-    pub(super) fn can_review(&self, belief: &Engram) -> bool {
+    /// The one sizing of a belief review: how many of `beliefs`, in order, one generation both reads whole (within
+    /// the reading's three quarters) and lists for a verdict (within the whole), as [`Self::distill_reviewing`]
+    /// assembles them. A review reads and lists each belief as the same numbered line, so each costs it twice.
+    pub(super) fn review_fit(&self, beliefs: &[Engram]) -> usize {
         let reading = self.max_observation_chars - self.max_observation_chars / 4;
-        let (block, read) = Self::observations_block(std::slice::from_ref(belief), reading);
-        let line = format!("1. {}\n", belief.content.trim());
-        read == 1 && block.len() + PRIOR_BELIEFS.len() + line.len() <= self.max_observation_chars
+        let (mut read, mut listed) = (0usize, PRIOR_BELIEFS.len());
+        beliefs
+            .iter()
+            .enumerate()
+            .take_while(|(i, belief)| {
+                let line = format!("{}. {}\n", i + 1, belief.content.trim()).len();
+                read += line;
+                listed += line;
+                read <= reading && read + listed <= self.max_observation_chars
+            })
+            .count()
+    }
+
+    /// Whether a review can read and list `belief` at all at this window; one that cannot is never selected.
+    pub(super) fn can_review(&self, belief: &Engram) -> bool {
+        self.review_fit(std::slice::from_ref(belief)) == 1
+    }
+
+    /// A review of `beliefs`: the ones it can both read and list, in order, so every belief it reads it judges.
+    pub async fn review(&self, lens: Lens, persona_id: Option<Uuid>, beliefs: &[Engram]) -> Result<DistilledFact, DistillError> {
+        let judged = &beliefs[..self.review_fit(beliefs)];
+        self.distill_reviewing(lens, persona_id, judged, judged).await
     }
 
     /// Union of every source's recall keys, first-seen order preserved.

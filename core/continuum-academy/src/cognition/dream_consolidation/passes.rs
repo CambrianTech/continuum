@@ -349,7 +349,7 @@ pub(super) async fn review_pass(
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 ) -> Result<(), Unfinished> {
     let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
-    let fact = match distiller.distill_reviewing(LENS_REVIEWER, Some(persona_id), &beliefs, &beliefs).await {
+    let fact = match distiller.review(LENS_REVIEWER, Some(persona_id), &beliefs).await {
         Ok(fact) => fact,
         Err(err) => {
             // INFRA never consumes the queue (the same INFRA≠FAIL doctrine,
@@ -402,22 +402,7 @@ pub(super) fn reviewable(
     batch: usize,
 ) -> Vec<Engram> {
     let before = continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS);
-    let (mut seen, mut out) = (exclude.clone(), Vec::new()); // cold: once a review selection
-    loop {
-        let next = admission.semantic_beliefs_oldest_excluding(&seen, before, batch - out.len());
-        if next.is_empty() {
-            return out;
-        }
-        for belief in next {
-            seen.insert(belief.id);
-            if distiller.can_review(&belief) {
-                out.push(belief);
-            }
-        }
-        if out.len() == batch {
-            return out;
-        }
-    }
+    admission.semantic_beliefs_oldest_where(exclude, before, batch, |belief| distiller.can_review(belief))
 }
 
 /// Episodics not yet folded into a fact for this persona.

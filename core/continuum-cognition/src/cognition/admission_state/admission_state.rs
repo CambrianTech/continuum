@@ -634,6 +634,18 @@ impl AdmissionState {
         admitted_before_ms: u64,
         limit: usize,
     ) -> Vec<Engram> {
+        self.semantic_beliefs_oldest_where(exclude, admitted_before_ms, limit, |_| true)
+    }
+
+    /// [`Self::semantic_beliefs_oldest_excluding`], keeping only beliefs `keep` accepts, in one walk: a belief it
+    /// refuses is passed over, never a stop.
+    pub fn semantic_beliefs_oldest_where(
+        &self,
+        exclude: &std::collections::HashSet<Uuid>,
+        admitted_before_ms: u64,
+        limit: usize,
+        keep: impl Fn(&Engram) -> bool,
+    ) -> Vec<Engram> {
         if limit == 0 {
             return Vec::new();
         }
@@ -643,6 +655,7 @@ impl AdmissionState {
             .filter(|e| e.kind == crate::cognition::engram::EngramKind::Semantic)
             .filter(|e| e.admitted_at_ms < admitted_before_ms)
             .filter(|e| !exclude.contains(&e.id))
+            .filter(|e| keep(e))
             .take(limit)
             .cloned()
             .collect()
