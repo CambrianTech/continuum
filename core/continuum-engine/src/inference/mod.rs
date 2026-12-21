@@ -48,6 +48,7 @@ pub mod lane;
 pub mod lane_pidfile;
 pub mod lane_process;
 pub mod decode_knee;
+pub mod serving_cost;
 pub mod engine_slots;
 pub mod lane_footprint;
 pub mod prefill_knee;
