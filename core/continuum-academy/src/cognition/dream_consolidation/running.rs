@@ -275,7 +275,12 @@ pub(super) struct Permit {
 impl Permit {
     fn begin(&mut self, kind: PassKind) {
         self.begun = Some((kind, tokio::time::Instant::now()));
-        self.minds.lock().kept.remove(&self.persona); // asked anew: the last pass's wait ends
+        match kind {
+            // Asked anew: what the last consolidation waited on no longer decides.
+            PassKind::Consolidation => drop(self.minds.lock().kept.remove(&self.persona)),
+            // Another kind of pass answers nothing the kept one was asked.
+            PassKind::Review | PassKind::Received => {}
+        }
         continuum_base::probe!(class = "dream.pass.started", persona = %self.persona, pass = %self.pass, stay = %self.stay.id(), kind = ?kind,
             "a dream pass runs until it ends or her stay does");
     }

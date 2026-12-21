@@ -133,6 +133,22 @@ async fn a_rapid_rehost_gives_her_one_new_pass_the_old_one_cannot_end() {
     assert_eq!(her.facts(), 1);
 }
 
+// what this catches: a quiet-day review pass erasing what a failed consolidation waits on, so its episodes are
+// asked again by the next tick.
+#[tokio::test(start_paused = true)]
+async fn a_review_pass_keeps_what_a_failed_consolidation_waits_on() {
+    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_responses(Vec::new()));
+    her.tick().await;
+    let stay = her.host.stay(her.persona).expect("test: she is hosted");
+    let asked = Asked { fresh: her.admission.recall_recent(16).iter().filter(|e| e.kind == EngramKind::Episodic).map(|e| e.id).collect(), ..Asked::default() };
+    let permit = her.region.passes.admit(her.persona, stay).expect("test: nothing runs");
+    assert!(her.region.passes.kept(&permit, &asked));
+    her.region.passes.launch(permit, PassKind::Review, None, async { PassEnd::Finished });
+    her.settle().await;
+    her.tick().await;
+    assert_eq!(her.asked(), 1, "the review answered nothing the consolidation was asked");
+}
+
 // what this catches: a refused pass asked again by every tick, by the same engine saying it is ready again,
 // or never again after a replacement whose model and geometry are the same (only its incarnation tells it).
 #[tokio::test(start_paused = true)]
