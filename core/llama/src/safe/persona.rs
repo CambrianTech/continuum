@@ -437,6 +437,17 @@ impl PersonaBlocks {
             .map_err(|refusal| PersonaRefusal { record: record_refusal(self.ptr), ..refusal })
     }
 
+    /// The one owner transition (`llama_persona_reown`), for the one-shot offline migration that renames the stream her
+    /// blocks belong to: her parked blocks, her history and every checkpoint in `checkpoints`, all `from`'s, re-stamped
+    /// as `to`'s together. The fork refuses whole, changing nothing: `bound` while her blocks are in a stream,
+    /// `wrong_owner` unless every stamp is `from`'s and `to` differs, `no_checkpoint` for one never taken.
+    pub fn reown(&mut self, from: PersonaOwner, to: PersonaOwner, checkpoints: &mut [&mut PersonaCheckpoint]) -> Result<(), PersonaRefusal> {
+        let mut ptrs: Vec<*mut sys::llama_persona_checkpoint> = checkpoints.iter_mut().map(|checkpoint| checkpoint.ptr.as_ptr()).collect(); // cold: once per mind, at a migration
+        // SAFETY: `self.ptr` and every checkpoint pointer are live and exclusively borrowed for the call; the fork reads
+        // `ptrs` only for its length and writes nothing unless every check passed.
+        status(unsafe { sys::llama_persona_reown(self.ptr.as_ptr(), from.persona, from.epoch, to.persona, to.epoch, ptrs.as_mut_ptr(), ptrs.len()) })
+    }
+
     /// The owner stamped by the last completed save; `None` before one.
     pub fn owner(&self) -> Option<PersonaOwner> {
         let (mut persona, mut epoch) = (0u64, 0u64);
