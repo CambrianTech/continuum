@@ -13,6 +13,7 @@ use continuum_persona_engine::residency::{By, Direction, Landed, Traffic};
 use llama::ResidencyRefused;
 
 use super::{Blocks, Stream, UnifiedTier};
+use crate::kv_pager::{resident_of, Price};
 
 /// What a mind holds of her own beside her KV, charged to her: her lived routing while she is not bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,20 +22,20 @@ pub struct Held {
 }
 
 impl UnifiedTier<'_, '_> {
-    /// What binding her for a prompt of `rows` tokens will make resident on the device that is not now (the KV pager's
-    /// arrival, kv_pager/arrival.rs): her storage through the pages `rows` reach, less the pages she holds resident. A
-    /// mind restored from her file has reached nothing this start, so all of it is asked for; `None` prices a mind
-    /// with no blocks yet (her first bind). 0 where the device does not view her storage (its memory is the context's
-    /// own, already allocated).
-    pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> u64 {
+    /// The price of binding her for a prompt of `rows` tokens (the KV pager's arrival, kv_pager/arrival.rs): her storage
+    /// through the pages `rows` reach, and the pages she holds resident. A mind restored from her file has reached
+    /// nothing this start, so all of it is asked for; `None` prices a mind with no blocks yet (her first bind). It
+    /// reaches 0 where the device does not view her storage (its memory is the context's own, already allocated).
+    pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> Price {
         let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
-        let Some(blocks) = blocks else { return reach }; // her first bind: nothing of hers is resident
-        match blocks.native.residency().pages() {
-            Ok(pages) => reach.saturating_sub(pages.iter().filter(|page| page.resident).map(|page| page.bytes).sum()),
+        let Some(blocks) = blocks else { return Price { reach, resident: None } }; // her first bind: nothing of hers is resident
+        let resident = match blocks.native.residency().pages() {
+            Ok(pages) => Some(resident_of(&pages)),
             // freed: nothing of hers is resident. Unreadable: her bind requests every page, so her reach is her arrival,
             // and that bind's `missed` row carries the refusal.
-            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => reach,
-        }
+            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => None,
+        };
+        Price { reach, resident }
     }
 }
 
