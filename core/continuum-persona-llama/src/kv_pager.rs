@@ -70,6 +70,15 @@ struct Held {
     parked: u64,
 }
 
+/// An arrival as the pager heard it.
+struct Announced {
+    coming: Coming,
+    /// The device she is coming to; `None`: her first bind, she has no blocks yet.
+    residency: Option<ResidencyHandle>,
+    /// Her resident bytes when her need was priced. `None`: she had no blocks, or they could not be read.
+    resident: Option<u64>,
+}
+
 /// The leaf: every mind it was told of, the horizon's order, and who relief keeps.
 #[derive(Default)]
 pub struct KvPager {
@@ -89,9 +98,8 @@ pub struct KvPager {
     displaced: Displaced,
     /// Every mind bound now, parked before or not: who could leave for an arrival.
     bound: HashSet<PersonaId>,
-    /// The arrival being answered, and her residency (the device she is coming to; `None`: her first bind, she has
-    /// no blocks yet).
-    coming: Option<(Coming, Option<ResidencyHandle>)>,
+    /// The arrival being answered.
+    coming: Option<Announced>,
     /// The minds heard to park or leave: what each answer is after.
     gone: u64,
     /// Its own state as last decided: the answer to that arrival.
@@ -129,26 +137,25 @@ impl KvPager {
         for (mind, refused) in unread {
             self.unread.saw(mind, refused);
         }
-        if self.coming.as_ref().is_some_and(|(_, residency)| residency.as_ref().is_some_and(|hers| matches!(hers.pages(), Err(ResidencyRefused::Gone)))) {
+        if self.coming.as_ref().is_some_and(|said| said.residency.as_ref().is_some_and(|hers| matches!(hers.pages(), Err(ResidencyRefused::Gone)))) {
             self.coming = None; // her blocks were freed before her bind: nobody is coming
         }
-        let coming = self.coming.as_ref().map(|(coming, _)| *coming);
-        let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|(_, residency)| residency.as_ref()?.device_memory()));
+        let coming = self.coming.as_ref().map(|said| said.coming);
+        let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|said| said.residency.as_ref()?.device_memory()));
         let Some(device) = device else {
             self.bring.clear(); // no device here holds pages resident by a view
             self.answer(coming.map(|coming| Answer { coming, short: 0, leave: Vec::new(), after: self.gone })); // nor bounds a bind
             return;
         };
-        let resident_of = |pages: &[Page]| -> u64 { pages.iter().filter(|page| page.resident).map(|page| page.bytes).sum() };
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
-        let arriving = coming.map(|coming| Arriving {
-            need: coming.need,
-            resident: match pages.get(&coming.mind) {
+        let arriving = self.coming.as_ref().map(|said| {
+            let now = match pages.get(&said.coming.mind) {
                 Some(hers) => resident_of(hers),
                 None => 0, // not parked here: nothing of hers is resident to keep
-            },
+            };
+            Arriving::now(said.coming.need, said.resident, now)
         });
         let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
             .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect(); // cold: once a relief pass
@@ -213,11 +220,11 @@ impl KvPager {
             );
         }
         // her answer credits only what was given back: the device's account and each parked mind's residency, read now
-        let answer = coming.map(|coming| {
-            let device = self.coming.as_ref().and_then(|(_, residency)| residency.as_ref()?.device_memory()).unwrap_or(device); // unwrap_or: her blocks freed since, the reading above stands
+        let answer = coming.zip(arriving).map(|(coming, arriving)| {
+            let device = self.coming.as_ref().and_then(|said| said.residency.as_ref()?.device_memory()).unwrap_or(device); // unwrap_or: her blocks freed since, the reading above stands
             let others = (device.allocated as u64).saturating_sub(parked);
             let still = resident.saturating_sub(given).saturating_add(unread_reach);
-            let short = arrival::Fit { working_set: device.working_set as u64, others, parked_resident: still, need: coming.need }.short();
+            let short = arrival::Fit { working_set: device.working_set as u64, others, parked_resident: still, need: arriving.need }.short();
             let leave = if short > 0 {
                 let by_need: Vec<PersonaId> = self.by_need().collect(); // cold: once per arrival that does not fit
                 arrival::leave_order(&self.bound, &by_need, coming.mind)
@@ -336,19 +343,27 @@ impl Readies for KvPager {
                     held.bound = true;
                 }
                 self.bound.insert(mind);
-                if self.coming.as_ref().is_some_and(|(coming, _)| coming.mind == mind) {
+                if self.coming.as_ref().is_some_and(|said| said.coming.mind == mind) {
                     self.coming = None; // she arrived
                 }
             }
             KvAct::Grew => {}
             KvAct::Coming { coming, residency } => {
-                if self.coming.as_ref().is_some_and(|(held, _)| *held == coming) {
+                if self.coming.as_ref().is_some_and(|said| said.coming == coming) {
                     return None; // the same arrival said again: its answer stands
                 }
-                self.coming = Some((coming, residency));
+                let resident = match residency.as_ref().map(|hers| hers.pages()) {
+                    Some(Ok(pages)) => Some(resident_of(&pages)),
+                    Some(Err(ResidencyRefused::Gone)) | None => None,
+                    Some(Err(refused)) => {
+                        self.unread.saw(coming.mind, refused);
+                        None
+                    }
+                };
+                self.coming = Some(Announced { coming, residency, resident });
             }
             KvAct::Withdrawn { mind, attempt } => {
-                if !self.coming.as_ref().is_some_and(|(coming, _)| coming.mind == mind && coming.attempt == attempt) {
+                if !self.coming.as_ref().is_some_and(|said| said.coming.mind == mind && said.coming.attempt == attempt) {
                     return None; // an arrival already superseded or bound
                 }
                 self.coming = None;
@@ -421,6 +436,24 @@ fn room(device: DeviceMemory, parked: u64) -> u64 {
 struct Arriving {
     need: u64,
     resident: u64,
+}
+
+impl Arriving {
+    /// Her need was `priced` with `then` of her bytes resident; `now` are. What came resident since is counted as hers,
+    /// so it is no longer needed: the pager hears the leaver park before it hears her bind, and there her pages are in
+    /// both. `then` unknown: all of the price stands.
+    fn now(priced: u64, then: Option<u64>, now: u64) -> Self {
+        let since = match then {
+            Some(then) => now.saturating_sub(then),
+            None => 0,
+        };
+        Self { need: priced.saturating_sub(since), resident: now }
+    }
+}
+
+/// The bytes of `pages` the device is asked to keep resident.
+fn resident_of(pages: &[Page]) -> u64 {
+    pages.iter().filter(|page| page.resident).map(|page| page.bytes).sum()
 }
 
 /// What the OS displaced (compressed, or swapped out and not back in) that relief has not answered with pages of its own.
@@ -546,7 +579,6 @@ mod tests {
     }
 
     const PAGE: u64 = 471_859_200;
-    const DEVICE: DeviceMemory = DeviceMemory { working_set: 55_662_788_608, allocated: 41_962_766_336 };
 
     // what this catches (the M5, 2026-12-21 18:06:40Z, its own bytes): an arrival's need charged to a host at warn that
     // asked for nothing, or left out of the device's room or of a critical host's
@@ -572,34 +604,39 @@ mod tests {
 
     // what this catches (the same minute): three minds of 15, 4 and 3 pages taking turns on a device that holds them all,
     // each let go for the next. Every turn is planned twice, as the pager hears it: she is announced, then the leaver is
-    // heard to park before her bind is
+    // heard to park before her bind is, her pages resident and her need still as it was priced. The second device holds
+    // the three and not a byte more, where charging her both ways lets another's pages go (Codex on 2e13bef158)
     #[test]
     fn minds_that_fit_take_turns_without_letting_each_other_go() {
         let sizes = [15usize, 4, 3];
         let who = minds(&sizes.map(|_| PAGE));
-        let mut resident = sizes.map(|pages| vec![false; pages]);
-        let warn = Some((reading(10, 5, OsMemoryPressure::Warn), 0));
-        let mut bound = 2;
-        for turn in 0..9 {
-            let coming = turn % 3;
-            let need = resident[coming].iter().filter(|page| !**page).count() as u64 * PAGE;
-            for heard_parked in [false, true] {
-                if heard_parked {
-                    resident[coming].fill(true); // her bind requested every page, and the pager has not heard it yet
+        let all = 22 * PAGE as usize;
+        for device in [DeviceMemory { working_set: 55_662_788_608, allocated: 41_962_766_336 }, DeviceMemory { working_set: all, allocated: all }] {
+            let mut resident = sizes.map(|pages| vec![false; pages]);
+            let warn = Some((reading(10, 5, OsMemoryPressure::Warn), 0));
+            let mut bound = 2;
+            for turn in 0..9 {
+                let coming = turn % 3;
+                let need = resident[coming].iter().filter(|page| !**page).count() as u64 * PAGE;
+                let then = sizes[coming] as u64 * PAGE - need;
+                for heard_parked in [false, true] {
+                    if heard_parked {
+                        resident[coming].fill(true); // her bind requested every page, and the pager has not heard it yet
+                    }
+                    let parked: Vec<usize> = (0..3).filter(|mind| heard_parked || *mind != bound).collect();
+                    let bytes = |mind: usize| resident[mind].iter().filter(|page| **page).count() as u64 * PAGE;
+                    let slots: Vec<Slot> = parked.iter().filter(|mind| **mind != coming)
+                        .flat_map(|&mind| resident[mind].iter().zip(0u32..).map(move |(&resident, page)| (mind, resident, page)))
+                        .map(|(mind, resident, page)| Slot { mind: who[mind].mind, page, bytes: PAGE, resident }).collect();
+                    let reached: u64 = parked.iter().map(|&mind| sizes[mind] as u64 * PAGE).sum();
+                    let pages = ParkedPages { resident: parked.iter().map(|&mind| bytes(mind)).sum(), slots: &slots };
+                    let plan = relief::plan(&slots, pages.room_left(room(device, reached), warn, Some(Arriving::now(need, Some(then), bytes(coming)))));
+                    assert_eq!(plan.given, 0, "turn {turn}: {} let go for an arrival the device holds", plan.given);
                 }
-                let parked: Vec<usize> = (0..3).filter(|mind| heard_parked || *mind != bound).collect();
-                let bytes = |mind: usize| resident[mind].iter().filter(|page| **page).count() as u64 * PAGE;
-                let slots: Vec<Slot> = parked.iter().filter(|mind| **mind != coming)
-                    .flat_map(|&mind| resident[mind].iter().zip(0u32..).map(move |(&resident, page)| (mind, resident, page)))
-                    .map(|(mind, resident, page)| Slot { mind: who[mind].mind, page, bytes: PAGE, resident }).collect();
-                let reached: u64 = parked.iter().map(|&mind| sizes[mind] as u64 * PAGE).sum();
-                let pages = ParkedPages { resident: parked.iter().map(|&mind| bytes(mind)).sum(), slots: &slots };
-                let plan = relief::plan(&slots, pages.room_left(room(DEVICE, reached), warn, Some(Arriving { need, resident: bytes(coming) })));
-                assert_eq!(plan.given, 0, "turn {turn}: {} let go for an arrival the device holds", plan.given);
+                bound = coming;
             }
-            bound = coming;
+            assert!(resident.iter().flatten().all(|page| *page), "every page is resident once each mind has had a turn");
         }
-        assert!(resident.iter().flatten().all(|page| *page), "every page is resident once each mind has had a turn");
     }
 
     // what this catches: an ask answered twice (every pass letting another mind go for the same displaced bytes), and one
