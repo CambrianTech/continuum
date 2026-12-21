@@ -255,12 +255,17 @@ pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, 
     Ok(read.checks)
 }
 
-/// A tip's verdict from its two reads: both must have answered, or it is Unknown. A green
-/// check-runs read with the workflow-runs read held back must not authorize a deploy, so the
-/// all-checks degradation of [`parse_tip_checks`] is never reached from a read that did not answer.
+/// A tip's verdict from its two reads: both must have answered, and the own-suite filter must
+/// have applied, or it is Unknown. A green check-runs read with the workflow-runs read held back,
+/// empty or malformed must not authorize a deploy, so the all-checks degradation of
+/// [`parse_tip_checks`] never decides a deploy here. The counts of an unfiltered read are kept,
+/// so the probe still says what was seen.
 fn judged(check_runs: Option<&str>, workflow_runs: Option<&str>) -> TipChecks {
     match (check_runs, workflow_runs) {
-        (Some(check_runs), Some(workflow_runs)) => parse_tip_checks(check_runs, Some(workflow_runs)),
+        (Some(check_runs), Some(workflow_runs)) => match parse_tip_checks(check_runs, Some(workflow_runs)) {
+            read if read.filtered => read,
+            unfiltered => TipChecks { checks: Checks::Unknown, ..unfiltered },
+        },
         _ => TipChecks { checks: Checks::Unknown, total: 0, excluded: 0, filtered: false },
     }
 }
@@ -821,7 +826,7 @@ mod tests {
 
     // what this catches: Codex on #6505: a green check-runs read whose workflow-runs read was held by
     // the GitHub budget (or failed) falling through to the all-checks rule and authorizing a deploy.
-    // Any read that did not answer is Unknown; only two answered reads reach the verdict.
+    // Any read that did not answer, or a runs body the own-suite filter could not apply to, is Unknown.
     #[test]
     fn a_held_read_is_unknown_never_a_deploy() {
         let green = r#"{"check_runs":[{"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}}]}"#;
@@ -830,6 +835,11 @@ mod tests {
         assert_eq!(judged(Some(green), None).checks, Checks::Unknown, "green first, held second: wait");
         assert_eq!(judged(None, Some(runs)).checks, Checks::Unknown, "first held: wait");
         assert_eq!(judged(None, None).checks, Checks::Unknown);
+        // Codex on 24a9e37e78: an answered but empty or malformed runs body leaves the filter unapplied
+        let empty = judged(Some(green), Some("{}"));
+        assert_eq!((empty.checks, empty.total, empty.filtered), (Checks::Unknown, 1, false), "an empty runs body: wait, counts kept");
+        let malformed = judged(Some(green), Some("not json"));
+        assert_eq!((malformed.checks, malformed.total, malformed.filtered), (Checks::Unknown, 1, false), "a malformed runs body: wait, counts kept");
     }
 
     // what this catches (card 7c0990b0): the promote-main workflow runs on the default
