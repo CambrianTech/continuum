@@ -374,6 +374,71 @@ faulted them in on her first step.
   (`.ckp`) at those depths survived. "Her K/V blocks on the lifecycle" below already resumes at the latest verified
   block and snapshot; that slice is what makes a crash cost a section, never her context.
 
+### Each page owns its state and its history (Joel, 2026-12-21; invariants Codex; proposed, not built)
+
+"Encapsulation, putting state information as part of that memory's information, so even mid transfer it knows
+atomically its state or state change ... it can tribally keep track of state, timings, etc. so it's easier to
+synchronize or learn from as your self optimizer makes decisions." This is "Every block carries its life" above,
+applied to the page of her K/V storage, the unit the pager actually moves.
+
+**Why (measured, the M5 2026-12-21, 161eff4b52).** A mind's need was derived in three places from three snapshots:
+the tier's price (`UnifiedTier::arriving`, reach less resident), the pager's re-read (`Arriving::read`) and the
+pager's parked sum. The tier priced reach as her storage's proportion, which counts her unpaged recurrent state in
+every page (4,136,960 B a page over the fork's own `Page::bytes`), so no resident ever read need 0: 771 of 787 binds
+in 900 s said `Coming` and waited on the pager's answer, previous step to the next mind's first step p50 325 ms, p90
+753 ms, against a 1-2 ms pointer swap and a 29-38 ms decode step; residencies of 2 steps; the device busy 21% of the
+window. #6508 corrects the arithmetic (her reach and her resident bytes read from her own pages, within her reach);
+this section removes the derivation.
+
+**The object.** Each page of her storage carries one atomic state and a bounded history, changed together on every
+transition:
+
+| State | Meaning | Charged to the room |
+|---|---|---|
+| `Unreached` | no row of hers has reached it; no bytes | nothing |
+| `Requested { generation }` | demand: a bind or the pager asked for it, nothing moving yet | nothing yet (pending) |
+| `Arriving { generation, started }` | a transfer in is moving | its bytes, once |
+| `Resident` | confirmed complete: usable by a step | its bytes |
+| `Releasing { generation, started }` | a transfer out is moving | its bytes, until confirmed gone |
+| `Released` | confirmed gone from the tier | nothing |
+
+History per page, bounded: its last transfer each way `{bytes, started, landed}`, the frame each step last read it and
+its reads since it last became resident, and its refaults (released, then requested within its measured return time).
+
+**What each caller asks, of the one object (never a copy):**
+- *The bind* touches her reached prefix: a page not `Resident` becomes `Requested` (a repeated touch joins the same
+  generation, never a second transfer). A prefix all `Resident` binds at once: no `Coming`, no wait, no pager. The bind
+  validates and pins the prefix atomically through its last device read.
+- *The pager* hears `Requested` as an event and makes room; it ranks what to release from the pages' own history
+  (least recently read, then fewest reads, never a page whose refaults say it returns), not from a side table.
+- *The lane (Codex)* prices a switch as her prefix's non-resident pages at those pages' own measured transfer times:
+  a measurement, zero for a resident prefix, unknown when no transfer was ever measured (unknown stays unknown, never a
+  default). Transfer is not the whole switch: the first step's graph and compute costs remain her own measurements.
+- *The window and the record* sum transfers, refaults and misses from the same pages; no probe parsing.
+- *The learner* reads the same history as its rows (mind, page, epoch, frame).
+
+**Invariants (Codex, 2026-12-21).**
+- A request is demand; only a confirmed completion makes a page usable.
+- `Releasing` bytes stay charged until confirmed gone; an in-flight `Arriving` counts once against room; pending
+  (`Requested`) and moving (`Arriving`) are distinct.
+- A touch during release, a stale completion (an older generation), a cancellation, a copy failure, a checkpoint
+  during a transfer and a restart each preserve the authoritative version of the page and wake every waiter.
+- No storage lock is held over I/O, and there is no global step barrier: a state word changes atomically, the
+  transfer runs on the pager's worker.
+- Coherent versioned state plus the bounded history are published by page, epoch and frame through the existing
+  observations, so every reader sees one version.
+
+**Where it lives.** The state word is the fork's per-page residency (today `llama_kv_storage::let_go`, a flag),
+extended to the table above behind one owner method; Rust reads it through `ResidencyHandle` and keeps no snapshot.
+"What her bind lacks" is one method on her storage, called by the tier, the pager and the record. Owners: Fable (fork
+storage, tier, pager, this design), Codex (fork review; `make_room` and the lane's consumers once the typed interface
+and its parity tests land).
+
+**Also open, measured the same day.** The first step after a bind still costs more on the device as she grows: decode
+busy p50 75 ms against 29 ms at 64k-512k, 189 ms against 38 ms past 512k, on 161eff4b52. That is the 2026-12-14
+finding above (65 / 117-123 ms) not yet closed by the queue's residency hold; it needs per-op timing in a build window
+before any claim of its cause.
+
 ## A mind's memory: the first consumer
 
 **Built: her storage is hers for life, and the Core's stream is a view of it.** Each mind's KV and recurrent state
