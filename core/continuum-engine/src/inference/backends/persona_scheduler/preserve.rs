@@ -39,12 +39,40 @@ pub(super) enum StoreError {
     Save(#[from] SaveError),
 }
 
+/// Why a format-11 entry has no place in format 12 (preserve/migrate.rs): it stays under the id format 11 wrote, held in
+/// every manifest, and nothing binds or moves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
+pub(super) enum Unplaced {
+    #[error("no citizen on this node's roster owns stream {stream}")]
+    NotOnRoster { stream: uuid::Uuid },
+    #[error("no served-rooms entry names stream {stream} at generation {generation}: its room is unknown")]
+    NoServedRoom { stream: uuid::Uuid, generation: u64 },
+    #[error("stream {stream} at generation {generation} is named with {rooms} different rooms")]
+    Ambiguous { stream: uuid::Uuid, generation: u64, rooms: usize },
+    #[error("{entries} entries would hold stream {to} (moved there, or kept there unplaced)")]
+    Collides { to: uuid::Uuid, entries: usize },
+    #[error("stream {stream} is both a citizen's id and a citizen's mind room on the roster")]
+    TwoIdentities { stream: uuid::Uuid },
+    #[error("open stream {stream} at generation {generation} is recorded as serving mind room {room}, where only its owner is a member and never through an open stream")]
+    ServedMindRoom { stream: uuid::Uuid, generation: u64, room: uuid::Uuid },
+}
+
+/// Whose stream an entry is: the citizen it belongs to, or, for an entry the format-12 migration could not place, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Owner {
+    Of(uuid::Uuid),
+    Unplaced(Unplaced),
+}
+
 /// One preserved mind: who she is, her genes, the stop that handed her over, and her three files in
 /// the store's directory (UNIFIED-PAGING slice 2): her record, her KV file when her storage was one, and
 /// her token history (exactly what her blocks hold).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PreservedMind {
+    /// The stream her blocks belong to (`Stream::id`), the id the fork stamped them with.
     pub persona: uuid::Uuid,
+    /// Whose stream it is: her genes are said and her learning kept by who she is, whichever stream of hers runs.
+    pub owner: Owner,
     pub epoch: u64,
     pub basis: String,
     /// The genes her blocks were computed under, with the files they were loaded from: a resumed mind
@@ -129,8 +157,9 @@ pub(super) struct PreservedMinds;
 
 impl SavedState for PreservedMinds {
     const KIND: &'static str = "preserved-minds";
-    /// 11: what she learned left her entry for her own record (driver/in_work/kept.rs); a 10 is refused.
-    const FORMAT: u32 = 11;
+    /// 12: a stream per room she acts in, each entry naming its owner (slice B); an 11 is refused, and moved only by the
+    /// explicit one-shot migration (preserve/migrate.rs), never read by this kind.
+    const FORMAT: u32 = 12;
     const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
     type Contract = ServedModel;
@@ -330,7 +359,7 @@ mod tests {
     use continuum_saved_state::Loaded;
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
-        PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
+        PreservedMind { persona: uuid::Uuid::from_u128(n), owner: Owner::Of(uuid::Uuid::from_u128(n)), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
     }
 
     // what this catches (Codex on #6472): a stop whose publish and cleanup both succeed losing the room its blocks
@@ -443,7 +472,7 @@ mod tests {
         std::fs::write(saved_at.path(&file), b"her rows at the large window").expect("test: write"); // expect: the test's own precondition
         // her genes and their files travel with her (a resumed resident learns before her next turn, 2026-11-26)
         let genes = vec![crate::inference::backends::persona_scheduler::Gene { id: "served".into(), path: "/genes/served/adapter.gguf".into(), scale: 1.0 }];
-        let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens { name: format!("{her}.tok"), count: 3 }, checkpoints: Vec::new(), answered: None }];
+        let original = vec![PreservedMind { persona: her, owner: Owner::Of(her), epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens { name: format!("{her}.tok"), count: 3 }, checkpoints: Vec::new(), answered: None }];
         saved_at.publish(&served, &original).expect("test: publish"); // expect: the test's own precondition
 
         // the smaller boot: her manifest loads, her read is refused, so she never enters the warm

@@ -17,7 +17,7 @@ use uuid::Uuid;
 mod archive;
 
 use super::served_rooms::Served;
-use super::PreservedMind;
+use super::{PreservedMind, Unplaced};
 
 /// Every citizen this node hosts, by persona id: the one authority on who an entry belongs to.
 pub(in crate::inference::backends::persona_scheduler) struct Roster {
@@ -56,23 +56,6 @@ impl Placed {
     pub(in crate::inference::backends::persona_scheduler) fn stays(&self, mind: &PreservedMind) -> bool {
         self.to == mind.persona
     }
-}
-
-/// Why an entry has no place: it stays as format 11 wrote it, held, and nothing moves it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(in crate::inference::backends::persona_scheduler) enum Unplaced {
-    #[error("no citizen on this node's roster owns stream {stream}")]
-    NotOnRoster { stream: Uuid },
-    #[error("no served-rooms entry names stream {stream} at generation {generation}: its room is unknown")]
-    NoServedRoom { stream: Uuid, generation: u64 },
-    #[error("stream {stream} at generation {generation} is named with {rooms} different rooms")]
-    Ambiguous { stream: Uuid, generation: u64, rooms: usize },
-    #[error("{entries} entries would hold stream {to} (moved there, or kept there unplaced)")]
-    Collides { to: Uuid, entries: usize },
-    #[error("stream {stream} is both a citizen's id and a citizen's mind room on the roster")]
-    TwoIdentities { stream: Uuid },
-    #[error("open stream {stream} at generation {generation} is recorded as serving mind room {room}, where only its owner is a member and never through an open stream")]
-    ServedMindRoom { stream: Uuid, generation: u64, room: Uuid },
 }
 
 /// Each entry of the manifest, in its order, with its place or why it has none.
@@ -128,7 +111,7 @@ mod tests {
     use crate::inference::backends::persona_scheduler::preserve::Tokens;
 
     fn mind(stream: Uuid, generation: u64) -> PreservedMind {
-        PreservedMind { persona: stream, epoch: 1, basis: String::new(), genes: Vec::new(), generation, record: format!("{stream}.{generation:016x}.cpb"), kv: None,
+        PreservedMind { persona: stream, owner: crate::inference::backends::persona_scheduler::preserve::Owner::Of(stream), epoch: 1, basis: String::new(), genes: Vec::new(), generation, record: format!("{stream}.{generation:016x}.cpb"), kv: None,
             tokens: Tokens { name: format!("{stream}.{generation:016x}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
     }
 

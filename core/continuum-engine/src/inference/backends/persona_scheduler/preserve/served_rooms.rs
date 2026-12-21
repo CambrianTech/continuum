@@ -101,7 +101,7 @@ mod tests {
     use crate::inference::backends::persona_scheduler::preserve::Tokens;
 
     fn mind(stream: Uuid, generation: u64) -> PreservedMind {
-        PreservedMind { persona: stream, epoch: 1, basis: String::new(), genes: Vec::new(), generation, record: format!("{stream}.{generation:016x}.cpb"), kv: None,
+        PreservedMind { persona: stream, owner: crate::inference::backends::persona_scheduler::preserve::Owner::Of(stream), epoch: 1, basis: String::new(), genes: Vec::new(), generation, record: format!("{stream}.{generation:016x}.cpb"), kv: None,
             tokens: Tokens { name: format!("{stream}.{generation:016x}.tok"), count: 0 }, checkpoints: Vec::new(), answered: None }
     }
 

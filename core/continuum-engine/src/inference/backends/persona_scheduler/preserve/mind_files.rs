@@ -67,6 +67,8 @@ pub(in crate::inference::backends::persona_scheduler) enum HandOverError {
 /// One mind as a stop hands her over: her identity, her blocks and her history, which travel together.
 pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub persona: uuid::Uuid,
+    /// Whose stream this is.
+    pub owner: uuid::Uuid,
     pub epoch: u64,
     pub basis: String,
     pub genes: &'a [crate::inference::backends::persona_scheduler::Gene],
@@ -189,7 +191,7 @@ impl Preserved {
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoints, answered } = her;
+        let Leaving { persona, owner, epoch, basis, genes, blocks, held, checkpoints, answered } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
@@ -211,6 +213,7 @@ impl Preserved {
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
         Ok(PreservedMind {
             persona,
+            owner: super::Owner::Of(owner),
             epoch,
             basis,
             genes: genes.to_vec(),

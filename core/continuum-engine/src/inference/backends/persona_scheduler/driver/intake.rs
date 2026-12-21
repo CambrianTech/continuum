@@ -152,7 +152,8 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
-        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), answered: parts.tokens.mark() };
+        let super::Tenure::Resident { owner } = parts.decode else { return Err(PreserveError::OneOff) };
+        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, owner: owner.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), answered: parts.tokens.mark() };
         Ok(store.hand_over(leaving, generation)?)
     }
 

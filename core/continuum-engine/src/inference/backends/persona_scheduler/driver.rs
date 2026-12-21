@@ -80,6 +80,9 @@ enum PreserveError {
     Retire(#[from] HandoffError),
     #[error("she did not come back from her retirement")]
     NotReturned,
+    /// A one-off is dropped when its turn ends; a stop preserves residents only.
+    #[error("a one-off stream is never preserved")]
+    OneOff,
     #[error(transparent)]
     HandOver(#[from] preserve::HandOverError),
 }
@@ -264,16 +267,25 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
         if parked.contains_key(&id) {
             continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
         }
+        let owner = match mind.owner {
+            preserve::Owner::Of(owner) => PersonaId(owner),
+            preserve::Owner::Unplaced(why) => {
+                continuum_base::probe!(class = "persona.engine.entry_unplaced", stream = %mind.persona, tokens = mind.tokens.count, why = %why,
+                    "a preserved entry the stream migration could not place is held as it is: nothing binds it");
+                preserved.hold(mind);
+                continue;
+            }
+        };
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
+                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(owner.0)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
                 if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) { // cold: a restore from disk at engine start
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
-                let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident { owner: id } };
+                let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident { owner } };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
