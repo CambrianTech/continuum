@@ -39,12 +39,12 @@ struct Fresh {
 }
 
 extern "C" {
-    fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, sink: *const Sink, said: *const Said) -> c_int;
-    fn continuum_adapter_file_finite(path: *const c_char, said: *const Said) -> c_int;
-    fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink, said: *const Said) -> c_int;
-    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink, said: *const Said) -> c_int;
-    fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink, said: *const Said) -> c_int;
-    fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, path: *const c_char, binding: *const c_char, said: *const Said) -> c_int;
+    fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, channels: *const Channels) -> c_int;
+    fn continuum_adapter_file_finite(path: *const c_char, channels: *const Channels) -> c_int;
+    fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, channels: *const Channels) -> c_int;
+    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, channels: *const Channels) -> c_int;
+    fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, channels: *const Channels) -> c_int;
+    fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, into: *const StateFile, channels: *const Channels) -> c_int;
 }
 
 /// What a boundary call answered. A failure is not an answer: [`call`] returns it as the `Err` it is, with the reason
@@ -56,13 +56,14 @@ enum Answer {
     Refused,
 }
 
-/// Make one boundary call (learn_boundary.cpp `continuum_outcome`): handed the [`Said`] native code fills when it
-/// fails, it answers done or refused, or fails by `step`'s name with what native code said.
-fn call(step: &'static str, native: impl FnOnce(*const Said) -> c_int) -> Result<Answer, LearnRefusal> {
+/// Make one boundary call (learn_boundary.cpp `continuum_outcome`): handed its [`Channels`] (`sink`, null for a call
+/// that measures nothing, and the [`Said`] native code fills when it fails), it answers done or refused, or fails by
+/// `step`'s name with what native code said.
+fn call(step: &'static str, sink: *const Sink, native: impl FnOnce(*const Channels) -> c_int) -> Result<Answer, LearnRefusal> {
     let mut said: Option<String> = None;
-    let handle = Said { text: said_text, data: std::ptr::from_mut(&mut said).cast() };
+    let channels = Channels { sink, said: Said { text: said_text, data: std::ptr::from_mut(&mut said).cast() } };
     let failed = |message: String| Err(LearnRefusal { step, message });
-    match (native(&handle), said) {
+    match (native(&channels), said) {
         (0, _) => Ok(Answer::Done),
         (1, _) => Ok(Answer::Refused),
         (2, _) => failed("native code could not allocate what it needed: the step is refused and the core keeps running".to_owned()),
@@ -113,10 +114,10 @@ struct Measured {
 impl Measured {
     /// Measure through `measure`, handed the sink that fills this: the rows; `refused` when native
     /// code refused; or a refusal naming the roles nobody can lease against.
-    fn through(step: &'static str, measure: impl FnOnce(*const Sink, *const Said) -> c_int, refused: impl FnOnce() -> LearnRefusal) -> Result<Vec<MemoryRow>, LearnRefusal> {
+    fn through(step: &'static str, measure: impl FnOnce(*const Channels) -> c_int, refused: impl FnOnce() -> LearnRefusal) -> Result<Vec<MemoryRow>, LearnRefusal> {
         let mut measured = Measured::default();
         let sink = Sink { row: measured_row, data: std::ptr::from_mut(&mut measured).cast() };
-        if call(step, |said| measure(&sink, said))? == Answer::Refused {
+        if call(step, &sink, measure)? == Answer::Refused {
             return Err(refused());
         }
         if measured.unknown.is_empty() {
@@ -132,6 +133,21 @@ impl Measured {
 struct Said {
     text: unsafe extern "C" fn(text: *const c_char, data: *mut c_void),
     data: *mut c_void,
+}
+
+/// One boundary call's channels back to Rust (`learn_boundary.cpp` `continuum_call`): where measured rows go (null for
+/// a call that measures nothing) and where its failure is said.
+#[repr(C)]
+struct Channels {
+    sink: *const Sink,
+    said: Said,
+}
+
+/// An optimizer state file as the boundary takes it (`continuum_state_file`): where, and the identity it is bound to.
+#[repr(C)]
+struct StateFile {
+    path: *const c_char,
+    binding: *const c_char,
 }
 
 unsafe extern "C" fn said_text(said: *const c_char, data: *mut c_void) {
@@ -157,7 +173,7 @@ impl Model {
         let step = "measure_fresh_shadow";
         let fresh = FreshText::of(geometry, step)?;
         let empty = c_path(Path::new(""), step)?;
-        Measured::through(step, |sink, said| unsafe { continuum_lora_write_fresh(self.as_ptr(), empty.as_ptr(), &fresh.native(), sink, said) }, || LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model)".into() })
+        Measured::through(step, |channels| unsafe { continuum_lora_write_fresh(self.as_ptr(), empty.as_ptr(), &fresh.native(), channels) }, || LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model)".into() })
     }
 
     /// Write a fresh shadow at `path`: it leaves the model's output unchanged until its first
@@ -166,7 +182,7 @@ impl Model {
         let step = "write_fresh_shadow";
         let fresh = FreshText::of(geometry, step)?;
         let path = c_path(path, step)?;
-        match call(step, |said| unsafe { continuum_lora_write_fresh(self.as_ptr(), path.as_ptr(), &fresh.native(), std::ptr::null(), said) })? {
+        match call(step, std::ptr::null(), |channels| unsafe { continuum_lora_write_fresh(self.as_ptr(), path.as_ptr(), &fresh.native(), channels) })? {
             Answer::Done => Ok(()),
             Answer::Refused => Err(LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model, or the write failed)".into() }),
         }
@@ -188,7 +204,7 @@ impl Model {
     pub fn measure_adapter(&self, path: &Path) -> Result<Vec<MemoryRow>, LearnRefusal> {
         let step = "measure_adapter";
         let path = c_path(path, step)?;
-        Measured::through(step, |sink, said| unsafe { continuum_adapter_measure(self.as_ptr(), path.as_ptr(), sink, said) }, || LearnRefusal { step, message: "native code could not measure the adapter (it does not fit this model, or could not be read)".into() })
+        Measured::through(step, |channels| unsafe { continuum_adapter_measure(self.as_ptr(), path.as_ptr(), channels) }, || LearnRefusal { step, message: "native code could not measure the adapter (it does not fit this model, or could not be read)".into() })
     }
 }
 
@@ -215,7 +231,7 @@ impl LoraAdapter {
 
 /// Whether the adapter file at `path` holds only finite weights; a file that cannot be read is no answer, it fails.
 fn finite(path: &CStr, step: &'static str) -> Result<bool, LearnRefusal> {
-    Ok(call(step, |said| unsafe { continuum_adapter_file_finite(path.as_ptr(), said) })? == Answer::Done)
+    Ok(call(step, std::ptr::null(), |channels| unsafe { continuum_adapter_file_finite(path.as_ptr(), channels) })? == Answer::Done)
 }
 
 /// A fresh geometry's text, kept alive while native code reads it.
@@ -252,7 +268,7 @@ impl Learner<'_, '_> {
     pub fn cost(&mut self, shadow: &Shadow, tile: NonZeroU32, reply: NonZeroU32, lesson: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
         let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
         let ctx = self.ctx.as_ptr();
-        let rows = Measured::through("learn_cost", |sink, said| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink, said) }, || self.refusal("learn_cost"))?;
+        let rows = Measured::through("learn_cost", |channels| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), channels) }, || self.refusal("learn_cost"))?;
         let growths = MemoryRow::growths(&rows);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);
@@ -265,7 +281,7 @@ impl Learner<'_, '_> {
     pub fn in_place_cost(&mut self, shadow: &Shadow, rows: NonZeroU32, context: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
         let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
         let ctx = self.ctx.as_ptr();
-        let measured = Measured::through("in_place_cost", |sink, said| unsafe { continuum_opt_in_place_cost(ctx, params, rows.get(), context.get(), sink, said) }, || self.refusal("in_place_cost"))?;
+        let measured = Measured::through("in_place_cost", |channels| unsafe { continuum_opt_in_place_cost(ctx, params, rows.get(), context.get(), channels) }, || self.refusal("in_place_cost"))?;
         let growths = MemoryRow::growths(&measured);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = measured.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);
@@ -284,7 +300,8 @@ impl Learner<'_, '_> {
         let optimizer = c_path(&into.join("optimizer.gguf"), step)?;
         let binding = CString::new(binding).map_err(|_| LearnRefusal { step, message: "a binding with a NUL".into() })?;
         let ctx = self.ctx.as_ptr();
-        if call("shadow_state_write", |said| unsafe { continuum_opt_shadow_state_write_path(ctx, adapter.ptr.as_ptr(), optimizer.as_ptr(), binding.as_ptr(), said) })? == Answer::Refused {
+        let into = StateFile { path: optimizer.as_ptr(), binding: binding.as_ptr() };
+        if call("shadow_state_write", std::ptr::null(), |channels| unsafe { continuum_opt_shadow_state_write_path(ctx, adapter.ptr.as_ptr(), &into, channels) })? == Answer::Refused {
             return Err(self.refusal("shadow_state_write"));
         }
         let steps = unsafe { sys::llama_opt_shadow_steps(self.ctx.as_ptr(), adapter.ptr.as_ptr()) };
