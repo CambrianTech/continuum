@@ -293,9 +293,7 @@ impl AdmissionState {
     /// output — a storage-tier weight on a structurally-known kind (a receipt),
     /// the recall-side twin of the recency-vs-recall channel split in act_observe.
     pub fn set_recall_salience(&self, engram_id: uuid::Uuid, salience: f32) {
-        let mut meta = self.recall_metadata.get(engram_id).unwrap_or_default();
-        meta.salience = salience;
-        self.recall_metadata.admit(engram_id, meta);
+        self.recall_metadata.set_salience(engram_id, salience);
     }
 
     /// Admit a SELF-PRODUCED engram — a memory the persona generated ABOUT
@@ -337,8 +335,7 @@ impl AdmissionState {
         // (the dedup map points at this engram). Mirrors `record_admitted` +
         // `record_side_effects` for the external path.
         self.seen_content.record(hash, engram.id);
-        self.recall_metadata.admit_with_defaults(engram.id);
-        let metadata = self.recall_metadata.get(engram.id).unwrap_or_default();
+        let metadata = self.recall_metadata.admit_with_defaults(engram.id);
         self.persistence
             .read()
             .observe_admission(&engram, metadata);
@@ -365,14 +362,13 @@ impl AdmissionState {
     pub(super) fn record_side_effects(&self, decision: &AdmissionDecision) {
         match decision {
             AdmissionDecision::Admit { engram, .. } => {
-                self.record_admitted(engram);
+                let metadata = self.record_admitted(engram);
                 self.engrams.lock().push(engram.clone());
                 // Observe the admission through the persistence sink.
                 // NoopSink (default) does nothing; OrmPersistenceSink
                 // fires-and-forgets the disk write through tokio::spawn.
                 // The metadata snapshot reflects the just-admitted
                 // default state (admit_with_defaults above).
-                let metadata = self.recall_metadata.get(engram.id).unwrap_or_default();
                 self.persistence
                     .read()
                     .observe_admission(engram, metadata);
@@ -392,7 +388,8 @@ impl AdmissionState {
     /// (dedup) PLUS, for AIRC origins, event_id → timestamp (replay).
     /// Use only when the engram is actually being stored, otherwise the
     /// dedup pointer dangles.
-    pub(super) fn record_admitted(&self, engram: &Engram) {
+    /// Returns the engram's recall metadata as admitted.
+    pub(super) fn record_admitted(&self, engram: &Engram) -> crate::cognition::recall_metadata::RecallMetadata {
         match &engram.origin {
             EngramOrigin::Chat(r) => {
                 self.seen_content.record(r.content_hash.clone(), engram.id);
@@ -424,7 +421,7 @@ impl AdmissionState {
         // novelty detector (embedding distance × magnitude) to set
         // scored initial salience + protection windows at this same
         // call site.
-        self.recall_metadata.admit_with_defaults(engram.id);
+        self.recall_metadata.admit_with_defaults(engram.id)
     }
 
     /// Replay-only recording for a Quarantined engram: event_id → timestamp

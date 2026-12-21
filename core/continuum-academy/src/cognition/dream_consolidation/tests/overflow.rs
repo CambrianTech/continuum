@@ -123,6 +123,6 @@ async fn a_review_reads_only_the_beliefs_it_can_also_list() {
     assert!(distiller.can_review(&first) && distiller.can_review(&second));
     assert_eq!(distiller.review_fit(&[first.clone(), second.clone()]), 1);
     let fact = distiller.review(LENS_REVIEWER, Some(measured(Uuid::new_v4())), &[first.clone(), second]).await;
-    let fact = fact.map_err(|e| e.to_string());
-    assert_eq!(fact.map(|f| (f.source_ids, f.reviewed)), Ok((vec![first.id], vec![first.id])));
+    let judged = fact.as_ref().map(|fact| (fact.source_ids.as_slice(), fact.reviewed.as_slice()));
+    assert!(matches!(judged, Ok((read, listed)) if read == [first.id] && listed == [first.id]), "{fact:?}");
 }
