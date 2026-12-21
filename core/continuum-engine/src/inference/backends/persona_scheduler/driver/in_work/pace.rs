@@ -42,7 +42,7 @@ pub(in super::super) struct Tail {
 /// What held a learning step to the rows it took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
-    /// Nothing was measured yet: one row, to price a step.
+    /// Nothing was measured yet and nobody waits: one row, to price a step.
     Unpriced,
     /// The rows she had to learn from, or one ubatch.
     Eligible,
@@ -100,6 +100,27 @@ pub(in super::super) struct LearnPace {
     priced: Vec<Sample>,
     /// The step last let learn, until what it cost is known.
     granted: Option<Granted>,
+}
+
+/// What the slack leaves for learning once the step's own serving is out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// Nobody waits.
+    Unbounded,
+    /// This much, nothing included: serving that takes the slack exactly fits, and leaves none.
+    Left(Duration),
+    /// The rows' own serving alone runs past it: no step of them fits, whatever learning adds.
+    Overrun,
+}
+
+impl Room {
+    fn beside(rows: NonZeroU32, row_ms: f64, allowed: Option<Duration>) -> Self {
+        let Some(allowed) = allowed else { return Self::Unbounded };
+        match allowed.checked_sub(ms(row_ms * f64::from(rows.get()))) {
+            Some(left) => Self::Left(left),
+            None => Self::Overrun,
+        }
+    }
 }
 
 /// What her measured steps say a step costs.
@@ -161,6 +182,8 @@ impl LearnPace {
         let row_ms = self.served_row_ms()?;
         let eligible = tail.rows.min(self.ceiling);
         let (rows, held) = match self.line(tail.depth) {
+            // no price says what it would cost a mind waiting, so only a step nobody waits on finds it out
+            None if allowed.is_some() => return None,
             None => (NonZeroU32::MIN, Held::Unpriced),
             Some(Line::OneWidth(known)) => self.beside(known, row_ms, allowed, eligible)?,
             Some(Line::Fitted(price)) => self.on(price, row_ms, allowed, eligible)?,
@@ -172,24 +195,28 @@ impl LearnPace {
     /// One row count known: one more row where its dearest price is paid for and fits the slack, else the known one.
     fn beside(&self, known: RowCost, row_ms: f64, allowed: Option<Duration>, eligible: NonZeroU32) -> Option<(NonZeroU32, Held)> {
         let paid = ms(self.served.1);
-        // the slack left for what learning adds, once the rows' own serving is out of it
-        let slack = |rows: NonZeroU32| allowed.map(|allowed| allowed.saturating_sub(ms(row_ms * f64::from(rows.get()))));
         let next = known.rows.saturating_add(1);
-        let limit = match known.probe(paid, slack(next), eligible) {
+        let probe = |paid| match Room::beside(next, row_ms, allowed) {
+            Room::Unbounded => known.probe(paid, None, eligible),
+            Room::Left(left) => known.probe(paid, Some(left), eligible),
+            Room::Overrun => Err(ProbeLimit::Slack),
+        };
+        let limit = match probe(paid) {
             Ok(rows) => return Some((rows, Held::Tested)),
             Err(limit) => limit,
         };
         // only the serving is short: she serves on until it has paid for the test. One row at a time instead, the
         // serving is spent at every step and the test is never paid for.
-        if limit == ProbeLimit::Paid && known.probe(Duration::MAX, slack(next), eligible).is_ok() {
+        if limit == ProbeLimit::Paid && probe(Duration::MAX).is_ok() {
             return None;
         }
         let held = if limit == ProbeLimit::Paid { Held::Slack } else { limit.into() };
         // fewer rows than the known count cost at most what it did
         let rows = known.rows.min(eligible);
-        let fits = match slack(rows) {
-            Some(slack) => known.service <= slack,
-            None => true,
+        let fits = match Room::beside(rows, row_ms, allowed) {
+            Room::Unbounded => true,
+            Room::Left(left) => known.service <= left,
+            Room::Overrun => false,
         };
         (fits && known.service <= paid).then_some((rows, held))
     }
@@ -412,6 +439,7 @@ mod tests {
     #[test]
     fn a_wider_step_is_tested_when_nobody_waits_and_kept_when_minds_do() {
         let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        assert_eq!(steps(&mut pace, None, 1), [1], "nobody waits: one row prices a step");
         assert_eq!(steps(&mut pace, SHORT, 4), [1; 4], "two rows could cost 1,340 ms: not known to fit 1,200");
         assert_eq!(steps(&mut pace, None, 1), [2], "nobody waits: two are tested");
         assert_eq!(steps(&mut pace, SHORT, 4), [2; 4], "two cost 1,040: they fit");
@@ -435,6 +463,9 @@ mod tests {
     fn slack_that_comes_and_goes_never_starves_her_learning() {
         for short_every in 1..=6 {
             let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+            pace.served(SERVES.rows, Duration::from_millis(SERVES.ms));
+            assert_eq!(pace.this_step(None, DEEP), Some(NonZeroU32::MIN), "nobody waits: one row prices a step");
+            pace.learned(1, NonZeroU32::MIN, Duration::from_millis(at_244k(1)));
             let (mut since, mut learned, mut added, mut served) = (0, 0, Duration::ZERO, Duration::ZERO);
             for step in 0..4_000 {
                 let allowed = if step % short_every == 0 { Duration::from_millis(1_200) } else { Duration::from_millis(1_400) };
@@ -455,6 +486,31 @@ mod tests {
             assert!(learned > 100, "{learned} steps learned, slack short every {short_every}");
             assert!(added <= served, "learning took {added:?} of {served:?} served");
         }
+    }
+
+    // what this catches (Codex on ef48906784; the 5090, a first backward that held the Core 6.12 s): a first learning
+    // step, its cost unknown, taken while a mind waits. Any slack at all is a mind waiting.
+    #[test]
+    fn a_first_step_of_unknown_cost_waits_until_nobody_does() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        pace.served(SERVES.rows, Duration::from_millis(SERVES.ms));
+        for slack in [Duration::ZERO, Duration::from_secs(60)] {
+            assert_eq!(pace.this_step(Some(slack), DEEP), None, "{slack:?} of slack: its cost is not known to fit");
+        }
+        assert_eq!(pace.this_step(None, DEEP), Some(NonZeroU32::MIN), "nobody waits: it is priced");
+    }
+
+    // what this catches (Codex on ef48906784): slack her own serving overruns read as slack it exactly takes, so a step
+    // whose learning measured as nothing was granted past a waiting mind's bound
+    #[test]
+    fn serving_that_overruns_the_slack_leaves_no_step() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        pace.served(1, Duration::from_millis(10)); // 10 ms a row
+        assert_eq!(pace.this_step(None, DEEP), Some(NonZeroU32::MIN));
+        assert_eq!(pace.learned(1, NonZeroU32::MIN, Duration::from_millis(10)), Duration::ZERO, "learning added nothing");
+        pace.served(1, Duration::from_millis(10));
+        assert_eq!(pace.this_step(Some(Duration::from_millis(9)), DEEP), None, "one row serves for 10 ms: 9 do not hold it");
+        assert_eq!(pace.this_step(Some(Duration::from_millis(10)), DEEP), Some(NonZeroU32::MIN), "10 ms hold it exactly");
     }
 
     // what this catches: a step with one row to learn read as one the price or the waiters held to one row
