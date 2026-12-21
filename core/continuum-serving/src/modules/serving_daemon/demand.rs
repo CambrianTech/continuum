@@ -108,28 +108,24 @@ impl ServingDaemonModule {
         let model_for_knee = knee_model(active_model, || {
             crate::inference::served_window_store::load_geometry().map(|g| g.model_id)
         });
-        // A remembered model with no curve answers with the most CONSERVATIVE knee this box
-        // holds (2026-09-20: the record read "coder-14b", a harness fixture a local test run
-        // had written; knee None; 8 lanes on a knee-2 box). Never the newest: a small model's
-        // exam an hour ago must not unclamp the 27B (Cormac, #4266). Said once per fallback.
-        let knee = match model_for_knee.as_deref().and_then(crate::inference::decode_knee::knee_for) {
-            Some(k) => Some(k),
-            None => crate::inference::decode_knee::conservative_knee().map(|(measured, k)| {
-                static SAID: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
-                let mut said = SAID.lock();
-                if said.as_deref() != Some(measured.as_str()) {
-                    continuum_base::probe!(
-                        target: "continuum_core::modules::serving_daemon", class = "serving.decode_knee.fallback",
-                        remembered = model_for_knee.as_deref().unwrap_or("<none>"), // unwrap_or: nothing remembered is a name too
-                        measured = measured.as_str(),
-                        knee = k as u64,
-                        "no knee for the model the box remembers — the lowest knee it holds bounds the lanes until a lane reports"
-                    );
-                    *said = Some(measured);
-                }
-                k
-            }),
-        };
+        // A model with no curve of its own has NO knee: the roster stands and a probe names it, once per model. It
+        // once borrowed the box's lowest knee from another model (2026-09-20), and on 2026-12-21 05:13Z the M5's Qwen4,
+        // whose curve no in-process engine ever wrote, was clamped to Qwen3.8-27B's 2. The Core's streams are bounded by
+        // what fits the measured rooms (`host_fit::WholeWindows::that_fit`), never by another model's knee, so an
+        // unclamped roster seats nothing that does not fit.
+        let knee = model_for_knee.as_deref().and_then(crate::inference::decode_knee::knee_for);
+        if knee.is_none() {
+            static SAID: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+            let mut said = SAID.lock();
+            if said.as_deref() != model_for_knee.as_deref() {
+                continuum_base::probe!(
+                    target: "continuum_core::modules::serving_daemon", class = "serving.decode_knee.unmeasured",
+                    model = ?model_for_knee,
+                    "no decode knee measured for this model: the roster stands, unclamped, until its own engine measures one"
+                );
+                *said = model_for_knee.clone();
+            }
+        }
         // THE PREFILL KNEE (card d4d2ef4a): on a CPU seat the shared prefill rate, not memory
         // or decode, is the limit (the IntelMac: 6 slots at 11-51 tok/s, a 13-26k prefilled
         // median, residents "never reached the model"). The plan serves the tighter knee.
