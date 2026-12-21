@@ -34,12 +34,14 @@ fn caller(ctx: &Ctx) -> Result<Arc<Airc>, BoardsUnread> {
 #[async_trait::async_trait]
 impl CardBoards for CallerCardBoards {
     async fn boards(&self, ctx: &Ctx) -> Result<Vec<ScopedBoard>, BoardsUnread> {
-        let read = her_boards(&caller(ctx)?).await.map_err(BoardsUnread::Board)?;
+        let airc = caller(ctx)?;
+        let read = her_boards(&airc).await.map_err(BoardsUnread::Board)?;
         Ok(read.into_iter().map(|(room, board)| ScopedBoard { room: room.channel, board }).collect())
     }
 
     async fn record_merged(&self, ctx: &Ctx, merged: &MergedPr<'_>) -> Result<MergeRecorded, MergeUnrecorded> {
-        record_merged_as(&caller(ctx)?, merged).await
+        let airc = caller(ctx)?;
+        record_merged_as(&airc, merged).await
     }
 }
 

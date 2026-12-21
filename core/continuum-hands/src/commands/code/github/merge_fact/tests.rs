@@ -178,10 +178,12 @@ async fn no_fact_is_recorded_for_a_head_or_base_the_approval_did_not_cover() {
     let cards = ask(&replaced, &board, passed()).await.expect("test: the merge landed elsewhere").cards;
     assert!(matches!(cards.as_slice(), [GithubMergeCard::Diverged { merged_head, .. }] if *merged_head == sha('d').to_string()), "{cards:?}");
 
+    // GitHub merged into another branch than the approved one (retargeted between the gate and the land): the read
+    // back says so, and asking again on the merged pull request, whose own base is now that branch, still does.
     let elsewhere = ReadBack::Merged { head: sha('c'), base: "release".into(), at_ms: 1 };
-    let retargeted = Github::new(PrAtHead { base: "release".into(), ..open_at(sha('c')) }, elsewhere);
+    let raced = Github::new(open_at(sha('c')), elsewhere);
     for _ in 0..2 {
-        let cards = ask(&retargeted, &board, passed()).await.expect("test: landed, then asked again").cards;
+        let cards = ask(&raced, &board, passed()).await.expect("test: landed, then asked again").cards;
         assert!(matches!(cards.as_slice(), [GithubMergeCard::Diverged { merged_base, .. }] if merged_base == "release"), "{cards:?}");
     }
     assert_eq!(board.publishes.load(Ordering::SeqCst), 0);
@@ -190,6 +192,19 @@ async fn no_fact_is_recorded_for_a_head_or_base_the_approval_did_not_cover() {
     let gap = LinkedReview::Gap { card: card(), gap: ReviewGap::HeadMoved { reviewed: sha('a'), pr: sha('c') } };
     assert!(ask(&merged_before, &board, gap).await.is_err(), "an unreviewed merge is refused, not recorded");
     assert_eq!((merged_before.lands.load(Ordering::SeqCst), board.publishes.load(Ordering::SeqCst)), (0, 0));
+}
+
+// what this catches (Codex on #6498): a pull request retargeted after its approval (same head, another base) merged
+// into the unapproved branch before the read back could call it diverged: one approval off the PR's base, among
+// others on it, refuses before any merge call.
+#[tokio::test]
+async fn a_pull_request_retargeted_since_its_approval_is_never_merged() {
+    let board = Board::default();
+    let retargeted = Github::new(PrAtHead { base: "release".into(), ..open_at(sha('c')) }, merged(sha('c')));
+    assert!(ask(&retargeted, &board, passed()).await.is_err(), "one approval, another base");
+    let on_release = Approval { base: BranchName::new("release").expect("test: a branch"), ..approval_of(200) };
+    assert!(ask(&retargeted, &board, LinkedReview::Passed(vec![on_release, approval_of(CARD)])).await.is_err(), "mixed bases");
+    assert_eq!((retargeted.lands.load(Ordering::SeqCst), board.publishes.load(Ordering::SeqCst)), (0, 0), "no merge call");
 }
 
 // what this catches (Codex on #6498): only the first linked card recorded when several approved the merge.

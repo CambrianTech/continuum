@@ -38,6 +38,8 @@ pub enum MergeRefusal {
     MergeabilityUnknown { number: u64 },
     #[error("pull request #{number} links card {card}, and its review does not cover the head: {gap}")]
     Review { number: u64, card: Uuid, gap: ReviewGap },
+    #[error("pull request #{number} now targets {base}, and card {card}'s approved link targets {approved}: retarget it back, or relink the card and have it reviewed again")]
+    Retargeted { number: u64, card: Uuid, approved: String, base: String },
     #[error("pull request #{number} could not be checked against the board cards that may link it")]
     BoardsUnread {
         number: u64,
@@ -86,7 +88,11 @@ pub fn judge(pr: &PrAtHead, review: &LinkedReview) -> Result<(), MergeRefusal> {
     }
     match review {
         LinkedReview::Gap { card, gap } => Err(MergeRefusal::Review { number, card: *card, gap: gap.clone() }),
-        LinkedReview::NotLinked | LinkedReview::Passed(_) => Ok(()),
+        LinkedReview::Passed(approvals) => match approvals.iter().find(|approval| approval.base.as_str() != pr.base) {
+            Some(approval) => Err(MergeRefusal::Retargeted { number, card: approval.card, approved: approval.base.as_str().to_owned(), base: base() }),
+            None => Ok(()),
+        },
+        LinkedReview::NotLinked => Ok(()),
     }
 }
 
@@ -107,7 +113,11 @@ pub fn refused(cause: MergeRefusal, request: &GithubPrMergeParams) -> CommandErr
     };
     let next = match &cause {
         MergeRefusal::NotOpen { .. } => Ok(NextMoves::None(NoMove::NothingMoreExists)),
-        MergeRefusal::Draft { .. } | MergeRefusal::Review { .. } | MergeRefusal::BoardsUnread { .. } | MergeRefusal::UnnamedRepository { .. } => {
+        MergeRefusal::Draft { .. }
+        | MergeRefusal::Review { .. }
+        | MergeRefusal::Retargeted { .. }
+        | MergeRefusal::BoardsUnread { .. }
+        | MergeRefusal::UnnamedRepository { .. } => {
             Ok(NextMoves::None(NoMove::AwaitsAnother))
         }
         MergeRefusal::ChecksFailing { .. } | MergeRefusal::ChecksPending { .. } => checks(),
