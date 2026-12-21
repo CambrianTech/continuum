@@ -78,21 +78,6 @@ struct Announced {
     residency: Option<ResidencyHandle>,
 }
 
-impl Announced {
-    /// Her price with her residency read now. A read refused is said in `unread` and leaves all she reaches needed.
-    fn price(&self, unread: &mut Unread) -> Price {
-        let resident = match self.residency.as_ref().map(|hers| hers.pages()) {
-            Some(Ok(pages)) => Some(resident_of(&pages)),
-            Some(Err(ResidencyRefused::Gone)) | None => None, // no blocks: nothing of hers is resident
-            Some(Err(refused)) => {
-                unread.saw(self.coming.mind, refused);
-                None
-            }
-        };
-        Price { resident, ..self.coming.price }
-    }
-}
-
 /// The leaf: every mind it was told of, the horizon's order, and who relief keeps.
 #[derive(Default)]
 pub struct KvPager {
@@ -128,11 +113,25 @@ impl KvPager {
 
     /// Relief: keep the parked minds' most-reused pages within room, let the rest go a page at a time.
     fn relieve(&mut self) {
+        // the arriving mind's pages, read once a pass: what she holds among the parked and what she still needs come from
+        // this one reading, or a page moving between two would be counted in both or in neither (Codex on 91913897b4)
+        let mut hers = self.coming.as_ref().and_then(|said| said.residency.as_ref().map(|hers| (said.coming.mind, hers.pages())));
+        if matches!(hers, Some((_, Err(ResidencyRefused::Gone)))) {
+            self.coming = None; // her blocks were freed before her bind: nobody is coming
+        }
+        let arriving = self.coming.as_ref().map(|said| {
+            let parked = self.held.get(&said.coming.mind).is_some_and(|held| !held.bound);
+            Arriving::read(said.coming.price, hers.as_ref().and_then(|(_, read)| read.as_ref().ok()).map(|pages| resident_of(pages)), parked) // ok: a refusal is said below
+        });
         // each parked mind's pages, read once a pass; a mind whose blocks were freed is held no longer
         let mut pages: HashMap<PersonaId, Vec<Page>> = HashMap::new();
         let (mut gone, mut unread) = (Vec::new(), Vec::new());
         for (mind, held) in &self.held {
-            match held.residency.pages() {
+            let read = match hers.take_if(|(arriving, _)| *arriving == *mind) {
+                Some((_, read)) => read,
+                None => held.residency.pages(),
+            };
+            match read {
                 Ok(read) => {
                     if !held.bound {
                         pages.insert(*mind, read);
@@ -142,19 +141,23 @@ impl KvPager {
                 Err(refused) => unread.push((*mind, refused)), // neither kept nor let go this pass
             }
         }
+        if let Some((arriving, Err(refused))) = hers {
+            if refused != ResidencyRefused::Gone {
+                self.unread.saw(arriving, refused); // held by nobody here: no other line says it
+            }
+        }
         for mind in gone {
             self.held.remove(&mind);
         }
         // an unread parked mind's reach is held as resident and never planned: her bytes are still in `parked`, so the
         // room would otherwise count them as free for another mind's return (Codex on 4a8178191c)
-        let unread_reach: u64 = unread.iter().filter_map(|(mind, _)| self.held.get(mind)).map(|held| held.reached).sum();
+        // but the arriving mind's, whose need is already all she reaches when she could not be read
+        let coming = self.coming.as_ref().map(|said| said.coming);
+        let unread_reach: u64 = unread.iter().filter(|(mind, _)| coming.is_none_or(|coming| coming.mind != *mind))
+            .filter_map(|(mind, _)| self.held.get(mind)).map(|held| held.reached).sum();
         for (mind, refused) in unread {
             self.unread.saw(mind, refused);
         }
-        if self.coming.as_ref().is_some_and(|said| said.residency.as_ref().is_some_and(|hers| matches!(hers.pages(), Err(ResidencyRefused::Gone)))) {
-            self.coming = None; // her blocks were freed before her bind: nobody is coming
-        }
-        let coming = self.coming.as_ref().map(|said| said.coming);
         let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|said| said.residency.as_ref()?.device_memory()));
         let Some(device) = device else {
             self.bring.clear(); // no device here holds pages resident by a view
@@ -164,13 +167,6 @@ impl KvPager {
         let parked: u64 = self.held.values().filter(|held| !held.bound).map(|held| held.reached).sum();
         let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
-        let arriving = self.coming.as_ref().map(|said| {
-            let resident = match pages.get(&said.coming.mind) {
-                Some(hers) => resident_of(hers),
-                None => 0, // not parked here: nothing of hers is among the parked bytes
-            };
-            Arriving { need: said.price(&mut self.unread).need(), resident }
-        });
         let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
             .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect(); // cold: once a relief pass
         let slots = relief::slots(&relief::ranked(&weighed), &pages);
@@ -444,6 +440,18 @@ struct Arriving {
     resident: u64,
 }
 
+impl Arriving {
+    /// Her bind at `price`, by one reading of her `resident` bytes (`None`: no blocks, or a read refused): what she holds
+    /// and what she needs are two parts of the same reach. She holds nothing among the parked unless she is `parked`.
+    fn read(price: Price, resident: Option<u64>, parked: bool) -> Self {
+        let held = match resident {
+            Some(resident) if parked => resident,
+            Some(_) | None => 0,
+        };
+        Self { need: Price { resident, ..price }.need(), resident: held }
+    }
+}
+
 /// What the OS displaced (compressed, or swapped out and not back in) that relief has not answered with pages of its own.
 #[derive(Debug, Default)]
 struct Displaced {
@@ -617,7 +625,7 @@ mod tests {
                     let reached: u64 = parked.iter().map(|&mind| sizes[mind] as u64 * PAGE).sum();
                     let pages = ParkedPages { resident: parked.iter().map(|&mind| bytes(mind)).sum(), slots: &slots };
                     let price = Price { reach: sizes[coming] as u64 * PAGE, resident: Some(bytes(coming)) };
-                    let arriving = Arriving { need: price.need(), resident: bytes(coming) };
+                    let arriving = Arriving::read(price, Some(bytes(coming)), true);
                     let plan = relief::plan(&slots, pages.room_left(room(device, reached), warn, Some(arriving)));
                     assert_eq!(plan.given, 0, "turn {turn}: {} let go for an arrival the device holds", plan.given);
                 }
@@ -625,6 +633,17 @@ mod tests {
             }
             assert!(resident.iter().flatten().all(|page| *page), "every page is resident once each mind has had a turn");
         }
+    }
+
+    // what this catches (Codex on 91913897b4): what she holds and what she needs taken from two readings, so a page that
+    // moved between them was charged twice or not at all; and a mind the pager does not hold parked taken off its bytes
+    #[test]
+    fn an_arrivals_need_and_holding_are_one_reading() {
+        let price = Price { reach: 12, resident: Some(4) };
+        let parts = |resident, parked| { let hers = Arriving::read(price, resident, parked); (hers.need, hers.resident) };
+        assert_eq!([parts(Some(4), true), parts(Some(8), true), parts(Some(0), true)], [(8, 4), (4, 8), (12, 0)], "always her reach");
+        assert_eq!(parts(None, true), (12, 0), "unreadable: all she reaches, and nothing taken as held");
+        assert_eq!(parts(Some(8), false), (4, 0), "bound or never parked: none of the parked bytes are hers");
     }
 
     // what this catches: an ask answered twice (every pass letting another mind go for the same displaced bytes), and one
