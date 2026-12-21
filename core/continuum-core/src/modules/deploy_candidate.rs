@@ -83,7 +83,11 @@ impl PublishedCoreSource for CandidateProbe<'_> {
         ci_core_published(key, self.platform).await
     }
     async fn checks(&self, key: &str) -> Result<Checks, String> {
-        super::deploy_tracker::revision_checks(self.repo, key).await
+        let repo = self.repo.to_path_buf();
+        let key = key.to_string();
+        tokio::task::spawn_blocking(move || super::deploy_tracker::revision_checks(&repo, &key))
+            .await
+            .map_err(|e| format!("candidate checks task: {e}"))?
     }
     async fn fetch(&self, _key: &str) -> Result<Option<()>, PublishedCoreError> {
         Ok(Some(()))

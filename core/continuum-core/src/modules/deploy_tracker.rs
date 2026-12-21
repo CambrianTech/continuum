@@ -205,47 +205,41 @@ fn origin_repo(repo_dir: &std::path::Path) -> Option<String> {
 }
 
 /// Read one exact revision with the same bounded source and suite policy used by tracking.
-/// A missing origin or source answer never authorizes a build. Both reads go through the
-/// code/github client, admitted by the account's GitHub budget in its deferrable Beacon share:
-/// a read the budget holds back, or one gh fails, is Unknown (the node waits a tick, never
-/// deploys on a guess); an unreadable budget is a fault, returned as one.
-pub async fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
+/// Call from a blocking task (both callers do): the origin read and the GitHub budget's file
+/// I/O run on it, and the two check reads are driven on the runtime from it. Both go through
+/// the code/github client in the budget's deferrable Beacon share. A missing origin, or either
+/// read held back or failed, is Unknown (the node waits a tick, never deploys on a guess); an
+/// unreadable budget is a fault, returned as one.
+pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
     use continuum_hands::commands::code::github::{poll_gh_within, GhRunError};
     let repo = origin_repo(repo_dir).ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
+    let runtime = tokio::runtime::Handle::try_current().map_err(|e| format!("revision checks need the runtime: {e}"))?;
     // Both reads ask gh for ONLY the fields `parse_tip_checks` uses: the raw bodies
     // (31 KB and 90 KB on a canary tip, growing with every check) overran the 64 KB
     // probe capture, the runs body arrived cut in half, and #4706's exclusion never
     // applied: every node waited on the 44-73 min core-binaries legs.
-    let read = |path: String, jq: &'static str| {
+    let read = |path: String, jq: &str| -> Result<Result<String, GhRunError>, String> {
         let args = vec!["api".to_string(), path, "--jq".to_string(), jq.to_string()];
-        async move {
-            match poll_gh_within(repo_dir, &args, GH_TIMEOUT).await {
-                Ok(body) => Ok(Some(body)),
-                Err(GhRunError::Budget { args, why }) => Err(format!("the GitHub budget is unreadable for `gh {args}`: {why}")),
-                Err(unread) => {
-                    continuum_base::probe!(class = "deploy.tip.unread", tip = tip, why = %unread, "a check read did not answer; the tip stays Unknown for this read");
-                    Ok(None)
-                }
-            }
+        match runtime.block_on(poll_gh_within(repo_dir, &args, GH_TIMEOUT)) {
+            Err(GhRunError::Budget { args, why }) => Err(format!("the GitHub budget is unreadable for `gh {args}`: {why}")),
+            answered => Ok(answered),
         }
     };
     let check_runs = read(
         format!("repos/{repo}/commits/{tip}/check-runs?per_page=100"),
         "{check_runs: [.check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}]}",
-    )
-    .await?;
-    let Some(check_runs) = check_runs else {
-        return Ok(Checks::Unknown);
-    };
+    )?;
     // The sha's workflow runs carry the triggering EVENT the check-runs body lacks;
-    // without them a scheduled audit's failure reads as the tip's own (#4243). A
-    // failed read here degrades to the all-checks rule inside `parse_tip_checks`.
-    let runs = read(
-        format!("repos/{repo}/actions/runs?head_sha={tip}&per_page=100"),
-        "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}",
-    )
-    .await?;
-    let read = parse_tip_checks(&check_runs, runs.as_deref());
+    // without them a scheduled audit's failure reads as the tip's own (#4243).
+    let runs = match &check_runs {
+        Ok(_) => Some(read(
+            format!("repos/{repo}/actions/runs?head_sha={tip}&per_page=100"),
+            "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}",
+        )?),
+        Err(_) => None,
+    };
+    let unread = [Some(&check_runs), runs.as_ref()].into_iter().flatten().find_map(|r| r.as_ref().err()).map(ToString::to_string);
+    let read = judged(check_runs.as_deref().ok(), runs.as_ref().and_then(|r| r.as_deref().ok()));
     if read.excluded > 0 || !read.filtered {
         continuum_base::probe!(
             class = "deploy.tip.checks",
@@ -254,11 +248,21 @@ pub async fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Ch
             total = read.total,
             excluded = read.excluded,
             filtered = read.filtered,
-            runs_read = runs.is_some(),
-            "the tip's verdict is judged over its own push's suites; excluded = another event's check-runs on the same sha, filtered=false = the runs read failed and every check counted"
+            unread = ?unread,
+            "the tip's verdict is judged over its own push's suites; excluded = another event's check-runs on the same sha; unread = a read the budget held or gh failed, so the verdict is Unknown"
         );
     }
     Ok(read.checks)
+}
+
+/// A tip's verdict from its two reads: both must have answered, or it is Unknown. A green
+/// check-runs read with the workflow-runs read held back must not authorize a deploy, so the
+/// all-checks degradation of [`parse_tip_checks`] is never reached from a read that did not answer.
+fn judged(check_runs: Option<&str>, workflow_runs: Option<&str>) -> TipChecks {
+    match (check_runs, workflow_runs) {
+        (Some(check_runs), Some(workflow_runs)) => parse_tip_checks(check_runs, Some(workflow_runs)),
+        _ => TipChecks { checks: Checks::Unknown, total: 0, excluded: 0, filtered: false },
+    }
 }
 
 #[async_trait]
@@ -813,6 +817,19 @@ mod tests {
         assert_eq!(verdict(own_failure, Some(runs)), Checks::Red, "a failure in the tip's own suite is the tip's verdict");
         let pending = r#"{"check_runs":[{"status":"in_progress","check_suite":{"id":96068500514}},{"status":"completed","conclusion":"failure","check_suite":{"id":96070172760}}]}"#;
         assert_eq!(verdict(pending, Some(runs)), Checks::Pending, "the schedule's failure does not pre-empt the push's pending suite");
+    }
+
+    // what this catches: Codex on #6505: a green check-runs read whose workflow-runs read was held by
+    // the GitHub budget (or failed) falling through to the all-checks rule and authorizing a deploy.
+    // Any read that did not answer is Unknown; only two answered reads reach the verdict.
+    #[test]
+    fn a_held_read_is_unknown_never_a_deploy() {
+        let green = r#"{"check_runs":[{"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}}]}"#;
+        let runs = r#"{"workflow_runs":[{"event":"push","path":".github/workflows/ci.yml","check_suite_id":1}]}"#;
+        assert_eq!(judged(Some(green), Some(runs)).checks, Checks::Green, "both answered: the verdict is read");
+        assert_eq!(judged(Some(green), None).checks, Checks::Unknown, "green first, held second: wait");
+        assert_eq!(judged(None, Some(runs)).checks, Checks::Unknown, "first held: wait");
+        assert_eq!(judged(None, None).checks, Checks::Unknown);
     }
 
     // what this catches (card 7c0990b0): the promote-main workflow runs on the default
