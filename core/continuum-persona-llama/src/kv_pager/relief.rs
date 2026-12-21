@@ -24,7 +24,7 @@ pub(super) struct Slot {
 }
 
 /// How soon a parked mind steps again, as the horizon last said it: the order relief keeps her pages in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Seen {
     /// On the horizon: frames since she last stepped (unmeasured: she has not stepped this incarnation) and her slack.
     Waiting { unserved: Measured<u64>, slack: Slack },

@@ -327,7 +327,7 @@ impl Readies for KvPager {
         }
     }
 
-    fn act(&mut self, act: KvAct) -> Option<(PersonaId, Advanced<u64, KvRefusal>)> {
+    fn act(&mut self, act: KvAct) -> Option<(PersonaId, Advanced<Bring, KvRefusal>)> {
         match act {
             KvAct::Parked { mind, residency, reached } => {
                 self.gone += 1;
