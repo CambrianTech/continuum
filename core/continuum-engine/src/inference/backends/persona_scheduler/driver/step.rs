@@ -241,10 +241,10 @@ impl Driver<'_, '_> {
         // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
         let learnable = if end == turn.prompt.len() { end - 1 } else { end };
         let tail = NonZeroU32::new(u32::try_from(learnable.saturating_sub(pos)).map_err(|_| TurnError::TooLong)?);
-        let depth = u32::try_from(pos).map_err(|_| TurnError::TooLong)?;
-        let learns = match (turn.owner(), tail) {
-            (Some(owner), Some(rows)) if lived => self.in_work_learns(turn.id, owner, in_work::Tail { rows, depth }),
-            (Some(_) | None, _) => None,
+        let depth = NonZeroU32::new(u32::try_from(pos).map_err(|_| TurnError::TooLong)?);
+        let learns = match (turn.owner(), tail, depth) {
+            (Some(owner), Some(rows), Some(depth)) if lived => self.in_work_learns(turn.id, owner, in_work::Tail { rows, depth }),
+            _ => None, // nothing lived, or only the row she samples from
         };
         let end = if learns.is_some() { learnable } else { end };
         // a step that learns carries only its labelled rows: their gradient flows back through every row of the step,

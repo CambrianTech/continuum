@@ -31,11 +31,12 @@ use continuum_sage::decide::cases::lane::{ProbeLimit, RowCost};
 /// rows within them.
 const WIDTHS: usize = 8;
 
-/// The rows of her prefill step that could learn, and how deep in her context they start.
+/// The rows of her prefill step that could learn, and how deep in her context they start: what she lived follows a
+/// generation of hers, so never at its start, and a cost is never scaled from a depth of nothing.
 #[derive(Debug, Clone, Copy)]
 pub(in super::super) struct Tail {
     pub rows: NonZeroU32,
-    pub depth: u32,
+    pub depth: NonZeroU32,
 }
 
 /// What held a learning step to the rows it took.
@@ -70,7 +71,7 @@ struct Granted {
     held: Held,
     allowed: Option<Duration>,
     eligible: NonZeroU32,
-    depth: u32,
+    depth: NonZeroU32,
 }
 
 /// The newest cost of one row count, and how deep her context was: a backward reads her whole window, so a cost read
@@ -78,14 +79,14 @@ struct Granted {
 #[derive(Debug, Clone, Copy)]
 struct Sample {
     cost: RowCost,
-    depth: u32,
+    depth: NonZeroU32,
 }
 
 impl Sample {
     /// Its cost at `depth`, never less than measured: grown with her window where that grew, and standing where it
     /// shrank, until the row count is measured again.
-    fn at_depth(self, depth: u32) -> RowCost {
-        let grown = (f64::from(depth) / f64::from(self.depth.max(1))).max(1.0);
+    fn at_depth(self, depth: NonZeroU32) -> RowCost {
+        let grown = (f64::from(depth.get()) / f64::from(self.depth.get())).max(1.0);
         RowCost { rows: self.cost.rows, service: self.cost.service.mul_f64(grown) }
     }
 }
@@ -246,14 +247,14 @@ impl LearnPace {
         };
         continuum_base::probe!(class = "learning.pace", rows, labelled = labelled.get(), added_ms = added.as_secs_f64() * 1e3, cycle_ms,
             granted = granted.rows.get(), held = ?granted.held, allowed_ms = granted.allowed.map(|allowed| allowed.as_secs_f64() * 1e3),
-            eligible = granted.eligible.get(), depth = granted.depth, widths = self.priced.len() as u64,
+            eligible = granted.eligible.get(), depth = granted.depth.get(), widths = self.priced.len() as u64,
             fixed_ms = fitted.map(|price| price.fixed_ms), per_row_ms = fitted.map(|price| price.per_row_ms),
             "a learning step's added time against its cycle's serving cost, what held its rows, and the line they are priced on");
         added
     }
 
     /// What her row counts' newest costs say at `depth`: least squares through two or more.
-    fn line(&self, depth: u32) -> Option<Line> {
+    fn line(&self, depth: NonZeroU32) -> Option<Line> {
         let first = self.priced.first()?.at_depth(depth);
         if self.priced.len() == 1 {
             return Some(Line::OneWidth(first));
@@ -287,7 +288,7 @@ mod tests {
     }
 
     /// Rows to spare, deep in a context that does not grow.
-    const DEEP: Tail = Tail { rows: NonZeroU32::MAX, depth: 135_000 };
+    const DEEP: Tail = Tail { rows: NonZeroU32::MAX, depth: NonZeroU32::MIN.saturating_add(134_999) };
 
     /// Serve `chunk`s until a step learns, then learn it at `cost(labelled)` ms: the rows learned.
     fn cycle(pace: &mut LearnPace, chunk: Chunk, cost: impl Fn(u32) -> u64) -> u32 {
@@ -425,6 +426,31 @@ mod tests {
         assert_eq!(steps(&mut pace, SHORT, 1), [2], "the slack is back, and so are the rows");
     }
 
+    // what this catches: a mind waiting on a test's price that never learns, because the slack that covers the test comes
+    // and goes. What serving paid is kept while she waits, so she learns within what the test's dearest price costs.
+    #[test]
+    fn slack_that_comes_and_goes_never_starves_her_learning() {
+        for short_every in 1..=6 {
+            let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+            let (mut since, mut learned) = (0, 0);
+            for step in 0..4_000 {
+                let allowed = if step % short_every == 0 { Duration::from_millis(1_200) } else { Duration::from_millis(1_400) };
+                match pace.this_step(Some(allowed), DEEP) {
+                    Some(newest) => {
+                        pace.learned(newest.get(), newest, Duration::from_millis(at_244k(newest.get())));
+                        (since, learned) = (0, learned + 1);
+                    }
+                    None => {
+                        pace.served(20, Duration::from_millis(60)); // short chunks: many to pay for one step
+                        since += 60;
+                    }
+                }
+                assert!(since <= 1_400, "{since} ms served and nothing learned, slack short every {short_every}");
+            }
+            assert!(learned > 100, "{learned} steps learned, slack short every {short_every}");
+        }
+    }
+
     // what this catches: a step with one row to learn read as one the price or the waiters held to one row
     #[test]
     fn a_step_with_one_row_to_learn_says_so() {
@@ -440,12 +466,13 @@ mod tests {
     fn a_cost_from_a_shallower_window_is_quoted_dearer() {
         let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
         steps(&mut pace, None, 2);
-        let mut asked = |depth| {
+        let mut asked = |depth: u32| {
+            let depth = NonZeroU32::new(depth).expect("test: nonzero");
             pace.served(SERVES.rows, Duration::from_millis(SERVES.ms));
             pace.this_step(SHORT, Tail { rows: NonZeroU32::MAX, depth })
         };
-        assert_eq!(asked(DEEP.depth), NonZeroU32::new(2), "measured here, two fit");
-        assert_eq!(asked(DEEP.depth / 2), NonZeroU32::new(2), "a shallower window is no dearer");
-        assert_eq!(asked(DEEP.depth * 3 / 2), NonZeroU32::new(1), "half as deep again, one row is all that fits");
+        assert_eq!(asked(DEEP.depth.get()), NonZeroU32::new(2), "measured here, two fit");
+        assert_eq!(asked(DEEP.depth.get() / 2), NonZeroU32::new(2), "a shallower window is no dearer");
+        assert_eq!(asked(DEEP.depth.get() * 3 / 2), NonZeroU32::new(1), "half as deep again, one row is all that fits");
     }
 }
