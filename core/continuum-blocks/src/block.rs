@@ -14,8 +14,10 @@ pub fn placements() -> u64 {
 }
 
 mod paging;
+mod residence;
 
 pub use paging::{Carried, Flow, Move, Moving, Paged, Paging, Way};
+pub use residence::{Demanded, Generation, Gone, Refused, Residence, Stale};
 
 use crate::{Region, TierKind};
 

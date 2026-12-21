@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
+use super::residence::{Demanded, Generation, Gone, Refused, Residence, Residency, Stale};
 use super::Placement;
 
 /// The moves a block keeps in its record: enough to see out-and-back, small enough to live in every block.
@@ -95,6 +96,8 @@ pub struct Moving {
 struct Kept {
     recent: VecDeque<Move>,
     total: Paged,
+    /// Where it is now: changed with its record under one lock, so no reader sees a move half-recorded.
+    residency: Residency,
 }
 
 /// A holder's moves and the reads between them.
@@ -115,11 +118,61 @@ impl Paging {
         self.reads.fetch_add(n, Ordering::Relaxed);
     }
 
+    /// Where it is now.
+    pub fn residence(&self) -> Residence {
+        self.kept.lock().residency.now()
+    }
+
+    /// Something will read it: a new request, a join of one in flight, a demand kept through a release, or nothing.
+    pub fn demand(&self) -> Demanded {
+        self.kept.lock().residency.demand()
+    }
+
+    /// The pager claimed room for a requested generation and started it moving in.
+    pub fn arriving(&self, generation: Generation) -> Result<(), Refused> {
+        self.kept.lock().residency.arriving(generation)
+    }
+
+    /// A transfer in landed: usable now, and the move recorded with it.
+    pub fn arrived(&self, generation: Generation, m: Moving) -> Result<(), Stale> {
+        let mut kept = self.kept.lock();
+        kept.residency.arrived(generation)?;
+        self.record(&mut kept, m);
+        Ok(())
+    }
+
+    /// A transfer in failed: the demand stands as a new generation.
+    pub fn failed(&self, generation: Generation) -> Result<Generation, Stale> {
+        self.kept.lock().residency.failed(generation)
+    }
+
+    /// The pager started a release.
+    pub fn releasing(&self) -> Result<Generation, Refused> {
+        self.kept.lock().residency.releasing()
+    }
+
+    /// A release completed: gone, or requested anew if wanted meanwhile; the move recorded with it.
+    pub fn released(&self, generation: Generation, m: Moving) -> Result<Gone, Stale> {
+        let mut kept = self.kept.lock();
+        let gone = kept.residency.released(generation)?;
+        self.record(&mut kept, m);
+        Ok(gone)
+    }
+
+    /// The device refused a release: it stayed resident.
+    pub fn kept(&self, generation: Generation) -> Result<(), Stale> {
+        self.kept.lock().residency.kept(generation)
+    }
+
     /// It moved.
     pub fn moved(&self, m: Moving) {
-        let reads_before = self.reads.swap(0, Ordering::AcqRel);
         let mut kept = self.kept.lock();
-        let Kept { recent, total } = &mut *kept;
+        self.record(&mut kept, m);
+    }
+
+    fn record(&self, kept: &mut Kept, m: Moving) {
+        let reads_before = self.reads.swap(0, Ordering::AcqRel);
+        let Kept { recent, total, .. } = kept;
         // away, unread since a move brought it here: that move was for nothing; back where it came from, a thrash
         if m.way == Way::Out && reads_before == 0 {
             if let Some(last) = recent.back().filter(|last| last.way == Way::In) {
