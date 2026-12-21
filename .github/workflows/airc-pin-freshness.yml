@@ -1,0 +1,54 @@
+# Card d892271b — airc pin freshness ratchet (the unmet DoD clause of card 1eae3796).
+#
+# Late November 2026, continuum pinned every airc-* crate to a rev that was 19 DAYS OLD at
+# discovery and had grown to 22 by the time #6338/#6340 bumped it. Nothing in CI could have
+# noticed: Cargo.toml only changes when someone bumps it, so drift accumulates BETWEEN bumps —
+# a check gated purely on Cargo.toml-touching PRs never fires during the drift itself. Hence
+# two triggers here:
+#   1. pull_request on Cargo.toml/Cargo.lock — the merge-time guard: a bump that pins an old
+#      rev, or any dependency-file edit while the pin sits stale, goes red BEFORE it merges.
+#   2. weekly schedule — the drift alarm: catches staleness accumulating with no PR in flight
+#      (exactly how the 22-day incident happened). Per the dependencies.yml header (#4243),
+#      scheduled check runs are not the tip's own push checks, so a red here is visible but
+#      deploy-safe; probes/humans turn it into a re-pin card the way 5bd642f7-class work
+#      already flows. CI has no board credentials, so "posts a card" degrades to "fails loud
+#      with the measured numbers and the tip sha to bump to".
+#
+# Deliberately NO push trigger (unlike pipefail-ratchet.yml): a push-triggered failure IS a
+# tip push check, which blocks fleet deploys — disproportionate for a staleness signal whose
+# fix is a bump someone should be scheduling anyway. The PR gate covers every merged path;
+# the weekly schedule covers everything else.
+#
+# N=14 days is MEASURED, not guessed: 58 consecutive bump intervals in continuum history
+# (2026-06-08 → 2026-11-30), p50=1d p75=5d p90=10d max=22d; the incident gap was the last.
+# Full measurement + re-measure instructions live in the header of check-airc-pin-fresh.sh.
+
+name: airc-pin-freshness
+
+on:
+  pull_request:
+    branches: [canary, main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tools/scripts/check-airc-pin-fresh.sh'
+      - 'tools/scripts/tests/check-airc-pin-fresh.test.sh'
+      - '.github/workflows/airc-pin-freshness.yml'
+  schedule:
+    - cron: '17 6 * * 1'  # weekly Monday 06:17 UTC — offset from dependencies.yml's Sunday
+                          # midnight so the two dependency signals never land in one burst
+
+jobs:
+  pin-freshness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The ratchet must be able to FAIL, or it is decoration. This suite builds a synthetic
+      # canary remote with epoch-dated commits and proves the checker goes red on stale pins,
+      # on mixed revs, and on a manifest where its subject disappeared — no network needed.
+      - name: Self-running ratchet test (synthetic remotes)
+        run: bash tools/scripts/tests/check-airc-pin-fresh.test.sh
+
+      - name: airc pin is within 14 days of canary tip
+        run: bash tools/scripts/check-airc-pin-fresh.sh
