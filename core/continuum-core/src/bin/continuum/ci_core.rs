@@ -22,10 +22,7 @@ impl continuum_cli_lifecycle::prebuilt_artifact::PublishedCoreSource for CiPubli
         result
     }
     async fn checks(&self, key: &str) -> Result<continuum_cli_lifecycle::deploy_tracker::Checks, String> {
-        let repo = self.repo.to_path_buf();
-        let revision = key.to_string();
-        let result = tokio::task::spawn_blocking(move || continuum_core::modules::deploy_tracker::revision_checks(&repo, &revision))
-            .await.map_err(|e| format!("revision-check task failed: {e}"))?;
+        let result = continuum_core::modules::deploy_tracker::revision_checks(self.repo, key).await;
         match &result {
             Ok(continuum_cli_lifecycle::deploy_tracker::Checks::Green) => {},
             other => deploy_note(&format!("deploy-consume: published {key} is not authorized: {other:?}")),
