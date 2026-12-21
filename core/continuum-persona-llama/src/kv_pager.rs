@@ -18,8 +18,8 @@
 
 mod arrival;
 mod relief;
-pub(crate) use arrival::{pages_reached, resident_of, Reached};
-pub use arrival::{Answer, Coming, KvRoom, Price, KV_ROOM};
+pub(crate) use arrival::{pages_reached, resident_of};
+pub use arrival::{Answer, Coming, KvRoom, Price, Reached, KV_ROOM};
 use relief::{Seen, Slot, Stamp};
 
 use std::collections::{HashMap, HashSet};
