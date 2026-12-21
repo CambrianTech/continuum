@@ -123,6 +123,9 @@ impl KvPager {
         for mind in gone {
             self.held.remove(&mind);
         }
+        // an unread parked mind's reach is held as resident and never planned: her bytes are still in `parked`, so the
+        // room would otherwise count them as free for another mind's return (Codex on 4a8178191c)
+        let unread_reach: u64 = unread.iter().filter_map(|(mind, _)| self.held.get(mind)).map(|held| held.reached).sum();
         for (mind, refused) in unread {
             self.unread.saw(mind, refused);
         }
@@ -152,7 +155,7 @@ impl KvPager {
             Some(host) => room(device, parked).min(host),
             None => room(device, parked),
         };
-        let room = room.saturating_sub(taken);
+        let room = relief::plannable(room.saturating_sub(taken), unread_reach);
         let plan = relief::plan(&slots, room);
         let (mut ended, mut given, mut refusals) = (0u32, 0u64, Vec::new());
         for (mind, runs) in &plan.let_go {
@@ -165,7 +168,8 @@ impl KvPager {
                     Err(refused) => refusals.push((*mind, refused)), // they stay resident
                 }
             }
-            // what was given is read back, never planned: a refused or partial release opened less room
+            // what was given is read back, never planned: a refused or partial release opened less room. It is residency the
+            // device no longer requests, never a proof the memory was physically released: the host's next reading says that
             match held.residency.pages() {
                 Ok(after) => given += relief::changed_bytes(before, &after, runs, false),
                 Err(ResidencyRefused::Gone) => {}
@@ -197,6 +201,7 @@ impl KvPager {
                 kept = plan.kept,
                 planned = plan.given,
                 given = given,
+                unread_reach = unread_reach,
                 ended = ended,
                 minds = plan.let_go.len() as u64,
                 working_set = device.working_set as u64,
@@ -212,7 +217,7 @@ impl KvPager {
         let answer = coming.map(|coming| {
             let device = self.coming.as_ref().and_then(|(_, residency)| residency.as_ref()?.device_memory()).unwrap_or(device); // unwrap_or: her blocks freed since, the reading above stands
             let others = (device.allocated as u64).saturating_sub(parked);
-            let still = resident.saturating_sub(given);
+            let still = resident.saturating_sub(given).saturating_add(unread_reach);
             let short = arrival::Fit { working_set: device.working_set as u64, others, parked_resident: still, need: coming.need }.short();
             let leave = if short > 0 {
                 let by_need: Vec<PersonaId> = self.by_need().collect(); // cold: once per arrival that does not fit

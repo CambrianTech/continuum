@@ -133,6 +133,12 @@ pub(super) struct Stamp {
     pub parked: u64,
 }
 
+/// The room relief may plan into: what is left after every parked mind whose pages could not be read, her reach held
+/// as resident since nothing says it is not.
+pub(super) fn plannable(room: u64, unread_reach: u64) -> u64 {
+    room.saturating_sub(unread_reach)
+}
+
 /// Whether a unit stamped `work` is still the plan for her: she is parked in the same parking, not bound, and the plan
 /// for her now is the one it was made from.
 pub(super) fn current(work: Stamp, parked: u64, bound: bool, planned: Option<Stamp>) -> bool {
@@ -284,6 +290,17 @@ mod tests {
         assert!(!current(unit, 7, false, Some(Stamp { pass: 5, parked: 7 })), "a newer plan");
         assert!(!current(unit, 7, false, None), "nothing planned for her now");
         assert!(!current(unit, 7, true, Some(unit)), "bound: her bind brought her");
+    }
+
+    // what this catches (Codex on 4a8178191c): a parked mind whose pages could not be read is absent from the slots,
+    // but her reach is still in `parked`, so the room counted it free and another mind's return was planned into it
+    #[test]
+    fn an_unread_minds_reach_is_never_room_for_another_return() {
+        let other = mind();
+        let held = HashMap::from([(other, pages(2, GB, false))]);
+        let order = slots(&[other], &held);
+        assert_eq!(plan(&order, 4 * GB).bring.get(&other), Some(&vec![PageRun { first: 0, count: 2 }]), "read: room for her");
+        assert!(plan(&order, plannable(4 * GB, 3 * GB)).bring.is_empty(), "3 GB unread: 1 GB left, her 2 GB stays out");
     }
 
     // what this catches: unreached pages (0 bytes) planned as moves, and adjacent pages moved one call each
