@@ -279,9 +279,9 @@ mod tests {
     #[test]
     fn nothing_comes_back_into_room_a_release_did_not_open() {
         let her = mind();
-        let bring = HashMap::from([(her, vec![PageRun { first: 0, count: 2 }])]);
-        assert!(admitted(bring.clone(), 2 * GB, GB).is_empty(), "short: nothing comes back this pass");
-        assert_eq!(admitted(bring.clone(), 2 * GB, 2 * GB), bring);
+        let bring = || HashMap::from([(her, vec![PageRun { first: 0, count: 2 }])]);
+        assert!(admitted(bring(), 2 * GB, GB).is_empty(), "short: nothing comes back this pass");
+        assert_eq!(admitted(bring(), 2 * GB, 2 * GB), bring());
     }
 
     // what this catches (Codex on 233668f02d): a bring-back unit kept across acts (readiness keeps a preparing unit)
