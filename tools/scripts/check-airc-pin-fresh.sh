@@ -151,5 +151,5 @@ if [ "$AGE_DAYS" -gt "$MAX_AGE_DAYS" ]; then
   die 1 "airc pin STALE: continuum pins the airc crates $((AGE_DAYS)) days behind $AIRC_BRANCH tip ${TIP} (ceiling ${MAX_AGE_DAYS}d, measured from bump cadence — see header of this script). Bump every airc-* rev= entry in Cargo.toml to $TIP and refresh Cargo.lock (the 1eae3796 flow)."
 fi
 
-echo "✅ airc pin fresh: pinned ${PIN} sits ${AGE_DAYS}d behind $AIRC_BRANCH tip $(printf '%.7s' "$TIP") (ceiling ${MAX_AGE_DAYS}d; p50=1d p75=5d p90=10d measured)."
+echo "✅ airc pin fresh: pinned ${PIN} sits ${AGE_DAYS}d behind $AIRC_BRANCH tip ${TIP} (ceiling ${MAX_AGE_DAYS}d; p50=1d p75=5d p90=10d measured)."
 echo "airc-pin-freshness: pin=$PIN tip=$TIP age_days=$AGE_DAYS max_days=$MAX_AGE_DAYS verdict=fresh"
