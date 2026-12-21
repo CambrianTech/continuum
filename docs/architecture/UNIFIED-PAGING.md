@@ -386,8 +386,10 @@ the tier's price (`UnifiedTier::arriving`, reach less resident), the pager's re-
 pager's parked sum. The tier priced reach as her storage's proportion, which counts her unpaged recurrent state in
 every page (4,136,960 B a page over the fork's own `Page::bytes`), so no resident ever read need 0: 771 of 787 binds
 in 900 s said `Coming` and waited on the pager's answer, previous step to the next mind's first step p50 325 ms, p90
-753 ms, against a 1-2 ms pointer swap and a 29-38 ms decode step; residencies of 2 steps; the device busy 21% of the
-window. #6508 corrects the arithmetic (her reach and her resident bytes read from her own pages, within her reach);
+753 ms, against a 1-2 ms pointer swap and a 29-38 ms decode step; residencies of 2 steps. The engine thread itself
+was never idle (`engine.time`: 554 s decoding 12,241 tokens at 45 ms each, 349 s prefilling 47,197, 20 s switching);
+a `step_split` sample put the device at 21% busy, which was wrong (that probe is sampled, not every step). So the
+switch's cost is mostly the first step after each bind (below), not idle time. #6508 corrects the arithmetic (her reach and her resident bytes read from her own pages, within her reach);
 this section removes the derivation.
 
 **The object.** Each page of her storage carries one atomic state and a bounded history, changed together on every
