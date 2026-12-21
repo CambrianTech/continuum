@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 mod mind_files;
+// the one-shot format-11 to 12 migration (slice B): test-only until its effectful half (reown and write) lands on this branch
+#[cfg(test)]
+mod migrate;
 pub(super) mod served_rooms;
 pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
 
