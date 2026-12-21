@@ -50,60 +50,25 @@ pub struct Approval {
     pub reviewer: Uuid,
 }
 
-/// A pull request GitHub confirmed merged at an approval's head and base: the fact its card's board records.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergedPr<'a> {
-    pub approval: &'a Approval,
-    /// `owner/name`, as GitHub names it.
-    pub repo: &'a str,
-    pub number: u64,
-    /// GitHub's own time of the merge.
-    pub at_ms: u64,
-}
-
-/// The board took the merge fact, or already had it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MergeRecorded {
-    Recorded,
-    /// The card, as approved, already reads merged: nothing is published twice.
-    AlreadyRecorded,
-}
-
-/// Why the board did not take a confirmed merge's fact. The merge stands; asking again records it when the card still
-/// is what was approved.
+/// Why a confirmed merge's fact did not reach its card: the caller's identity was not at hand, or the board refused it
+/// (`airc_lib::MergeUnrecorded`, typed). The merge stands; asking again records it while the card is what was approved.
 #[derive(Debug, thiserror::Error)]
 pub enum MergeUnrecorded {
     #[error(transparent)]
     Unread(#[from] BoardsUnread),
-    #[error("room {room} is not one of the caller's rooms")]
-    RoomNotHers { room: RoomId },
-    #[error("room {room}'s board did not read")]
-    Read {
-        room: RoomId,
-        #[source]
-        error: airc_lib::AircError,
-    },
-    #[error("card {card} is not on room {room}'s board")]
-    NotOnBoard { card: Uuid, room: RoomId },
-    #[error("card {card} no longer links pull request #{number} of {repo} into {base}")]
-    Unlinked { card: Uuid, repo: String, number: u64, base: String },
-    #[error("card {card}'s newest submission is no longer the one reviewed ({approved}): the merge is not its work")]
-    Superseded { card: Uuid, approved: SubmissionId },
-    #[error("card {card}'s lifecycle lock was not taken: {why}")]
-    Lock { card: Uuid, why: String },
-    #[error("the board did not take the merge fact")]
-    Publish(#[source] airc_lib::AircError),
+    #[error(transparent)]
+    Board(#[from] airc_lib::MergeUnrecorded),
 }
 
-/// The boards the caller can read, every room she is subscribed to, and the one write the merge gate makes on them:
-/// a confirmed merge recorded on a card that allowed it. Bound at boot by the layer that holds her airc identity.
+/// The boards the caller can read, every room she is subscribed to, and the one write the merge gate makes on them,
+/// asked of the board as her: a confirmed merge recorded on a card that allowed it. Bound at boot by the layer that
+/// holds her airc identity.
 #[async_trait::async_trait]
 pub trait CardBoards: Send + Sync {
     async fn boards(&self, ctx: &Ctx) -> Result<Vec<ScopedBoard>, BoardsUnread>;
-    /// Record `merged` on its approval's card, in its approval's room, only while that card still links the pull
-    /// request into the approved base and its newest submission is the one reviewed; one already merged publishes
-    /// nothing, and asks at once publish one fact.
-    async fn record_merged(&self, ctx: &Ctx, merged: &MergedPr<'_>) -> Result<MergeRecorded, MergeUnrecorded>;
+    /// Ask the board, as the caller, to record `merge` (`airc_lib::Airc::record_approved_merge`: only while its card
+    /// is still what was approved; asks at once publish one fact).
+    async fn record_merged(&self, ctx: &Ctx, merge: &airc_lib::ApprovedMerge) -> Result<airc_lib::MergeRecorded, MergeUnrecorded>;
 }
 
 /// A review's verdict.

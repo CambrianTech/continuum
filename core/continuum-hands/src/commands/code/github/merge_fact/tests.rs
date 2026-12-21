@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use airc_core::RoomId;
 use airc_work::model::BranchName;
@@ -110,9 +110,9 @@ impl CardBoards for Board {
         Ok(Vec::new())
     }
 
-    async fn record_merged(&self, _ctx: &Ctx, merged: &MergedPr<'_>) -> Result<MergeRecorded, MergeUnrecorded> {
-        assert_eq!((merged.repo, merged.number), ("acme/widgets", 7), "the fact names the repo and PR judged");
-        let card = merged.approval.card;
+    async fn record_merged(&self, _ctx: &Ctx, merge: &ApprovedMerge) -> Result<MergeRecorded, MergeUnrecorded> {
+        assert_eq!((merge.repo.as_str(), merge.number), ("acme/widgets", 7), "the fact names the repo and PR judged");
+        let card = merge.card_id.as_uuid();
         let mut done = self.merged.lock().expect("test: merged");
         if done.contains(&card) {
             return Ok(MergeRecorded::AlreadyRecorded);
