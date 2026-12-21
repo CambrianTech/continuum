@@ -402,12 +402,25 @@ transition:
 | `Releasing { generation, started }` | a transfer out is moving | its bytes, until confirmed gone |
 | `Released` | confirmed gone from the tier | nothing |
 
-History per page, bounded: its last transfer each way `{bytes, started, landed}`, the frame each step last read it and
-its reads since it last became resident, and its refaults (released, then requested within its measured return time).
+History per page, bounded: its last transfer each way `{bytes, started, acknowledged, landed}` (the device's
+acknowledgement of a residency request is not its measured page-in; both are kept), the frame each step last read it and
+its reads since it last became resident, its refaults (released, then requested within its measured return time), and
+monotonic totals (transfers, bytes and time each way, refaults, misses) so a window reads deltas and loses no event.
+
+**Transitions (Codex's corrections, 2026-12-21).**
+- Demand on `Released` or `Unreached` makes it `Requested`. Demand on `Requested` or `Arriving` joins that
+  generation and keeps its charge: no second transfer.
+- Demand on `Releasing` keeps it charged and records renewed demand; on completion it is `Requested` again if still
+  wanted. A confirmed refusal to release leaves it `Resident`.
+- `Requested` to `Arriving` claims room atomically for every page of the demand together: all or none.
+- A bind pins all of its prefix or none; it never holds partial pins while it waits.
+- A waiter cancels only itself; the generation lives while any waiter or the pager wants it.
+- A stale completion (an older generation) changes no state but still owes its physical cleanup, exactly once.
+- Refault history raises a page's rank to keep; it never makes a page immune under pressure.
 
 **What each caller asks, of the one object (never a copy):**
-- *The bind* touches her reached prefix: a page not `Resident` becomes `Requested` (a repeated touch joins the same
-  generation, never a second transfer). A prefix all `Resident` binds at once: no `Coming`, no wait, no pager. The bind
+- *The bind* touches her reached prefix, as the transitions below say: demand on each page not `Resident`, joined to any
+  generation already in flight. A prefix all `Resident` binds at once: no `Coming`, no wait, no pager. The bind
   validates and pins the prefix atomically through its last device read.
 - *The pager* hears `Requested` as an event and makes room; it ranks what to release from the pages' own history
   (least recently read, then fewest reads, never a page whose refaults say it returns), not from a side table.
