@@ -639,6 +639,120 @@ mod tests {
         }
     }
 
+    /// The M5's three minds, 2026-12-21 18:23:39-18:24:34Z (build 487587251b, host at warn and short of nothing): their
+    /// pages, the bytes each bind asked past them, and the order they took turns in, 37 times over.
+    const REACHED: [usize; 3] = [15, 4, 3];
+    const BESIDE: [u64; 3] = [62_054_400, 16_547_840, 12_410_880];
+    const ORDER: [usize; 4] = [1, 0, 2, 0];
+    /// Pages let go and pages missed at each of those turns, as the ledger recorded them: 148 of 148.
+    const RECORDED: [(u64, u64); 4] = [(5, 4), (4, 5), (4, 3), (3, 4)];
+
+    #[derive(Clone, Copy)]
+    enum Room {
+        /// The build that thrashed: an arrival's need charged to the host's bound at any pressure.
+        Charged,
+        /// `ParkedPages::room_left`.
+        Left,
+    }
+
+    struct Turns {
+        who: [PersonaId; 3],
+        resident: [Vec<bool>; 3],
+        stepped: [u64; 3],
+        now: u64,
+        host: HostMemoryReading,
+        displaced: Displaced,
+    }
+
+    impl Turns {
+        /// The first mind bound with every page of hers, the others with none.
+        fn under(pressure: OsMemoryPressure) -> Self {
+            let who = [(); 3].map(|()| PersonaId(uuid::Uuid::now_v7()));
+            let resident = [vec![true; REACHED[0]], vec![false; REACHED[1]], vec![false; REACHED[2]]];
+            Self { who, resident, stepped: [10, 7, 8], now: 10, host: reading(10, 5, pressure), displaced: Displaced::default() }
+        }
+
+        fn held(&self, mind: usize) -> u64 {
+            self.resident[mind].iter().filter(|page| **page).count() as u64
+        }
+
+        /// One relief pass with `coming` announced, through relief's own ranking and plan: the pages `by` lets go. On
+        /// the same pages and the same host, the pager never lets go more than the build that thrashed.
+        fn pass(&mut self, coming: usize, by: Room) -> u64 {
+            let others = || (0..3).filter(|mind| *mind != coming);
+            let pages: HashMap<PersonaId, Vec<Page>> = others().map(|mind| (self.who[mind], self.resident[mind].iter().map(|&resident| Page { bytes: PAGE, resident }).collect())).collect();
+            let seen = others().map(|mind| (self.who[mind], Seen::Waiting { unserved: Measured::Value(self.now - self.stepped[mind]), slack: continuum_sage::decide::Slack::Unbounded })).collect();
+            let slots = relief::slots(&relief::ranked(&seen), &pages);
+            let parked = ParkedPages { resident: (0..3).map(|mind| self.held(mind)).sum::<u64>() * PAGE, slots: &slots };
+            let hers = self.held(coming) * PAGE;
+            let arriving = Arriving::read(Price { reach: REACHED[coming] as u64 * PAGE + BESIDE[coming], resident: Some(hers) }, Some(hers), true);
+            let device = room(DeviceMemory { working_set: 55_662_788_608, allocated: 42_671_063_040 }, 22 * PAGE);
+            let unanswered = self.displaced.unanswered(self.host);
+            let left = relief::plan(&slots, parked.room_left(device, Some((self.host, unanswered)), Some(arriving)));
+            let bound = parked.host_room(self.host, unanswered).map_or(device, |host| device.min(host));
+            let charged = relief::plan(&slots, bound.saturating_sub(arriving.need).saturating_sub(arriving.resident));
+            assert!(left.given <= charged.given, "{} let go where charging her need let {} go", left.given, charged.given);
+            if self.host.pressure == Some(OsMemoryPressure::Critical) {
+                assert_eq!(left, charged, "at critical her need is charged as it was");
+            }
+            let plan = match by {
+                Room::Charged => charged,
+                Room::Left => left,
+            };
+            for (mind, runs) in &plan.let_go {
+                let mind = self.who.iter().position(|who| who == mind).expect("test: one of the three");
+                for run in runs {
+                    self.resident[mind][run.first as usize..(run.first + run.count) as usize].fill(false);
+                }
+            }
+            self.displaced.answered(plan.given);
+            plan.given / PAGE
+        }
+
+        /// The recorded turns: pages let go and missed at each. `ahead`: the mind after her is announced first, a
+        /// request from the horizon's forecast. `displaces`: each byte a bind brings back displaces one of the host's.
+        fn replay(mut self, by: Room, ahead: bool, displaces: bool) -> Vec<(u64, u64)> {
+            (0..148).map(|turn| {
+                let coming = ORDER[turn % 4];
+                let mut given = if ahead { self.pass(ORDER[(turn + 1) % 4], by) } else { 0 };
+                given += self.pass(coming, by);
+                let missed = REACHED[coming] as u64 - self.held(coming);
+                self.resident[coming].fill(true);
+                self.now += 1;
+                self.stepped[coming] = self.now;
+                if displaces {
+                    self.host.compressed_bytes += missed * PAGE;
+                }
+                (given, missed)
+            }).collect()
+        }
+    }
+
+    // what this catches (the M5, 2026-12-21 18:06-18:24Z: 432 GB let go and requested back in its last 77 s): relief
+    // answering an arrival, announced or only forecast, as if the host had asked. The build that thrashed is replayed
+    // beside it and gives back the ledger's own pages at every turn, so the replay is that episode.
+    #[test]
+    fn the_recorded_thrash_ends_once_every_mind_is_back() {
+        let recorded: Vec<_> = RECORDED.iter().copied().cycle().take(148).collect();
+        assert_eq!(Turns::under(OsMemoryPressure::Warn).replay(Room::Charged, false, false), recorded, "the episode");
+        for ahead in [false, true] {
+            let turns = Turns::under(OsMemoryPressure::Warn).replay(Room::Left, ahead, false);
+            assert_eq!(turns[..3], [(0, 4), (0, 0), (0, 3)], "each comes back once");
+            assert!(turns[3..].iter().all(|turn| *turn == (0, 0)), "and stays: {turns:?}");
+        }
+    }
+
+    // the control: what the change leaves as it was. A host at critical has every arrival's need charged, and trades as
+    // the recording did. And a host that displaces a byte for each one brought back is asking: relief answers it, less
+    // than before, and that trade does not end by itself.
+    #[test]
+    fn a_host_that_asks_is_answered_still() {
+        let recorded: Vec<_> = RECORDED.iter().copied().cycle().take(148).collect();
+        assert_eq!(Turns::under(OsMemoryPressure::Critical).replay(Room::Left, false, false), recorded);
+        let given = |by| Turns::under(OsMemoryPressure::Warn).replay(by, false, true).iter().map(|(given, _)| given).sum::<u64>();
+        assert_eq!((given(Room::Left), given(Room::Charged)), (259, 1_309));
+    }
+
     // what this catches (Codex on 91913897b4): what she holds and what she needs taken from two readings, so a page that
     // moved between them was charged twice or not at all; and a mind the pager does not hold parked taken off its bytes
     #[test]
