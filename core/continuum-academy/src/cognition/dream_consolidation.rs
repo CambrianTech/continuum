@@ -43,14 +43,19 @@ mod consolidate;
 mod distiller;
 mod lesson;
 mod lesson_room;
+mod lifetime;
 mod passes;
 mod region;
 mod review_boundary_ledger;
+mod running;
 
 pub use distiller::*;
+pub use lifetime::*;
 pub use region::*;
 pub use review_boundary_ledger::*;
+pub use running::EngineReady;
 use passes::*;
+use running::{Asked, PassEnd, PassKind, Passes, Permit, Unfinished, Until};
 use lesson::DistilledLesson;
 pub use lesson::UnreadableLesson;
 
@@ -315,12 +320,42 @@ pub mod test_support {
         admission: Arc<AdmissionState>,
         boundary_store: Option<Arc<dyn ReviewBoundaryLedger>>,
     ) -> DreamConsolidationRegion {
-        DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+        region_of(StubReflectionSource {
             persona_id,
             admission,
             adapter: Arc::new(HeuristicInferenceAdapter::new()),
             boundary_store,
             credit_unavailable: false,
-        }))
+        })
+    }
+
+    /// A region over `source` whose minds are all hosted, with no engine owner to hear from.
+    pub fn region_of(source: StubReflectionSource) -> DreamConsolidationRegion {
+        DreamConsolidationRegion::new(Arc::new(source), Arc::new(StubHost::hosting()), None)
+    }
+
+    /// One hosting every mind shares; a test ends it, or begins another as a rehost does.
+    pub struct StubHost(parking_lot::Mutex<Option<Hosting>>);
+
+    impl StubHost {
+        pub fn hosting() -> Self {
+            Self(parking_lot::Mutex::new(Some(Hosting::begin())))
+        }
+
+        /// She departs: her stay is over and she is hosted no more.
+        pub fn depart(&self) {
+            drop(self.0.lock().take());
+        }
+
+        /// Another slot replaces hers: the old stay ends and a new one begins at once.
+        pub fn rehost(&self) {
+            drop(self.0.lock().replace(Hosting::begin()));
+        }
+    }
+
+    impl HostedStays for StubHost {
+        fn stay(&self, _persona: Uuid) -> Option<Stay> {
+            self.0.lock().as_ref().map(Hosting::stay)
+        }
     }
 }

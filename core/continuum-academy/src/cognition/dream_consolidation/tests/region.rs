@@ -26,7 +26,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
         .collect();
     let admission = seeded_admission(&seeds);
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+    let mut region = region_of(StubReflectionSource {
         boundary_store: None,
         credit_unavailable: false,
         persona_id: persona,
@@ -34,7 +34,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
         adapter: Arc::new(
             HeuristicInferenceAdapter::new().with_generate_observer(calls.clone()),
         ),
-    }));
+    });
     let park = Arc::new(tokio::sync::Notify::new());
     region.idle_wait = Some(park.clone());
     region.consolidate(persona).await;
@@ -76,7 +76,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
 }
 
 // ce37fbfb: failed inference leaves the same accepted receipt pending;
-// the existing governor retries it without another review or new ID.
+// a new episode, not a tick, has it asked again without another review or new ID.
 #[tokio::test]
 async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_state() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -103,7 +103,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
     let mut empty = good.clone();
     empty.text.clear();
     let calls = Arc::new(AtomicUsize::new(0));
-    let region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+    let region = region_of(StubReflectionSource {
         boundary_store: None,
         credit_unavailable: false,
         persona_id: persona,
@@ -113,7 +113,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
                 .with_responses(vec![empty.clone(), good, empty])
                 .with_generate_observer(calls.clone()),
         ),
-    }));
+    });
     let review = Uuid::new_v4();
     assert!(region.request_reviewed_boundary(persona, review));
     region.consolidate(persona).await;
@@ -122,6 +122,10 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
         .pending
         .contains(&review));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    region.consolidate(persona).await;
+    drain(&region).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the same episodes are not asked again by a tick");
+    admission.admit_reflection(episodic(Uuid::new_v4(), "project observation 3", &["retry"])).expect("test: a new episode");
     region.consolidate(persona).await;
     drain(&region).await;
     assert!(region.review_boundaries.lock().unwrap()[&persona]
@@ -186,13 +190,13 @@ async fn dream_tick_runs_the_decay_drain() {
             ..Default::default()
         },
     );
-    let region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+    let region = region_of(StubReflectionSource {
         persona_id: persona,
         admission: admission.clone(),
         adapter: Arc::new(HeuristicInferenceAdapter::new()),
         boundary_store: None,
         credit_unavailable: true,
-    }));
+    });
     let retained = Uuid::new_v4();
     assert!(region.request_reviewed_boundary(persona, retained));
     region.tick(&RegionContext::for_persona(0, persona)).await;

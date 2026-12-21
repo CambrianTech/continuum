@@ -42,7 +42,7 @@ pub enum DistillError {
     NoSources,
     /// The inference adapter returned an error.
     #[error("distillation inference failed: {0}")]
-    Inference(String),
+    Inference(crate::ai::inference_error::InferenceError),
     /// The model returned empty text. We do NOT fabricate a fact from the raw
     /// transcript — an empty distillation is surfaced, not hidden.
     #[error("distillation produced empty output")]
@@ -458,7 +458,7 @@ impl SemanticDistiller {
         )
         .await;
         let dispatch = crate::ai::types::DispatchTerms::thinking(Think::Budget(ThinkBudget(room.think)));
-        self.adapter.generate_under(request, dispatch).await.map_err(|e| DistillError::Inference(e.to_string()))
+        self.adapter.generate_under(request, dispatch).await.map_err(DistillError::Inference)
     }
 
     /// Render the cluster as a numbered observation list, BUDGETED to `budget_chars`

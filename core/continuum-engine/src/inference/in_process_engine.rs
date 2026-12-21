@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 
 use crate::ai::adapter::AIProviderAdapter;
-use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Started, Work};
+use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Incarnation, Started, Work};
 use crate::inference::llama_server::{
     LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
 };
@@ -95,6 +95,9 @@ pub struct InProcessEngine {
     /// The engine serving now (its `engine/state` and `engine/work` topics), readable without awaiting the load lock:
     /// serving's tick reads it through [`LlamaServerControl::wedge_flag`], so a fault needs no task watching it.
     serving: parking_lot::RwLock<Option<Started>>,
+    /// The newest engine that became ready here. It only rises, so work an engine failed waits for a later one
+    /// ([`Self::became_ready`]) without reading geometry (a replacement can have the same) or an ended engine's state.
+    ready: tokio::sync::watch::Sender<Option<Incarnation>>,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -141,6 +144,11 @@ impl InProcessEngine {
     /// The adapter every resident shares, once the engine is ready. `None` before serving served.
     pub fn adapter(&self) -> Option<Arc<dyn AIProviderAdapter>> {
         self.published.read().clone()
+    }
+
+    /// The newest engine that became ready (`None` before the first): a later value is an engine that replaced it.
+    pub fn became_ready(&self) -> tokio::sync::watch::Receiver<Option<Incarnation>> {
+        self.ready.subscribe()
     }
 
     /// The geometry the engine's context measured, while it serves.
@@ -279,6 +287,7 @@ impl LlamaServerControl for InProcessEngine {
         // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
         // stopped" until an operator restart.
         *self.serving.write() = Some(loaded.started.clone());
+        self.ready.send_replace(Some(state.incarnation()));
         *guard = Some(loaded);
         Ok(())
     }

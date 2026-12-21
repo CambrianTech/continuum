@@ -39,7 +39,7 @@ pub(super) async fn finish_review_boundaries(
 
 /// The inference-heavy dream pass — runs on ITS OWN tokio task, never inside
 /// the governor's timeout-isolated tick (see [`DreamConsolidationRegion::consolidate`]).
-/// Returns whether every selected episode cluster was admitted or deduplicated.
+/// Finished when every selected episode cluster was admitted or deduplicated; otherwise the first reason one was not.
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
 pub(super) async fn dream_pass(
@@ -49,7 +49,7 @@ pub(super) async fn dream_pass(
     fresh: Vec<Engram>,
     consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
     reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-) -> bool {
+) -> PassEnd {
     // CAUSAL EARLY-SKIP (restore-economy 1.a, the subscribe() consumer): while a
     // measured solve holds the core, don't even ASSEMBLE the dream — cluster
     // gathering, budget math and prompt composition are wasted work for a
@@ -98,7 +98,7 @@ pub(super) async fn dream_pass(
     // constant, not an invented one), which the next ready tick supersedes.
     let distiller = distiller_for(&reflector);
     let mut published = 0usize;
-    let mut complete = true;
+    let mut unfinished: Option<Unfinished> = None;
     let mut historian_admitted = false;
     for cluster in &clusters {
         // #221 slice 2 — SUPERSESSION REVIEW: alongside the cluster, show
@@ -115,8 +115,8 @@ pub(super) async fn dream_pass(
         // Rust-era beliefs vs python lessons, glass-boxed live). Each pass
         // therefore ALSO re-examines a few of her oldest not-yet-reviewed
         // beliefs — eventual coverage of the whole belief store, a few
-        // beliefs per dream, marked reviewed regardless of verdict.
-        {
+        // beliefs per dream, marked reviewed once a verdict on them returned.
+        let rotating: Vec<Uuid> = {
             let already: HashSet<Uuid> = {
                 let seen = reviewed.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
                 let mut set = seen.get(&persona_id).cloned().unwrap_or_default(); // JUSTIFIED: no entry for this persona yet means nothing reviewed; the empty set is the true value, not a guess.
@@ -128,13 +128,10 @@ pub(super) async fn dream_pass(
                 continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS),
                 ROTATING_REVIEW_PER_PASS,
             );
-            let mut seen = reviewed.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
-            let entry = seen.entry(persona_id).or_default();
-            for b in &rotating {
-                entry.insert(b.id);
-            }
+            let ids = rotating.iter().map(|b| b.id).collect();
             prior_beliefs.extend(rotating);
-        }
+            ids
+        };
         // Distill the cluster into one durable fact. Fail LOUD per cluster:
         // a distillation error is logged and the cluster's episodics stay
         // un-consolidated (so a future dream retries them), never silently
@@ -145,15 +142,20 @@ pub(super) async fn dream_pass(
         {
             Ok(fact) => fact,
             Err(err) => {
-                complete = false;
                 tracing::warn!(
                     persona = %persona_id,
                     error = %err,
                     "dream: distillation failed; leaving cluster for a future dream"
                 );
+                // The next cluster would meet the same missing engine or room.
+                if Until::dependency(&err) {
+                    return PassEnd::Incomplete(Unfinished::Undistilled(err));
+                }
+                unfinished.get_or_insert(Unfinished::Undistilled(err));
                 continue;
             }
         };
+        reviewed.lock().unwrap().entry(persona_id).or_default().extend(rotating); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than write a half-updated ledger.
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
             Ok(AdmissionDecision::Admit { .. }) => {
@@ -174,7 +176,7 @@ pub(super) async fn dream_pass(
                 mark_consolidated(&consolidated, persona_id, cluster);
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {
-                complete = false;
+                unfinished.get_or_insert(Unfinished::Unadmitted);
                 // Self-produced facts are SelfTrust and do not route through
                 // the quarantine gate; reaching here is a contract change in
                 // `admit_reflection`. Surface it rather than hide it.
@@ -184,7 +186,7 @@ pub(super) async fn dream_pass(
                 );
             }
             Err(err) => {
-                complete = false;
+                unfinished.get_or_insert(Unfinished::Unadmitted);
                 tracing::warn!(
                     persona = %persona_id,
                     error = %err,
@@ -249,20 +251,29 @@ pub(super) async fn dream_pass(
         continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS),
         REVIEW_ONLY_BATCH,
     );
-    if !backlog.is_empty() {
-        review_batch(&reflector, persona_id, backlog, &reviewed).await;
-    }
+    // Optional follow-on work: its failure is named here and never undoes the facts above.
+    let backlog_review = match backlog.is_empty() {
+        true => "none",
+        false => match review_pass(&reflector, persona_id, backlog, &reviewed).await {
+            Ok(()) => "finished",
+            Err(why) => why.name(),
+        },
+    };
 
     tracing::info!(
         persona = %persona_id,
         published,
         clusters = clusters.len(),
-        clusters_processed = complete,
+        clusters_processed = unfinished.is_none(),
         historian_admitted,
+        backlog_review,
         probe_class = "persona.dream.pass_complete",
         "dream: pass ended; admitted counts and required-cluster outcome recorded"
     );
-    complete
+    match unfinished {
+        None => PassEnd::Finished,
+        Some(why) => PassEnd::Incomplete(why),
+    }
 }
 
 /// Build the pass distiller with its observation budget derived from the LIVE
@@ -325,26 +336,18 @@ fn apply_supersessions(reflector: &PersonaReflector, persona_id: Uuid, supersede
 /// regardless of outcome, so the queue drains and a wedged batch cannot spin
 /// the dream forever (the in-memory reviewed set resets on restart — a full
 /// re-review cycle then is harmless by idempotence).
-pub(super) async fn review_pass(
-    reflector: PersonaReflector,
-    persona_id: Uuid,
-    beliefs: Vec<Engram>,
-    reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-) {
-    review_batch(&reflector, persona_id, beliefs, &reviewed).await;
-}
-
+///
 /// The review core, callable from BOTH dream shapes: the quiet-day pass above,
 /// and the tail of every BUSY dream (an active persona always has fresh
 /// material, so a quiet day never comes for her — the backlog must drain a
 /// batch per dream regardless; glass-boxed 2026-07-22: Atlas chatted all
 /// evening and the review-only branch never once fired).
-async fn review_batch(
+pub(super) async fn review_pass(
     reflector: &PersonaReflector,
     persona_id: Uuid,
     beliefs: Vec<Engram>,
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-) {
+) -> Result<(), Unfinished> {
     let distiller = distiller_for(reflector);
     let mut superseded_n = 0usize;
     match distiller
@@ -385,7 +388,7 @@ async fn review_batch(
                 error = %err,
                 "review pass: distillation failed — batch left UNREVIEWED for a healthy dream"
             );
-            return;
+            return Err(Unfinished::Undistilled(err));
         }
     }
     {
@@ -402,6 +405,7 @@ async fn review_batch(
         probe_class = "persona.dream.review_pass",
         "dream: quiet-day belief review complete"
     );
+    Ok(())
 }
 
 /// Episodics not yet folded into a fact for this persona.

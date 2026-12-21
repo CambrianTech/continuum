@@ -41,7 +41,7 @@ Every path below holds a **second copy of the base** or **relaunches the engine*
 What already IS the shape we want, and stays:
 
 - **One engine, N adapters, per-request selection.** All genes for the served base load at launch (`inference/lane_args.rs:572-587`), are zeroed once ready (`inference/llama_server.rs:5500-5512`), and every request names its set as `"lora":[{id,scale}]` (`ai/openai_adapter.rs:1624-1650`). A persona's set is her genome slot, read every turn (`cognition/llm_deliberation_faculty.rs:1573-1577`), swapped by `cycle.page_in()` (`cognition/workspace.rs:2046`).
-- **Dream and sleep primitives.** `DreamConsolidationRegion` with `DreamTrigger {Idle, CardBoundary}` (`cognition/dream_consolidation.rs`), `SleepPhase {Active, Idle, Sleep}` (`runtime/brain_region.rs:289`), the persona's `SleepMode` (`persona/evaluator/sleep_state.rs`).
+- **Dream and sleep primitives.** `DreamConsolidationRegion`: one pass per mind, idle or at a card boundary, that lasts until it ends or her stay on this node does (`cognition/dream_consolidation/running.rs`), `SleepPhase {Active, Idle, Sleep}` (`runtime/brain_region.rs:289`), the persona's `SleepMode` (`persona/evaluator/sleep_state.rs`).
 - **The fork's training substrate.** `examples/training/finetune.cpp`, `llama_opt_init` / `llama_opt_epoch` / `llama_opt_param_filter` (`vendor/llama.cpp/include/llama.h:1682-1701`), `ggml-opt`. Today: full-weight, FP32-only, no LoRA-only filter, and the Rust bindings (`core/llama/src/safe.rs`) bind `load_lora` / `set_loras` but no `llama_opt_*`.
 - **The grader is the world, not a model.** Code tasks are graded by compiling and running tests (`genome/gym_grader::test_grade`); SWE by fail-to-pass (`cognition/swe_bench.rs:189`). There is no LLM judge in the core. The doctor *teaches*; the tests *grade*.
 
@@ -83,7 +83,7 @@ Kimi's requirements #3 and #4 (in place ≠ auto-promoted; turns served mid-lear
 
 ### 2.3 Quiet time
 
-Dream steps are scheduled by the governor from the decode knee's headroom and the `DreamTrigger` (idle, card boundary), so on a quiet node they pay zero borrow tax; a period that cannot wait pays residents a measured cost the health line shows (Kimi's #2 and #5: prefix reuse must not fall to 0% across a learning period, verified on the fleet line).
+Dream steps are scheduled by the governor from the decode knee's headroom and the dream's boundary (idle, card boundary), so on a quiet node they pay zero borrow tax; a period that cannot wait pays residents a measured cost the health line shows (Kimi's #2 and #5: prefix reuse must not fall to 0% across a learning period, verified on the fleet line).
 
 ---
 
@@ -176,7 +176,7 @@ Yes, we keep up with the stream — as a **step per arrival, not a period**. One
 | **Arrival step** | When an example lands in her bucket, the DREAM stage takes one micro-step on her **shadow** adapter within the governor's budget. Never on stable (§2.1). |
 | **Accumulate while it trickles** | Gradients accumulate across arrivals; an optimizer step fires every N examples **or** every T minutes, whichever first (the trigger's bucket floor becomes the accumulation window, not a dispatch threshold). |
 | **Recency-weighted replay** | Each step mixes the arrivals with a draw from her replay buffer (the ledger, the coursework transcript, shared lessons — §4.5), weighted toward recent, so slow accumulation never means overfitting to the last example. |
-| **Promotion gate at a boundary** | Shadow → stable only at a `DreamTrigger` boundary (idle, card boundary): held-out loss fell across the window, the smoke turn passes (§0.3). She serves moving weights **never**, and learns continuously anyway. |
+| **Promotion gate at a boundary** | Shadow → stable only at a dream boundary (idle, card boundary): held-out loss fell across the window, the smoke turn passes (§0.3). She serves moving weights **never**, and learns continuously anyway. |
 | **Frame budget, not a schedule** | Steps are opportunistic: idle SM time, low cadence when nothing has arrived, backward overlapped with inference where the streams allow (a second stream at lower priority yielding at ubatch boundaries). The gate is the citizen's latency line staying flat while her loss falls. |
 
 ### 8.2 Sleep is the audit, dreaming is the step

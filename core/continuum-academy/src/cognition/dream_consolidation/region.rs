@@ -150,6 +150,8 @@ const DEFAULT_MIN_CLUSTER: usize = 2;
 /// first, so dreams yield to reactive responding before anything else does.
 pub struct DreamConsolidationRegion {
     pub(super) source: Arc<dyn PersonaReflectionSource>,
+    /// Who is hosted here: a pass lasts no longer than her stay.
+    pub(super) hosts: Arc<dyn HostedStays>,
     /// How many recent engrams to scan per tick for undigested experience.
     pub(super) recall_window: usize,
     /// Smallest cluster worth distilling — a singleton episode is not yet a
@@ -163,15 +165,13 @@ pub struct DreamConsolidationRegion {
     /// re-distilling once post-restart, where the content hash then drops the
     /// duplicate fact). `Arc` because the spawned dream pass owns a clone.
     pub(super) consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-    /// Personas with a dream pass currently running on its own task. The tick
-    /// gate: never two concurrent dreams for one persona, and the governor's
-    /// re-tick while a dream runs is a cheap no-op.
-    pub(super) in_flight: Arc<Mutex<HashSet<Uuid>>>,
+    /// The passes running now, one per persona at most: the governor's re-tick while a dream
+    /// runs is a cheap no-op.
+    pub(super) passes: Passes,
     /// Exact durable acceptance IDs, coalesced by the existing persona pass.
     /// Acceptance is durable in the credit store; this scheduling state is not.
     /// A replay after restart can request again, with engram admission dedup intact.
     pub(super) review_boundaries: Arc<Mutex<HashMap<Uuid, ReviewBoundaries>>>,
-    pub(super) review_boundary_wake: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
     pub(super) idle_wait: Option<Arc<tokio::sync::Notify>>,
     /// Per-persona ids of Semantic beliefs the rotating supersession review has
@@ -201,19 +201,6 @@ pub struct DreamConsolidationRegion {
 static GLOBAL_DREAM_REGION: std::sync::OnceLock<Arc<DreamConsolidationRegion>> =
     std::sync::OnceLock::new();
 
-/// Install the live region's handle (idempotent; first install wins).
-/// What asked for a consolidation pass: her sustained idle (the default, gated and
-/// cancellable), or a settled card of hers (bounded, never cancelled by her next act).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DreamTrigger {
-    Idle,
-    CardBoundary,
-}
-
-/// The wall budget of a card-boundary pass — about one lane-minute of consolidation,
-/// then the pass ends whether or not every cluster was distilled.
-pub const CARD_BOUNDARY_PASS_SECS: u64 = 90;
-
 /// Receipt scheduling cache, not a curriculum or context limit. Excess pending
 /// requests remain retryable from durable credit acceptance; recent completed
 /// entries suppress replays, with engram dedup as the durable guard after eviction.
@@ -230,19 +217,7 @@ pub(super) struct ReviewBoundaries {
     pub(super) recovery_initialized: bool,
 }
 
-/// Admission covers selection as well as inference. Public boundary requests and
-/// governor ticks can race; cancellation must release the same existing gate.
-pub(super) struct DreamPermit {
-    pub(super) personas: Arc<Mutex<HashSet<Uuid>>>,
-    pub(super) persona: Uuid,
-}
-
-impl Drop for DreamPermit {
-    fn drop(&mut self) {
-        self.personas.lock().unwrap().remove(&self.persona); // JUSTIFIED: this set is only mutated synchronously; poison means the owner invariant failed.
-    }
-}
-
+/// Install the live region's handle (idempotent; first install wins).
 pub fn install_global(region: Arc<DreamConsolidationRegion>) {
     let _ = GLOBAL_DREAM_REGION.set(region);
 }
@@ -267,15 +242,16 @@ pub fn install_consolidate_executor(executor: Arc<crate::runtime::CommandExecuto
 }
 
 impl DreamConsolidationRegion {
-    pub fn new(source: Arc<dyn PersonaReflectionSource>) -> Self {
+    /// `engine` says when a later engine became ready, so what an engine failed is asked again.
+    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady) -> Self {
         Self {
             source,
+            hosts,
             recall_window: DEFAULT_RECALL_WINDOW,
             min_cluster: DEFAULT_MIN_CLUSTER,
             consolidated: Arc::new(Mutex::new(HashMap::new())),
-            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),
-            review_boundary_wake: tokio::sync::watch::channel(()).0,
             #[cfg(test)]
             idle_wait: None,
             reviewed: Arc::new(Mutex::new(HashMap::new())),
@@ -288,7 +264,7 @@ impl DreamConsolidationRegion {
     /// Whether any persona's dream pass is currently in flight — introspection
     /// (the mind can be asked "am I dreaming?") and the test-drain hook.
     pub fn dreaming(&self) -> bool {
-        !self.in_flight.lock().unwrap().is_empty()
+        self.passes.any()
     }
 
     #[cfg(any(test, feature = "test-fixtures"))]
@@ -323,36 +299,9 @@ impl DreamConsolidationRegion {
             receipts.pending.insert(acceptance)
         };
         if inserted {
-            self.review_boundary_wake.send_replace(());
             continuum_base::probe!(class = "dream.review_boundary_pending", persona = %persona,
                 acceptance = %acceptance, "accepted review queued at the existing consolidation owner");
         }
         inserted
     }
-
-    /// The scoped tick body: a CHEAP freshness gate (in-memory reads only),
-    /// then the inference-heavy dream pass spawned onto ITS OWN task.
-    ///
-    /// Why the spawn is load-bearing: the `SubstrateGovernor` isolates every
-    /// region tick behind a hard timeout (5s) so one hung region can't stall
-    /// the scheduler — and a 24B distillation cannot and MUST NOT fit inside
-    /// it. The pre-fix shape ran the distillation inline and timed out on
-    /// every pass; the dream never completed once (caught live on its first
-    /// boot, 2026-07-12). Long work on its own task is the concurrency
-    /// style-guide's first rule; the tick is only the gate + launcher.
-    pub async fn consolidate(&self, persona_id: Uuid) -> TickOutcome {
-        self.consolidate_with(persona_id, DreamTrigger::Idle).await
-    }
-
-    /// A SETTLED CARD is a consolidation boundary for its maker (2026-09-14: five coders
-    /// working all day → dream.awaiting_boredom ×26, dream.paged_out ×6, zero
-    /// consolidations — the more they worked the less they learned from it). The pass
-    /// runs once, bounded, without waiting for her sustained idle and without being
-    /// cancelled by her next act; everything else — the clusters, the reflector, the
-    /// exam courtesy, the serving check — is the idle pass's own.
-    pub async fn consolidate_at_card_boundary(&self, persona_id: Uuid) -> TickOutcome {
-        self.consolidate_with(persona_id, DreamTrigger::CardBoundary)
-            .await
-    }
-
 }
