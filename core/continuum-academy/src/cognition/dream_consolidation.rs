@@ -37,7 +37,7 @@ use uuid::Uuid;
 use crate::ai::adapter::AIProviderAdapter;
 use crate::ai::types::{ChatMessage, TextGenerationRequest};
 use crate::cognition::admission_state::AdmissionState;
-use crate::cognition::engram::{AdmissionDecision, Engram, EngramKind, EngramOrigin, TrustState};
+use crate::cognition::engram::{AdmissionDecision, AdmissionDropReason, Engram, EngramKind, EngramOrigin, TrustState};
 use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile, PressureSignalKind, RegionContext, RegionId, TickOutcome};
 
 mod consolidate;

@@ -287,7 +287,13 @@ impl LlamaServerControl for InProcessEngine {
         // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
         // stopped" until an operator restart.
         *self.serving.write() = Some(loaded.started.clone());
-        self.ready.send_replace(Some(state.incarnation()));
+        self.ready.send_if_modified(|newest| {
+            let later = Some(state.incarnation()) > *newest;
+            if later {
+                *newest = Some(state.incarnation());
+            }
+            later
+        });
         *guard = Some(loaded);
         Ok(())
     }

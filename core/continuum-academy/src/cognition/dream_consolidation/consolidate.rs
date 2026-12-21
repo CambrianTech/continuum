@@ -224,7 +224,8 @@ impl DreamConsolidationRegion {
                 wait.notified().await;
             }
             let cluster_count = clusters.len();
-            let end = dream_pass(reflector, persona_id, clusters, fresh, consolidated, reviewed).await;
+            let Some(distiller) = distiller_for(&reflector) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
+            let end = dream_pass(Dream { reflector, distiller, persona_id, consolidated, reviewed }, clusters, fresh).await;
             if matches!(end, PassEnd::Finished) && !boundary_ids.is_empty() {
                 finish_review_boundaries(&boundaries, persona_id, &boundary_ids, cluster_count, store.as_ref()).await;
             }

@@ -34,19 +34,22 @@ pub(super) async fn finish_review_boundaries(
     }
 }
 
+/// Whose dream, through what, and what it marks as it goes.
+pub(super) struct Dream {
+    pub(super) reflector: PersonaReflector,
+    pub(super) distiller: SemanticDistiller,
+    pub(super) persona_id: Uuid,
+    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+    pub(super) reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+}
+
 /// The inference-heavy dream pass — runs on ITS OWN tokio task, never inside
 /// the governor's timeout-isolated tick (see [`DreamConsolidationRegion::consolidate`]).
 /// Finished when every selected episode cluster was admitted or deduplicated; otherwise the first reason one was not.
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
-pub(super) async fn dream_pass(
-    reflector: PersonaReflector,
-    persona_id: Uuid,
-    clusters: Vec<Vec<Engram>>,
-    fresh: Vec<Engram>,
-    consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-    reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-) -> PassEnd {
+pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: Vec<Engram>) -> PassEnd {
+    let Dream { reflector, distiller, persona_id, consolidated, reviewed } = dream;
     // CAUSAL EARLY-SKIP (restore-economy 1.a, the subscribe() consumer): while a
     // measured solve holds the core, don't even ASSEMBLE the dream — cluster
     // gathering, budget math and prompt composition are wasted work for a
@@ -91,12 +94,13 @@ pub(super) async fn dream_pass(
     // does.
     //
     // The rest (×4 chars/token) goes to observations. An unknown window is unknown: the pass
-    // ends saying so, and is asked again of a later engine.
-    let Some(distiller) = distiller_for(&reflector) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
+    // ends saying so before it starts here, and is asked again of a later engine.
     let mut published = 0usize;
     let mut unfinished: Option<Unfinished> = None;
     let mut historian_admitted = false;
-    for cluster in &clusters {
+    // A cluster larger than one generation is read in turns: what one was not shown is the next one's.
+    let mut unread: Vec<&[Engram]> = clusters.iter().rev().map(Vec::as_slice).collect();
+    while let Some(cluster) = unread.pop() {
         // #221 slice 2 — SUPERSESSION REVIEW: alongside the cluster, show
         // the distiller the persona's most related PRIOR beliefs (lexical
         // recall-key retrieval — mechanics; the model judges). Its verdict
@@ -151,12 +155,17 @@ pub(super) async fn dream_pass(
                 continue;
             }
         };
-        reviewed.lock().entry(persona_id).or_default().extend(rotating);
+        // Only what the generation was shown is digested or reviewed; an unshown belief waits for a later dream.
+        let (shown, rest) = cluster.split_at(fact.source_ids.len());
+        if !rest.is_empty() {
+            unread.push(rest);
+        }
+        reviewed.lock().entry(persona_id).or_default().extend(rotating.into_iter().filter(|id| fact.reviewed.contains(id)));
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
             Ok(AdmissionDecision::Admit { .. }) => {
                 published += 1;
-                mark_consolidated(&consolidated, persona_id, cluster);
+                mark_consolidated(&consolidated, persona_id, shown);
                 // Apply the model's supersession verdict (#221 slice 2):
                 // the replaced beliefs drop to the salience floor NOW —
                 // the new fact out-ranks them in recall immediately, and
@@ -165,11 +174,15 @@ pub(super) async fn dream_pass(
                 // beliefs keep their standing (never orphan her knowledge).
                 apply_supersessions(&reflector, persona_id, &fact.supersedes);
             }
-            Ok(AdmissionDecision::Drop { .. }) => {
+            // Her memory declined the fact: nothing holds what these episodes taught.
+            Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::NotMemorable { .. } | AdmissionDropReason::PolicyDeniedAdmission { .. } }) => {
+                unfinished.get_or_insert(Unfinished::Unadmitted);
+            }
+            Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::Duplicate { .. } }) => {
                 // Content-hash dedup already has this fact (e.g. a
                 // post-restart re-distillation). Mark the sources
                 // consolidated so we stop re-spending inference on them.
-                mark_consolidated(&consolidated, persona_id, cluster);
+                mark_consolidated(&consolidated, persona_id, shown);
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
@@ -275,7 +288,7 @@ pub(super) async fn dream_pass(
 /// served window (shared by the consolidation pass and the review-only pass —
 /// one budget rule, [[budget-at-assembly-never-clamp-the-prompt]]). The window is the served
 /// one, or what her adapter declares where nothing is served; `None` when neither says.
-fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
+pub(super) fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
     let live = crate::inference::llama_server::current_serving();
     let obs_budget_chars = {
         let window = match live.ready && live.served_context_window > 0 {
@@ -327,9 +340,9 @@ fn apply_supersessions(reflector: &PersonaReflector, persona_id: Uuid, supersede
 /// oldest beliefs with no fresh material required. The distiller sees the
 /// beliefs as both material and numbered supersession candidates; its verdict
 /// demotes what no longer holds; the (possibly refreshed) restatement admits
-/// through the normal dedup gate. Every belief in the batch is marked reviewed
-/// regardless of outcome, so the queue drains and a wedged batch cannot spin
-/// the dream forever (the in-memory reviewed set resets on restart — a full
+/// through the normal dedup gate. Every belief LISTED to it is marked reviewed
+/// whatever the verdict, and at least one always is, so the queue drains and a wedged batch cannot
+/// spin the dream forever (the in-memory reviewed set resets on restart — a full
 /// re-review cycle then is harmless by idempotence).
 ///
 /// The review core, callable from BOTH dream shapes: the quiet-day pass above,
@@ -345,11 +358,17 @@ pub(super) async fn review_pass(
 ) -> Result<(), Unfinished> {
     let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
     let mut superseded_n = 0usize;
+    let covered: Vec<Uuid>;
     match distiller
         .distill_reviewing(LENS_REVIEWER, Some(persona_id), &beliefs, &beliefs)
         .await
     {
         Ok(fact) => {
+            covered = match fact.reviewed.is_empty() {
+                false => fact.reviewed.clone(), // cold: once a review
+                // Its first belief is too large ever to be listed beside itself; it was read whole all the same.
+                true => fact.source_ids.first().copied().into_iter().collect(),
+            };
             match reflector.admission.admit_reflection(semantic_engram(&fact)) {
                 Ok(AdmissionDecision::Admit { .. }) | Ok(AdmissionDecision::Drop { .. }) => {
                     // Admit = a refreshed restatement joins her knowledge;
@@ -386,16 +405,10 @@ pub(super) async fn review_pass(
             return Err(Unfinished::Undistilled(err));
         }
     }
-    {
-        let mut seen = reviewed.lock();
-        let entry = seen.entry(persona_id).or_default();
-        for b in &beliefs {
-            entry.insert(b.id);
-        }
-    }
+    reviewed.lock().entry(persona_id).or_default().extend(covered.iter().copied());
     tracing::info!(
         persona = %persona_id,
-        reviewed = beliefs.len(),
+        reviewed = covered.len(),
         superseded = superseded_n,
         probe_class = "persona.dream.review_pass",
         "dream: quiet-day belief review complete"

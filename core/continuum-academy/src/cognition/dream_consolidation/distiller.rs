@@ -7,8 +7,8 @@ use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
 ///
-/// Carries full provenance: `source_ids` is every episodic engram that fed the
-/// distillation, in input order. The region that turns this into a `Semantic`
+/// Carries full provenance: `source_ids` is the episodic engrams the generation was
+/// shown, the first of those it was handed, in input order; the rest did not fit. The region that turns this into a `Semantic`
 /// `Engram` decides how to record that provenance against the engram model
 /// (`EngramOrigin::SelfReflection` carries a single `parent_engram_id` today;
 /// multi-source provenance on the engram is a follow-up slice). `tags` is the
@@ -18,7 +18,7 @@ use crate::cognition::working_set::EmissionStop;
 pub struct DistilledFact {
     /// The consolidated fact, as the model wrote it (trimmed).
     pub content: String,
-    /// Every source engram id that fed this distillation, in input order.
+    /// The sources shown whole to this generation: the first of those handed to it, always at least one.
     pub source_ids: Vec<Uuid>,
     /// Union of the sources' recall keys (first-seen order), so the fact is
     /// retrievable by the same keys its sources were.
@@ -29,6 +29,8 @@ pub struct DistilledFact {
     /// salience floor so the fresh belief out-ranks them in recall. Empty =
     /// nothing superseded (the common case).
     pub supersedes: Vec<Uuid>,
+    /// The prior beliefs listed to this generation, so the only ones its verdict covers.
+    pub reviewed: Vec<Uuid>,
 }
 
 /// Why a distillation could not be produced. Typed + loud — there is no silent
@@ -377,6 +379,7 @@ impl SemanticDistiller {
             source_ids: kept.iter().map(|e| e.id).collect(),
             tags: Self::union_recall_keys(kept),
             supersedes: lesson.supersedes,
+            reviewed: prior_beliefs[..listed].iter().map(|belief| belief.id).collect(),
         })
     }
 
