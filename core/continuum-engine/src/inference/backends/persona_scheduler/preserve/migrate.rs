@@ -22,13 +22,23 @@ pub(in crate::inference::backends::persona_scheduler) struct Roster {
     personas: HashSet<Uuid>,
     /// Her mind room's id, back to her: how a private entry is known as hers.
     private: HashMap<Uuid, Uuid>,
+    /// Ids the roster names more than once (a persona that is also a mind room, or two citizens' mind rooms that
+    /// coincide): no owner is taken from them, whatever the order they were read in (Benchy on 8f6f01c093).
+    contested: HashSet<Uuid>,
 }
 
 impl Roster {
     pub(in crate::inference::backends::persona_scheduler) fn of(personas: impl IntoIterator<Item = Uuid>) -> Self {
         let personas: HashSet<Uuid> = personas.into_iter().collect(); // cold: once, at a migration
-        let private = personas.iter().map(|&persona| (mind_room_id(persona), persona)).collect();
-        Self { personas, private }
+        let mut private = HashMap::new();
+        let mut contested: HashSet<Uuid> = HashSet::new();
+        for &persona in &personas {
+            let room = mind_room_id(persona);
+            if private.insert(room, persona).is_some() || personas.contains(&room) {
+                contested.insert(room);
+            }
+        }
+        Self { personas, private, contested }
     }
 }
 
@@ -89,7 +99,7 @@ pub(in crate::inference::backends::persona_scheduler) fn plan(manifest: &[Preser
 
 fn place(mind: &PreservedMind, served: &[Served], roster: &Roster) -> Result<Placed, Unplaced> {
     let stream = mind.persona;
-    if roster.personas.contains(&stream) && roster.private.contains_key(&stream) {
+    if roster.contested.contains(&stream) {
         return Err(Unplaced::TwoIdentities { stream });
     }
     if let Some(&owner) = roster.private.get(&stream) {
@@ -161,7 +171,7 @@ mod tests {
         assert_eq!(plan(&contradicts, &private_served, &roster)[0], Err(Unplaced::ServedPrivateRoom { stream: aris, generation: 7 }));
 
         // an id the roster names twice (a persona and someone's mind room) is no owner
-        let twice = Roster { personas: [aris, mind_room_id(benchy)].into(), private: [(mind_room_id(benchy), benchy)].into() };
+        let twice = Roster::of([aris, benchy, mind_room_id(benchy)]);
         assert_eq!(plan(&[mind(mind_room_id(benchy), 1)], &[], &twice)[0], Err(Unplaced::TwoIdentities { stream: mind_room_id(benchy) }));
 
         // a move onto an id an unplaced entry keeps: the move is refused, and the kept entry keeps its own reason, so
