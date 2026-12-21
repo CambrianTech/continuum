@@ -293,7 +293,11 @@ impl AdmissionState {
     /// output — a storage-tier weight on a structurally-known kind (a receipt),
     /// the recall-side twin of the recency-vs-recall channel split in act_observe.
     pub fn set_recall_salience(&self, engram_id: uuid::Uuid, salience: f32) {
-        self.recall_metadata.set_salience(engram_id, salience);
+        let meta = match self.recall_metadata.get(engram_id) {
+            Some(meta) => crate::cognition::recall_metadata::RecallMetadata { salience, ..meta },
+            None => crate::cognition::recall_metadata::RecallMetadata { salience, ..fresh_recall() }, // not tracked yet: tracked from now
+        };
+        self.recall_metadata.admit(engram_id, meta);
     }
 
     /// Admit a SELF-PRODUCED engram — a memory the persona generated ABOUT
@@ -335,7 +339,8 @@ impl AdmissionState {
         // (the dedup map points at this engram). Mirrors `record_admitted` +
         // `record_side_effects` for the external path.
         self.seen_content.record(hash, engram.id);
-        let metadata = self.recall_metadata.admit_with_defaults(engram.id);
+        let metadata = fresh_recall();
+        self.recall_metadata.admit(engram.id, metadata);
         self.persistence
             .read()
             .observe_admission(&engram, metadata);
@@ -421,7 +426,9 @@ impl AdmissionState {
         // novelty detector (embedding distance × magnitude) to set
         // scored initial salience + protection windows at this same
         // call site.
-        self.recall_metadata.admit_with_defaults(engram.id)
+        let metadata = fresh_recall();
+        self.recall_metadata.admit(engram.id, metadata);
+        metadata
     }
 
     /// Replay-only recording for a Quarantined engram: event_id → timestamp
@@ -743,4 +750,9 @@ impl AdmissionState {
         }
         total
     }
+}
+
+/// The recall metadata an engram starts with when it is admitted: neutral salience, its decay clock starting now.
+fn fresh_recall() -> crate::cognition::recall_metadata::RecallMetadata {
+    crate::cognition::recall_metadata::RecallMetadata { last_decayed_ms: continuum_base::time::EpochMs::now().millis(), ..Default::default() }
 }

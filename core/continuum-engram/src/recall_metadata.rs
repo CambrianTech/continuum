@@ -336,16 +336,14 @@ impl RecallMetadataRegistry {
     /// before a decay tick fires would observe `delta_ms = now_ms`
     /// — many decades of decay applied in one call, collapsing
     /// salience to ~0 immediately.
-    /// Returns the metadata the engram holds now: the defaults just admitted, or what it already had.
-    pub fn admit_with_defaults(&self, engram_id: Uuid) -> RecallMetadata {
+    pub fn admit_with_defaults(&self, engram_id: Uuid) {
         let now = EpochMs::now().millis();
-        *self.inner.entry(engram_id).or_insert_with(|| RecallMetadata { last_decayed_ms: now, ..RecallMetadata::default() })
-    }
-
-    /// Set an engram's salience, admitting it with defaults first if it has none.
-    pub fn set_salience(&self, engram_id: Uuid, salience: f32) {
-        let now = EpochMs::now().millis();
-        self.inner.entry(engram_id).or_insert_with(|| RecallMetadata { last_decayed_ms: now, ..RecallMetadata::default() }).salience = salience;
+        self.inner
+            .entry(engram_id)
+            .or_insert_with(|| RecallMetadata {
+                last_decayed_ms: now,
+                ..RecallMetadata::default()
+            });
     }
 
     /// Record a recall hit. Atomic increment of access_count +
