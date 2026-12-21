@@ -277,7 +277,7 @@ impl SemanticDistiller {
             // instruction". Glass-boxed 2026-07-22: 25 live reviews, zero
             // verdict lines, with the old conditional instruction placed BEFORE
             // the list.
-            block.push_str("\n\nPRIOR BELIEFS (numbered):\n");
+            block.push_str(PRIOR_BELIEFS);
             // Whole beliefs up to the remaining budget, dropping the tail - the
             // SAME rule the observations block follows, because a half-belief is a
             // malformed premise, not a smaller one
@@ -486,6 +486,13 @@ impl SemanticDistiller {
         (block, kept)
     }
 
+    /// Whether a belief review can list `belief` for a verdict beside its own whole reading: what one generation
+    /// reads holds both. One that cannot is beyond any review at this window, and is never selected for one.
+    pub(super) fn can_review(&self, belief: &Engram) -> bool {
+        let line = format!("1. {}\n", belief.content.trim()).len();
+        2 * line + PRIOR_BELIEFS.len() <= self.max_observation_chars
+    }
+
     /// Union of every source's recall keys, first-seen order preserved.
     pub(super) fn union_recall_keys(sources: &[Engram]) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
@@ -500,6 +507,9 @@ impl SemanticDistiller {
         out
     }
 }
+
+/// The heading of a review's numbered beliefs.
+const PRIOR_BELIEFS: &str = "\n\nPRIOR BELIEFS (numbered):\n";
 
 /// What one lesson is asked: the lens that frames it, the observation block, and the lesson's
 /// schema, borrowed for every attempt in one dream.

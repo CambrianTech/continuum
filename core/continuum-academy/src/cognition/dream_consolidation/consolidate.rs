@@ -257,12 +257,9 @@ impl DreamConsolidationRegion {
             .get(&persona_id)
             .cloned()
             .unwrap_or_default(); // nothing reviewed yet is the empty set
-        let cutoff = now.saturating_sub(REVIEW_MIN_AGE_MS);
-        let beliefs = reflector.admission.semantic_beliefs_oldest_excluding(
-            &already,
-            cutoff,
-            REVIEW_ONLY_BATCH,
-        );
+        // No window, no review: nothing says what one generation could list.
+        let Some(distiller) = distiller_for(&reflector) else { return };
+        let beliefs = reviewable(&reflector.admission, &distiller, &already, REVIEW_ONLY_BATCH);
         if beliefs.is_empty() {
             return;
         }

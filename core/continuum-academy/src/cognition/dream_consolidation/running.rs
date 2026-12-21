@@ -42,6 +42,8 @@ pub(super) enum Unfinished {
     Undistilled(DistillError),
     /// The fact was produced and her memory did not take it.
     Unadmitted,
+    /// The generation listed none of the beliefs it was handed, so it judged none.
+    Unlisted,
     /// Neither the served engine nor her adapter says how much one generation can read.
     NoWindow,
     /// The training command did not take her received lessons.
@@ -60,6 +62,7 @@ impl Unfinished {
             Self::Undistilled(DistillError::Schema(_)) => "schema",
             Self::Unadmitted => "unadmitted",
             Self::NoWindow => "no_window",
+            Self::Unlisted => "unlisted",
             Self::Undispatched => "undispatched",
         }
     }
@@ -120,7 +123,7 @@ impl Until {
         let refused = match why {
             Unfinished::NoWindow => return later_engine(),
             Unfinished::Undistilled(DistillError::Inference(refused)) => refused,
-            Unfinished::Undistilled(_) | Unfinished::Unadmitted | Unfinished::Undispatched => return Self::Asked,
+            Unfinished::Undistilled(_) | Unfinished::Unadmitted | Unfinished::Unlisted | Unfinished::Undispatched => return Self::Asked,
         };
         match refused {
             InferenceError::NoPlace { bytes, tier, consumer } => Self::Room { bytes: *bytes as u64, tier: *tier, consumer: *consumer },

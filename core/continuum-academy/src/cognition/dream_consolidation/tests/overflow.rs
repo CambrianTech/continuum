@@ -76,3 +76,38 @@ async fn a_belief_never_listed_is_not_reviewed() {
     let marks = dreamt(&episodes()[..2], &[belief], HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await])).await;
     assert!(marks.reviewed.is_empty(), "{:?}", marks.reviewed);
 }
+
+fn belief(content: &str) -> Engram {
+    let mut belief = episodic(Uuid::new_v4(), content, &["belief"]);
+    belief.kind = EngramKind::Semantic;
+    belief
+}
+
+// what this catches (Codex on efc3d0287d): a belief too large to list beside its own reading stalls the
+// oldest-first review queue forever, or is marked reviewed though no verdict named it.
+#[test]
+fn a_belief_no_review_can_list_is_passed_over() {
+    let (big, small) = (belief(&"z".repeat(500)), belief("a small belief"));
+    let admission = seeded_admission(&[big, small.clone()]);
+    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), TWO_EPISODES);
+    let picked: Vec<_> = reviewable(&admission, &distiller, &HashSet::new(), REVIEW_ONLY_BATCH).iter().map(|b| b.id).collect();
+    assert_eq!(picked, [small.id]);
+}
+
+// what this catches (Codex on efc3d0287d): a review whose restatement duplicates a belief demoting that very
+// belief, the one fact that holds what the verdict kept.
+#[tokio::test]
+async fn a_restatement_never_demotes_the_belief_it_duplicates() {
+    let persona = measured(Uuid::new_v4());
+    let held = belief("the restated belief.");
+    let admission = seeded_admission(&[held.clone()]);
+    let mut answer = a_lesson().await;
+    answer.text = r#"{"sentences":["the restated belief."],"supersedes":[1]}"#.to_owned();
+    let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter: Arc::new(HeuristicInferenceAdapter::new().with_responses(vec![answer])), model: None };
+    let salience = || admission.recall_metadata().get(held.id).map(|m| m.salience);
+    let before = salience();
+    let reviewed = Arc::default();
+    assert!(review_pass(&reflector, persona, vec![held.clone()], &reviewed).await.is_ok());
+    assert_eq!(salience(), before, "the surviving belief keeps its standing");
+    assert!(reviewed.lock()[&persona].contains(&held.id), "the verdict named it");
+}

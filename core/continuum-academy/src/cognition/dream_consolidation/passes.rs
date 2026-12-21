@@ -123,11 +123,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                 set.extend(prior_beliefs.iter().map(|e| e.id));
                 set
             };
-            let rotating = reflector.admission.semantic_beliefs_oldest_excluding(
-                &already,
-                continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS),
-                ROTATING_REVIEW_PER_PASS,
-            );
+            let rotating = reviewable(&reflector.admission, &distiller, &already, ROTATING_REVIEW_PER_PASS);
             let ids = rotating.iter().map(|b| b.id).collect();
             prior_beliefs.extend(rotating);
             ids
@@ -254,11 +250,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         .get(&persona_id)
         .cloned()
         .unwrap_or_default(); // JUSTIFIED: no entry for this persona yet means nothing reviewed; the empty set is the true value, not a guess.
-    let backlog = reflector.admission.semantic_beliefs_oldest_excluding(
-        &already,
-        continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS),
-        REVIEW_ONLY_BATCH,
-    );
+    let backlog = reviewable(&reflector.admission, &distiller, &already, REVIEW_ONLY_BATCH);
     // Optional follow-on work: its failure is named here and never undoes the facts above.
     let backlog_review = match backlog.is_empty() {
         true => "none",
@@ -340,9 +332,9 @@ fn apply_supersessions(reflector: &PersonaReflector, persona_id: Uuid, supersede
 /// oldest beliefs with no fresh material required. The distiller sees the
 /// beliefs as both material and numbered supersession candidates; its verdict
 /// demotes what no longer holds; the (possibly refreshed) restatement admits
-/// through the normal dedup gate. Every belief LISTED to it is marked reviewed
-/// whatever the verdict, and at least one always is, so the queue drains and a wedged batch cannot
-/// spin the dream forever (the in-memory reviewed set resets on restart — a full
+/// through the normal dedup gate. Every belief LISTED to it is marked reviewed once its
+/// verdict stands beside a fact she holds; beliefs are selected only if a review can list them
+/// ([`reviewable`]), so the queue drains (the in-memory reviewed set resets on restart — a full
 /// re-review cycle then is harmless by idempotence).
 ///
 /// The review core, callable from BOTH dream shapes: the quiet-day pass above,
@@ -357,37 +349,8 @@ pub(super) async fn review_pass(
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 ) -> Result<(), Unfinished> {
     let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
-    let mut superseded_n = 0usize;
-    let covered: Vec<Uuid>;
-    match distiller
-        .distill_reviewing(LENS_REVIEWER, Some(persona_id), &beliefs, &beliefs)
-        .await
-    {
-        Ok(fact) => {
-            covered = match fact.reviewed.is_empty() {
-                false => fact.reviewed.clone(), // cold: once a review
-                // Its first belief is too large ever to be listed beside itself; it was read whole all the same.
-                true => fact.source_ids.first().copied().into_iter().collect(),
-            };
-            match reflector.admission.admit_reflection(semantic_engram(&fact)) {
-                Ok(AdmissionDecision::Admit { .. }) | Ok(AdmissionDecision::Drop { .. }) => {
-                    // Admit = a refreshed restatement joins her knowledge;
-                    // Drop = she already knows it (dedup). Either way the
-                    // surviving belief exists, so the verdict is safe to apply.
-                    superseded_n = fact.supersedes.len();
-                    apply_supersessions(reflector, persona_id, &fact.supersedes);
-                }
-                Ok(AdmissionDecision::Quarantine { .. }) => {
-                    tracing::warn!(
-                        persona = %persona_id,
-                        "review pass: self-reflection unexpectedly quarantined"
-                    );
-                }
-                Err(err) => {
-                    tracing::warn!(persona = %persona_id, error = %err, "review pass: admit failed");
-                }
-            }
-        }
+    let fact = match distiller.distill_reviewing(LENS_REVIEWER, Some(persona_id), &beliefs, &beliefs).await {
+        Ok(fact) => fact,
         Err(err) => {
             // INFRA never consumes the queue (the same INFRA≠FAIL doctrine,
             // applied inside her own mind): a failed distillation is a broken
@@ -395,16 +358,30 @@ pub(super) async fn review_pass(
             // gets its day in court when inference is healthy. Glass-boxed
             // 2026-07-23: a thrashing lane produced 814 distill errors and the
             // old mark-regardless choice incinerated 200+ review batches
-            // without judgment — the queue burned against a dead lane. Spin is
-            // bounded: an erroring lane fails fast, one cheap call per dream.
-            tracing::warn!(
-                persona = %persona_id,
-                error = %err,
-                "review pass: distillation failed — batch left UNREVIEWED for a healthy dream"
-            );
+            // without judgment — the queue burned against a dead lane.
+            tracing::warn!(persona = %persona_id, error = %err, "review pass: distillation failed — batch left UNREVIEWED for a healthy dream");
             return Err(Unfinished::Undistilled(err));
         }
+    };
+    // A verdict covers only the beliefs listed for it.
+    if fact.reviewed.is_empty() {
+        return Err(Unfinished::Unlisted);
     }
+    // The verdict stands only beside a fact she holds: the one admitted, or the one it duplicates, which is never
+    // demoted by its own restatement. Anything else leaves the batch unreviewed.
+    let survivor = match reflector.admission.admit_reflection(semantic_engram(&fact)) {
+        Ok(AdmissionDecision::Admit { engram, .. }) => engram.id,
+        Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::Duplicate { existing_engram_id } }) => existing_engram_id,
+        Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::NotMemorable { .. } | AdmissionDropReason::PolicyDeniedAdmission { .. } })
+        | Ok(AdmissionDecision::Quarantine { .. }) => return Err(Unfinished::Unadmitted),
+        Err(err) => {
+            tracing::warn!(persona = %persona_id, error = %err, "review pass: admit failed");
+            return Err(Unfinished::Unadmitted);
+        }
+    };
+    let superseded: Vec<Uuid> = fact.supersedes.iter().copied().filter(|id| *id != survivor).collect();
+    apply_supersessions(reflector, persona_id, &superseded);
+    let (covered, superseded_n) = (fact.reviewed, superseded.len());
     reviewed.lock().entry(persona_id).or_default().extend(covered.iter().copied());
     tracing::info!(
         persona = %persona_id,
@@ -414,6 +391,33 @@ pub(super) async fn review_pass(
         "dream: quiet-day belief review complete"
     );
     Ok(())
+}
+
+/// Her oldest beliefs, not in `exclude`, that `distiller` can list for a verdict: up to `batch` of them. One too
+/// large for any review at this window is passed over, so it never stalls the oldest-first queue.
+pub(super) fn reviewable(
+    admission: &AdmissionState,
+    distiller: &SemanticDistiller,
+    exclude: &HashSet<Uuid>,
+    batch: usize,
+) -> Vec<Engram> {
+    let before = continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS);
+    let (mut seen, mut out) = (exclude.clone(), Vec::new()); // cold: once a review selection
+    loop {
+        let next = admission.semantic_beliefs_oldest_excluding(&seen, before, batch - out.len());
+        if next.is_empty() {
+            return out;
+        }
+        for belief in next {
+            seen.insert(belief.id);
+            if distiller.can_review(&belief) {
+                out.push(belief);
+            }
+        }
+        if out.len() == batch {
+            return out;
+        }
+    }
 }
 
 /// Episodics not yet folded into a fact for this persona.
