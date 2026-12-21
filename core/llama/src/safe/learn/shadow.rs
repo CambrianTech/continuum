@@ -44,6 +44,7 @@ extern "C" {
     fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink) -> c_int;
     fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink) -> c_int;
     fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink) -> c_int;
+    fn continuum_threw_what() -> *const c_char;
     fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, path: *const c_char, binding: *const c_char) -> c_int;
 }
 
@@ -78,7 +79,12 @@ impl Native {
         let message = match self {
             Self::Done | Self::Refused => return None,
             Self::NoMemory => "native code could not allocate what it needed: the step is refused and the core keeps running".to_owned(),
-            Self::Threw => "native code threw: the step is refused and the core keeps running".to_owned(),
+            // SAFETY: a NUL-terminated string the boundary owns on this thread; `failed` reads it right after the
+            // call that set it, before any other boundary call on this thread clears it.
+            Self::Threw => match text(unsafe { continuum_threw_what() }) {
+                what if what.is_empty() => "native code threw something that is not a std::exception: the step is refused and the core keeps running".to_owned(),
+                what => format!("native code threw: {what}; the step is refused and the core keeps running"),
+            },
             Self::Unknown(code) => format!("native code returned outcome {code}, which this crate does not know"),
         };
         Some(LearnRefusal { step, message })

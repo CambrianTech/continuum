@@ -51,15 +51,29 @@ enum continuum_outcome : int {
     CONTINUUM_THREW = 3, // any other exception
 };
 
-// Run `call`, its bool answer as done or refused, a throw as the failure it is.
+// What the last throw on this thread said, read by Rust right after the call that caught it
+// (continuum_threw_what): a THREW without its text left every learn_cost refusal on the M5 unexplained
+// (2026-12-21). Cleared by every guarded call, so a later call never reports an earlier throw.
+static thread_local std::string threw_what;
+
+// Run `call`, its bool answer as done or refused, a throw as the failure it is, with what it said.
 template <typename F> static int guarded(F call) noexcept {
+    threw_what.clear();
     try {
         return call() ? CONTINUUM_DONE : CONTINUUM_REFUSED;
     } catch (const std::bad_alloc &) {
         return CONTINUUM_NO_MEMORY;
+    } catch (const std::exception & e) {
+        try { threw_what = e.what(); } catch (...) { threw_what.clear(); }
+        return CONTINUUM_THREW;
     } catch (...) {
         return CONTINUUM_THREW;
     }
+}
+
+// The text of this thread's last caught throw; empty when the throw carried none (not a std::exception).
+extern "C" const char * continuum_threw_what() {
+    return threw_what.c_str();
 }
 
 static void adapter_row(const char *device, const char *buffer_type, size_t bytes, bool host, void *data) {
