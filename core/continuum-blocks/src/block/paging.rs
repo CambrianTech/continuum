@@ -88,6 +88,22 @@ pub struct PagingNow {
     pub total: Paged,
 }
 
+/// What a transfer did, as the link that ran it reports it; its direction is the transition it completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transferred {
+    pub from: Placement,
+    pub to: Placement,
+    pub carried: Carried,
+    pub bytes: u64,
+    pub took: Duration,
+}
+
+impl Transferred {
+    fn way(self, way: Way) -> Moving {
+        Moving { from: self.from, to: self.to, way, carried: self.carried, bytes: self.bytes, took: self.took }
+    }
+}
+
 /// A move as its maker reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moving {
@@ -142,10 +158,10 @@ impl Paging {
     }
 
     /// Its transfer in landed: usable now, and the move recorded with it. Another block's transfer changes nothing.
-    pub fn arrived(&self, t: Arrival, m: Moving) -> Result<(), Foreign<Arrival>> {
+    pub fn arrived(&self, t: Arrival, done: Transferred) -> Result<(), Foreign<Arrival>> {
         let mut kept = self.kept.lock();
         kept.residency.arrived(t)?;
-        self.record(&mut kept, m);
+        self.record(&mut kept, done.way(Way::In));
         Ok(())
     }
 
@@ -160,10 +176,10 @@ impl Paging {
     }
 
     /// Its release completed: gone, or requested anew if wanted meanwhile; the move recorded with it.
-    pub fn released(&self, t: Release, m: Moving) -> Result<Gone, Foreign<Release>> {
+    pub fn released(&self, t: Release, done: Transferred) -> Result<Gone, Foreign<Release>> {
         let mut kept = self.kept.lock();
         let gone = kept.residency.released(t)?;
-        self.record(&mut kept, m);
+        self.record(&mut kept, done.way(Way::Out));
         Ok(gone)
     }
 

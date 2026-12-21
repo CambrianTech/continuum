@@ -70,8 +70,8 @@ pub enum Demanded {
 /// A completion consumes it, so a duplicate callback does not compile (Codex on 3e179e7070):
 ///
 /// ```compile_fail
-/// # use continuum_blocks::{Moving, Paging};
-/// fn twice(p: &Paging, m: Moving) {
+/// # use continuum_blocks::{Paging, Transferred};
+/// fn twice(p: &Paging, m: Transferred) {
 ///     let _ = p.demand();
 ///     let Ok(t) = p.arriving() else { return };
 ///     let _ = p.arrived(t, m);
@@ -82,8 +82,8 @@ pub enum Demanded {
 /// and a release's token cannot complete an arrival:
 ///
 /// ```compile_fail
-/// # use continuum_blocks::{Moving, Paging};
-/// fn wrong_way(p: &Paging, m: Moving) {
+/// # use continuum_blocks::{Paging, Transferred};
+/// fn wrong_way(p: &Paging, m: Transferred) {
 ///     let Ok(t) = p.releasing() else { return };
 ///     let _ = p.arrived(t, m);
 /// }
