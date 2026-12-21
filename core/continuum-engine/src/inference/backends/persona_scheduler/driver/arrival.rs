@@ -11,7 +11,7 @@
 
 use continuum_flow::dataflow::{OwnerId, Reader, Snapshot};
 use continuum_flow::Qos;
-use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, Reached, KV_ROOM};
+use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, KV_ROOM};
 use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Urgency, Wiring};
 
 use super::*;
@@ -222,6 +222,7 @@ impl Driver<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use continuum_persona_llama::kv_pager::Reached;
 
     fn arrivals(bus: &continuum_sage::component::Bus, said: Option<(Coming, Held)>) -> Arrivals {
         let waker = start(Waker { wake: Box::new(|| true) }, bus, OwnerId(uuid::Uuid::nil()), 0);
