@@ -293,6 +293,20 @@ impl Preserved {
         self.held.push(mind);
     }
 
+    /// Hold every entry the stream migration could not place, before any entry is resumed or skipped, and return the
+    /// rest: an unplaced entry is never bound, and every manifest this core publishes carries it with its files.
+    pub(super) fn hold_unplaced(&mut self, minds: Vec<PreservedMind>) -> Vec<PreservedMind> {
+        let (unplaced, bindable): (Vec<_>, Vec<_>) = minds.into_iter().partition(|mind| matches!(mind.owner, Owner::Unplaced(_))); // cold: once, at start
+        for mind in unplaced {
+            if let Owner::Unplaced(why) = mind.owner {
+                continuum_base::probe!(class = "persona.engine.entry_unplaced", stream = %mind.persona, tokens = mind.tokens.count, why = %why,
+                    "a preserved entry the stream migration could not place is held as it is: nothing binds it");
+            }
+            self.hold(mind);
+        }
+        bindable
+    }
+
     pub(super) fn held(&self) -> &[PreservedMind] {
         &self.held
     }
@@ -360,6 +374,44 @@ mod tests {
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
         PreservedMind { persona: uuid::Uuid::from_u128(n), owner: Owner::Of(uuid::Uuid::from_u128(n)), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
+    }
+
+    // what this catches (Codex on 760d02857a): an unplaced entry sharing its stream id with a placed one that resumes
+    // first never being held, so the next manifest drops it and the sweep deletes its files. Two stop/reopen cycles,
+    // with the unplaced entry deeper, equal and shallower, listed before and after the placed one.
+    #[test]
+    fn an_unplaced_entry_and_its_files_outlive_every_stop_whatever_resumes_beside_it() {
+        let served = ServedModel { model: "m".into() };
+        let stream = uuid::Uuid::from_u128(5);
+        for (unplaced_depth, unplaced_first) in [(9, true), (9, false), (3, true), (3, false), (5, true), (5, false)] {
+            let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+            let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+            let unplaced = PreservedMind { owner: Owner::Unplaced(Unplaced::NotOnRoster { stream }), record: "u.cpb".into(), tokens: Tokens { name: "u.tok".into(), count: unplaced_depth }, ..mind(5, "u.cpb") };
+            let placed = |generation: Generation| PreservedMind { generation: generation.number(), record: generation.record(stream), tokens: Tokens { name: generation.tokens(stream), count: 5 }, ..mind(5, "") };
+            let first = Generation::fresh();
+            for file in ["u.cpb", "u.tok"].into_iter().map(String::from).chain([first.record(stream), first.tokens(stream)]) {
+                std::fs::write(preserved.path(&file), b"bytes").expect("test: write"); // expect: the test's own precondition
+            }
+            let manifest = if unplaced_first { vec![unplaced.clone(), placed(first)] } else { vec![placed(first), unplaced.clone()] };
+            preserved.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
+            for _cycle in 0..2 {
+                let mut next = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
+                let Loaded::Matched(minds) = next.store.load(&continuum_saved_state::Singleton, &served) else { panic!("test: the manifest loads") }; // panic: the test's own precondition
+                let minds = std::sync::Arc::unwrap_or_clone(minds).0;
+                next.remember(&minds);
+                let bindable = next.hold_unplaced(minds);
+                assert!(bindable.iter().all(|mind| matches!(mind.owner, Owner::Of(_))), "nothing unplaced is offered to bind");
+                // the placed stream resumes and is written again by this life's stop
+                let generation = Generation::fresh();
+                for file in [generation.record(stream), generation.tokens(stream)] {
+                    std::fs::write(next.path(&file), b"bytes").expect("test: write"); // expect: the test's own precondition
+                }
+                let manifest = next_manifest(next.last(), next.held(), &[placed(generation)]);
+                assert!(manifest.contains(&unplaced), "the unplaced entry is in every manifest (depth {unplaced_depth}, first {unplaced_first})");
+                next.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
+                assert!(next.path("u.cpb").exists() && next.path("u.tok").exists(), "its files are never swept (depth {unplaced_depth}, first {unplaced_first})");
+            }
+        }
     }
 
     // what this catches (Codex on #6472): a stop whose publish and cleanup both succeed losing the room its blocks

@@ -258,7 +258,9 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
-    let mut minds = minds;
+    // every unplaced entry is held before any is skipped as superseded: one sharing a stream id with a placed entry
+    // that resumed first would otherwise leave the next manifest and have its files swept (Codex on 760d02857a)
+    let mut minds = preserved.hold_unplaced(minds);
     minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
     let mut parked = HashMap::new();
     for mind in minds {
@@ -267,15 +269,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
         if parked.contains_key(&id) {
             continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
         }
-        let owner = match mind.owner {
-            preserve::Owner::Of(owner) => PersonaId(owner),
-            preserve::Owner::Unplaced(why) => {
-                continuum_base::probe!(class = "persona.engine.entry_unplaced", stream = %mind.persona, tokens = mind.tokens.count, why = %why,
-                    "a preserved entry the stream migration could not place is held as it is: nothing binds it");
-                preserved.hold(mind);
-                continue;
-            }
-        };
+        let preserve::Owner::Of(owner) = mind.owner else { continue }; // held above, never bound
+        let owner = PersonaId(owner);
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
