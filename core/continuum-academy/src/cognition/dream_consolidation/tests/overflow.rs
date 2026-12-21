@@ -122,7 +122,7 @@ async fn a_review_reads_only_the_beliefs_it_can_also_list() {
     let distiller = SemanticDistiller::new(Arc::new(adapter), 1_000);
     assert!(distiller.can_review(&first) && distiller.can_review(&second));
     assert_eq!(distiller.review_fit(&[first.clone(), second.clone()]), 1);
-    let fact = distiller.review(LENS_REVIEWER, None, &[first.clone(), second]).await;
+    let fact = distiller.review(LENS_REVIEWER, Some(measured(Uuid::new_v4())), &[first.clone(), second]).await;
     let fact = fact.map_err(|e| e.to_string());
     assert_eq!(fact.map(|f| (f.source_ids, f.reviewed)), Ok((vec![first.id], vec![first.id])));
 }
