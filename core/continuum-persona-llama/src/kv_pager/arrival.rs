@@ -45,6 +45,12 @@ impl Price {
             None => self.reach,
         }
     }
+
+    /// What a mind who `parked` these bytes may still hold resident past all this bind reaches: a shorter prompt than
+    /// her last leaves pages of hers that her need does not cover.
+    pub(super) fn beyond(&self, parked: u64) -> u64 {
+        parked.saturating_sub(self.reach)
+    }
 }
 
 /// The bytes of `pages` the device is asked to keep resident.
@@ -123,6 +129,17 @@ mod tests {
         assert_eq!(priced.need(), 8);
         let read = |resident| Price { resident, ..priced }.need();
         assert_eq!((read(Some(8)), read(Some(0)), read(Some(13)), read(None)), (4, 12, 0, 12));
+    }
+
+    // what this catches (Codex on 73358e78e1): a mind who parked 16 coming back at 4 and unreadable, counted at 4 while
+    // the parked bytes were taken off the device's at 16: 12 that may be resident read as room, and as a fit
+    #[test]
+    fn an_unread_minds_longer_parking_is_counted_past_her_shorter_prompt() {
+        let unread = Price { reach: 4, resident: None };
+        assert_eq!(unread.need() + unread.beyond(16), 16, "all she may hold, once");
+        assert_eq!(Price { reach: 20, ..unread }.beyond(16), 0, "a longer prompt covers it");
+        let short = |parked_resident| Fit { working_set: 20, others: 6, parked_resident, need: unread.need() }.short();
+        assert_eq!((short(unread.beyond(16)), short(0)), (2, 0), "without it she is told she fits");
     }
 
     // what this catches: the soonest-needed bound mind asked to leave (her next turn rebinds her at once), the arriving

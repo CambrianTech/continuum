@@ -150,11 +150,15 @@ impl KvPager {
             self.held.remove(&mind);
         }
         // an unread parked mind's reach is held as resident and never planned: her bytes are still in `parked`, so the
-        // room would otherwise count them as free for another mind's return (Codex on 4a8178191c)
-        // but the arriving mind's, whose need is already all she reaches when she could not be read
+        // room would otherwise count them as free for another mind's return (Codex on 4a8178191c). The arriving mind's need
+        // is already all her prompt reaches when she could not be read: only what she parked beyond that is held here
         let coming = self.coming.as_ref().map(|said| said.coming);
-        let unread_reach: u64 = unread.iter().filter(|(mind, _)| coming.is_none_or(|coming| coming.mind != *mind))
-            .filter_map(|(mind, _)| self.held.get(mind)).map(|held| held.reached).sum();
+        let unread_reach: u64 = unread.iter().filter_map(|(mind, _)| self.held.get(mind).map(|held| (mind, held.reached)))
+            .map(|(mind, reached)| match coming {
+                Some(coming) if coming.mind == *mind => coming.price.beyond(reached),
+                Some(_) | None => reached,
+            })
+            .sum();
         for (mind, refused) in unread {
             self.unread.saw(mind, refused);
         }
