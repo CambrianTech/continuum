@@ -23,7 +23,7 @@
 //! past one ubatch (`ceiling`, `in_work.rs`).
 
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use continuum_sage::decide::cases::lane::{ProbeLimit, RowCost};
 
@@ -100,6 +100,30 @@ pub(in super::super) struct LearnPace {
     priced: Vec<Sample>,
     /// The step last let learn, until what it cost is known.
     granted: Option<Granted>,
+    /// Her first learning step, refused since because somebody waited at every chance of it.
+    blocked: Option<Blocked>,
+}
+
+/// A first learning step nobody could price, refused while a mind waited: said once when it starts and once when it
+/// ends, granted or not (she left, or the core stopped), with the chances it lost.
+struct Blocked {
+    since: Instant,
+    chances: u64,
+}
+
+impl Blocked {
+    fn began(allowed: Duration, tail: Tail) -> Self {
+        continuum_base::probe!(class = "learning.pace.blocked", allowed_ms = allowed.as_secs_f64() * 1e3, eligible = tail.rows.get(), depth = tail.depth.get(),
+            "her first learning step waits: its cost is unknown and a mind is waiting");
+        Self { since: Instant::now(), chances: 0 }
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        continuum_base::probe!(class = "learning.pace.unblocked", blocked_ms = self.since.elapsed().as_millis() as u64, chances = self.chances,
+            "her first learning step waits no longer: a step nobody waited on came, or her pace ended");
+    }
 }
 
 /// What the slack leaves for learning once the step's own serving is out of it.
@@ -162,7 +186,7 @@ impl Price {
 impl LearnPace {
     /// Nothing priced yet: her first learning step is one row, after a step served alone.
     pub(in super::super) fn within(ceiling: NonZeroU32) -> Self {
-        Self { ceiling, served: (0, 0.0), priced: Vec::with_capacity(WIDTHS), granted: None }
+        Self { ceiling, served: (0, 0.0), priced: Vec::with_capacity(WIDTHS), granted: None, blocked: None }
     }
 
     /// Whether this prefill step learns, and how many of `tail`'s rows, when the step may hold the Core for `allowed`
@@ -183,8 +207,14 @@ impl LearnPace {
         let eligible = tail.rows.min(self.ceiling);
         let (rows, held) = match self.line(tail.depth) {
             // no price says what it would cost a mind waiting, so only a step nobody waits on finds it out
-            None if allowed.is_some() => return None,
-            None => (NonZeroU32::MIN, Held::Unpriced),
+            None => {
+                if let Some(allowed) = allowed {
+                    self.blocked.get_or_insert_with(|| Blocked::began(allowed, tail)).chances += 1;
+                    return None;
+                }
+                self.blocked = None;
+                (NonZeroU32::MIN, Held::Unpriced)
+            }
             Some(Line::OneWidth(known)) => self.beside(known, row_ms, allowed, eligible)?,
             Some(Line::Fitted(price)) => self.on(price, row_ms, allowed, eligible)?,
         };
@@ -497,7 +527,9 @@ mod tests {
         for slack in [Duration::ZERO, Duration::from_secs(60)] {
             assert_eq!(pace.this_step(Some(slack), DEEP), None, "{slack:?} of slack: its cost is not known to fit");
         }
+        assert_eq!(pace.blocked.as_ref().map(|blocked| blocked.chances), Some(2), "one wait, both chances counted");
         assert_eq!(pace.this_step(None, DEEP), Some(NonZeroU32::MIN), "nobody waits: it is priced");
+        assert!(pace.blocked.is_none(), "and the wait is over");
     }
 
     // what this catches (Codex on ef48906784): slack her own serving overruns read as slack it exactly takes, so a step
