@@ -428,26 +428,32 @@ mod tests {
 
     // what this catches: a mind waiting on a test's price that never learns, because the slack that covers the test comes
     // and goes. What serving paid is kept while she waits, so she learns within what the test's dearest price costs.
+    // The control for any change to the credit: with chunks this short each dip spends it on one more row, so two are
+    // never tested, and learning takes no more than serving paid. Carrying the unspent credit over bought more one-row
+    // steps out of serving and still tested none (replayed offline, 2026-12-21).
     #[test]
     fn slack_that_comes_and_goes_never_starves_her_learning() {
         for short_every in 1..=6 {
             let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
-            let (mut since, mut learned) = (0, 0);
+            let (mut since, mut learned, mut added, mut served) = (0, 0, Duration::ZERO, Duration::ZERO);
             for step in 0..4_000 {
                 let allowed = if step % short_every == 0 { Duration::from_millis(1_200) } else { Duration::from_millis(1_400) };
                 match pace.this_step(Some(allowed), DEEP) {
                     Some(newest) => {
-                        pace.learned(newest.get(), newest, Duration::from_millis(at_244k(newest.get())));
+                        assert_eq!(newest, NonZeroU32::MIN, "a dip spends the credit before two rows are paid for");
+                        added += pace.learned(newest.get(), newest, Duration::from_millis(at_244k(newest.get())));
                         (since, learned) = (0, learned + 1);
                     }
                     None => {
                         pace.served(20, Duration::from_millis(60)); // short chunks: many to pay for one step
                         since += 60;
+                        served += Duration::from_millis(60);
                     }
                 }
                 assert!(since <= 1_400, "{since} ms served and nothing learned, slack short every {short_every}");
             }
             assert!(learned > 100, "{learned} steps learned, slack short every {short_every}");
+            assert!(added <= served, "learning took {added:?} of {served:?} served");
         }
     }
 
