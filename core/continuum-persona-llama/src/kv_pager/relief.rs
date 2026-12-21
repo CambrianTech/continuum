@@ -304,8 +304,8 @@ mod tests {
         let held = HashMap::from([(other, pages(2, GB, false))]);
         let order = slots(&[other], &held);
         assert_eq!(plan(&order, 4 * GB).bring.get(&other), Some(&vec![PageRun { first: 0, count: 2 }]), "read: room for her");
-        assert_eq!(plan(&order, plannable(4 * GB, 3 * GB)).bring.get(&other), Some(&vec![PageRun { first: 0, count: 1 }]),
-            "3 GB unread: 1 GB left, so one of her pages comes back, never both");
+        assert_eq!(plan(&order, plannable(4 * GB, 3 * GB)).bring.get(&other), Some(&vec![PageRun { first: 1, count: 1 }]),
+            "3 GB unread: 1 GB left, so her newest page comes back, never both");
     }
 
     // what this catches: unreached pages (0 bytes) planned as moves, and adjacent pages moved one call each
