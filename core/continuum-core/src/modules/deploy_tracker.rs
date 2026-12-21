@@ -32,7 +32,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::modules::deploy_actuator::{ActuateOutcome, DeployActuator};
-use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs};
+use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, ChecksFault, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs};
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 
 /// The deploy tracker checks the tip on this cadence.
@@ -210,18 +210,18 @@ fn origin_repo(repo_dir: &std::path::Path) -> Option<String> {
 /// the code/github client in the budget's deferrable Beacon share. A missing origin, or either
 /// read held back or failed, is Unknown (the node waits a tick, never deploys on a guess); an
 /// unreadable budget is a fault, returned as one.
-pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
+pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, ChecksFault> {
     use continuum_hands::commands::code::github::{poll_gh_within, GhRunError};
-    let repo = origin_repo(repo_dir).ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
-    let runtime = tokio::runtime::Handle::try_current().map_err(|e| format!("revision checks need the runtime: {e}"))?;
+    let repo = origin_repo(repo_dir).ok_or_else(|| ChecksFault::NoOrigin { checkout: repo_dir.to_path_buf() })?;
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return Err(ChecksFault::NoRuntime) };
     // Both reads ask gh for ONLY the fields `parse_tip_checks` uses: the raw bodies
     // (31 KB and 90 KB on a canary tip, growing with every check) overran the 64 KB
     // probe capture, the runs body arrived cut in half, and #4706's exclusion never
     // applied: every node waited on the 44-73 min core-binaries legs.
-    let read = |path: String, jq: &str| -> Result<Result<String, GhRunError>, String> {
+    let read = |path: String, jq: &str| -> Result<Result<String, GhRunError>, ChecksFault> {
         let args = vec!["api".to_string(), path, "--jq".to_string(), jq.to_string()];
         match runtime.block_on(poll_gh_within(repo_dir, &args, GH_TIMEOUT)) {
-            Err(GhRunError::Budget { args, why }) => Err(format!("the GitHub budget is unreadable for `gh {args}`: {why}")),
+            Err(GhRunError::Budget { args, why }) => Err(ChecksFault::Budget { args, why }),
             answered => Ok(answered),
         }
     };
