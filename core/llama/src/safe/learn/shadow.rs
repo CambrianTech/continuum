@@ -50,11 +50,16 @@ impl Thrown {
     }
 
     /// The throw as a refusal may carry it, its text written to this node's log under the same fingerprint.
-    fn exported(&self, step: &'static str) -> Throw {
-        let throw = Throw { kind: ThrowKind::of(self.kind), fingerprint: fnv1a(&self.text()) };
+    /// `log` is the node's own (stderr in the core). The line is one line whatever the text holds (control characters
+    /// escaped), and a log that cannot be written is said in the refusal, never a panic or a silent loss.
+    fn exported(&self, step: &'static str, log: &mut impl std::io::Write) -> Throw {
+        let text = self.text();
+        let kind = ThrowKind::of(self.kind);
+        let fingerprint = fnv1a(&text);
         let cut = if self.truncated { " (cut at its buffer)" } else { "" };
-        eprintln!("[learn boundary] {step} threw {:?} #{:08x}{cut}: {}", throw.kind, throw.fingerprint, String::from_utf8_lossy(&self.text()));
-        throw
+        let said = String::from_utf8_lossy(&text);
+        let logged = writeln!(log, "[learn boundary] {step} threw {kind:?} #{fingerprint:08x}{cut}: {}", said.escape_debug()).is_ok();
+        Throw { kind, fingerprint, logged }
     }
 }
 
@@ -103,6 +108,8 @@ impl ThrowKind {
 pub(crate) struct Throw {
     pub(crate) kind: ThrowKind,
     pub(crate) fingerprint: u32,
+    /// Whether the text reached the node's log; when it did not, the fingerprint finds nothing there.
+    pub(crate) logged: bool,
 }
 
 /// FNV-1a over `bytes`: a stable 32-bit name for a text, not a secret.
@@ -154,7 +161,7 @@ impl Native {
             0 => Self::Done,
             1 => Self::Refused,
             2 => Self::NoMemory,
-            3 => Self::Threw(thrown.exported(step)),
+            3 => Self::Threw(thrown.exported(step, &mut std::io::stderr().lock())),
             4 => Self::ThrewForeign,
             other => Self::Unknown(other),
         }
@@ -166,7 +173,10 @@ impl Native {
         let message = match self {
             Self::Done | Self::Refused => return None,
             Self::NoMemory => "native code could not allocate what it needed: the step is refused and the core keeps running".to_owned(),
-            Self::Threw(throw) => format!("native code threw a {:?} exception (#{:08x}, its text in this node's log): the step is refused and the core keeps running", throw.kind, throw.fingerprint),
+            Self::Threw(throw) => {
+                let text = if throw.logged { "its text in this node's log" } else { "its text could not be written to this node's log" };
+                format!("native code threw a {:?} exception (#{:08x}, {text}): the step is refused and the core keeps running", throw.kind, throw.fingerprint)
+            }
             Self::ThrewForeign => "native code threw something that is not a std::exception, so it carries no text: the step is refused and the core keeps running".to_owned(),
             Self::Unknown(code) => format!("native code returned outcome {code}, which this crate does not know"),
         };
@@ -459,6 +469,44 @@ mod tests {
                 assert!(!message.contains(private), "{private:?} left the node in {message:?}");
             }
         }
+    }
+
+    /// A log that refuses every write, as a closed stderr does.
+    struct Broken;
+    impl std::io::Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("closed"))
+        }
+    }
+
+    /// A Thrown as native code leaves it after a runtime_error saying `said`.
+    fn thrown(said: &[u8]) -> Thrown {
+        let mut thrown = Thrown::new();
+        for (at, byte) in said.iter().enumerate() {
+            thrown.text[at] = c_char::from_ne_bytes([*byte]);
+        }
+        thrown.len = said.len();
+        thrown.kind = 10;
+        thrown
+    }
+
+    // what this catches: a log that cannot be written panicking the core or losing the throw silently, and a text with a
+    // line break splitting the node's log line (Codex on 6f896c574a).
+    #[test]
+    fn the_log_line_is_one_line_and_a_failed_log_is_said() {
+        let mut log = Vec::new();
+        let throw = thrown(b"two\nlines\x1b[0m").exported("probe", &mut log);
+        let line = String::from_utf8(log).expect("test: the line is text"); // expect: the test's own precondition
+        assert_eq!(line.matches('\n').count(), 1, "one line, ended once: {line:?}");
+        assert!(line.contains(r"two\nlines\u{1b}[0m"), "escaped: {line:?}");
+        assert!(throw.logged);
+        let lost = thrown(b"x").exported("probe", &mut Broken);
+        assert!(!lost.logged);
+        let message = Native::Threw(lost).failed("probe").expect("test: a throw is a refusal").message; // expect: the test's own precondition
+        assert!(message.contains("could not be written"), "{message}");
     }
 
     // what this catches: one thread reading another's throw, which a shared last-error slot would hand it.
