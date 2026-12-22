@@ -54,7 +54,12 @@
         let seen = |seen: EngineSeen| EngineHour { seen, missing: None };
         let answered = CitizenHealth { generations: 74, engine: seen(EngineSeen { minds_served: 3, ..EngineSeen::default() }), ..h(4, 1, 0, 0) };
         assert_eq!(verdict(&answered), Verdict::Generating { resident: 4, generations: 74, minds_served: 3 });
-        assert!(line(&answered, &verdict(&answered)).contains("GENERATING: 74 generations, 3 of 4 residents served"), "the served count is the account's, never inferred from generations");
+        let l = line(&answered, &verdict(&answered));
+        assert!(l.contains("the account saw 3 minds with a turn (roster now 4)"), "the served count is the account's, never inferred from generations: {l}");
+        assert!(!l.contains("partial"), "{l}");
+        // The account's count is labelled as observed, apart from the roster: after a membership change it may exceed it.
+        let churned = CitizenHealth { engine: seen(EngineSeen { minds_served: 6, ..EngineSeen::default() }), ..answered.clone() };
+        assert!(line(&churned, &verdict(&churned)).contains("saw 6 minds with a turn (roster now 4)"));
         // A long prefill with no completion yet: work, not idleness.
         let prefilling = CitizenHealth { engine: seen(EngineSeen { running_at_end: 1, serving_ms: 1_800_000, ..EngineSeen::default() }), ..h(4, 1, 0, 0) };
         assert_eq!(verdict(&prefilling), Verdict::Working { resident: 4, running: 1, serving_ms: 1_800_000 });
@@ -72,6 +77,12 @@
         // ...but what a partial window did see still counts.
         let partial_served = CitizenHealth { generations: 5, ..partial.clone() };
         assert_eq!(verdict(&partial_served), Verdict::Generating { resident: 4, generations: 5, minds_served: 0 });
+        let l = line(&partial_served, &verdict(&partial_served));
+        assert!(l.contains("saw 0 minds with a turn (roster now 4) (the account misses 2 parts of the window: these counts are partial)"), "{l}");
+        // Durations in milliseconds: a 600 ms lesson is not "0s".
+        let short = CitizenHealth { engine: seen(EngineSeen { learn_ms: 600, ..EngineSeen::default() }), ..h(4, 1, 0, 0) };
+        assert!(line(&short, &verdict(&short)).contains("600 ms of Core time on learning"));
+        assert!(line(&prefilling, &verdict(&prefilling)).contains("1800000 ms of Core time serving"));
         // Every turn waited and none reached the model: STARVED, which IDLE used to hide.
         let waited = CitizenHealth { lane_starved: 9, ..h(4, 1, 0, 0) };
         assert_eq!(verdict(&waited), Verdict::Starved { resident: 4, lanes: 1 });

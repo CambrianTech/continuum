@@ -696,6 +696,17 @@ fn held_by(by: &continuum_engine::inference::llama_server::serving_hold::HoldCau
     }
 }
 
+/// What a verdict built from the run's account must say when the account does not hold the whole window: its counts
+/// are what the held part saw, a floor, not the hour's total.
+fn partial(h: &CitizenHealth) -> String {
+    match h.engine.missing {
+        None => String::new(),
+        Some(Unobserved::NoEngine) => " (no engine served lanes: the account's counts are partial)".to_string(),
+        Some(Unobserved::NoWindow) => " (the window held no time: nothing from the account)".to_string(),
+        Some(Unobserved::Gaps(gaps)) => format!(" (the account misses {gaps} parts of the window: these counts are partial)"),
+    }
+}
+
 /// The org-room line: numbers first, the verdict last, one line.
 pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
     let tail = match v {
@@ -730,15 +741,16 @@ pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
             }
         ),
         Verdict::Generating { resident, generations, minds_served } => format!(
-            "GENERATING: {generations} generations, {minds_served} of {resident} residents served, no tool acts this window"
+            "GENERATING: {generations} generations, no tool acts; the account saw {minds_served} minds with a turn{} (roster now {resident})",
+            partial(h)
         ),
         Verdict::Working { resident, running, serving_ms } => format!(
-            "WORKING: {resident} resident, no generation finished; {running} turns running, {}s of Core time serving",
-            serving_ms / 1000
+            "WORKING: {resident} resident, no generation finished; {running} turns running, {serving_ms} ms of Core time serving{}",
+            partial(h)
         ),
         Verdict::Learning { resident, learn_ms } => format!(
-            "LEARNING: {resident} resident, no generations or acts; {}s of Core time on learning",
-            learn_ms / 1000
+            "LEARNING: {resident} resident, no generations or acts; {learn_ms} ms of Core time on learning{}",
+            partial(h)
         ),
         Verdict::Reviewing { resident, boundaries, submissions } => format!(
             "REVIEWING: {resident} resident, no generations, acts or engine learning; {submissions} submissions staged, {boundaries} boundaries processed"
