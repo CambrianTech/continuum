@@ -35,15 +35,27 @@ impl MemoryReporter for CorpusReporter {
         NAME
     }
 
-    /// It wants to keep everything it holds; any of it can go under a deficit.
+    /// It wants to keep everything it holds; its floor is what no shed can release (records, text,
+    /// event vectors).
     fn budget(&self) -> MemoryBudgetSpec {
-        let held = self.manager.corpus_bytes();
-        MemoryBudgetSpec { name: NAME.to_string(), priority: PRIORITY, min_bytes: 0, preferred_bytes: held, max_bytes: held }
+        let bytes = self.manager.corpus_bytes();
+        MemoryBudgetSpec {
+            name: NAME.to_string(),
+            priority: PRIORITY,
+            min_bytes: bytes.held.saturating_sub(bytes.releasable), // releasable is part of held
+            preferred_bytes: bytes.held,
+            max_bytes: bytes.held,
+        }
     }
 
     fn report(&self) -> ModuleMemoryReport {
         let bytes = self.manager.corpus_bytes();
-        ModuleMemoryReport { name: NAME.to_string(), bytes, detail: format!("{} minds' recall corpora", self.manager.corpora.len()), can_shed: true }
+        ModuleMemoryReport {
+            name: NAME.to_string(),
+            bytes: bytes.held,
+            detail: format!("{} minds' recall corpora, {} bytes of memory vectors releasable", self.manager.corpora.len(), bytes.releasable),
+            can_shed: bytes.releasable > 0,
+        }
     }
 
     fn priority(&self) -> MemoryPriority {
@@ -51,24 +63,26 @@ impl MemoryReporter for CorpusReporter {
     }
 
     fn can_shed(&self) -> bool {
-        true
+        self.manager.corpus_bytes().releasable > 0
     }
 
-    /// Give back this reporter's share of its priority's deficit: vectors, the coldest corpus first.
+    /// Give back this reporter's share of its priority's deficit, out of what it can release: memory
+    /// vectors, the coldest corpus first.
     fn shed_load(&self, _level: PressureLevel) {
-        let held = self.manager.corpus_bytes();
-        let over = self.pressure.borrow().share_of_deficit(PRIORITY, held);
+        let bytes = self.manager.corpus_bytes();
+        let over = self.pressure.borrow().share_of_deficit(PRIORITY, bytes.held).min(bytes.releasable);
         if over == 0 {
             return;
         }
         let shed = self.manager.shed_corpora(over);
         continuum_base::probe!(
             class = "memory.corpus.shed",
-            held_bytes = held,
+            held_bytes = bytes.held,
+            releasable_bytes = bytes.releasable,
             over_bytes = over,
             corpora = shed.corpora as u64,
             shed_bytes = shed.bytes,
-            "minds' recall corpora released vectors for their share of the host deficit, the least recently touched first; memories stay, vectors rebuild on recall"
+            "minds' recall corpora released memory vectors for their share of the host deficit, the least recently touched first; memories and events stay, memory vectors rebuild on recall"
         );
     }
 }

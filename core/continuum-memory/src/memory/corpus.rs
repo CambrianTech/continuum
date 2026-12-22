@@ -24,6 +24,10 @@ pub struct MemoryCorpus {
     pub timeline_events: Vec<TimelineEvent>,
     pub event_embeddings: HashMap<String, Vec<f32>>,
     pub loaded_at: Instant,
+    /// Where the next vector backfill starts in `memories` (append-only, so an index holds): each
+    /// batch starts after the last one asked, so under a shed that keeps releasing vectors every
+    /// memory still gets its turn instead of the first batch being rebuilt forever.
+    pub backfill_next: usize,
 }
 
 impl MemoryCorpus {
@@ -40,6 +44,7 @@ impl MemoryCorpus {
             timeline_events,
             event_embeddings,
             loaded_at: Instant::now(),
+            backfill_next: 0,
         }
     }
 
@@ -74,6 +79,7 @@ impl MemoryCorpus {
             timeline_events,
             event_embeddings,
             loaded_at: Instant::now(),
+            backfill_next: 0,
         }
     }
 
@@ -85,6 +91,7 @@ impl MemoryCorpus {
             timeline_events: vec![],
             event_embeddings: HashMap::new(),
             loaded_at: Instant::now(),
+            backfill_next: 0,
         }
     }
 
@@ -264,18 +271,18 @@ impl MemoryCorpus {
         }
     }
 
-    /// Release every vector this corpus holds and return their bytes. Its memories and events stay:
-    /// a vector is rebuilt from its immutable text (recall re-embeds the missing a batch at a time,
-    /// mostly from the shared embedding cache), so a shed never loses what she remembers.
+    /// Bytes a shed can release: the memory vectors, which the recall backfill rebuilds from each
+    /// memory's immutable text. Event vectors arrive with their events and nothing rebuilds them,
+    /// so they are never released.
+    pub fn releasable_bytes(&self) -> usize {
+        self.memory_embeddings.values().map(|vector| std::mem::size_of_val(vector.as_slice())).sum()
+    }
+
+    /// Release the memory vectors (and only those: see [`Self::releasable_bytes`]) and return their
+    /// bytes. Her memories, events and event vectors stay, so a shed never loses what she remembers.
     pub fn shed_vectors(&mut self) -> usize {
-        let bytes = self
-            .memory_embeddings
-            .values()
-            .chain(self.event_embeddings.values())
-            .map(|vector| std::mem::size_of_val(vector.as_slice()))
-            .sum();
+        let bytes = self.releasable_bytes();
         self.memory_embeddings = HashMap::new();
-        self.event_embeddings = HashMap::new();
         bytes
     }
 

@@ -294,22 +294,23 @@ impl PersonaMemoryManager {
         //    dropped before await): a recall stays responsive, and a cold corpus is embedded a
         //    batch per recall. Content is immutable, so partial progress never goes stale.
         let width = self.embedding.batch_width().await.get();
-        let (ids, contents): (Vec<String>, Vec<String>) = {
+        let (ids, contents, next): (Vec<String>, Vec<String>, usize) = {
             let corpus = match corpus_lock.read() {
                 Ok(c) => c,
                 Err(_) => return 0,
             };
-            corpus
-                .memories
-                .iter()
-                .filter(|m| !corpus.memory_embeddings.contains_key(&m.id))
+            // From where the last batch stopped, wrapping: every memory gets its turn.
+            let start = corpus.backfill_next.min(corpus.memories.len());
+            let asked: Vec<(usize, &MemoryRecord)> = (start..corpus.memories.len())
+                .chain(0..start)
+                .map(|at| (at, &corpus.memories[at]))
+                .filter(|(_, m)| !corpus.memory_embeddings.contains_key(&m.id))
                 .take(width)
-                .map(|m| (m.id.clone(), m.content.clone()))
-                .unzip()
+                .collect();
+            let Some(&(last, _)) = asked.last() else { return 0 };
+            let (ids, contents) = asked.into_iter().map(|(_, m)| (m.id.clone(), m.content.clone())).unzip();
+            (ids, contents, last + 1)
         };
-        if ids.is_empty() {
-            return 0;
-        }
 
         // 2. Embed them in ONE batched call, no lock held: one lease (64 single embeds per recall,
         //    one lease apiece, until 2026-12-22, when the M5's embedder was refused 2,205 leases in
@@ -322,13 +323,13 @@ impl PersonaMemoryManager {
             .filter_map(|(id, embedded)| embedded.ok().map(|vector| (id, vector)))
             .collect();
 
-        // 3. Write the vectors back (write lock).
+        // 3. The next batch starts after the last memory asked, embedded or refused (a memory the
+        //    embedder keeps refusing never holds the others back); then write the vectors back.
         let n = embedded.len();
-        if n > 0 {
-            if let Ok(mut corpus) = corpus_lock.write() {
-                for (id, v) in embedded {
-                    corpus.memory_embeddings.insert(id, v);
-                }
+        if let Ok(mut corpus) = corpus_lock.write() {
+            corpus.backfill_next = next;
+            for (id, v) in embedded {
+                corpus.memory_embeddings.insert(id, v);
             }
         }
         n
@@ -409,22 +410,26 @@ impl PersonaMemoryManager {
 
     // ─── Maintenance ──────────────────────────────────────────────────────────
 
-    /// Bytes every mind's recall corpus holds now (what the memory monitor reads).
-    pub(crate) fn corpus_bytes(&self) -> u64 {
-        self.corpora
-            .iter()
-            .map(|entry| match entry.value().read() {
-                Ok(corpus) => corpus.approx_size_bytes() as u64,
+    /// What every mind's recall corpus holds now, and how much of it a shed could release.
+    pub(crate) fn corpus_bytes(&self) -> CorpusBytes {
+        self.corpora.iter().fold(CorpusBytes { held: 0, releasable: 0 }, |sum, entry| {
+            let (held, releasable) = match entry.value().read() {
+                Ok(corpus) => (corpus.approx_size_bytes(), corpus.releasable_bytes()),
                 // a poisoned lock still holds the corpus: count it, never call it empty
-                Err(poisoned) => poisoned.into_inner().approx_size_bytes() as u64,
-            })
-            .sum()
+                Err(poisoned) => {
+                    let corpus = poisoned.into_inner();
+                    (corpus.approx_size_bytes(), corpus.releasable_bytes())
+                }
+            };
+            CorpusBytes { held: sum.held + held as u64, releasable: sum.releasable + releasable as u64 }
+        })
     }
 
-    /// Give back at least `over` bytes: the vectors of the least recently touched corpora first.
-    /// Every corpus and its memories stay where they are (nothing is evicted, so nothing races a
-    /// hydrate or a caller holding it); a released vector is rebuilt from its immutable text on a
-    /// later recall. Returns the corpora shed and the bytes released.
+    /// Give back at least `over` bytes: the memory vectors of the least recently touched corpora
+    /// first, skipping a corpus a recall is reading. Every corpus, memory and event stays where it
+    /// is (nothing is evicted, so nothing races a hydrate or a caller holding it); a released vector
+    /// is rebuilt from its immutable text on a later recall. Returns the corpora shed and the bytes
+    /// released.
     pub(crate) fn shed_corpora(&self, over: u64) -> Shed {
         let mut coldest: Vec<(Option<Instant>, Arc<RwLock<MemoryCorpus>>)> = self
             .corpora
@@ -438,9 +443,11 @@ impl PersonaMemoryManager {
             if shed.bytes >= over {
                 break;
             }
-            let released = match corpus.write() {
+            // Never wait on a corpus a recall is reading: the monitor moves on to the next one.
+            let released = match corpus.try_write() {
                 Ok(mut corpus) => corpus.shed_vectors(),
-                Err(poisoned) => poisoned.into_inner().shed_vectors(),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().shed_vectors(),
+                Err(std::sync::TryLockError::WouldBlock) => 0,
             };
             if released > 0 {
                 shed.corpora += 1;
@@ -469,6 +476,13 @@ impl PersonaMemoryManager {
             })
             .collect()
     }
+}
+
+/// What the corpora hold, and the part a shed can release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CorpusBytes {
+    pub(crate) held: u64,
+    pub(crate) releasable: u64,
 }
 
 /// What a corpus shed gave back.
@@ -877,14 +891,16 @@ mod tests {
         );
     }
 
-    // what this catches: a shed releases vectors, the least recently touched corpus first, and
-    // stops once its share is met; every corpus and memory stays (Codex's review of #6516: evicting
+    // what this catches: a shed releases memory vectors, the least recently touched corpus first,
+    // and stops once its share is met; every corpus, memory and event vector stays (Codex's review of #6516: evicting
     // a corpus by name raced a hydrate or a caller holding it), and a released vector comes back on
     // the next recall's backfill.
     #[tokio::test]
     async fn a_shed_releases_the_coldest_vectors_and_keeps_her_memories() {
         let manager = test_manager();
-        manager.load_corpus(&"cold".into(), vec![make_corpus_memory("c1", "an old remark", 0.9)], vec![]);
+        let mut event = make_corpus_event("e1", "room-1", "General");
+        event.embedding = Some(vec![0.2; 384]);
+        manager.load_corpus(&"cold".into(), vec![make_corpus_memory("c1", "an old remark", 0.9)], vec![event]);
         manager.load_corpus(&"warm".into(), vec![make_corpus_memory("w1", "the deploy codename", 0.9)], vec![]);
         manager.get_corpus(&"warm".into()).expect("test: the corpus was loaded"); // her touch
 
@@ -894,9 +910,54 @@ mod tests {
         let cold = manager.get_corpus(&"cold".into()).expect("test: a shed keeps the corpus");
         assert_eq!(cold.read().expect("test: no writer panicked").memories.len(), 1, "her memory stays");
         assert!(cold.read().expect("test: no writer panicked").memory_embeddings.is_empty());
+        assert_eq!(cold.read().expect("test: no writer panicked").event_embeddings.len(), 1, "nothing rebuilds an event vector, so a shed keeps it");
         let warm = manager.get_corpus(&"warm".into()).expect("test: a shed keeps the corpus");
         assert_eq!(warm.read().expect("test: no writer panicked").memory_embeddings.len(), 1, "a shed stops once its share is met");
 
         assert_eq!(manager.ensure_memory_embeddings(&cold).await, 1, "the next recall rebuilds the released vector");
+    }
+
+    // what this catches (Codex's review of #6516): under a shed that releases vectors every poll,
+    // each recall rebuilt the same first batch and a memory past it never got a vector. A recall's
+    // batch starts after the last one asked, so shed after shed every memory gets its turn.
+    #[tokio::test]
+    async fn backfill_under_repeated_sheds_reaches_every_memory() {
+        struct Batched {
+            asked: parking_lot::Mutex<std::collections::HashSet<String>>,
+        }
+        #[async_trait]
+        impl EmbeddingProvider for Batched {
+            fn id(&self) -> &str {
+                "batched"
+            }
+            fn dim(&self) -> usize {
+                4
+            }
+            async fn batch_width(&self) -> std::num::NonZeroUsize {
+                std::num::NonZeroUsize::MIN.saturating_add(7) // 8
+            }
+            async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
+                self.asked.lock().insert(text.to_string());
+                Ok(vec![1.0; 4])
+            }
+        }
+        let embedder = Arc::new(Batched { asked: parking_lot::Mutex::new(std::collections::HashSet::new()) });
+        let manager = PersonaMemoryManager::new(Arc::clone(&embedder) as Arc<dyn EmbeddingProvider>);
+        let mems: Vec<_> = (0..20)
+            .map(|i| {
+                let mut m = make_corpus_memory(&format!("m{i}"), &format!("memory {i}"), 0.5);
+                m.embedding = None;
+                m
+            })
+            .collect();
+        manager.load_corpus(&"p1".into(), mems, vec![]);
+        let corpus = manager.get_corpus(&"p1".into()).expect("test: the corpus was loaded");
+
+        for _ in 0..3 {
+            assert_eq!(manager.ensure_memory_embeddings(&corpus).await, 8);
+            manager.shed_corpora(u64::MAX);
+        }
+
+        assert_eq!(embedder.asked.lock().len(), 20, "three batches of 8 across sheds reach all 20, wrapping once");
     }
 }
