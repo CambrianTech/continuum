@@ -272,6 +272,18 @@ impl InProcessEngine {
 
 #[async_trait]
 impl LlamaServerControl for InProcessEngine {
+    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat {
+        use crate::inference::llama_server::Heartbeat;
+        let serving = self.serving.read();
+        let Some(engine) = serving.as_ref() else { return Heartbeat::Unpublished };
+        let state = engine.state.now();
+        if state.ready().is_none() {
+            return Heartbeat::Unpublished;
+        }
+        let progress = *engine.progress.borrow();
+        Heartbeat::Published { incarnation: state.incarnation(), work: *engine.work.now(), progress }
+    }
+
     fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
         crate::inference::llama_server::StreamLayout::PersonaScheduler
     }
