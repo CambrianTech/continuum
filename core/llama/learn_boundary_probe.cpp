@@ -11,6 +11,12 @@ enum continuum_probe_act : int {
     CONTINUUM_PROBE_THROW = 2, // a std::runtime_error saying `said`
     CONTINUUM_PROBE_THROW_FOREIGN = 3, // an int: no std::exception, so no text
     CONTINUUM_PROBE_NO_MEMORY = 4,
+    CONTINUUM_PROBE_OUT_OF_RANGE = 5, // a std::out_of_range saying `said`
+    CONTINUUM_PROBE_OWN_TYPE = 6, // an exception type of the probe's own, saying `said`
+};
+
+struct continuum_probe_failure : std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 
 extern "C" int continuum_boundary_probe(int act, const char *said, const continuum_rows_sink *sink, continuum_thrown *thrown) noexcept {
@@ -23,6 +29,8 @@ extern "C" int continuum_boundary_probe(int act, const char *said, const continu
             case CONTINUUM_PROBE_THROW: throw std::runtime_error(said);
             case CONTINUUM_PROBE_THROW_FOREIGN: throw act;
             case CONTINUUM_PROBE_NO_MEMORY: throw std::bad_alloc();
+            case CONTINUUM_PROBE_OUT_OF_RANGE: throw std::out_of_range(said);
+            case CONTINUUM_PROBE_OWN_TYPE: throw continuum_probe_failure(said);
         }
         throw std::logic_error("probe: an act this file does not know");
     });
