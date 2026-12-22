@@ -23,6 +23,13 @@ struct continuum_fresh {
     const char *targets;
     uint32_t seed;
     int32_t top_layers;
+    const char *path; // where the adapter is written; empty to measure only
+};
+
+// where a shadow's optimizer state is written, and the binding it is written under
+struct continuum_shadow_file {
+    const char *path;
+    const char *binding;
 };
 
 static void adapter_row(const char *device, const char *buffer_type, size_t bytes, bool host, void *data) {
@@ -41,8 +48,8 @@ static void optimizer_row(const llama_adapter_lora * /*shadow*/, const char *dev
 // Write a fresh adapter at `path` for every target the model has. With a `sink` it writes nothing and
 // reports each tensor's bytes there (common's dry run); without one it writes the file.
 // Returns a continuum_outcome; a throw's text is in `thrown` (every entry point below takes one, never null).
-extern "C" int continuum_lora_write_fresh(const llama_model *model, const char *path, const continuum_fresh *fresh,
-        const continuum_rows_sink *sink, continuum_thrown *thrown) noexcept {
+extern "C" int continuum_lora_write_fresh(const llama_model *model, const continuum_fresh *fresh, const continuum_rows_sink *sink,
+        continuum_thrown *thrown) noexcept {
     return continuum_guarded(*thrown, [&] {
         std::vector<std::string> named;
         const std::string targets(fresh->targets);
@@ -60,7 +67,7 @@ extern "C" int continuum_lora_write_fresh(const llama_model *model, const char *
         }
         auto *measure = sink != nullptr ? adapter_row : nullptr;
         void *data = const_cast<continuum_rows_sink *>(sink);
-        return common_lora_write_fresh(model, path, fresh->rank, fresh->alpha, named, fresh->seed, fresh->top_layers, measure, data);
+        return common_lora_write_fresh(model, fresh->path, fresh->rank, fresh->alpha, named, fresh->seed, fresh->top_layers, measure, data);
     });
 }
 
@@ -113,13 +120,13 @@ extern "C" int continuum_opt_in_place_cost(llama_context *ctx, llama_opt_params 
 // also records in its manifest). Returns a continuum_outcome (refused: the reason is llama_opt_failure's).
 // The file is closed whatever happens, and checked closed when it was written.
 extern "C" int continuum_opt_shadow_state_write_path(llama_context *ctx, const llama_adapter_lora *shadow,
-        const char *path, const char *binding, continuum_thrown *thrown) noexcept {
+        const continuum_shadow_file *file, continuum_thrown *thrown) noexcept {
     return continuum_guarded(*thrown, [&] {
-        std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(path, "wb"), &std::fclose);
-        if (!file) {
+        std::unique_ptr<FILE, int (*)(FILE *)> out(std::fopen(file->path, "wb"), &std::fclose);
+        if (!out) {
             return false;
         }
-        const bool written = llama_opt_shadow_state_write(ctx, shadow, file.get(), binding);
-        return std::fclose(file.release()) == 0 && written; // closed and checked on every path that returns
+        const bool written = llama_opt_shadow_state_write(ctx, shadow, out.get(), file->binding);
+        return std::fclose(out.release()) == 0 && written; // closed and checked on every path that returns
     });
 }

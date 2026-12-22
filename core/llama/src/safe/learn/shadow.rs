@@ -125,15 +125,24 @@ struct Fresh {
     targets: *const c_char,
     seed: u32,
     top_layers: i32,
+    /// where the adapter is written; empty to measure only
+    path: *const c_char,
+}
+
+/// Where a shadow's optimizer state is written, and the binding it is written under.
+#[repr(C)]
+struct ShadowFile {
+    path: *const c_char,
+    binding: *const c_char,
 }
 
 extern "C" {
-    fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    fn continuum_lora_write_fresh(model: *const sys::llama_model, fresh: *const Fresh, sink: *const Sink, thrown: *mut Thrown) -> c_int;
     fn continuum_adapter_file_finite(path: *const c_char, thrown: *mut Thrown) -> c_int;
     fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink, thrown: *mut Thrown) -> c_int;
     fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink, thrown: *mut Thrown) -> c_int;
     fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink, thrown: *mut Thrown) -> c_int;
-    fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, path: *const c_char, binding: *const c_char, thrown: *mut Thrown) -> c_int;
+    fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, file: *const ShadowFile, thrown: *mut Thrown) -> c_int;
 }
 
 /// What a boundary call did (learn_boundary.cpp `continuum_outcome`). A failure native code threw is
@@ -261,7 +270,7 @@ impl Model {
         let step = "measure_fresh_shadow";
         let fresh = FreshText::of(geometry, step)?;
         let empty = c_path(Path::new(""), step)?;
-        Measured::through(step, |sink, thrown| unsafe { continuum_lora_write_fresh(self.as_ptr(), empty.as_ptr(), &fresh.native(), sink, thrown) }, || LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model)".into() })
+        Measured::through(step, |sink, thrown| unsafe { continuum_lora_write_fresh(self.as_ptr(), &fresh.native(&empty), sink, thrown) }, || LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model)".into() })
     }
 
     /// Write a fresh shadow at `path`: it leaves the model's output unchanged until its first
@@ -270,7 +279,7 @@ impl Model {
         let step = "write_fresh_shadow";
         let fresh = FreshText::of(geometry, step)?;
         let path = c_path(path, step)?;
-        let native = Native::call(step, |thrown| unsafe { continuum_lora_write_fresh(self.as_ptr(), path.as_ptr(), &fresh.native(), std::ptr::null(), thrown) });
+        let native = Native::call(step, |thrown| unsafe { continuum_lora_write_fresh(self.as_ptr(), &fresh.native(&path), std::ptr::null(), thrown) });
         if let Some(failed) = native.failed(step) {
             return Err(failed);
         }
@@ -349,8 +358,8 @@ impl FreshText {
         Ok(Self { targets, rank, alpha: geometry.alpha, seed: geometry.seed, top_layers })
     }
 
-    fn native(&self) -> Fresh {
-        Fresh { rank: self.rank, alpha: self.alpha, targets: self.targets.as_ptr(), seed: self.seed, top_layers: self.top_layers }
+    fn native(&self, path: &CStr) -> Fresh {
+        Fresh { rank: self.rank, alpha: self.alpha, targets: self.targets.as_ptr(), seed: self.seed, top_layers: self.top_layers, path: path.as_ptr() }
     }
 }
 
@@ -396,7 +405,7 @@ impl Learner<'_, '_> {
         }
         let optimizer = c_path(&into.join("optimizer.gguf"), step)?;
         let binding = CString::new(binding).map_err(|_| LearnRefusal { step, message: "a binding with a NUL".into() })?;
-        let native = Native::call("shadow_state_write", |thrown| unsafe { continuum_opt_shadow_state_write_path(self.ctx.as_ptr(), adapter.ptr.as_ptr(), optimizer.as_ptr(), binding.as_ptr(), thrown) });
+        let native = Native::call("shadow_state_write", |thrown| unsafe { continuum_opt_shadow_state_write_path(self.ctx.as_ptr(), adapter.ptr.as_ptr(), &ShadowFile { path: optimizer.as_ptr(), binding: binding.as_ptr() }, thrown) });
         if let Some(failed) = native.failed("shadow_state_write") {
             return Err(failed);
         }
