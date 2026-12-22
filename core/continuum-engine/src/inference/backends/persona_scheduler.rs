@@ -359,6 +359,7 @@ pub struct Suspended {
 /// A started engine as its holders read it, both readable while its thread is stuck.
 #[derive(Clone)]
 pub struct Started {
+    pub(crate) progress: tokio::sync::watch::Receiver<Option<Progress>>,
     /// Latest answered turn window, published by the engine's record owner.
     pub(crate) answers: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
     /// Its lifecycle: `Ready` holds the geometry its context measured.
@@ -506,7 +507,7 @@ impl Scheduler {
     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The
     /// one place serving reads the window, the batch and the KV layout from.
     pub fn started(&self) -> Started {
-        Started { state: self.state.clone(), work: self.work.clone(), answers: self.snapshot() }
+        Started { state: self.state.clone(), work: self.work.clone(), answers: self.snapshot(), progress: self.progress() }
     }
 
     /// Enqueue a turn. Refused once the driver thread has exited.

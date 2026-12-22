@@ -148,6 +148,7 @@ pub use retirement_refusal::RetirementRefusal;
 mod prompt_cache_limit;
 pub use prompt_cache_limit::{PromptCacheLimit, PromptCacheRefusal};
 pub use control::{
+    Heartbeat,
     EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, EnsureOutcome,
     AdapterChangeRefusal, LlamaServerControl, LlamaServerError, OwnedEngineIdentity, OwnedRestoreSession,
     ObservedGeometry, OwnedServingTarget, Reconciling, ServingLifecycleCheck,

@@ -27,6 +27,10 @@ pub enum Doing {
     Starting,
     /// Waiting for a submission: it may wait for ever.
     Waiting,
+    /// Work is waiting for the output or recording stage to drain.
+    Backpressure,
+    /// Admitted turns are waiting for room on the lane.
+    AwaitingRoom,
     /// Admitting submissions, a stop's suspend among them.
     Admitting,
     Learning,
@@ -40,6 +44,16 @@ pub enum Doing {
 
 impl Doing {
     const KINDS: usize = Self::Stopping as usize + 1;
+
+    pub(super) fn parked(holding: bool, empty: bool) -> Self {
+        if holding {
+            Self::Backpressure
+        } else if empty {
+            Self::Waiting
+        } else {
+            Self::AwaitingRoom
+        }
+    }
 }
 
 /// One piece of work: what, since when, and the longest any finished piece of its kind took (of any kind, before one of
@@ -201,6 +215,25 @@ mod tests {
 
     fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
+    }
+
+    // A full stage or a turn waiting for room used to look like idle indefinitely.
+    #[test]
+    fn parked_demand_is_observable_but_an_idle_lane_never_overruns() {
+        let since = Instant::now();
+        for (holding, empty, expected) in [
+            (false, true, Doing::Waiting),
+            (true, true, Doing::Backpressure),
+            (true, false, Doing::Backpressure),
+            (false, false, Doing::AwaitingRoom),
+        ] {
+            let doing = Doing::parked(holding, empty);
+            assert_eq!(doing, expected);
+            let work = Work { doing, since, longest: Some(secs(2)) };
+            let later = since + secs(3);
+            assert_eq!(work.outlasted(later).is_some(), doing != Doing::Waiting);
+            assert_eq!(matches!(judge(&work, None, later), Judged::Say { .. }), doing != Doing::Waiting);
+        }
     }
 
     // what this catches (the M5, 2026-12-17 09:22Z): a step that never returns, silent because only a returned refusal
