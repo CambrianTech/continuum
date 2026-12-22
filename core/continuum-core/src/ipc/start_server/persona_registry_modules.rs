@@ -92,6 +92,9 @@ pub(super) fn register_persona_registry_modules(
     // The shared channel-element cache is rebuildable (airc is the record): RAM sizes it, it sheds
     // least recently used first under pressure, never an entry cap of ours.
     crate::cognition::channel_substrate::global_channel_element_cache().register(pressure_monitor);
+    // So is every embedding (the embedder computes it again): the one content-addressed cache
+    // sheds by RAM the same way, never an entry cap.
+    crate::ai::embedding::global_embedding_cache().register(pressure_monitor);
     let mind_results = Arc::new(crate::cognition::persona_workspace::MindResultsReporter::new(
         crate::cognition::persona_workspace::global(),
         pressure_monitor.subscribe(),

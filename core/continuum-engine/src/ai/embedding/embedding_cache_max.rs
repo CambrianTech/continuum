@@ -1,10 +1,5 @@
 use super::*;
-
-/// Soft bound on the global embedding cache so a long-lived grid node servicing a
-/// busy room can't grow it without limit (the substrate's pressure doctrine — an
-/// unbounded hot-path cache is a leak at scale). On overflow we evict one
-/// arbitrary entry; a proper LRU / `PagedResourcePool` tie-in is the follow-up.
-pub(super) const EMBEDDING_CACHE_MAX: usize = 20_000;
+use continuum_kernel::system_resources::memory_pressure::{ByteSized, ShedLru};
 
 /// Why a provider gave no vector for a text. Its relevance is UNKNOWN, never zero: a consumer that
 /// scores it as a cosine of 0 calls a memory irrelevant because the embedder had no room (the M5,
@@ -246,16 +241,30 @@ impl EmbeddingProvider for LexicalEmbedder {
 /// persona (exactly like a vision description or an STT transcript): 14 personas
 /// in a room reuse ONE embedding per message, never 14. Keyed by (embedding
 /// space, content) so vectors from different embedders never collide — cosine
-/// across spaces is arithmetic nonsense. Global + shared; the hot path is a
-/// `DashMap::get`. Optimization-first: the sharing is the seam, not a later pass.
+/// across spaces is arithmetic nonsense. Global + shared. Every vector is rebuildable (the embedder
+/// computes it again), so RAM sizes the cache: it answers to the memory pressure monitor and sheds
+/// least recently used first, never an entry count of ours (it held at most 20,000 and evicted an
+/// arbitrary entry past that, until 2026-12-22).
 pub struct EmbeddingCache {
-    pub(super) map: DashMap<u64, Vec<f32>>,
+    vectors: Arc<ShedLru<u64, CachedVector>>,
+}
+
+/// One cached vector; its bytes are what shedding it gives back.
+pub(super) struct CachedVector(pub(super) Vec<f32>);
+
+impl ByteSized for CachedVector {
+    fn byte_size(&self) -> u64 {
+        (self.0.len() * std::mem::size_of::<f32>()) as u64
+    }
 }
 
 impl Default for EmbeddingCache {
     fn default() -> Self {
         Self {
-            map: DashMap::new(),
+            vectors: Arc::new(ShedLru::new(
+                "embedding_cache",
+                continuum_kernel::system_resources::MemoryPriority::Background,
+            )),
         }
     }
 }
@@ -263,6 +272,21 @@ impl Default for EmbeddingCache {
 impl EmbeddingCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Answer to the memory pressure monitor: it reads this cache's bytes and asks it to shed.
+    pub fn register(&self, monitor: &continuum_kernel::system_resources::MemoryPressureMonitor) {
+        self.vectors.register(monitor);
+    }
+
+    /// The cached vector for `key` (marking it used), or `None`.
+    pub(super) fn get(&self, key: u64) -> Option<Vec<f32>> {
+        self.vectors.get(&key).map(|cached| cached.0.clone())
+    }
+
+    /// Keep a copy of `vector` under `key`; one already there wins.
+    pub(super) fn insert(&self, key: u64, vector: &[f32]) {
+        self.vectors.insert_if_absent(key, CachedVector(vector.to_vec()));
     }
 
     /// FNV-1a-64 over `provider_id \0 text` — keys the vector to its embedding
@@ -285,95 +309,57 @@ impl EmbeddingCache {
 
     /// Number of vectors currently cached.
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.vectors.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.vectors.is_empty()
     }
 
-    /// Serialize the cache to a compact, dep-free binary snapshot at `path`
-    /// (atomic: write a sibling temp file, then rename). This is what lets a
-    /// content's vector survive a core restart — the difference between
-    /// re-embedding 375 memories (and re-fighting for VRAM) on every boot and a
-    /// warm cache that embeds each unique content ONCE, ever. Format, all
-    /// little-endian: `[u64 count]` then per entry `[u64 key][u32 dim][dim × f32]`.
-    /// Best-effort: the caller treats a failure as a warn, never fatal — a lost
-    /// snapshot just means the cache rebuilds by re-embedding.
+    /// Write the cache as one binary snapshot at `path` through the durable writer (staged beside
+    /// it, synced, renamed: a reader sees the old snapshot or the new one, never a torn write).
+    /// This is what lets a content's vector survive a core restart: each unique content embeds
+    /// once, not again (and against the lane for VRAM) on every boot. Format, all little-endian:
+    /// `[u64 count]` then per entry `[u64 key][u32 dim][dim × f32]`.
     pub fn snapshot_to(&self, path: &std::path::Path) -> std::io::Result<usize> {
-        use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("bin.tmp");
-        let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        // Snapshot the keys first so the count matches the bytes even if the map
-        // grows during the write (a concurrent insert simply lands in the next
-        // snapshot). Iterating clones under DashMap's per-shard locks — brief.
-        let entries: Vec<(u64, Vec<f32>)> = self
-            .map
-            .iter()
-            .map(|e| (*e.key(), e.value().clone()))
-            .collect();
-        w.write_all(&(entries.len() as u64).to_le_bytes())?;
-        for (key, vec) in &entries {
-            w.write_all(&key.to_le_bytes())?;
-            w.write_all(&(vec.len() as u32).to_le_bytes())?;
-            for f in vec {
-                w.write_all(&f.to_le_bytes())?;
+        let entries = self.vectors.entries();
+        let width: usize = entries.iter().map(|(_, cached)| 12 + cached.0.len() * 4).sum();
+        let mut bytes = Vec::with_capacity(8 + width);
+        bytes.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        for (key, cached) in &entries {
+            bytes.extend_from_slice(&key.to_le_bytes());
+            bytes.extend_from_slice(&(cached.0.len() as u32).to_le_bytes());
+            for value in &cached.0 {
+                bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
-        w.flush()?;
-        drop(w);
-        std::fs::rename(&tmp, path)?;
+        continuum_host::durable::write_replace(path, &bytes)?;
         Ok(entries.len())
     }
 
-    /// Load a snapshot written by [`snapshot_to`] into the map (additive; honors
-    /// the [`EMBEDDING_CACHE_MAX`] cap; skips a truncated tail rather than
-    /// failing). A missing file is `Ok(0)` — first boot, nothing to warm from.
-    /// Returns the count loaded.
+    /// Load a snapshot written by [`snapshot_to`] (additive). A missing file is `Ok(0)`: first boot,
+    /// nothing to warm from. The snapshot is written whole or not at all, so a short one is a damaged
+    /// file: the entries before the damage load and the rest re-embed on use. Returns the count loaded.
     pub fn load_from(&self, path: &std::path::Path) -> std::io::Result<usize> {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e),
         };
-        let mut pos = 0usize;
-        let take = |pos: &mut usize, n: usize| -> Option<&[u8]> {
-            if *pos + n > bytes.len() {
-                return None;
-            }
-            let s = &bytes[*pos..*pos + n];
-            *pos += n;
-            Some(s)
-        };
-        let count = match take(&mut pos, 8) {
-            Some(b) => u64::from_le_bytes(b.try_into().unwrap()) as usize,
-            None => return Ok(0),
+        let Some((count, mut rest)) = bytes.split_first_chunk::<8>() else {
+            return Ok(0);
         };
         let mut loaded = 0usize;
-        for _ in 0..count {
-            if self.map.len() >= EMBEDDING_CACHE_MAX {
-                break;
-            }
-            let key = match take(&mut pos, 8) {
-                Some(b) => u64::from_le_bytes(b.try_into().unwrap()),
-                None => break, // truncated tail — keep what parsed
-            };
-            let dim = match take(&mut pos, 4) {
-                Some(b) => u32::from_le_bytes(b.try_into().unwrap()) as usize,
-                None => break,
-            };
-            let raw = match take(&mut pos, dim * 4) {
-                Some(b) => b,
-                None => break,
-            };
-            let vec: Vec<f32> = raw
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                .collect();
-            self.map.insert(key, vec);
+        for _ in 0..u64::from_le_bytes(*count) {
+            let Some((key, after_key)) = rest.split_first_chunk::<8>() else { break };
+            let Some((dim, after_dim)) = after_key.split_first_chunk::<4>() else { break };
+            let Some((raw, after_vector)) = after_dim.split_at_checked(u32::from_le_bytes(*dim) as usize * 4) else { break };
+            rest = after_vector;
+            let vector = raw.chunks_exact(4).filter_map(|value| value.first_chunk::<4>()).map(|value| f32::from_le_bytes(*value)).collect();
+            self.vectors.insert_if_absent(u64::from_le_bytes(*key), CachedVector(vector));
             loaded += 1;
         }
         Ok(loaded)
@@ -439,7 +425,7 @@ pub fn global_embedding_cache() -> Arc<EmbeddingCache> {
 }
 
 /// Wraps any [`EmbeddingProvider`] with the content-addressed cache. `embed` is a
-/// `DashMap::get` on the hot path; the inner provider (lexical now; neural / grid
+/// cache hit on the hot path; the inner provider (lexical now; neural / grid
 /// later) fires ONLY on a miss, and the result is shared with every other persona
 /// that embeds the same content. This is how "compute once per element, reuse
 /// across 14 personas" is enforced structurally.
@@ -482,8 +468,8 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
 
     async fn embed(&self, text: &str) -> Embedded {
         let key = EmbeddingCache::key(self.inner.id(), text);
-        if let Some(v) = self.cache.map.get(&key) {
-            return Ok(v.clone()); // hot path: sync map hit, the async cost is paid once
+        if let Some(v) = self.cache.get(key) {
+            return Ok(v); // hot path: a map hit, the async cost is paid once
         }
         let v = self.inner.embed(text).await;
         self.remember(key, &v);
@@ -492,7 +478,7 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
 
     async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         let keys: Vec<_> = texts.iter().map(|t| EmbeddingCache::key(self.inner.id(), t)).collect();
-        let mut out: Vec<Option<Embedded>> = keys.iter().map(|k| self.cache.map.get(k).map(|v| Ok(v.clone()))).collect();
+        let mut out: Vec<Option<Embedded>> = keys.iter().map(|k| self.cache.get(*k).map(Ok)).collect();
         let misses: Vec<usize> = (0..texts.len()).filter(|&i| out[i].is_none()).collect();
         if !misses.is_empty() {
             let batch: Vec<String> = misses.iter().map(|&i| texts[i].clone()).collect();
@@ -513,35 +499,14 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
 
 impl CachingEmbeddingProvider {
     /// Store one computed vector under its content key: the ONE insert, shared by `embed`
-    /// and `embed_many`, so the failure rule and the eviction lock discipline below live once.
+    /// and `embed_many`, so the failure rule lives once.
     pub(super) fn remember(&self, key: u64, v: &Embedded) {
         // NEVER cache a failed embed: a transient refusal kept here would become a permanent verdict
         // for this content across every persona, never re-attempted. The next miss retries it.
         let Ok(v) = v else {
             return;
         };
-        // Bound memory: evict one arbitrary entry on overflow before inserting a
-        // genuinely new key. Hot/recent content re-populates on its next miss.
-        //
-        // LOCK DISCIPLINE (#368-family stall, 2026-08-08): the victim key MUST be
-        // bound by its own `let` so the `iter()` guard (a shard READ lock) is
-        // dropped at that statement's end. The previous form put the iterator
-        // temporary inside an `if let` scrutinee, where it lives for the WHOLE
-        // block — so `remove` waited forever on the same shard's WRITE lock.
-        // Self-deadlock, reachable only when the cache is FULL, which is why it
-        // slept until the cache first hit EMBEDDING_CACHE_MAX in production:
-        // from then on every novel embed parked its task permanently, and since
-        // recall embeds inside every turn, the entire citizenry went silent one
-        // turn at a time (sampled live: 100% parked in lock_exclusive_slow under
-        // DashMap::remove). dashmap's own docs: never call `remove` while
-        // holding any reference into the map.
-        if !self.cache.map.contains_key(&key) && self.cache.map.len() >= EMBEDDING_CACHE_MAX {
-            let victim = self.cache.map.iter().next().map(|e| *e.key());
-            if let Some(victim) = victim {
-                self.cache.map.remove(&victim);
-            }
-        }
-        self.cache.map.insert(key, v.to_vec());
+        self.cache.insert(key, v);
     }
 }
 

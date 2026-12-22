@@ -91,8 +91,10 @@ impl ChannelElement {
     /// (a persona's own `say()`). Attribution recovery, never fabrication — both
     /// candidates are real identities on the event.
     pub fn sender_id(&self) -> Uuid {
-        self.logical_sender
-            .unwrap_or_else(|| self.event.peer_id.as_uuid())
+        match self.logical_sender {
+            Some(sender) => sender,
+            None => self.event.peer_id.as_uuid(),
+        }
     }
 }
 

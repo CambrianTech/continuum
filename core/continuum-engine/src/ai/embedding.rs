@@ -22,7 +22,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use dashmap::DashMap;
 
 use crate::ai::adapter::AIProviderAdapter;
 use crate::ai::types::{EmbeddingInput, EmbeddingRequest};

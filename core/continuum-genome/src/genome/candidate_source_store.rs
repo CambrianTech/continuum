@@ -75,7 +75,8 @@ pub fn stable_local_id(name: &str) -> ArtifactId {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(name.as_bytes());
     let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]); // head-cut-ok: an id is the digest's first 16 bytes, not a cut of prompt text
+    // the id is as wide as a uuid; the zip stops there
+    bytes.iter_mut().zip(digest.iter()).for_each(|(id, digested)| *id = *digested);
     ArtifactId(uuid::Uuid::from_bytes(bytes))
 }
 

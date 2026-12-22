@@ -33,30 +33,22 @@ fn default_k() -> usize {
     10
 }
 
-/// A measured null is usable only if unrelated pairs actually SPREAD: a space whose
-/// unrelated cosines all land on one value has no scale to judge significance
-/// against, and `mean + k·std` collapses onto the mean — every pair sharing one
-/// token clears it. The lexical fallback (`lexical-fnv-tf`) measures ≈ (0, 0) by
-/// construction (disjoint vocabularies share no buckets), so on a node whose
-/// embedder resolved to it (the Intel tier: 8,768 `recall.embedder.resolved
-/// kind=lexical` in one day — Cormac, #4140 review) a z-gate would group almost
-/// everything. Below this spread the embedder is UNCALIBRATED for this purpose.
-pub const MIN_NULL_STD: f32 = 0.01;
-
-/// The gate an embedder supports, named on every result: a SEMANTIC space with a
-/// usable null carries its `(mean, std)`; anything else is `uncalibrated` and
-/// carries none. Non-semantic (token-overlap) spaces are uncalibrated whatever
-/// their null: measured, `lexical-fnv-tf` has real spread AND scores two distinct
-/// cards at 0.70 on shared stopwords — the null is honest and the space still
-/// cannot say "the same".
+/// The gate an embedder supports, named on every result: a SEMANTIC space whose measured null
+/// SPREADS carries its `(mean, std)`; anything else is `uncalibrated` and carries none.
+///
+/// Spread: a space whose unrelated cosines all land on one value has no scale to judge
+/// significance against (z is undefined at std 0). Semantic: a token-overlap space is
+/// uncalibrated whatever its null. `lexical-fnv-tf` measures ≈ (0, 0) by construction (the Intel
+/// tier resolved to it 8,768 times in one day, Cormac on #4140), and where it spreads it still
+/// scores two distinct cards at 0.70 on shared stopwords. A fixed 0.01 spread floor stood beside
+/// the semantic test until 2026-12-22; the measured neural null spreads ≈ 0.09-0.10 (the M5).
 pub fn gate_for(embedder: &dyn EmbeddingProvider) -> (&'static str, Option<(f32, f32)>) {
     match embedder.unrelated_null() {
-        Some((mean, std)) if embedder.is_semantic() && std >= MIN_NULL_STD => {
-            ("z", Some((mean, std)))
-        }
+        Some((mean, std)) if embedder.is_semantic() && std.is_finite() && std > 0.0 => ("z", Some((mean, std))),
         _ => ("uncalibrated", None),
     }
 }
+
 /// The embedder gave no vector for `what`: the command fails loudly, never scoring an unknown as
 /// a cosine of 0. Shared by `similar` and `groups`.
 pub fn unembedded(embedder: &dyn EmbeddingProvider, what: &str, unavailable: crate::ai::embedding::EmbedUnavailable) -> CommandError {

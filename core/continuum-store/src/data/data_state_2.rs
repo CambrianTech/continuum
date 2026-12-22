@@ -49,35 +49,28 @@ impl DataState {
 
         let (scope, adapter) = self.adapter_with_identity(handle).await?;
 
-        // Query all records from collection
-        let query = StorageQuery {
-            collection: collection.to_string(),
-            filter: filter.clone(),
-            ..Default::default()
-        };
-        let query_result = adapter.query(query).await;
-        if !query_result.success {
-            return Err(query_result
-                .error
-                .unwrap_or_else(|| "Query failed".to_string()));
-        }
-
-        let records = query_result.data.unwrap_or_default();
-        let total = records.len();
+        let mut total = 0usize;
         let mut processed = 0usize;
         let mut failed = 0usize;
         let mut skipped = 0usize;
 
-        log_info!(
-            "data",
-            "vector/backfill",
-            "Starting backfill for {} records in {}",
-            total,
-            collection
-        );
+        log_info!("data", "vector/backfill", "Starting backfill of {}", collection);
 
-        // Process in batches for memory efficiency
-        for chunk in records.chunks(batch_size) {
+        // One page of the caller's batch size at a time, never the whole collection in RAM. A write
+        // here changes a record's embedding, never its place in the collection, so the offset holds.
+        loop {
+            let page = StorageQuery {
+                collection: collection.to_string(),
+                filter: filter.clone(),
+                limit: Some(batch_size),
+                offset: Some(total),
+                ..Default::default()
+            };
+            let chunk = adapter.query(page).await.into_data().map_err(|failure| failure.to_string())?;
+            if chunk.is_empty() {
+                break;
+            }
+            total += chunk.len();
             // Collect texts that need embeddings
             let mut texts_to_embed: Vec<(usize, &str)> = Vec::new();
 
@@ -212,7 +205,7 @@ impl DataState {
                 filter: params.filter.clone(),
                 ..Default::default()
             };
-            adapter.count(count_query).await.data.unwrap_or(0) as u64
+            adapter.count(count_query).await.into_data().map_err(|failure| failure.to_string())? as u64
         } else {
             0
         };
@@ -387,12 +380,7 @@ impl DataState {
             ..Default::default()
         };
 
-        let result = adapter.query(query).await;
-        if !result.success {
-            return Err(result.error.unwrap_or_else(|| "Query failed".to_string()));
-        }
-
-        let mut records = result.data.unwrap_or_default();
+        let mut records = adapter.query(query).await.into_data().map_err(|failure| failure.to_string())?;
         let new_has_more = records.len() > page_size;
         if new_has_more {
             records.truncate(page_size);

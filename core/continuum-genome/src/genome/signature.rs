@@ -57,6 +57,20 @@ const SUBSPACE_MIN_CLUSTER_SIZE: usize = 3;
 /// wire/cards, so its size is bounded. Largest clusters win the seats.
 const MAX_SUBSPACES: usize = 4;
 
+/// Why a signature was not minted: a caller matches on it; `Display` gives the words.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MintRefusal {
+    /// A signature minted from nothing would route by noise.
+    #[error("gene signature mint refused: empty corpus (routing by noise)")]
+    EmptyCorpus,
+    #[error("embedder '{embedder}' returned {got} vectors for {asked} texts — refusing a corrupt signature")]
+    Miscounted { embedder: String, asked: usize, got: usize },
+    #[error("embedder '{embedder}' gave no vector for a corpus text ({unavailable}) — refusing a partial signature")]
+    Unembedded { embedder: String, unavailable: crate::ai::embedding::EmbedUnavailable },
+    #[error("embedder '{embedder}' returned {got} dims (declared {declared}) — refusing a corrupt signature")]
+    WrongDimensions { embedder: String, declared: usize, got: usize },
+}
+
 /// A gene's computed identity in embedding space. See the module docs.
 /// `PartialEq` (never `Eq`: f32) so layer structs comparing themselves can hold one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,9 +130,9 @@ impl GeneSignature {
         corpus: CorpusRef,
         embedder: &Arc<dyn EmbeddingProvider>,
         now_ms: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MintRefusal> {
         if corpus_texts.is_empty() {
-            return Err("gene signature mint refused: empty corpus (routing by noise)".into());
+            return Err(MintRefusal::EmptyCorpus);
         }
         let started = std::time::Instant::now();
         // One batched pass over the corpus (card d157d382): text by text cost a call and a
@@ -133,23 +147,15 @@ impl GeneSignature {
             "a gene signature's corpus was embedded"
         );
         if embeddings.len() != corpus_texts.len() {
-            return Err(format!(
-                "embedder '{}' returned {} vectors for {} texts — refusing a corrupt signature",
-                embedder.id(),
-                embeddings.len(),
-                corpus_texts.len()
-            ));
+            return Err(MintRefusal::Miscounted { embedder: embedder.id().to_owned(), asked: corpus_texts.len(), got: embeddings.len() });
         }
         // A corpus text with no vector is refused, never minted into the centroid as zeros.
-        let embeddings: Vec<Vec<f32>> = embeddings.into_iter().collect::<Result<_, _>>().map_err(|unavailable| {
-            format!("embedder '{}' gave no vector for a corpus text ({unavailable}) — refusing a partial signature", embedder.id())
-        })?;
+        let embeddings: Vec<Vec<f32>> = embeddings
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(|unavailable| MintRefusal::Unembedded { embedder: embedder.id().to_owned(), unavailable })?;
         if let Some(e) = embeddings.iter().find(|e| e.len() != dim) {
-            return Err(format!(
-                "embedder '{}' returned {} dims (declared {dim}) — refusing a corrupt signature",
-                embedder.id(),
-                e.len()
-            ));
+            return Err(MintRefusal::WrongDimensions { embedder: embedder.id().to_owned(), declared: dim, got: e.len() });
         }
         // Centroid: mean of (already-normalized) embeddings, re-normalized.
         let mut centroid = vec![0.0f32; dim];
@@ -262,8 +268,8 @@ impl SignatureStore {
         }
     }
 
-    /// Stamp (insert or replace) one gene's signature and persist atomically
-    /// (tmp + rename — a crash never leaves a torn store).
+    /// Stamp (insert or replace) one gene's signature and persist through the durable writer
+    /// (staged, synced, renamed: a crash never leaves a torn store).
     pub fn stamp_at(
         path: &std::path::Path,
         gene_path: &str,
@@ -274,10 +280,8 @@ impl SignatureStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         }
-        let tmp = path.with_extension("json.tmp");
-        let text = serde_json::to_string_pretty(&store).map_err(|e| format!("serialize: {e}"))?;
-        std::fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+        let text = serde_json::to_vec_pretty(&store).map_err(|e| format!("serialize: {e}"))?; // boundary: disk, the gene signature store's file format
+        continuum_host::durable::write_replace(path, &text).map_err(|e| format!("write {}: {e}", path.display()))
     }
 }
 
@@ -322,7 +326,7 @@ mod tests {
         let err = GeneSignature::mint(&[], corpus_ref(), &embedder, 1_000)
             .await
             .expect_err("empty corpus must refuse");
-        assert!(err.contains("empty corpus"), "{err}");
+        assert_eq!(err, MintRefusal::EmptyCorpus);
     }
 
     // what this catches (card d157d382, the 5090 2026-10-10): a signature minted text by

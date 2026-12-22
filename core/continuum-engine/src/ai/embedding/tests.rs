@@ -26,8 +26,8 @@
         let kb = EmbeddingCache::key("qwen3-embedding-0.6b", "a heron in the shallows");
         let va = vec![0.1f32, -0.2, 0.3, 0.4];
         let vb = vec![1.0f32, 2.0, 3.0];
-        src.map.insert(ka, va.clone());
-        src.map.insert(kb, vb.clone());
+        src.insert(ka, &va);
+        src.insert(kb, &vb);
 
         let path = std::env::temp_dir().join("continuum-embcache-roundtrip.bin");
         let _ = std::fs::remove_file(&path);
@@ -36,8 +36,8 @@
         // A fresh cache (the "restarted" process) warms from the snapshot.
         let dst = EmbeddingCache::new();
         assert_eq!(dst.load_from(&path).unwrap(), 2);
-        assert_eq!(dst.map.get(&ka).map(|e| e.clone()), Some(va));
-        assert_eq!(dst.map.get(&kb).map(|e| e.clone()), Some(vb));
+        assert_eq!(dst.get(ka), Some(va));
+        assert_eq!(dst.get(kb), Some(vb));
 
         // Missing file (first boot) → Ok(0), not an error.
         let _ = std::fs::remove_file(&path);
@@ -476,46 +476,3 @@
         );
     }
 
-    // what this catches (regression for the 2026-08-08 civilization-wide stall):
-    // CachingEmbeddingProvider's overflow eviction self-deadlocked — the
-    // `iter()` shard READ guard lived for the whole `if let` block (scrutinee
-    // temporary lifetime), so `remove` parked forever on the same shard's WRITE
-    // lock. Reachable ONLY when the cache is at EMBEDDING_CACHE_MAX, so it
-    // slept until production filled 20k entries — then every novel embed hung
-    // its task, recall embeds inside every turn, and all four citizens went
-    // silent (sampled live: 100% parked in lock_exclusive_slow). This test
-    // fills a PRIVATE cache to the cap and embeds one novel text under a
-    // timeout: pre-fix it deadlocks (timeout fires), post-fix it evicts and
-    // returns in microseconds.
-    #[tokio::test]
-    async fn full_cache_eviction_does_not_self_deadlock() {
-        struct Tiny;
-        #[async_trait::async_trait]
-        impl EmbeddingProvider for Tiny {
-            fn id(&self) -> &str {
-                "tiny-test-embedder"
-            }
-            fn dim(&self) -> usize {
-                2
-            }
-            async fn embed(&self, _text: &str) -> Embedded {
-                Ok(vec![0.5, -0.5])
-            }
-        }
-        let cache = Arc::new(EmbeddingCache::new());
-        for i in 0..EMBEDDING_CACHE_MAX {
-            cache.map.insert(i as u64, vec![0.0, 0.0]);
-        }
-        let provider = CachingEmbeddingProvider::with_cache(Arc::new(Tiny), cache.clone());
-        let v = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            provider.embed("a text the full cache has never seen"),
-        )
-        .await
-        .expect("full-cache embed must not deadlock on its own eviction");
-        assert_eq!(v, Ok(vec![0.5, -0.5]));
-        assert!(
-            cache.map.len() <= EMBEDDING_CACHE_MAX,
-            "eviction kept the cache bounded"
-        );
-    }

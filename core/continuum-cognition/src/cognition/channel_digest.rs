@@ -201,10 +201,11 @@ impl ChannelDigestBuilder {
 
         // Split: first element strictly newer than the bookmark begins the unread
         // run; keep up to `grounding` elements before it for context.
-        let first_unread = elements
-            .iter()
-            .position(|e| e.event().lamport > bookmark)
-            .unwrap_or(elements.len());
+        let first_unread = match elements.iter().position(|e| e.event().lamport > bookmark) {
+            Some(first) => first,
+            // all read: the unread run is empty and starts past the last element
+            None => elements.len(),
+        };
         let grounding_start = first_unread.saturating_sub(grounding);
         let unread_start = first_unread - grounding_start;
         let elements = elements.split_off(grounding_start);

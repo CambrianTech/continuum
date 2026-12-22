@@ -109,12 +109,11 @@ pub async fn group_texts(
         _ if min_similarity > 0.0 => ("threshold", min_similarity),
         _ => {
             return Err(CommandError::Invalid(format!(
-                "embedder '{}' has no usable unrelated-null (spread below {}): grouping \
+                "embedder '{}' has no usable unrelated-null (not a semantic space, or no spread): grouping \
                  refused — a floor borrowed from another space would merge distinct items. \
                  Pass `minSimilarity` explicitly to group at a raw cosine you take \
                  responsibility for.",
-                embedder.id(),
-                super::similar::MIN_NULL_STD
+                embedder.id()
             )))
         }
     };
