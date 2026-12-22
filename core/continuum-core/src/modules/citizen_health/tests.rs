@@ -49,6 +49,26 @@
             verdict(&h(16, 8, 0, 0)),
             Verdict::Idle { resident: 16 }
         );
+        // NO ACTS IS NOT NO WORK (the M5 2026-12-22 23:21Z hour: 4 residents, 72 landed of 74
+        // generations, 0 acts, read "IDLE: no acts observed"). Each case below has 0 acts.
+        let answered = CitizenHealth { generations: 74, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&answered), Verdict::Generating { resident: 4, generations: 74 });
+        assert!(line(&answered, &verdict(&answered)).contains("GENERATING: 74 generations for 4 residents"));
+        let learned = CitizenHealth { learning: LearningHour { boundaries_processed: 2, ..LearningHour::default() }, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&learned), Verdict::Learning { resident: 4, boundaries: 2, submissions: 0 });
+        // Every turn waited and none reached the model: STARVED, which IDLE used to hide.
+        let waited = CitizenHealth { lane_starved: 9, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&waited), Verdict::Starved { resident: 4, lanes: 1 });
+        // Every generation reaped in flight: DROPPING, which IDLE used to hide.
+        let reaped = CitizenHealth { generations: 6, generations_dropped: 6, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&reaped), Verdict::Dropping { dropped: 6, generations: 6 });
+        // Progress beside starvation: a waiting turn or two against an hour of answers is not
+        // starved; more waiting turns than answers is.
+        let busy = CitizenHealth { generations: 74, lane_starved: 3, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&busy), Verdict::Generating { resident: 4, generations: 74 });
+        let behind = CitizenHealth { generations: 5, lane_starved: 9, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&behind), Verdict::Starved { resident: 4, lanes: 1 });
+        assert!(line(&behind, &verdict(&behind)).contains("9 turns never reached the model against 5 that did (5 generations, 0 acts)"));
         assert_eq!(verdict(&h(16, 8, 39, 4)), Verdict::Healthy);
         // The first receipt the core ever posted (00:01Z 2026-09-15): 16 residents,
         // 6 lanes, 37 acts, 2 writes — it said "healthy". It is SLOW (on 8 lanes; on 6 it

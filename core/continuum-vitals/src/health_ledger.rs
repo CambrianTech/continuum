@@ -527,10 +527,18 @@ pub enum Verdict {
     Dropping { dropped: u64, generations: u64 },
     /// Acts without writes: reading and re-orienting, never delivering.
     Reading { acts: u64 },
-    /// Residents, no acts observed in the window. Observational only: zero acts names no
-    /// cause (she may hold a card while inference, tools or context stall), and no
-    /// benchmark round is "owed" an idle roster (no harness, Joel 2026-10-19).
+    /// Residents, and NOTHING measured happened: no tool act, no generation, no turn waiting
+    /// for the model, no learning. Each of those is counted at its own seam every hour, so this
+    /// is a measured zero. Observational only: no benchmark round is "owed" an idle roster (no
+    /// harness, Joel 2026-10-19).
     Idle { resident: u64 },
+    /// The model answered, and no tool act followed: the minds spoke, thought or chose rest
+    /// without acting. The M5 2026-12-22 23:21Z hour landed 72 of 74 generations with 0 acts
+    /// and read "IDLE: no acts observed", while the engine served them all.
+    Generating { resident: u64, generations: u64 },
+    /// No generation and no act, but learning moved: staged credit, a settled outcome, or a
+    /// consolidation boundary finished.
+    Learning { resident: u64, boundaries: u64, submissions: u64 },
     /// Writes happen, but too few for the roster: fewer than one write per
     /// [`RESIDENTS_PER_WRITE_HOUR`] residents in the hour.
     Slow { writes: u64, resident: u64 },
@@ -555,6 +563,8 @@ impl Verdict {
             Verdict::Dropping { .. } => "dropping",
             Verdict::Reading { .. } => "reading",
             Verdict::Idle { .. } => "idle",
+            Verdict::Generating { .. } => "generating",
+            Verdict::Learning { .. } => "learning",
             Verdict::Slow { .. } => "slow",
             Verdict::Empty { .. } => "empty",
             Verdict::Held { .. } => "held",
@@ -587,15 +597,15 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     if h.resident == 0 {
         return Verdict::Empty { lanes: h.lanes, lanes_granted: h.lanes_granted };
     }
-    if h.acts == 0 {
-        return Verdict::Idle { resident: h.resident };
-    }
     // STARVED IS MEASURED, NEVER A RATIO (Joel, 2026-11-22: "Remember we're one slot"). Many
     // minds share one slot by switching their KV in and out between frames, so minds per lane
     // says nothing; a starved roster is one whose turns did not reach the model: more turns
-    // that never reached it than acts that did, the window's own counts (as DROPPING is).
+    // that never reached it than turns that did, the window's own counts (as DROPPING is). A
+    // turn that reached the model is a generation, whether or not a tool act followed, so the
+    // reached side is the larger of the two: an hour of answers without acts is not starved by
+    // one waiting turn, and an hour of waiting turns with no acts at all still is.
     // SUSTAINED, NOT PEAK (card `6d444769`): the variants carry the lanes the hour held.
-    if h.lane_starved > h.acts {
+    if h.lane_starved > h.acts.max(h.generations) {
         return match h.knee {
             Some(knee) if h.lanes_sustained >= knee => {
                 Verdict::AtKnee { resident: h.resident, lanes: h.lanes_sustained, knee }
@@ -610,6 +620,24 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     // "Reading, 0 writes" (Cormac on #5713). Derived from the window's own generations.
     if h.generations_dropped > h.generations.saturating_sub(h.generations_dropped) {
         return Verdict::Dropping { dropped: h.generations_dropped, generations: h.generations };
+    }
+    // NO ACTS IS NOT NO WORK. Starvation (turns that never reached the model) and dropping (work
+    // thrown away) are judged above for an hour without acts too: a roster whose every turn
+    // waited, or whose every generation was reaped, has 0 acts and must not read IDLE. Below
+    // them, an hour without acts is named by what it did do, from the inference and learning
+    // seams; IDLE is left for an hour in which none of them moved.
+    if h.acts == 0 {
+        if h.generations > 0 {
+            return Verdict::Generating { resident: h.resident, generations: h.generations };
+        }
+        if h.learning != LearningHour::default() {
+            return Verdict::Learning {
+                resident: h.resident,
+                boundaries: h.learning.boundaries_processed,
+                submissions: h.learning.submissions_staged,
+            };
+        }
+        return Verdict::Idle { resident: h.resident };
     }
     if h.writes == 0 {
         return Verdict::Reading { acts: h.acts };
@@ -644,8 +672,8 @@ pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
         Verdict::Healthy => "healthy".to_string(),
         Verdict::Starved { resident, lanes } => {
             format!(
-                "STARVED: {} turns never reached the model against {} acts, {resident} minds on {lanes} slots — switching owes them turns",
-                h.lane_starved, h.acts
+                "STARVED: {} turns never reached the model against {} that did ({} generations, {} acts), {resident} minds on {lanes} slots — switching owes them turns",
+                h.lane_starved, h.acts.max(h.generations), h.generations, h.acts
             )
         }
         Verdict::AtKnee { resident, lanes, knee } => format!(
@@ -660,7 +688,15 @@ pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
         Verdict::Reading { acts } => {
             format!("READING: {acts} acts, no writes — the progress note / governor owes a delivery")
         }
-        Verdict::Idle { resident } => format!("IDLE: {resident} resident, no acts observed in this window"),
+        Verdict::Idle { resident } => format!(
+            "IDLE: {resident} resident, no acts, generations, waiting turns or learning in this window"
+        ),
+        Verdict::Generating { resident, generations } => format!(
+            "GENERATING: {generations} generations for {resident} residents, no tool acts this window"
+        ),
+        Verdict::Learning { resident, boundaries, submissions } => format!(
+            "LEARNING: {resident} resident, no generations or acts; {submissions} submissions staged, {boundaries} boundaries processed"
+        ),
         Verdict::Empty { lanes, lanes_granted } => format!(
             "EMPTY: no residents — {lanes} lanes offered, {lanes_granted} grants this hour"
         ),
