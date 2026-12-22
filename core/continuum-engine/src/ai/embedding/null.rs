@@ -9,6 +9,23 @@
 //!
 //! [`EmbeddingProvider::unrelated_null`]: super::EmbeddingProvider::unrelated_null
 
+/// Where a [`Null`]'s tail rate comes from, so a consumer's receipt never presents an estimate as
+/// a measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailBasis {
+    /// The normal upper tail at the measured mean and std: an estimate, not calibrated on real
+    /// pairs (cosines in an anisotropic space are not normal).
+    NormalEstimate,
+}
+
+impl TailBasis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NormalEstimate => "normal_estimate",
+        }
+    }
+}
+
 /// An embedder's measured unrelated-pair cosine distribution.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Null {
@@ -27,8 +44,13 @@ impl Null {
         self.mean + sigmas * self.std
     }
 
+    /// Where [`Self::tail_rate`] comes from.
+    pub fn tail_basis(&self) -> TailBasis {
+        TailBasis::NormalEstimate
+    }
+
     /// The share of unrelated pairs at or above [`Self::floor`] for the same `sigmas`: the normal
-    /// upper tail (stand-in, see the module docs).
+    /// upper tail, an estimate ([`TailBasis::NormalEstimate`]; see the module docs).
     pub fn tail_rate(&self, sigmas: f32) -> f64 {
         0.5 * erfc(f64::from(sigmas) / std::f64::consts::SQRT_2)
     }
@@ -62,6 +84,7 @@ mod tests {
         for (sigmas, tail) in [(0.0, 0.5), (1.0, 0.158_655_25), (2.0, 0.022_750_13), (3.0, 0.001_349_90)] {
             assert!((null.tail_rate(sigmas) - tail).abs() < 1.5e-7, "{sigmas} sigma: {}", null.tail_rate(sigmas));
         }
+        assert_eq!(null.tail_basis(), TailBasis::NormalEstimate, "an estimate says so");
         assert_eq!(Null::measured(None), None);
     }
 }

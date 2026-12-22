@@ -55,6 +55,8 @@ const THEME_SIGMAS: f32 = 3.0;
 struct ThemeBar {
     floor: f32,
     members: usize,
+    /// Where the chance rate behind `members` came from (an estimate until the null is counted).
+    basis: crate::ai::embedding::TailBasis,
 }
 
 impl ThemeBar {
@@ -72,7 +74,7 @@ impl ThemeBar {
             // more members than the corpus holds: the kernel cuts nothing
             None => n + 1,
         };
-        Some(Self { floor: null.floor(THEME_SIGMAS), members })
+        Some(Self { floor: null.floor(THEME_SIGMAS), members, basis: null.tail_basis() })
     }
 }
 
@@ -236,6 +238,7 @@ impl GeneSignature {
                 texts = embeddings.len() as u64,
                 floor = f64::from(bar.floor),
                 members = bar.members as u64,
+                tail_basis = bar.basis.as_str(),
                 subspaces = clusters.len() as u64,
                 "a gene signature cut its subspaces at the embedder's measured null"
             ),

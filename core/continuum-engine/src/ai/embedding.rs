@@ -36,7 +36,7 @@ pub use embedding_cache_max::*;
 mod try_neural_embedder;
 pub use try_neural_embedder::*;
 mod null;
-pub use null::Null;
+pub use null::{Null, TailBasis};
 #[cfg(any(test, feature = "test-fixtures"))]
 mod counting_embedder;
 #[cfg(any(test, feature = "test-fixtures"))]
