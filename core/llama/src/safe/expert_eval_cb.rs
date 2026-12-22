@@ -281,8 +281,7 @@ impl<'m> Context<'m> {
         }
         let raw = unsafe { std::slice::from_raw_parts(ptr, n_embd as usize) };
         // L2-normalize so downstream cosine is a dot product
-        let norm = super::embed_refusal::Degenerate::norm_of(raw).map_err(super::EmbedRefusal::Degenerate)?;
-        Ok(raw.iter().map(|x| x / norm).collect())
+        super::embed_refusal::Degenerate::unit(raw).map_err(super::EmbedRefusal::Degenerate)
     }
 
     /// Logits for the i-th token position in the last batch (tokens with
