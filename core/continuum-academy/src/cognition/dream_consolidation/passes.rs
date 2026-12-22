@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A lens reports the same typed reason the pass owner uses for retry.
+/// Raw inference errors can contain the resident's private text.
+fn undistilled(persona: Uuid, lens: Lens, error: DistillError) -> Unfinished {
+    let failure = Unfinished::Undistilled(error);
+    tracing::warn!(%persona, lens = lens.name, reason = failure.name(), "dream distillation failed");
+    failure
+}
+
 pub(super) async fn finish_review_boundaries(
     all: &Mutex<HashMap<Uuid, ReviewBoundaries>>,
     persona: Uuid,
@@ -103,16 +111,12 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         {
             Ok(fact) => fact,
             Err(err) => {
-                tracing::warn!(
-                    persona = %persona_id,
-                    error = %err,
-                    "dream: distillation failed; leaving cluster for a future dream"
-                );
-                // The next cluster would meet the same missing engine or room.
-                if Until::dependency(&err) {
-                    return PassEnd::Incomplete(Unfinished::Undistilled(err));
+                let blocked = Until::dependency(&err);
+                let failure = undistilled(persona_id, LENS_CONSOLIDATOR, err);
+                if blocked {
+                    return PassEnd::Incomplete(failure);
                 }
-                unfinished.get_or_insert(Unfinished::Undistilled(err));
+                unfinished.get_or_insert(failure);
                 continue;
             }
         };
@@ -211,11 +215,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                 }
             }
             Err(err) => {
-                tracing::warn!(
-                    persona = %persona_id,
-                    error = %err,
-                    "wander: historian distillation failed; no thought this dream"
-                );
+                undistilled(persona_id, LENS_HISTORIAN, err);
             }
         }
     }
@@ -309,20 +309,9 @@ pub(super) async fn review_pass(
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 ) -> Result<(), Unfinished> {
     let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
-    let fact = match distiller.review(LENS_REVIEWER, Some(persona_id), &beliefs).await {
-        Ok(fact) => fact,
-        Err(err) => {
-            // INFRA never consumes the queue (the same INFRA≠FAIL doctrine,
-            // applied inside her own mind): a failed distillation is a broken
-            // lane, not a rendered judgment. The batch stays UNREVIEWED and
-            // gets its day in court when inference is healthy. Glass-boxed
-            // 2026-07-23: a thrashing lane produced 814 distill errors and the
-            // old mark-regardless choice incinerated 200+ review batches
-            // without judgment — the queue burned against a dead lane.
-            tracing::warn!(persona = %persona_id, error = %err, "review pass: distillation failed — batch left UNREVIEWED for a healthy dream");
-            return Err(Unfinished::Undistilled(err));
-        }
-    };
+    // A failed generation leaves the batch unreviewed for a later attempt.
+    let fact = distiller.review(LENS_REVIEWER, Some(persona_id), &beliefs).await
+        .map_err(|err| undistilled(persona_id, LENS_REVIEWER, err))?;
     // A verdict covers only the beliefs listed for it.
     if fact.reviewed.is_empty() {
         return Err(Unfinished::Unlisted);
