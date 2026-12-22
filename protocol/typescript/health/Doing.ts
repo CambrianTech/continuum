@@ -3,4 +3,4 @@
 /**
  * The kinds of work the thread does, each judged against its own history.
  */
-export type Doing = "starting" | "waiting" | "admitting" | "learning" | "prefill" | "decode" | "stopping";
+export type Doing = "starting" | "waiting" | "backpressure" | "awaiting_room" | "admitting" | "learning" | "prefill" | "decode" | "stopping";

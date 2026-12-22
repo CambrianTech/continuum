@@ -106,7 +106,7 @@ pub(super) fn pin_fit_decision(
         base.usable_bytes = base.usable_bytes.saturating_add(inc.weights_bytes);
     }
     let budget_bytes = base.usable_bytes;
-    let weights_bytes = candidate.as_ref().map(|f| f.weights_bytes).unwrap_or(0);
+    let weights_bytes = candidate.as_ref().map(|f| f.weights_bytes).unwrap_or(0); // No footprint means no plan. Pin refuses before reading this display field.
     // Fit verdict at ONE lane — "can this model hold a lane at all"; the live plan
     // sizes lanes from demand separately. footprint None → not servable (plan None);
     // footprint Some but over budget → plan_serving degrades with fits_on_gpu=false,
@@ -276,11 +276,6 @@ impl ServingDaemonModule {
             let m = mode as u8;
             let was = LAST_MODE.swap(m, Ordering::Relaxed);
             if was != m {
-                eprintln!(
-                    "🎛 serving mode → {:?} ({} GiB free)",
-                    mode,
-                    available / (1 << 30)
-                );
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.mode.transition",
                     to = ?mode,

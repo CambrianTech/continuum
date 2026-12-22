@@ -468,7 +468,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
-            busy.begin(Doing::Waiting);
+            busy.begin(Doing::parked(holding, turns.is_empty()));
             let parked_at = Instant::now();
             let emit_pending = driver.emit.waiting();
             let record_pending = driver.record.waiting();
