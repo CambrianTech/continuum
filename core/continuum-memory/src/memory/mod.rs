@@ -584,11 +584,11 @@ mod tests {
         assert_eq!(n2, 0, "no re-embedding once every memory has a vector");
     }
 
-    // A stand-in for a DOWN / degenerate embedder (e.g. the Qwen3 GGUF returning
-    // zero vectors under GPU-OOM): every embed comes back empty. Counts calls so
-    // the test can prove the backfill bails instead of grinding the whole corpus.
+    // A stand-in for a DOWN embedder: every embed is refused. Counts the batched calls and the
+    // texts they carried, so the test can prove a recall asks once for the whole missing set.
     struct DownEmbeddingProvider {
-        calls: Arc<std::sync::atomic::AtomicUsize>,
+        batches: Arc<std::sync::atomic::AtomicUsize>,
+        texts: Arc<std::sync::atomic::AtomicUsize>,
     }
     #[async_trait]
     impl EmbeddingProvider for DownEmbeddingProvider {
@@ -599,23 +599,27 @@ mod tests {
             384
         }
         async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(crate::ai::embedding::EmbedUnavailable::Failed("down".into()))
+        }
+        async fn embed_many(&self, texts: &[String]) -> Vec<crate::ai::embedding::Embedded> {
+            self.batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.texts.fetch_add(texts.len(), std::sync::atomic::Ordering::SeqCst);
+            texts.iter().map(|_| Err(crate::ai::embedding::EmbedUnavailable::Failed("down".into()))).collect()
         }
     }
 
-    // what this catches: when the embedder is down (all embeds empty), the backfill
-    // FAILS FAST after a few attempts instead of grinding every candidate through a
-    // failing forward pass — so a SessionStart recall over a large cold corpus stays
-    // responsive rather than hanging the hook. (The caller's loud-degrade signal
-    // still reports the resulting non-semantic recall.)
+    // what this catches: a recall asks its embedder ONCE for every memory missing a vector (the
+    // provider batches it, one lease per batch), never one lease per memory: 64 single embeds per
+    // recall starved the M5's embedder (2,205 refused leases in 110 min, 2026-12-22). A refused
+    // batch stores nothing, so the memories stay unembedded and the next recall asks again.
     #[tokio::test]
-    async fn ensure_memory_embeddings_fails_fast_when_embedder_down() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    async fn a_recall_asks_its_embedder_once_and_keeps_nothing_refused() {
+        let batches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let texts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let manager = PersonaMemoryManager::new(Arc::new(DownEmbeddingProvider {
-            calls: calls.clone(),
+            batches: Arc::clone(&batches),
+            texts: Arc::clone(&texts),
         }));
-        // 20 memories, none embedded.
         let mems: Vec<_> = (0..20)
             .map(|i| {
                 let mut m = make_corpus_memory(&format!("m{i}"), "content", 0.5);
@@ -624,16 +628,13 @@ mod tests {
             })
             .collect();
         manager.load_corpus(&"p1".into(), mems, vec![]);
-        let corpus_lock = manager.get_corpus(&"p1".into()).unwrap();
+        let corpus_lock = manager.get_corpus(&"p1".into()).expect("test: the corpus was loaded");
 
-        let n = manager.ensure_memory_embeddings(&corpus_lock).await;
-        assert_eq!(n, 0, "nothing embedded when the embedder is down");
-        // Bailed after the fail-fast threshold — did NOT attempt all 20.
-        let attempted = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            attempted <= 4,
-            "should bail after ~3 empty embeds, not grind all 20 (attempted {attempted})"
-        );
+        assert_eq!(manager.ensure_memory_embeddings(&corpus_lock).await, 0);
+        assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(texts.load(std::sync::atomic::Ordering::SeqCst), 20);
+        let corpus = corpus_lock.read().expect("test: no writer panicked");
+        assert!(corpus.memory_embeddings.is_empty(), "a refused vector is never stored");
     }
 
     #[tokio::test]
