@@ -3,7 +3,7 @@
 // How long a pass lasts and when the same material is asked again.
 
 use super::*;
-use crate::inference::backends::persona_scheduler::Incarnation;
+use crate::inference::in_process_engine::ReadyEngine;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -18,7 +18,7 @@ struct Dreamer {
     persona: Uuid,
     admission: Arc<AdmissionState>,
     host: Arc<StubHost>,
-    engine: watch::Sender<Option<Incarnation>>,
+    engine: watch::Sender<Option<ReadyEngine>>,
     asked: Arc<AtomicUsize>,
 }
 
@@ -33,7 +33,7 @@ impl Dreamer {
         let admission = seeded_admission(&seeds);
         let host = Arc::new(StubHost::hosting());
         let hosts: Arc<StubHost> = Arc::clone(&host);
-        let engine = watch::Sender::new(Some(Incarnation::fixture(1)));
+        let engine = watch::Sender::new(Some(ReadyEngine::fixture(1).0));
         let asked = Arc::new(AtomicUsize::new(0));
         let source = StubReflectionSource {
             persona_id: persona,
@@ -88,7 +88,7 @@ async fn a_slow_generation_finishes_and_ticks_meanwhile_ask_nothing() {
         her.tick().await;
         tokio::time::advance(slow() / 20).await;
     }
-    her.engine.send_replace(Some(Incarnation::fixture(2)));
+    her.engine.send_replace(Some(ReadyEngine::fixture(2).0));
     her.settle().await;
     assert!(her.region.dreaming(), "still generating: neither a wall nor another engine ends it");
     assert_eq!(her.asked(), 1, "ten ticks, one request");
@@ -155,19 +155,37 @@ async fn a_review_pass_keeps_what_a_failed_consolidation_waits_on() {
     assert_eq!(her.asked(), 1, "the review answered nothing the consolidation was asked");
 }
 
+// What this catches: idle material held forever on a healthy engine after a transient refusal,
+// or an old answer repeatedly releasing the same failure.
+#[tokio::test(start_paused = true)]
+async fn an_answer_after_refusal_releases_the_material_once() {
+    let her = Dreamer::over(HeuristicInferenceAdapter::new().with_responses(Vec::new()));
+    let (engine, answer) = ReadyEngine::fixture(1);
+    her.engine.send_replace(Some(engine));
+    answer();
+    her.tick().await;
+    her.tick().await;
+    assert_eq!(her.asked(), 1);
+    answer();
+    her.settle().await;
+    her.tick().await;
+    her.tick().await;
+    assert_eq!(her.asked(), 2);
+}
+
 // what this catches: a refused pass asked again by every tick, by the same engine saying it is ready again,
 // or never again after a replacement whose model and geometry are the same (only its incarnation tells it).
 #[tokio::test(start_paused = true)]
-async fn what_an_engine_failed_is_asked_again_only_of_a_later_one() {
+async fn a_replacement_engine_releases_a_failed_pass() {
     let her = Dreamer::over(HeuristicInferenceAdapter::new().with_responses(Vec::new())); // every call fails as an engine does
     for _ in 0..10 {
         her.tick().await;
     }
-    her.engine.send_replace(Some(Incarnation::fixture(1)));
+    her.engine.send_replace(Some(ReadyEngine::fixture(1).0));
     her.settle().await;
     her.tick().await;
     assert_eq!(her.asked(), 1);
-    her.engine.send_replace(Some(Incarnation::fixture(3))); // 2 came and went unseen: readiness coalesces
+    her.engine.send_replace(Some(ReadyEngine::fixture(3).0)); // 2 came and went unseen: readiness coalesces
     her.settle().await;
     her.tick().await;
     assert_eq!(her.asked(), 2);

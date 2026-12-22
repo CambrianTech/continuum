@@ -19,11 +19,12 @@ use uuid::Uuid;
 
 use super::lifetime::{Hosting, Stay};
 use super::DistillError;
+use crate::inference::in_process_engine::ReadyEngine;
 use crate::ai::inference_error::{InferenceError, TierKind};
 use crate::inference::backends::persona_scheduler::Incarnation;
 
 /// The newest engine that became ready, or `None` where no in-process engine is owned.
-pub type EngineReady = Option<watch::Receiver<Option<Incarnation>>>;
+pub type EngineReady = Option<watch::Receiver<Option<ReadyEngine>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PassKind {
@@ -107,8 +108,8 @@ impl Asked {
 pub(super) enum Until {
     /// Only the material itself: asking the same again meets the same answer.
     Asked,
-    /// An engine later than the one that failed it.
-    Engine { ready: watch::Receiver<Option<Incarnation>>, after: Option<Incarnation> },
+    /// A replacement engine or fresh evidence that this engine can answer again.
+    Engine { ready: watch::Receiver<Option<ReadyEngine>>, after: Option<Incarnation>, service: Option<ReadyEngine> },
     /// Room where the refusal was.
     Room { bytes: u64, tier: TierKind, consumer: &'static str },
 }
@@ -116,18 +117,22 @@ pub(super) enum Until {
 impl Until {
     /// `engine` and `after`: the ready watch, and the engine that was ready when the pass began.
     pub(super) fn of(why: &Unfinished, engine: &EngineReady, after: Option<Incarnation>) -> Self {
-        let later_engine = || match engine {
-            Some(ready) => Self::Engine { ready: ready.clone(), after }, // cold: a failed pass, its own receiver
+        let service_returns = || match engine {
+            Some(ready) => Self::Engine {
+                ready: ready.clone(), // cold: a failed pass, its own receiver
+                after,
+                service: ready.borrow().as_ref().map(ReadyEngine::since_now),
+            },
             None => Self::Asked, // no engine owner to hear from: unknown, never read as recovered
         };
         let refused = match why {
-            Unfinished::NoWindow => return later_engine(),
+            Unfinished::NoWindow => return service_returns(),
             Unfinished::Undistilled(DistillError::Inference(refused)) => refused,
             Unfinished::Undistilled(_) | Unfinished::Unadmitted | Unfinished::Unlisted | Unfinished::Undispatched => return Self::Asked,
         };
         match refused {
             InferenceError::NoPlace { bytes, tier, consumer } => Self::Room { bytes: *bytes as u64, tier: *tier, consumer: *consumer },
-            InferenceError::Unavailable(_) | InferenceError::Transient(_) | InferenceError::StreamCut { .. } => later_engine(),
+            InferenceError::Unavailable(_) | InferenceError::Transient(_) | InferenceError::StreamCut { .. } => service_returns(),
             InferenceError::ContextExceeded { .. }
             | InferenceError::Protocol(_)
             | InferenceError::TailToolsUnreachable { .. }
@@ -153,9 +158,15 @@ impl Until {
     async fn back(self) {
         match self {
             Self::Asked => {}
-            Self::Engine { mut ready, after } => {
-                if ready.wait_for(|now| *now > after).await.is_ok() {
-                    return;
+            Self::Engine { mut ready, after, service } => {
+                tokio::select! {
+                    Ok(_) = ready.wait_for(|now| now.as_ref().map(|engine| engine.incarnation) > after) => return,
+                    () = async {
+                        match service {
+                            Some(engine) => engine.answered().await,
+                            None => std::future::pending().await,
+                        }
+                    } => return,
                 }
             }
             Self::Room { bytes, tier, consumer } => {
@@ -232,7 +243,7 @@ impl Passes {
     pub(super) fn launch(&self, mut permit: Permit, kind: PassKind, asked: Option<Asked>, work: impl Future<Output = PassEnd> + Send + 'static) {
         let engine = self.engine.clone(); // cold: once a pass, its own receiver
         // Read before the pass asks anything: an engine that replaces this one during it is already "later".
-        let after = engine.as_ref().and_then(|ready| *ready.borrow());
+        let after = engine.as_ref().and_then(|ready| ready.borrow().as_ref().map(|engine| engine.incarnation));
         permit.begin(kind);
         let mut tasks = self.tasks.lock();
         while tasks.try_join_next().is_some() {} // ended passes: each said its own end
