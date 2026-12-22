@@ -418,6 +418,8 @@ mod tests {
         const AT_REFUSALS_USED: u64 = 60_348_989_440; // `physicalUsedBytes`, both kinds (one pool)
         const SEAT_OPTIMIZER_VRAM: u64 = 2 * (4_096_000 + 12_288_032); // two genes' weights and optimizer
         const SEAT_WORKSPACE_VRAM: u64 = 10_148_517_624; // `learning:75ece751:code/owner:workspace`
+        // The seat's host part, its two workspaces' host portions (889,925,056 and 132,521,984 B) included,
+        // stays charged in BOTH arms: the arms differ only in the device workspace.
         const SEAT_RAM: u64 = 32 + 889_925_056 + 32 + 132_521_984;
         const EMBED_REQUEST: u64 = 44_458_720; // the most frequent refused request
         let need = EmbedNeed {
