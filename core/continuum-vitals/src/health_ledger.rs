@@ -741,7 +741,7 @@ pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
             }
         ),
         Verdict::Generating { resident, generations, minds_served } => format!(
-            "GENERATING: {generations} generations, no tool acts; the account saw {minds_served} minds with a turn{} (roster now {resident})",
+            "GENERATING: {generations} generations, no tool acts; the account saw {minds_served} minds with a turn (roster now {resident}){}",
             partial(h)
         ),
         Verdict::Working { resident, running, serving_ms } => format!(
