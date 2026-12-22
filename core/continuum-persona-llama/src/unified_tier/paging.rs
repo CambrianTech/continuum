@@ -13,7 +13,7 @@ use continuum_persona_engine::residency::{By, Direction, Landed, Traffic};
 use llama::ResidencyRefused;
 
 use super::{Blocks, Stream, UnifiedTier};
-use crate::kv_pager::{resident_of, Price};
+use crate::kv_pager::{pages_reached, Price, Reached};
 
 /// What a mind holds of her own beside her KV, charged to her: her lived routing while she is not bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,15 +27,35 @@ impl UnifiedTier<'_, '_> {
     /// nothing this start, so all of it is asked for; `None` prices a mind with no blocks yet (her first bind). It
     /// reaches 0 where the device does not view her storage (its memory is the context's own, already allocated).
     pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> Price {
+        // a device that does not view her storage copies her rows into the stream it already holds: nothing of hers
+        // pages there, whatever her storage reports of its own pages (Codex on #6508)
+        if !self.views {
+            return Price { reach: 0, read: None };
+        }
         let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
-        let Some(blocks) = blocks else { return Price { reach, resident: None } }; // her first bind: nothing of hers is resident
-        let resident = match blocks.native.residency().pages() {
-            Ok(pages) => Some(resident_of(&pages)),
+        let Some(blocks) = blocks else { return Price { reach, read: None } }; // her first bind: nothing of hers is resident
+        match blocks.native.residency().pages() {
+            // her reach in her own pages' bytes, the same account her residency is read in
+            Ok(pages) => {
+                let reached = self.page_rows.map_or(pages.len(), |page_rows| pages_reached(page_rows, rows, pages.len())); // wrapped whole: all of it
+                Price { reach: reach_in_pages(&pages, reached, reach), read: Some(Reached::of(&pages, reached)) }
+            }
             // freed: nothing of hers is resident. Unreadable: her bind requests every page, so her reach is her arrival,
             // and that bind's `missed` row carries the refusal.
-            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => None,
-        };
-        Price { reach, resident }
+            Err(ResidencyRefused::Gone | ResidencyRefused::Bound | ResidencyRefused::Mismatched | ResidencyRefused::Range | ResidencyRefused::Unknown(_)) => Price { reach, read: None },
+        }
+    }
+}
+
+/// The bytes of the pages `rows` reach as the fork measures each (`Page::bytes`): a page not measured yet costs the
+/// largest page she has; where none is measured, `estimate` whole (split per page it lost its remainder, Codex on #6508). Pricing a reached page from the
+/// whole storage's proportion counted her unpaged state in every page: on the M5 (2026-12-21) every resident read
+/// short 4,136,960 bytes a page she already held, so each of 2,700 binds in 25 minutes waited on the pager's answer
+/// (p50 268 ms) for nothing.
+fn reach_in_pages(pages: &[llama::Page], reached: usize, estimate: u64) -> u64 {
+    match pages.iter().map(|page| page.bytes).max() {
+        Some(largest) if largest > 0 => pages.iter().take(reached).map(|page| if page.bytes > 0 { page.bytes } else { largest }).sum(),
+        Some(_) | None => estimate, // no page of hers measured: her storage's own estimate
     }
 }
 
@@ -170,5 +190,33 @@ mod tests {
         assert_eq!(reach_bytes(storage, 262_144, page, 900_000), storage, "never past her window");
         assert_eq!(reach_bytes(storage, 262_144, None, 23), storage, "wrapped whole");
         assert_eq!(reach_bytes(30_000_000_000, 1_048_576, page, 649_436), 30_000_000_000 / 16 * 10);
+    }
+
+    // what this catches (the M5, 2026-12-21): a resident whose six reached pages are all resident read as needing 24.8 MB,
+    // because her reach was her storage's proportion (her unpaged recurrent state spread over every page), so every
+    // switch to her waited on the KV pager's answer; and (Codex on 3dbf8506b9) a resident page past her reach taken as
+    // covering a cold one inside it
+    #[test]
+    fn her_need_is_her_reached_pages_not_resident() {
+        let one = 471_859_200u64; // the M5's Qwen4 page, as the fork measured it
+        let page = std::num::NonZeroU32::new(65_536);
+        let estimate = reach_bytes(7_615_938_560, 1_048_576, page, 331_635);
+        let need = |mask: &[bool], rows: usize| {
+            let pages: [llama::Page; 16] = std::array::from_fn(|p| llama::Page { bytes: if p < mask.len() { one } else { 0 }, resident: mask.get(p) == Some(&true) });
+            let reached = page.map_or(pages.len(), |page| pages_reached(page, rows, pages.len()));
+            Price { reach: reach_in_pages(&pages, reached, estimate), read: Some(Reached::of(&pages, reached)) }.need()
+        };
+        assert_eq!(need(&[true; 6], 331_635), 0, "every page she reaches is resident");
+        assert_eq!(need(&[true; 6], 400_000), one, "a page not reached yet costs one of hers");
+        assert_eq!(need(&[false; 6], 331_635), 6 * one);
+        assert_eq!(need(&[false, true], 50_000), one, "a shorter prompt: her cold first page, whatever is resident past it");
+        // what this catches (Codex on #6508): with no page measured the estimate split per page lost its remainder
+        let unmeasured = [llama::Page { bytes: 0, resident: false }; 3];
+        assert_eq!(reach_in_pages(&unmeasured, 3, 10), 10, "nothing measured: the estimate whole, never 3 x (10 / 3)");
+        for mask in 0u8..8 {
+            let held: [bool; 3] = std::array::from_fn(|p| mask & (1 << p) != 0);
+            let cold = held.iter().filter(|resident| !**resident).count() as u64;
+            assert_eq!(need(&held, 3 * 65_536), cold * one, "pages {held:?}: each cold reached page, once");
+        }
     }
 }

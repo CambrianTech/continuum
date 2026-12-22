@@ -18,8 +18,8 @@
 
 mod arrival;
 mod relief;
-pub(crate) use arrival::resident_of;
-pub use arrival::{Answer, Coming, KvRoom, Price, KV_ROOM};
+pub(crate) use arrival::{pages_reached, resident_of};
+pub use arrival::{Answer, Coming, KvRoom, Price, Reached, KV_ROOM};
 use relief::{Seen, Slot, Stamp};
 
 use std::collections::{HashMap, HashSet};
@@ -121,7 +121,7 @@ impl KvPager {
         }
         let arriving = self.coming.as_ref().map(|said| {
             let parked = self.held.get(&said.coming.mind).is_some_and(|held| !held.bound);
-            Arriving::read(said.coming.price, hers.as_ref().and_then(|(_, read)| read.as_ref().ok()).map(|pages| resident_of(pages)), parked) // ok: a refusal is said below
+            Arriving::read(said.coming.price, hers.as_ref().and_then(|(_, read)| read.as_ref().ok()).map(Vec::as_slice), parked) // ok: a refusal is said below
         });
         // each parked mind's pages, read once a pass; a mind whose blocks were freed is held no longer
         let mut pages: HashMap<PersonaId, Vec<Page>> = HashMap::new();
@@ -445,14 +445,19 @@ struct Arriving {
 }
 
 impl Arriving {
-    /// Her bind at `price`, by one reading of her `resident` bytes (`None`: no blocks, or a read refused): what she holds
-    /// and what she needs are two parts of the same reach. She holds nothing among the parked unless she is `parked`.
-    fn read(price: Price, resident: Option<u64>, parked: bool) -> Self {
-        let held = match resident {
-            Some(resident) if parked => resident,
+    /// Her bind at `price`, by one reading of her `pages` (`None`: no blocks, or a read refused): she needs her reach's
+    /// cold pages, and holds among the parked every resident page of hers, inside her reach or past it, so each byte is
+    /// counted once. She holds nothing among the parked unless she is `parked`.
+    fn read(price: Price, pages: Option<&[Page]>, parked: bool) -> Self {
+        let held = match pages {
+            Some(pages) if parked => resident_of(pages),
             Some(_) | None => 0,
         };
-        Self { need: Price { resident, ..price }.need(), resident: held }
+        let read = match (pages, price.read) {
+            (Some(pages), Some(priced)) => Some(Reached::of(pages, priced.pages)),
+            (None, _) | (_, None) => None, // unread now, or never priced by her pages: all she reaches
+        };
+        Self { need: Price { read, ..price }.need(), resident: held }
     }
 }
 
@@ -612,30 +617,31 @@ mod tests {
         let who = minds(&sizes.map(|_| PAGE));
         let all = 22 * PAGE as usize;
         for device in [DeviceMemory { working_set: 55_662_788_608, allocated: 41_962_766_336 }, DeviceMemory { working_set: all, allocated: all }] {
-            let mut resident = sizes.map(|pages| vec![false; pages]);
+            let mut resident = sizes.map(|pages| vec![Page { bytes: PAGE, resident: false }; pages]);
             let warn = Some((reading(10, 5, OsMemoryPressure::Warn), 0));
             let mut bound = 2;
             for turn in 0..9 {
                 let coming = turn % 3;
                 for heard_parked in [false, true] {
                     if heard_parked {
-                        resident[coming].fill(true); // her bind requested every page, and the pager has not heard it yet
+                        resident[coming].iter_mut().for_each(|page| page.resident = true); // her bind requested every page, and the pager has not heard it yet
                     }
                     let parked: Vec<usize> = (0..3).filter(|mind| heard_parked || *mind != bound).collect();
-                    let bytes = |mind: usize| resident[mind].iter().filter(|page| **page).count() as u64 * PAGE;
                     let slots: Vec<Slot> = parked.iter().filter(|mind| **mind != coming)
-                        .flat_map(|&mind| resident[mind].iter().zip(0u32..).map(move |(&resident, page)| (mind, resident, page)))
+                        .flat_map(|&mind| resident[mind].iter().zip(0u32..).map(move |(held, page)| (mind, held.resident, page)))
                         .map(|(mind, resident, page)| Slot { mind: who[mind].mind, page, bytes: PAGE, resident }).collect();
                     let reached: u64 = parked.iter().map(|&mind| sizes[mind] as u64 * PAGE).sum();
-                    let pages = ParkedPages { resident: parked.iter().map(|&mind| bytes(mind)).sum(), slots: &slots };
-                    let price = Price { reach: sizes[coming] as u64 * PAGE, resident: Some(bytes(coming)) };
-                    let arriving = Arriving::read(price, Some(bytes(coming)), true);
+                    let pages = ParkedPages { resident: parked.iter().map(|&mind| resident_of(&resident[mind])).sum(), slots: &slots };
+                    let hers = &resident[coming];
+                    let reach = sizes[coming] as u64 * PAGE;
+                    let price = Price { reach, read: Some(Reached::of(hers, sizes[coming])) };
+                    let arriving = Arriving::read(price, Some(hers), true);
                     let plan = relief::plan(&slots, pages.room_left(room(device, reached), warn, Some(arriving)));
                     assert_eq!(plan.given, 0, "turn {turn}: {} let go for an arrival the device holds", plan.given);
                 }
                 bound = coming;
             }
-            assert!(resident.iter().flatten().all(|page| *page), "every page is resident once each mind has had a turn");
+            assert!(resident.iter().flatten().all(|page| page.resident), "every page is resident once each mind has had a turn");
         }
     }
 
@@ -695,8 +701,9 @@ mod tests {
             }
             let slots = relief::slots(&relief::ranked(&seen), &self.pages); // hers are not ranked, so never weighed
             let parked = ParkedPages { resident: self.pages.values().map(|pages| resident_of(pages)).sum(), slots: &slots };
-            let hers = resident_of(&self.pages[&self.who[coming]]);
-            let arriving = Arriving::read(Price { reach: REACHED[coming] as u64 * PAGE + BESIDE[coming], resident: Some(hers) }, Some(hers), true);
+            let hers = &self.pages[&self.who[coming]];
+            let reach = REACHED[coming] as u64 * PAGE + BESIDE[coming];
+            let arriving = Arriving::read(Price { reach, read: Some(Reached::of(hers, REACHED[coming])) }, Some(hers), true);
             let device = room(DeviceMemory { working_set: 55_662_788_608, allocated: 42_671_063_040 }, 22 * PAGE);
             let unanswered = self.displaced.unanswered(self.host);
             let left = relief::plan(&slots, parked.room_left(device, Some((self.host, unanswered)), Some(arriving)));
@@ -766,11 +773,18 @@ mod tests {
     // moved between them was charged twice or not at all; and a mind the pager does not hold parked taken off its bytes
     #[test]
     fn an_arrivals_need_and_holding_are_one_reading() {
-        let price = Price { reach: 12, resident: Some(4) };
-        let parts = |resident, parked| { let hers = Arriving::read(price, resident, parked); (hers.need, hers.resident) };
-        assert_eq!([parts(Some(4), true), parts(Some(8), true), parts(Some(0), true)], [(8, 4), (4, 8), (12, 0)], "always her reach");
+        let price = Price { reach: 12, read: Some(Reached { pages: 3, resident: 4 }) };
+        let pages = |mask: [bool; 4]| mask.map(|resident| Page { bytes: 4, resident });
+        let parts = |mask: Option<[bool; 4]>, parked| { let read = mask.map(pages); let hers = Arriving::read(price, read.as_ref().map(|p| p.as_slice()), parked); (hers.need, hers.resident) };
+        // her reach is her first three pages; the fourth is past it
+        assert_eq!(parts(Some([true, false, false, false]), true), (8, 4));
+        assert_eq!(parts(Some([true, true, false, false]), true), (4, 8));
+        assert_eq!(parts(Some([false; 4]), true), (12, 0));
+        // what this catches (Codex on 3dbf8506b9): a resident page past her reach lowered her need for a cold one inside it,
+        // and is still held among the parked, once
+        assert_eq!(parts(Some([false, true, true, true]), true), (4, 12), "her cold first page is needed; all three resident are held");
         assert_eq!(parts(None, true), (12, 0), "unreadable: all she reaches, and nothing taken as held");
-        assert_eq!(parts(Some(8), false), (4, 0), "bound or never parked: none of the parked bytes are hers");
+        assert_eq!(parts(Some([true, true, false, false]), false), (4, 0), "bound or never parked: none of the parked bytes are hers");
     }
 
     // what this catches: an ask answered twice (every pass letting another mind go for the same displaced bytes), and one
@@ -794,7 +808,7 @@ mod tests {
     #[test]
     fn the_room_answers_the_newest_arrival_and_changes_with_every_departure() {
         let (first, second, other) = (PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()));
-        let coming = |mind, attempt| Coming { mind, attempt, price: Price { reach: 4, resident: None } };
+        let coming = |mind, attempt| Coming { mind, attempt, price: Price { reach: 4, read: None } };
         let say = |pager: &mut KvPager, coming| pager.act(KvAct::Coming { coming, residency: None });
         let answered = |pager: &KvPager| pager.says().and_then(|room| room.answer.as_ref().map(|answer| (answer.coming, answer.after)));
         let mut pager = KvPager::default();
