@@ -446,7 +446,10 @@ mod tests {
     }
 
     fn named(kind: &str, said: &str) -> String {
-        format!("native code threw a {kind} exception (#{:08x}, its text in this node's log): the step is refused and the core keeps running", fnv1a(said.as_bytes()))
+        format!(
+            "native code threw a {kind} exception (#{:08x}, its text handed to this node's log as a warning under that fingerprint): the step is refused and the core keeps running",
+            fnv1a(said.as_bytes())
+        )
     }
 
     // what this catches: a throw's cause dropped at the boundary, so every failure reads "native code threw" (the M5,
