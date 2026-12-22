@@ -263,33 +263,25 @@ impl<'m> Context<'m> {
     /// pooled sequence embedding via `llama_get_embeddings_seq`. The vector is
     /// L2-normalized so callers use a plain dot product for cosine.
     ///
-    /// Fails LOUD on a null or degenerate (zero / non-finite) embedding — a null
-    /// pointer means the context was NOT built in embedding mode (or nothing
-    /// decoded). Per the no-silent-degrade rule we never feed an empty/short
-    /// vector into recall.
-    pub fn embed(&mut self, tokens: &[i32]) -> Result<Vec<f32>, String> {
+    /// A refusal is typed ([`EmbedRefusal`](super::EmbedRefusal)): no vector reaches recall from a context
+    /// that pooled nothing, or from a compute that produced NaN, infinite or all-zero values.
+    pub fn embed(&mut self, tokens: &[i32]) -> Result<Vec<f32>, super::EmbedRefusal> {
         if tokens.is_empty() {
-            return Err("embed: empty token slice".to_string());
+            return Err(super::EmbedRefusal::NoTokens);
         }
         let n_embd = unsafe { sys::llama_model_n_embd(self.model_ptr()) };
         if n_embd <= 0 {
-            return Err(format!("embed: invalid n_embd {n_embd}"));
+            return Err(super::EmbedRefusal::NoDimensions(n_embd));
         }
         let batch = Batch::for_embedding(tokens.to_vec());
         self.decode(&batch)?;
         let ptr = unsafe { sys::llama_get_embeddings_seq(self.ptr.as_ptr(), 0) };
         if ptr.is_null() {
-            return Err("embed: llama_get_embeddings_seq returned null — context not in \
-                        embedding mode (ContextParams.embeddings=true + a pooling_type), \
-                        or nothing was decoded"
-                .to_string());
+            return Err(super::EmbedRefusal::NotPooled);
         }
         let raw = unsafe { std::slice::from_raw_parts(ptr, n_embd as usize) };
-        // L2-normalize so downstream cosine is a dot product; reject degenerate.
-        let norm: f32 = raw.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if !norm.is_finite() || norm == 0.0 {
-            return Err("embed: degenerate (zero / non-finite) embedding".to_string());
-        }
+        // L2-normalize so downstream cosine is a dot product
+        let norm = super::embed_refusal::Degenerate::norm_of(raw).map_err(super::EmbedRefusal::Degenerate)?;
         Ok(raw.iter().map(|x| x / norm).collect())
     }
 
