@@ -516,9 +516,10 @@ mod tests {
     #[test]
     fn the_log_line_is_one_line_and_the_refusal_holds_no_text() {
         let log = Kept::default();
-        let node = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
+        let node = tracing_subscriber::fmt().with_writer(Kept(std::sync::Arc::clone(&log.0))).with_ansi(false).finish();
         let throw = tracing::subscriber::with_default(node, || thrown(b"/private/two\nlines\x1b[0m").exported("probe"));
-        let line = String::from_utf8(log.0.lock().clone()).expect("test: the line is text"); // expect: the test's own precondition
+        let kept = log.0.lock();
+        let line = std::str::from_utf8(&kept).expect("test: the line is text"); // expect: the test's own precondition
         assert_eq!(line.matches('\n').count(), 1, "one line, ended once: {line:?}");
         assert!(line.contains(r"/private/two\nlines\u{1b}[0m"), "escaped: {line:?}");
         assert!(!line.contains("probe_class"), "a log line, not a probe: {line:?}");
