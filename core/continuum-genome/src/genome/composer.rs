@@ -291,11 +291,11 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
         .collect();
     let embedded = if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
         let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
-        Some((embedder.id().to_string(), embedder.embed(perception).await, embedder.unrelated_null()))
+        Some((embedder.id().to_string(), embedder.embed(perception).await.ok(), embedder.unrelated_null()))
     } else {
         None
     };
-    let need = embedded.as_ref().and_then(|(id, vector, null)| perceived(persona, id, vector, *null));
+    let need = embedded.as_ref().and_then(|(id, vector, null)| perceived(persona, id, vector.as_deref(), *null));
     let held = Held::of(persona);
     // Capacity: every gene she may run. The engine loads one when a turn first wears it and leases its
     // memory on the node's board (`llamacpp/gene_load.rs`).
@@ -336,12 +336,12 @@ fn held_phenotype<'a>(persona: Uuid, pool: impl Iterator<Item = &'a ActiveAdapte
 /// re-prefilled it (the M5, 2026-11-29 17:39:05: the embedder's 40 MiB VRAM lease refused at 0
 /// available; Atlas and Benchy went unrouted, then flipped back at 18:04, 131,083 tokens
 /// re-prefilled on one turn). No perception: her genes keep their held scales (`Route::Kept`).
-fn perceived<'a>(persona: Uuid, embedder_id: &'a str, vector: &'a [f32], unrelated_null: Option<(f32, f32)>) -> Option<Need<'a>> {
-    if vector.is_empty() {
+fn perceived<'a>(persona: Uuid, embedder_id: &'a str, vector: Option<&'a [f32]>, unrelated_null: Option<(f32, f32)>) -> Option<Need<'a>> {
+    let Some(vector) = vector else {
         continuum_base::probe!(class = "genome.select.unperceived", persona = %persona, embedder = embedder_id,
             "the turn's perception did not embed: her genes keep their held scales");
         return None;
-    }
+    };
     Some(Need { embedder_id, vector, unrelated_null })
 }
 

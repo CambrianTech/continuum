@@ -57,6 +57,12 @@ pub fn gate_for(embedder: &dyn EmbeddingProvider) -> (&'static str, Option<(f32,
         _ => ("uncalibrated", None),
     }
 }
+/// The embedder gave no vector for `what`: the command fails loudly, never scoring an unknown as
+/// a cosine of 0. Shared by `similar` and `groups`.
+pub fn unembedded(embedder: &dyn EmbeddingProvider, what: &str, unavailable: crate::ai::embedding::EmbedUnavailable) -> CommandError {
+    CommandError::Internal(format!("embedder '{}' gave no vector for {what}: {unavailable}", embedder.id()))
+}
+
 fn default_min_z() -> f32 {
     3.0
 }
@@ -153,16 +159,10 @@ pub async fn rank_texts(
     if query.trim().is_empty() {
         return Err(CommandError::Invalid("query is empty".into()));
     }
-    let q = embedder.embed(query).await;
-    if q.iter().all(|v| *v == 0.0) {
-        return Err(CommandError::Internal(format!(
-            "embedder '{}' produced no signal for the query",
-            embedder.id()
-        )));
-    }
+    let q = embedder.embed(query).await.map_err(|unavailable| unembedded(embedder.as_ref(), "the query", unavailable))?;
     let mut targets: Vec<Vec<f32>> = Vec::with_capacity(candidates.len());
     for c in candidates {
-        targets.push(embedder.embed(&c.text).await);
+        targets.push(embedder.embed(&c.text).await.map_err(|unavailable| unembedded(embedder.as_ref(), "a candidate", unavailable))?);
     }
     let (gate, null) = gate_for(embedder.as_ref());
     // A raw floor is honoured only when the caller gave one AND the null is unusable;

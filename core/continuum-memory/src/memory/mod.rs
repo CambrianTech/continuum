@@ -202,16 +202,9 @@ impl PersonaMemoryManager {
         // Pre-compute query embedding (adapter round-trip) OUTSIDE the read lock
         // and OUTSIDE the sync Rayon recall — never hold a lock across await.
         let query_embedding = match req.query_text.as_ref() {
-            Some(text) => {
-                let v = self.embedding.embed(text).await;
-                // Empty = "no signal" (down embedder); treat as absent so the
-                // semantic layer degrades rather than scoring against zeros.
-                if v.is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
-            }
+            // No vector for the query (the embedder's failure is said by its provider): the semantic
+            // layer has no query to score against, never a query of zeros.
+            Some(text) => self.embedding.embed(text).await.ok(),
             None => None,
         };
 
@@ -332,21 +325,23 @@ impl PersonaMemoryManager {
         }
 
         // 2. Embed each missing memory's content (async, cached) — no lock held.
-        //    An empty vector = "no signal" (embedder down / degenerate); skip it so
-        //    the memory is retried on a later recall rather than cached as zeros.
-        //    Fail fast if the embedder is clearly down (leading run of empties).
+        //    A memory the embedder gives no vector for is skipped, so it is retried on a
+        //    later recall rather than kept as zeros. Fail fast if the embedder is clearly
+        //    down (a leading run of failures).
         let mut embedded: Vec<(String, Vec<f32>)> = Vec::with_capacity(missing.len());
-        let mut consecutive_empty = 0usize;
+        let mut consecutive_failed = 0usize;
         for (id, content) in missing {
-            let v = self.embedding.embed(&content).await;
-            if v.is_empty() {
-                consecutive_empty += 1;
-                if embedded.is_empty() && consecutive_empty >= FAIL_FAST {
-                    break; // embedder is down — stop grinding failing forward passes
+            match self.embedding.embed(&content).await {
+                Ok(v) => {
+                    consecutive_failed = 0;
+                    embedded.push((id, v));
                 }
-            } else {
-                consecutive_empty = 0;
-                embedded.push((id, v));
+                Err(_) => { // said by its provider, where it failed
+                    consecutive_failed += 1;
+                    if embedded.is_empty() && consecutive_failed >= FAIL_FAST {
+                        break; // embedder is down — stop grinding failing forward passes
+                    }
+                }
             }
         }
 
@@ -495,8 +490,8 @@ mod tests {
         fn dim(&self) -> usize {
             384
         }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
-            vec![0.1; 384]
+        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
+            Ok(vec![0.1; 384])
         }
     }
 
@@ -616,9 +611,9 @@ mod tests {
         fn dim(&self) -> usize {
             384
         }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
+        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Vec::new() // "no signal"
+            Err(crate::ai::embedding::EmbedUnavailable::Failed("down".into()))
         }
     }
 

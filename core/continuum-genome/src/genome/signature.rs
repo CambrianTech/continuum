@@ -140,6 +140,10 @@ impl GeneSignature {
                 corpus_texts.len()
             ));
         }
+        // A corpus text with no vector is refused, never minted into the centroid as zeros.
+        let embeddings: Vec<Vec<f32>> = embeddings.into_iter().collect::<Result<_, _>>().map_err(|unavailable| {
+            format!("embedder '{}' gave no vector for a corpus text ({unavailable}) — refusing a partial signature", embedder.id())
+        })?;
         if let Some(e) = embeddings.iter().find(|e| e.len() != dim) {
             return Err(format!(
                 "embedder '{}' returned {} dims (declared {dim}) — refusing a corrupt signature",
@@ -349,7 +353,7 @@ mod tests {
             .await
             .expect("mint");
 
-        let near = embedder.embed("parse the tokens").await;
+        let near = embedder.embed("parse the tokens").await.expect("test: lexical always embeds");
         let sim = sig
             .similarity_in(embedder.id(), &near)
             .expect("same space answers");
@@ -374,11 +378,11 @@ mod tests {
         let region = sig.region.expect("a minted signature files its region");
         let mut inside = 0;
         for t in &texts {
-            let sim = sig.similarity_in(embedder.id(), &embedder.embed(t).await).expect("same space");
+            let sim = sig.similarity_in(embedder.id(), &embedder.embed(t).await.expect("test: lexical always embeds")).expect("same space");
             inside += usize::from(sim >= region);
         }
         assert!(inside * 10 >= texts.len() * 9, "{inside} of {} examples inside", texts.len());
-        let far = embedder.embed("quarterly tax spreadsheet").await;
+        let far = embedder.embed("quarterly tax spreadsheet").await.expect("test: lexical always embeds");
         assert!(sig.similarity_in(embedder.id(), &far).expect("same space") < region);
 
         let mut old = serde_json::to_value(&sig).expect("serialize");

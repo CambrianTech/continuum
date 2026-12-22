@@ -55,10 +55,12 @@
         let e = LexicalEmbedder::new();
         let a = e
             .embed("the deploy pipeline went red after the migration")
-            .await;
+            .await
+            .expect("test: lexical always embeds");
         let same = e
             .embed("the deploy pipeline went red after the migration")
-            .await;
+            .await
+            .expect("test: lexical always embeds");
         assert!(cosine_similarity(&a, &same) > 0.999);
     }
 
@@ -70,13 +72,16 @@
         let e = LexicalEmbedder::new();
         let query = e
             .embed("what was our rollout plan for the auth flow?")
-            .await;
+            .await
+            .expect("test: lexical always embeds");
         let relevant = e
             .embed("we will ship the auth flow behind a feature flag and ramp the rollout to 10%")
-            .await;
+            .await
+            .expect("test: lexical always embeds");
         let unrelated = e
             .embed("lunch is at noon, someone booked the corner table")
-            .await;
+            .await
+            .expect("test: lexical always embeds");
         let rel = cosine_similarity(&query, &relevant);
         let unrel = cosine_similarity(&query, &unrelated);
         assert!(
@@ -130,7 +135,7 @@
         let again = embedder.embed_many(&texts).await;
         assert_eq!(inner.batches.load(Ordering::SeqCst), 1, "a second pass is all cache hits");
         assert_eq!(again[0], warm, "in order, the cached vector first");
-        assert_eq!(again[3], vec![3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(again[3], Ok(vec![3.0, 4.0, 5.0, 6.0]));
     }
 
     // what this catches: THE OPTIMIZATION — the same content is embedded ONCE;
@@ -164,8 +169,8 @@
         assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
     }
 
-    /// An embedder that fails the first time (empty = "no signal", the down-embedder
-    /// sentinel) then succeeds — to prove a transient failure is never cached.
+    /// An embedder that fails the first time then succeeds — to prove a transient failure is
+    /// never cached.
     struct FlakyEmbedder {
         calls: AtomicUsize,
     }
@@ -177,20 +182,19 @@
         fn dim(&self) -> usize {
             4
         }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
+        async fn embed(&self, _text: &str) -> Embedded {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
-                Vec::new() // first call: embedder "down" → no-signal sentinel
+                Err(EmbedUnavailable::Failed("down".into())) // first call: the embedder is down
             } else {
-                vec![1.0, 2.0, 3.0, 4.0] // recovered
+                Ok(vec![1.0, 2.0, 3.0, 4.0]) // recovered
             }
         }
     }
 
-    // what this catches: CACHE POISONING. A failed embed (empty no-signal vector)
-    // must NOT be cached — otherwise a transient embedder hiccup becomes a permanent
-    // zero-relevance verdict for that content across every persona, never retried.
-    // Regression here = one bad embed silently blinding recall to a memory forever.
+    // what this catches: CACHE POISONING. A failed embed must NOT be cached — otherwise a
+    // transient embedder hiccup becomes a permanent verdict for that content across every
+    // persona, never retried. Regression here = one bad embed blinding recall to a memory forever.
     #[tokio::test]
     async fn failed_embed_is_not_cached_and_retries() {
         let inner = Arc::new(FlakyEmbedder {
@@ -200,14 +204,14 @@
         let cached = CachingEmbeddingProvider::with_cache(inner.clone(), cache);
 
         let first = cached.embed("the embedder is down right now").await;
-        assert!(first.is_empty(), "first embed failed → no-signal sentinel");
+        assert_eq!(first, Err(EmbedUnavailable::Failed("down".into())), "the first embed failed, typed");
 
         // Same content again: because the failure was NOT cached, the inner embedder
-        // is re-invoked (now recovered) instead of returning the poisoned empty.
+        // is re-invoked (now recovered).
         let second = cached.embed("the embedder is down right now").await;
         assert_eq!(
             second,
-            vec![1.0, 2.0, 3.0, 4.0],
+            Ok(vec![1.0, 2.0, 3.0, 4.0]),
             "retry recomputed a real vector — the failure was not cached"
         );
         assert_eq!(
@@ -412,13 +416,16 @@
 
         let anchor = embedder
             .embed("the deployment failed with a compile error")
-            .await;
+            .await
+            .expect("test: the real embedder embeds");
         let similar = embedder
             .embed("the build broke because the code did not compile")
-            .await;
+            .await
+            .expect("test: the real embedder embeds");
         let different = embedder
             .embed("she watered the tomato plants in the garden")
-            .await;
+            .await
+            .expect("test: the real embedder embeds");
 
         assert!(
             !anchor.is_empty(),
@@ -491,8 +498,8 @@
             fn dim(&self) -> usize {
                 2
             }
-            async fn embed(&self, _text: &str) -> Vec<f32> {
-                vec![0.5, -0.5]
+            async fn embed(&self, _text: &str) -> Embedded {
+                Ok(vec![0.5, -0.5])
             }
         }
         let cache = Arc::new(EmbeddingCache::new());
@@ -506,7 +513,7 @@
         )
         .await
         .expect("full-cache embed must not deadlock on its own eviction");
-        assert_eq!(v, vec![0.5, -0.5]);
+        assert_eq!(v, Ok(vec![0.5, -0.5]));
         assert!(
             cache.map.len() <= EMBEDDING_CACHE_MAX,
             "eviction kept the cache bounded"

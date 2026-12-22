@@ -105,21 +105,23 @@ impl DataState {
             }
 
             // Embed each text through the adapter-routed embedder (async,
-            // content-addressed cache, neural-or-lexical — task #40). An empty
-            // vector means the embedder produced no signal for that text; skip
-            // it as a failure rather than writing zeros.
+            // content-addressed cache, neural-or-lexical — task #40). A text the
+            // embedder gave no vector for is a failure, never written as zeros.
             for (idx, text) in texts_to_embed.iter() {
-                let embedding = embedder.embed(text).await;
-                if embedding.is_empty() {
-                    log_error!(
-                        "data",
-                        "vector/backfill",
-                        "embedder returned no signal for record in {}",
-                        collection
-                    );
-                    failed += 1;
-                    continue;
-                }
+                let embedding = match embedder.embed(text).await {
+                    Ok(embedding) => embedding,
+                    Err(unavailable) => {
+                        log_error!(
+                            "data",
+                            "vector/backfill",
+                            "embedder gave no vector for a record in {}: {}",
+                            collection,
+                            unavailable
+                        );
+                        failed += 1;
+                        continue;
+                    }
+                };
 
                 let record = &chunk[*idx];
 

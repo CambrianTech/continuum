@@ -11,7 +11,7 @@ pub(super) async fn try_neural_embedder(
     model: &str,
 ) -> Option<Arc<dyn EmbeddingProvider>> {
     let neural = NeuralEmbeddingProvider::new(adapter, model.to_string(), CANONICAL_EMBED_DIM);
-    let probe = neural.embed("probe").await;
+    let probe = neural.embed("probe").await.ok()?; // its failure is said by the provider's own probe
     if !probe_indicates_usable(&probe) {
         return None;
     }
@@ -19,8 +19,9 @@ pub(super) async fn try_neural_embedder(
     // per resolve). Neural spaces are anisotropic — consumers gate relevance by
     // significance against this MEASURED null, never an assumed-zero baseline
     // (the assumed-zero floor is the bug that let saturated chatter surface on
-    // 11/11 unrelated coding tasks, 2026-07-10).
-    let (mean, std) = neural.calibrate().await;
+    // 11/11 unrelated coding tasks, 2026-07-10). A measure the embedder could not complete
+    // is no embedder yet: the caller tries again, never with a null bent by missing pairs.
+    let (mean, std) = neural.calibrate().await.ok()?;
     continuum_base::probe!(
         class = "recall.embedder.calibrated",
         model = %model,
@@ -258,11 +259,11 @@ impl EmbeddingProvider for LazyRecallEmbedder {
         self.resolved.get().map(|p| p.dim()).unwrap_or(0) // unwrap_or: an unresolved embedder has no dimension yet
     }
 
-    async fn embed(&self, text: &str) -> Vec<f32> {
+    async fn embed(&self, text: &str) -> Embedded {
         self.backend().await.embed(text).await
     }
 
-    async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
+    async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         self.backend().await.embed_many(texts).await
     }
 

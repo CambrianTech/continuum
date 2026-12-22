@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::similar::{gate_for, SimilarCandidate};
+use super::similar::{gate_for, unembedded, SimilarCandidate};
 use crate::ai::embedding::EmbeddingProvider;
 use crate::ai::embedding::vector_math::detect_clusters;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
@@ -97,7 +97,7 @@ pub async fn group_texts(
     let start = Instant::now();
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(candidates.len());
     for c in candidates {
-        vectors.push(embedder.embed(&c.text).await);
+        vectors.push(embedder.embed(&c.text).await.map_err(|unavailable| unembedded(embedder.as_ref(), "a candidate", unavailable))?);
     }
     // A group is what a human then acts on (a close). So this REFUSES rather than
     // guesses: with no usable null and no explicit floor there is no scale in which
