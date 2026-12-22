@@ -14,32 +14,38 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// What a corpus holds, kept by the corpus's own mutations (each under its write lock), so the
-/// memory monitor reads it without a lock and without a scan. Ballpark: each record's struct and
-/// its text, each vector at its real width; map overhead and a record's other strings are not
-/// counted.
+/// memory monitor reads it without a lock and without a scan. Kept as the part no shed releases
+/// (`fixed`: records, text, event vectors) and the part it does (`releasable`: memory vectors), so
+/// a reader derives `held` from one sample of each and never sees more releasable than held.
+/// Ballpark: each record's struct and its text, each vector at its real width; map overhead and a
+/// record's other strings are not counted.
 #[derive(Debug, Default)]
 pub struct CorpusAccount {
-    held: AtomicU64,
-    /// The memory vectors: what a shed can release (see [`MemoryCorpus::shed_vectors`]).
+    fixed: AtomicU64,
     releasable: AtomicU64,
 }
 
+/// One reading of a [`CorpusAccount`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountBytes {
+    pub held: u64,
+    pub releasable: u64,
+}
+
 impl CorpusAccount {
-    pub fn held(&self) -> u64 {
-        self.held.load(Ordering::Relaxed)
+    pub fn read(&self) -> AccountBytes {
+        let releasable = self.releasable.load(Ordering::Relaxed);
+        let fixed = self.fixed.load(Ordering::Relaxed);
+        AccountBytes { held: fixed + releasable, releasable }
     }
 
-    pub fn releasable(&self) -> u64 {
-        self.releasable.load(Ordering::Relaxed)
-    }
-
-    fn add(&self, held: u64, releasable: u64) {
-        self.held.fetch_add(held, Ordering::Relaxed);
+    fn add(&self, fixed: u64, releasable: u64) {
+        self.fixed.fetch_add(fixed, Ordering::Relaxed);
         self.releasable.fetch_add(releasable, Ordering::Relaxed);
     }
 
-    fn sub(&self, held: u64, releasable: u64) {
-        self.held.fetch_sub(held, Ordering::Relaxed);
+    fn sub(&self, fixed: u64, releasable: u64) {
+        self.fixed.fetch_sub(fixed, Ordering::Relaxed);
         self.releasable.fetch_sub(releasable, Ordering::Relaxed);
     }
 }
@@ -87,11 +93,10 @@ impl MemoryCorpus {
     ) -> Self {
         let account = Arc::new(CorpusAccount::default());
         let memory_vectors: u64 = memory_embeddings.values().map(|vector| vector_bytes(vector)).sum();
-        let held = memories.iter().map(record_bytes).sum::<u64>()
+        let fixed = memories.iter().map(record_bytes).sum::<u64>()
             + timeline_events.iter().map(event_bytes).sum::<u64>()
-            + event_embeddings.values().map(|vector| vector_bytes(vector)).sum::<u64>()
-            + memory_vectors;
-        account.add(held, memory_vectors);
+            + event_embeddings.values().map(|vector| vector_bytes(vector)).sum::<u64>();
+        account.add(fixed, memory_vectors);
         Self {
             memories,
             memory_embeddings,
@@ -295,11 +300,9 @@ impl MemoryCorpus {
 
     /// Give a memory its vector (the recall backfill, or an append that carries one).
     pub fn insert_memory_vector(&mut self, id: String, vector: Vec<f32>) {
-        let added = vector_bytes(&vector);
-        self.account.add(added, added);
+        self.account.add(0, vector_bytes(&vector));
         if let Some(replaced) = self.memory_embeddings.insert(id, vector) {
-            let removed = vector_bytes(&replaced);
-            self.account.sub(removed, removed);
+            self.account.sub(0, vector_bytes(&replaced));
         }
     }
 
@@ -334,21 +337,21 @@ impl MemoryCorpus {
     /// memory's immutable text. Event vectors arrive with their events and nothing rebuilds them,
     /// so they are never released.
     pub fn releasable_bytes(&self) -> usize {
-        self.account.releasable() as usize
+        self.account.read().releasable as usize
     }
 
     /// Release the memory vectors (and only those: see [`Self::releasable_bytes`]) and return their
     /// bytes. Her memories, events and event vectors stay, so a shed never loses what she remembers.
     pub fn shed_vectors(&mut self) -> usize {
-        let bytes = self.account.releasable();
+        let bytes = self.account.read().releasable;
         self.memory_embeddings = HashMap::new();
-        self.account.sub(bytes, bytes);
+        self.account.sub(0, bytes);
         bytes as usize
     }
 
     /// Total approximate memory usage in bytes, from its account (see [`CorpusAccount`]).
     pub fn approx_size_bytes(&self) -> usize {
-        self.account.held() as usize
+        self.account.read().held as usize
     }
 
     // ─── Timeline Queries (continued) ────────────────────────────────────

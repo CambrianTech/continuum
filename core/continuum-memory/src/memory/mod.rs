@@ -85,13 +85,21 @@ pub(crate) struct ConsciousnessKey {
 /// RwLock per corpus: multiple concurrent readers, exclusive writer.
 /// In-place mutation on append — zero full-corpus cloning.
 pub struct PersonaMemoryManager {
-    corpora: DashMap<String, Arc<RwLock<MemoryCorpus>>>,
+    /// Each mind's corpus with its byte account, published together by one insert.
+    corpora: DashMap<String, CorpusEntry>,
     corpus_access_times: DashMap<String, Instant>,
     embedding: Arc<dyn EmbeddingProvider>,
     recall_engine: MultiLayerRecall,
     consciousness_cache: MemoryCache<ConsciousnessKey, ConsciousnessContextResponse>,
-    /// Each corpus's byte account, read by the memory monitor with no corpus lock and no scan.
-    accounts: DashMap<String, Arc<corpus::CorpusAccount>>,
+}
+
+/// A mind's corpus and its byte account, one map entry: a load publishes both with one insert, so
+/// the account the monitor reads is always the live corpus's (two maps let two concurrent loads of
+/// one mind leave the monitor reading one corpus's account while the other was live).
+#[derive(Clone)]
+struct CorpusEntry {
+    corpus: Arc<RwLock<MemoryCorpus>>,
+    account: Arc<corpus::CorpusAccount>,
 }
 
 impl PersonaMemoryManager {
@@ -102,7 +110,6 @@ impl PersonaMemoryManager {
             embedding,
             recall_engine: MultiLayerRecall::new(),
             consciousness_cache: MemoryCache::new(Duration::from_secs(30)),
-            accounts: DashMap::new(),
         }
     }
 
@@ -137,10 +144,8 @@ impl PersonaMemoryManager {
         let timeline_event_count = corpus_events.len();
 
         let corpus = MemoryCorpus::from_corpus_data(corpus_memories, corpus_events);
-        // Its account first: an account with no corpus yet reads as held bytes, never the reverse.
-        self.accounts.insert(persona_id.to_string(), corpus.account());
-        self.corpora
-            .insert(persona_id.to_string(), Arc::new(RwLock::new(corpus)));
+        let entry = CorpusEntry { account: corpus.account(), corpus: Arc::new(RwLock::new(corpus)) };
+        self.corpora.insert(persona_id.to_string(), entry);
         self.corpus_access_times
             .insert(persona_id.to_string(), Instant::now());
 
@@ -174,7 +179,7 @@ impl PersonaMemoryManager {
             .insert(persona_id.to_string(), Instant::now());
         self.corpora
             .get(persona_id.as_str())
-            .map(|c| c.value().clone())
+            .map(|entry| Arc::clone(&entry.corpus))
             .ok_or_else(|| {
                 MemoryError(format!(
                     "No memory corpus for persona {persona_id}. Call memory/load-corpus first."
@@ -418,9 +423,9 @@ impl PersonaMemoryManager {
     /// What every mind's recall corpus holds now, and how much of it a shed could release: a sum of
     /// their accounts, kept by each corpus's own mutations, so no corpus is locked or scanned.
     pub(crate) fn corpus_bytes(&self) -> CorpusBytes {
-        self.accounts.iter().fold(CorpusBytes { held: 0, releasable: 0 }, |sum, account| CorpusBytes {
-            held: sum.held + account.held(),
-            releasable: sum.releasable + account.releasable(),
+        self.corpora.iter().fold(CorpusBytes { held: 0, releasable: 0 }, |sum, entry| {
+            let bytes = entry.account.read();
+            CorpusBytes { held: sum.held + bytes.held, releasable: sum.releasable + bytes.releasable }
         })
     }
 
@@ -433,7 +438,7 @@ impl PersonaMemoryManager {
         let mut coldest: Vec<(Option<Instant>, Arc<RwLock<MemoryCorpus>>)> = self
             .corpora
             .iter()
-            .map(|entry| (self.corpus_access_times.get(entry.key()).map(|at| *at), Arc::clone(entry.value())))
+            .map(|entry| (self.corpus_access_times.get(entry.key()).map(|at| *at), Arc::clone(&entry.corpus)))
             .collect();
         // never touched since loaded (None) sorts first: coldest
         coldest.sort_unstable_by_key(|(touched, _)| *touched);
@@ -462,7 +467,7 @@ impl PersonaMemoryManager {
             .iter()
             .map(|entry| {
                 let persona_id = entry.key().clone();
-                if let Ok(corpus) = entry.value().read() {
+                if let Ok(corpus) = entry.corpus.read() {
                     (
                         persona_id,
                         corpus.memories.len(),
@@ -958,5 +963,29 @@ mod tests {
         }
 
         assert_eq!(embedder.asked.lock().len(), 20, "three batches of 8 across sheds reach all 20, wrapping once");
+    }
+
+    // what this catches (Codex's review of #6516): the account the monitor reads belonging to a
+    // replaced corpus. A load publishes the corpus and its account as one entry, so after a second
+    // load of the same mind, the bytes read are the live corpus's, and they follow its mutations.
+    #[test]
+    fn the_monitor_reads_the_live_corpus_after_a_reload() {
+        let manager = test_manager();
+        manager.load_corpus(&"p1".into(), vec![make_corpus_memory("m1", "the first load", 0.5)], vec![]);
+        let mut bare = make_corpus_memory("m2", "the reload", 0.5);
+        bare.embedding = None;
+        manager.load_corpus(&"p1".into(), vec![bare], vec![]);
+        let live = manager.get_corpus(&"p1".into()).expect("test: the corpus was reloaded");
+        let live_bytes = |live: &Arc<RwLock<MemoryCorpus>>| {
+            let corpus = live.read().expect("test: no writer panicked");
+            CorpusBytes { held: corpus.approx_size_bytes() as u64, releasable: corpus.releasable_bytes() as u64 }
+        };
+        assert_eq!(manager.corpus_bytes(), live_bytes(&live));
+        assert_eq!(manager.corpus_bytes().releasable, 0, "the first load's vector went with it");
+
+        manager.append_memory(&"p1".into(), make_corpus_memory("m3", "after the reload", 0.5)).expect("test: the append lands");
+
+        assert_eq!(manager.corpus_bytes(), live_bytes(&live));
+        assert_eq!(manager.corpus_bytes().releasable, (384 * std::mem::size_of::<f32>()) as u64);
     }
 }
