@@ -29,7 +29,7 @@ async fn a_lesson() -> crate::ai::types::TextGenerationResponse {
 
 struct Marks {
     end: PassEnd,
-    consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+    consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
     reviewed: HashSet<Uuid>,
     persona: Uuid,
 }
@@ -39,10 +39,10 @@ async fn dreamt(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInfere
     let persona = measured(Uuid::new_v4());
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
     let distiller = SemanticDistiller::new(Arc::clone(&adapter), TWO_EPISODES);
-    let reflector = PersonaReflector { admission: seeded_admission(&[cluster, beliefs].concat()), adapter, model: None };
+    let reflector = PersonaReflector { admission: seeded_admission(&[cluster, beliefs].concat()), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
     let (consolidated, reviewed) = (Arc::default(), Arc::default());
     let dream = Dream { reflector, distiller, persona_id: persona, consolidated: Arc::clone(&consolidated), reviewed: Arc::clone(&reviewed) };
-    let end = dream_pass(dream, vec![cluster.to_vec()], cluster.to_vec()).await;
+    let end = dream_pass(dream, vec![cluster.to_vec()], cluster.to_vec(), None).await;
     let reviewed = reviewed.lock().remove(&persona).into_iter().flatten().collect();
     Marks { end, consolidated, reviewed, persona }
 }
@@ -90,7 +90,7 @@ fn a_belief_no_review_can_list_is_passed_over() {
     let (big, small) = (belief(&"z".repeat(500)), belief("a small belief"));
     let admission = seeded_admission(&[big, small.clone()]);
     let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), TWO_EPISODES);
-    let picked: Vec<_> = reviewable(&admission, &distiller, &HashSet::new(), REVIEW_ONLY_BATCH).iter().map(|b| b.id).collect();
+    let picked: Vec<_> = reviewable(&admission, &distiller, &HashSet::new(), BELIEF_REVIEW_BATCH).iter().map(|b| b.id).collect();
     assert_eq!(picked, [small.id]);
 }
 
@@ -103,7 +103,7 @@ async fn a_restatement_never_demotes_the_belief_it_duplicates() {
     let admission = seeded_admission(&[held.clone()]);
     let mut answer = a_lesson().await;
     answer.text = r#"{"sentences":["the restated belief."],"supersedes":[1]}"#.to_owned();
-    let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter: Arc::new(HeuristicInferenceAdapter::new().with_responses(vec![answer])), model: None };
+    let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter: Arc::new(HeuristicInferenceAdapter::new().with_responses(vec![answer])), model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
     let salience = || admission.recall_metadata().get(held.id).map(|m| m.salience);
     let before = salience();
     let reviewed = Arc::default();
@@ -116,13 +116,29 @@ async fn a_restatement_never_demotes_the_belief_it_duplicates() {
 // within its three quarters, the list then had no room for the first, so nothing was judged and the same batch
 // came back every review.
 #[tokio::test]
-async fn a_review_reads_only_the_beliefs_it_can_also_list() {
+async fn a_review_lists_each_belief_once_and_credits_only_that_list() {
     let (first, second) = (belief(&"x".repeat(346)), belief(&"y".repeat(346)));
     let adapter = HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await]);
     let distiller = SemanticDistiller::new(Arc::new(adapter), 1_000);
     assert!(distiller.can_review(&first) && distiller.can_review(&second));
-    assert_eq!(distiller.review_fit(&[first.clone(), second.clone()]), 1);
-    let fact = distiller.review(LENS_REVIEWER, Some(measured(Uuid::new_v4())), &[first.clone(), second]).await;
+    let third = belief(&"z".repeat(346));
+    assert_eq!(distiller.review_fit(&[first.clone(), second.clone(), third.clone()]), 2);
+    let fact = distiller.review(LENS_REVIEWER, Some(measured(Uuid::new_v4())), &[first.clone(), second.clone(), third]).await;
     let judged = fact.as_ref().map(|fact| (fact.source_ids.as_slice(), fact.reviewed.as_slice()));
-    assert!(matches!(judged, Ok((read, listed)) if read == [first.id] && listed == [first.id]), "{fact:?}");
+    assert!(matches!(judged, Ok((read, listed)) if read == [first.id, second.id] && listed == read), "{fact:?}");
+}
+
+#[test]
+fn oversized_episode_does_not_block_smaller_fresh_experience() {
+    let a = episodic(Uuid::new_v4(), "one", &["k"]);
+    let b = episodic(Uuid::new_v4(), "two", &["k"]);
+    let large = episodic(Uuid::new_v4(), &"a".repeat(4096), &["k"]);
+    let admission = seeded_admission(&[a.clone(), b.clone(), large.clone()]);
+    let budget = 2 * (std::mem::size_of::<Engram>() + std::mem::size_of::<String>() + 4);
+    let (episodes, limited) = admission.recall_episodes(None, budget);
+    assert!(limited);
+    assert_eq!(episodes.iter().map(|e| e.id).collect::<Vec<_>>(), [b.id, a.id]);
+    let (rest, limited) = admission.recall_episodes(Some(&HashSet::from([b.id])), usize::MAX);
+    assert!(!limited);
+    assert_eq!(rest.iter().map(|e| e.id).collect::<Vec<_>>(), [large.id, a.id]);
 }

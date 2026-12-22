@@ -665,6 +665,39 @@ impl AdmissionState {
             .collect()
     }
 
+    /// Select whole, unprocessed episodes newest first, before cloning payloads.
+    /// Charge the inline record, text and keys against the caller's observation
+    /// budget. The returned flag distinguishes a bounded selection from exhaustion.
+    pub fn recall_episodes(
+        &self,
+        seen: Option<&std::collections::HashSet<Uuid>>,
+        mut bytes: usize,
+    ) -> (Vec<Engram>, bool) {
+        let mut selected = Vec::new();
+        let mut limited = false;
+        let engrams = self.engrams.lock();
+        for episode in engrams.iter().rev() {
+            if episode.kind != crate::cognition::engram::EngramKind::Episodic
+                || seen.is_some_and(|ids| ids.contains(&episode.id))
+                || episode.recall_keys.is_empty()
+            {
+                continue;
+            }
+            let charge = episode.recall_keys.iter().fold(
+                std::mem::size_of::<Engram>().saturating_add(episode.content.len()),
+                |sum, key| sum.saturating_add(std::mem::size_of::<String>()).saturating_add(key.len()),
+            );
+            let Some(rest) = bytes.checked_sub(charge) else {
+                // Oversized arrivals cannot starve earlier, smaller episodes.
+                limited = true;
+                continue;
+            };
+            bytes = rest;
+            selected.push(episode.clone());
+        }
+        (selected, limited)
+    }
+
     pub fn recall_recent(&self, limit: usize) -> Vec<Engram> {
         if limit == 0 {
             return Vec::new();

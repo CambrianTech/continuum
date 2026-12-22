@@ -276,6 +276,8 @@ pub(super) struct Permit {
 }
 
 impl Permit {
+    pub(super) fn id(&self) -> Uuid { self.pass }
+
     fn begin(&mut self, kind: PassKind) {
         self.begun = Some((kind, tokio::time::Instant::now()));
         match kind {

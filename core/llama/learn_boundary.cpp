@@ -3,33 +3,18 @@
 // the native measurements as one row shape, and a shadow's optimizer state written to a path.
 // llama.h's measurement callbacks differ per source (an adapter's rows carry no role; an optimizer's
 // carry its shadow and role); here each is adapted to one `continuum_row`, so Rust reads one shape.
-// Exceptions terminate on this side of the Rust FFI boundary.
+// A throw stops here and its text reaches Rust (learn_boundary.h).
+#include "learn_boundary.h"
+
 #include "common.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
 
 #include <cmath>
 #include <cstdio>
-#include <exception>
 #include <memory>
-#include <new>
 #include <string>
 #include <vector>
-
-// One measured row: where it lives, what it is held for (null for an adapter's weights), its size.
-struct continuum_row {
-    const char *device;
-    const char *buffer_type;
-    const char *role;
-    size_t bytes;
-    bool host;
-};
-
-// Where measured rows go: Rust's one callback and its data.
-struct continuum_rows_sink {
-    void (*row)(const continuum_row *row, void *data);
-    void *data;
-};
 
 // A fresh shadow's geometry: the targets it adapts (comma separated) and how.
 struct continuum_fresh {
@@ -38,29 +23,14 @@ struct continuum_fresh {
     const char *targets;
     uint32_t seed;
     int32_t top_layers;
+    const char *path; // where the adapter is written; empty to measure only
 };
 
-// What a boundary call did, as Rust reads it (safe/learn/shadow.rs `Native`). A failure native code
-// throws is caught HERE: an exception through these noexcept functions is std::terminate (the 5090,
-// 2026-11-26: std::bad_alloc while measuring aborted the core), and a caught one is told apart from a
-// refusal, so Rust never reads a stale native failure string for it.
-enum continuum_outcome : int {
-    CONTINUUM_DONE = 0,
-    CONTINUUM_REFUSED = 1, // native code refused; its own failure string is this call's
-    CONTINUUM_NO_MEMORY = 2, // an allocation failed (std::bad_alloc)
-    CONTINUUM_THREW = 3, // any other exception
+// where a shadow's optimizer state is written, and the binding it is written under
+struct continuum_shadow_file {
+    const char *path;
+    const char *binding;
 };
-
-// Run `call`, its bool answer as done or refused, a throw as the failure it is.
-template <typename F> static int guarded(F call) noexcept {
-    try {
-        return call() ? CONTINUUM_DONE : CONTINUUM_REFUSED;
-    } catch (const std::bad_alloc &) {
-        return CONTINUUM_NO_MEMORY;
-    } catch (...) {
-        return CONTINUUM_THREW;
-    }
-}
 
 static void adapter_row(const char *device, const char *buffer_type, size_t bytes, bool host, void *data) {
     const auto *sink = static_cast<const continuum_rows_sink *>(data);
@@ -77,10 +47,10 @@ static void optimizer_row(const llama_adapter_lora * /*shadow*/, const char *dev
 
 // Write a fresh adapter at `path` for every target the model has. With a `sink` it writes nothing and
 // reports each tensor's bytes there (common's dry run); without one it writes the file.
-// Returns a continuum_outcome.
-extern "C" int continuum_lora_write_fresh(const llama_model *model, const char *path, const continuum_fresh *fresh,
-        const continuum_rows_sink *sink) noexcept {
-    return guarded([&] {
+// Returns a continuum_outcome; a throw's text is in `thrown` (every entry point below takes one, never null).
+extern "C" int continuum_lora_write_fresh(const llama_model *model, const continuum_fresh *fresh, const continuum_rows_sink *sink,
+        continuum_thrown *thrown) noexcept {
+    return continuum_guarded(*thrown, [&] {
         std::vector<std::string> named;
         const std::string targets(fresh->targets);
         size_t start = 0;
@@ -97,19 +67,20 @@ extern "C" int continuum_lora_write_fresh(const llama_model *model, const char *
         }
         auto *measure = sink != nullptr ? adapter_row : nullptr;
         void *data = const_cast<continuum_rows_sink *>(sink);
-        return common_lora_write_fresh(model, path, fresh->rank, fresh->alpha, named, fresh->seed, fresh->top_layers, measure, data);
+        return common_lora_write_fresh(model, fresh->path, fresh->rank, fresh->alpha, named, fresh->seed, fresh->top_layers, measure, data);
     });
 }
 
 // What loading the adapter at `path` would hold, allocating nothing. Returns a continuum_outcome.
-extern "C" int continuum_adapter_measure(llama_model *model, const char *path, const continuum_rows_sink *sink) noexcept {
-    return guarded([&] { return llama_adapter_lora_measure(model, path, adapter_row, const_cast<continuum_rows_sink *>(sink)); });
+extern "C" int continuum_adapter_measure(llama_model *model, const char *path, const continuum_rows_sink *sink,
+        continuum_thrown *thrown) noexcept {
+    return continuum_guarded(*thrown, [&] { return llama_adapter_lora_measure(model, path, adapter_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
 // Whether every weight of the adapter at `path` is a finite number: done when they all are, refused when one is not, when
 // a tensor is not F32 (what llama_adapter_lora_save writes) or when the file cannot be read. Returns a continuum_outcome.
-extern "C" int continuum_adapter_file_finite(const char *path) noexcept {
-    return guarded([&] {
+extern "C" int continuum_adapter_file_finite(const char *path, continuum_thrown *thrown) noexcept {
+    return continuum_guarded(*thrown, [&] {
         ggml_context *tensors = nullptr;
         const gguf_context_ptr file(gguf_init_from_file(path, {/*.no_alloc =*/false, /*.ctx =*/&tensors}));
         const ggml_context_ptr held(tensors);
@@ -136,26 +107,26 @@ extern "C" int continuum_adapter_file_finite(const char *path) noexcept {
 // (llama_opt_learn_cost), as rows, allocating nothing on the device: its optimizer's state, the walk's host memory, and
 // per buffer the shared compute its largest tile needs in all and what the buffer already holds.
 extern "C" int continuum_opt_learn_cost(llama_context *ctx, llama_opt_params params, uint32_t tile, uint32_t reply, uint32_t lesson,
-        const continuum_rows_sink *sink) noexcept {
-    return guarded([&] { return llama_opt_learn_cost(ctx, params, tile, reply, lesson, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
+        const continuum_rows_sink *sink, continuum_thrown *thrown) noexcept {
+    return continuum_guarded(*thrown, [&] { return llama_opt_learn_cost(ctx, params, tile, reply, lesson, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
 extern "C" int continuum_opt_in_place_cost(llama_context *ctx, llama_opt_params params, uint32_t rows, uint32_t context,
-        const continuum_rows_sink *sink) noexcept {
-    return guarded([&] { return llama_opt_in_place_cost(ctx, params, rows, context, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
+        const continuum_rows_sink *sink, continuum_thrown *thrown) noexcept {
+    return continuum_guarded(*thrown, [&] { return llama_opt_in_place_cost(ctx, params, rows, context, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
 // Write `shadow`'s optimizer state to `path`, bound to `binding` (the generation's identity the caller
 // also records in its manifest). Returns a continuum_outcome (refused: the reason is llama_opt_failure's).
 // The file is closed whatever happens, and checked closed when it was written.
 extern "C" int continuum_opt_shadow_state_write_path(llama_context *ctx, const llama_adapter_lora *shadow,
-        const char *path, const char *binding) noexcept {
-    std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(path, "wb"), &std::fclose);
-    if (!file) {
-        return CONTINUUM_REFUSED;
-    }
-    return guarded([&] {
-        const bool written = llama_opt_shadow_state_write(ctx, shadow, file.get(), binding);
-        return std::fclose(file.release()) == 0 && written; // closed and checked on every path that returns
+        const continuum_shadow_file *file, continuum_thrown *thrown) noexcept {
+    return continuum_guarded(*thrown, [&] {
+        std::unique_ptr<FILE, int (*)(FILE *)> out(std::fopen(file->path, "wb"), &std::fclose);
+        if (!out) {
+            return false;
+        }
+        const bool written = llama_opt_shadow_state_write(ctx, shadow, out.get(), file->binding);
+        return std::fclose(out.release()) == 0 && written; // closed and checked on every path that returns
     });
 }

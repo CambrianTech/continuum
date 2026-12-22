@@ -10,12 +10,7 @@ pub(super) async fn finish_review_boundaries(
     store: Option<&Arc<dyn ReviewBoundaryLedger>>,
 ) {
     if let Some(store) = store {
-        if let error @ (Ok(Err(_)) | Err(_)) = tokio::time::timeout(
-            REVIEW_COMPLETION_IO_BUDGET,
-            store.finish(reviews, eligible_clusters),
-        )
-        .await
-        {
+        if let Err(error) = store.finish(reviews, eligible_clusters).await {
             continuum_base::probe!(class = "dream.review_completion_deferred", persona = %persona, error = ?error,
                 "processed boundary remains pending until its durable receipt is acknowledged");
             return;
@@ -34,12 +29,20 @@ pub(super) async fn finish_review_boundaries(
     }
 }
 
+/// Acceptance IDs captured by the pass, never IDs that arrived during it.
+pub(super) struct ReviewSettlement<'a> {
+    pub(super) pass: Uuid,
+    pub(super) ledger: &'a Mutex<HashMap<Uuid, ReviewBoundaries>>,
+    pub(super) ids: &'a [Uuid],
+    pub(super) store: Option<&'a Arc<dyn ReviewBoundaryLedger>>,
+}
+
 /// Whose dream, through what, and what it marks as it goes.
 pub(super) struct Dream {
     pub(super) reflector: PersonaReflector,
     pub(super) distiller: SemanticDistiller,
     pub(super) persona_id: Uuid,
-    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
     pub(super) reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 }
 
@@ -48,53 +51,15 @@ pub(super) struct Dream {
 /// Finished when every selected episode cluster was admitted or deduplicated; otherwise the first reason one was not.
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
-pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: Vec<Engram>) -> PassEnd {
+pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: Vec<Engram>, settlement: Option<ReviewSettlement<'_>>) -> PassEnd {
     let Dream { reflector, distiller, persona_id, consolidated, reviewed } = dream;
-    // CAUSAL EARLY-SKIP (restore-economy 1.a, the subscribe() consumer): while a
-    // measured solve holds the core, don't even ASSEMBLE the dream — cluster
-    // gathering, budget math and prompt composition are wasted work for a
-    // generation the adapter seam would only park at the door. Await the RELEASE
-    // EVENT instead (watch semantics: a transition cannot be missed), holding
-    // nothing while parked — the mind isn't locked, its idle-time work is
-    // simply queued behind measured work, which is what "idle-time" means
-    // ([[idle-is-self-directed-free-time]]). The adapter gate stays the
-    // enforcement (this is an optimization, not the guard); its 4h leak ceiling
-    // still bounds the pathological case for any dream that slips past here.
-    // #2561: superseded by the ACTIVITY GATE — boredom as substrate. The hold
-    // is one input of the gate (hold-active ⇒ Active), so waiting for boredom
-    // subsumes the old hold-park AND adds what it never had: in-flight turns and
-    // directed-conversation linger. The dream state does not ARISE while the
-    // organism is engaged; nothing is minted, nothing queues, nothing holds.
-
-    // #175 budget-at-assembly: derive the observation budget from the LIVE served
-    // per-slot window (the single source of truth, same the deliberation clamp reads)
-    // so a dream cluster is composed WITHIN the slot and can never overflow it →
-    // 500 "Compute error" → poisoned lane. tokens → chars (~4/token) minus a reserve
-    // for the lens system prompt + the distilled-fact reply. Unknown/not-ready window
-    // (mid-relaunch) → the conservative default. [[budget-at-assembly-never-clamp-the-prompt]]
-    // Observation budget DERIVED from the live served window — never a hardcoded cap
-    // (a magic constant that crushes a real context window is the "120k clamped to 3k →
-    // all models suck" anti-pattern, Joel 2026-07-17 [[no-hardcoded-context-numbers-derive-from-the-live-window]]).
-    // The prompt (system + observations) must leave room for the reply so
-    // prompt+reply ≤ n_ctx (no-context-shift). The reserve comes from `ContextBudget`'s own
-    // `latest_action_chars`, which is where a window-relative CHARS bound belongs.
-    //
-    // CORRECTED 2026-08-20 — this comment claimed to "reserve the SAME completion fraction
-    // the deliberation path uses — `completion_budget_for` = window/4". That was false in
-    // three ways and had been for as long as it was written: it named a function this code
-    // never called, and the deliberation reserve is neither `/4` nor a bare share any more
-    // (it yields to a mandatory prompt floor, and `completion_budget_for` is deleted). The
-    // claim SURVIVED only because both fractions happened to be a quarter, so the prose
-    // agreed with the arithmetic by coincidence rather than by construction.
-    //
-    // Deliberately NOT "fixed" by wiring this to the deliberation reserve. These are
-    // different budgets for different prompts — a distiller's reply is not a citizen's turn
-    // — and inventing a dependency to make a sentence true would couple two things that
-    // have no reason to move together. The honest fix is prose that describes what the code
-    // does.
-    //
-    // The rest (×4 chars/token) goes to observations. An unknown window is unknown: the pass
-    // ends saying so before it starts here, and is asked again of a later engine.
+    if let Some(captured) = &settlement {
+        for id in captured.ids {
+            continuum_base::probe!(class = "dream.review_selected", persona = %persona_id,
+                pass = %captured.pass, acceptance = %id, clusters = clusters.len(),
+                "review selected for this pass");
+        }
+    }
     let mut published = 0usize;
     let mut unfinished: Option<Unfinished> = None;
     let mut historian_admitted = false;
@@ -108,7 +73,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         // extra inference.
         let mut prior_beliefs = reflector.admission.semantic_beliefs_matching(
             &SemanticDistiller::union_recall_keys(cluster),
-            SUPERSESSION_REVIEW_LIMIT,
+            BELIEF_REVIEW_BATCH,
         );
         // ROTATING WINDOW (#221 slice 2b): lexical overlap can't reach
         // beliefs that share no tokens with new experience (the stale
@@ -153,6 +118,11 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         };
         // Only what the generation was shown is digested or reviewed; an unshown belief waits for a later dream.
         let (shown, rest) = cluster.split_at(fact.source_ids.len());
+        if let Some(captured) = &settlement {
+            continuum_base::probe!(class = "dream.cluster_read", persona = %persona_id,
+                pass = %captured.pass, presented = shown.len(), omitted = rest.len(),
+                beliefs = fact.reviewed.len(), "observations presented before admission");
+        }
         if !rest.is_empty() {
             unread.push(rest);
         }
@@ -198,6 +168,14 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                     "dream: admit_reflection failed"
                 );
             }
+        }
+    }
+
+    // The required work is now complete. Optional history and backlog generation
+    // retain this permit but cannot cause this review to be replayed on departure.
+    if unfinished.is_none() {
+        if let Some(captured) = settlement {
+            finish_review_boundaries(captured.ledger, persona_id, captured.ids, clusters.len(), captured.store).await;
         }
     }
 
@@ -250,7 +228,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         .get(&persona_id)
         .cloned()
         .unwrap_or_default(); // JUSTIFIED: no entry for this persona yet means nothing reviewed; the empty set is the true value, not a guess.
-    let backlog = reviewable(&reflector.admission, &distiller, &already, REVIEW_ONLY_BATCH);
+    let backlog = reviewable(&reflector.admission, &distiller, &already, BELIEF_REVIEW_BATCH);
     // Optional follow-on work: its failure is named here and never undoes the facts above.
     let backlog_review = match backlog.is_empty() {
         true => "none",
@@ -276,34 +254,16 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
     }
 }
 
-/// Build the pass distiller with its observation budget derived from the LIVE
-/// served window (shared by the consolidation pass and the review-only pass —
-/// one budget rule, [[budget-at-assembly-never-clamp-the-prompt]]). The window is the served
-/// one, or what her adapter declares where nothing is served; `None` when neither says.
+/// Use this mind's granted budget. Only a shared lane can override its binding with a genome alias.
 pub(super) fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
-    let live = crate::inference::llama_server::current_serving();
-    let obs_budget_chars = {
-        let window = match live.ready && live.served_context_window > 0 {
-            true => live.served_context_window,
-            false => reflector.adapter.capabilities().max_context_window?,
-        };
-        let completion_reserve = window / 4;
-        (window.saturating_sub(completion_reserve) as usize).saturating_mul(4)
-    };
-    // The dream asks for the model THE LANE IS SERVING RIGHT NOW — never the
-    // persona's configured base id, which goes stale the moment serving
-    // re-homes onto a genome-adapter alias. Glass-boxed live 2026-07-22: every
-    // distillation erroring "model 'unsloth/Devstral-…' is not the active
-    // served model" while a healthy lane served Asha's adapter stack — hours of
-    // silent dream failure from one stale binding. Same doctrine as the served
-    // context window: the live snapshot is the ONE authority; the configured
-    // binding is only the not-ready fallback.
-    let model = if live.ready && live.active_model.is_some() {
-        live.active_model
+    let model = if reflector.adapter.serves_on_shared_pool() {
+        let live = crate::inference::llama_server::current_serving();
+        if !live.ready { return None; }
+        Some(live.active_model?)
     } else {
         reflector.model.clone()
     };
-    Some(SemanticDistiller::new(reflector.adapter.clone(), obs_budget_chars).with_model(model))
+    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model))
 }
 
 /// Apply the model's supersession verdict: demote each replaced belief to the
@@ -406,8 +366,9 @@ pub(super) fn reviewable(
 }
 
 /// Episodics not yet folded into a fact for this persona.
+#[cfg(test)]
 pub(super) fn fresh_episodics(
-    consolidated: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+    consolidated: &Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
     persona_id: Uuid,
     episodics: &[Engram],
 ) -> Vec<Engram> {
@@ -422,12 +383,12 @@ pub(super) fn fresh_episodics(
 
 /// Record a cluster's episodics as consolidated (clustering-input dedup).
 fn mark_consolidated(
-    consolidated: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+    consolidated: &Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
     persona_id: Uuid,
     cluster: &[Engram],
 ) {
     let mut consolidated = consolidated.lock();
-    let set = consolidated.entry(persona_id).or_default();
+    let set = Arc::make_mut(consolidated.entry(persona_id).or_default());
     for e in cluster {
         set.insert(e.id);
     }

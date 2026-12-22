@@ -112,6 +112,46 @@ pub struct BoardHorizon {
 pub struct BoardReadTimedOut {
     /// How many milliseconds were waited before aborting.
     pub waited_ms: u64,
+    /// The room whose board read was still in flight when the bound expired — the one that
+    /// blocked the walk — named by [`RoomProbe`]; `None` when no read had started yet (the bound
+    /// expired between rooms) or the probe could not be read.
+    pub blocked_room: Option<String>,
+}
+
+/// Per-room read progress shared between a bounded walk and its timeout handler: every board read
+/// is bracketed by [`RoomProbe::begin`] / [`RoomProbe::done`], so when tokio cancels the walk
+/// mid-await, the room whose read never returned is still named here. This is the diagnostic half
+/// of September's send-back ("which room or call blocks") — until it landed a production timeout
+/// carried only a duration and could not name the blocking room. Locks are held only across these
+/// synchronous updates, never over an await (the crate denies `await_holding_lock`), and poisoning
+/// is tolerated rather than panicked on (the crate denies `unwrap_used`).
+#[derive(Default)]
+pub(crate) struct RoomProbe {
+    in_flight: std::sync::Mutex<Option<String>>,
+}
+
+impl RoomProbe {
+    /// Marks `room`'s board read as started — called immediately before the await, so a
+    /// cancellation leaves this room named.
+    fn begin(&self, room: &str) {
+        if let Ok(mut in_flight) = self.in_flight.lock() {
+            *in_flight = Some(room.to_string());
+        }
+    }
+
+    /// Clears the in-flight marker once a read returns (either outcome).
+    fn done(&self) {
+        if let Ok(mut in_flight) = self.in_flight.lock() {
+            *in_flight = None;
+        }
+    }
+
+    /// The room whose read was still in flight — what the timeout handler names. The name is
+    /// taken out of the probe, so a second call reports `None`; the timeout path reads it once.
+    fn blocked_room(&self) -> Option<String> {
+        let mut in_flight = self.in_flight.lock().ok()?;
+        in_flight.take()
+    }
 }
 
 /// Every card her subscribed boards hold: where a card handle she was shown resolves
@@ -234,10 +274,11 @@ pub async fn board_horizon_for_card(
     Ok(horizon)
 }
 
-/// A bounded version of [`board_horizon_for_card`]: wraps the walk in
-/// `tokio::time::timeout`, probes each room's read duration, and returns a typed
-/// [`BoardReadTimedOut`] on timeout so callers (especially CLI verbs) can report
-/// *why* the operation failed rather than silently hanging.
+/// A bounded version of [`board_horizon_for_card`]: wraps the walk in `tokio::time::timeout`,
+/// brackets each room's read with a [`RoomProbe`], and returns a typed [`BoardReadTimedOut`] on
+/// timeout — carrying how long was waited AND which room's board was still being read when the
+/// bound expired — so callers (especially CLI verbs) can report *why* the operation failed and
+/// where it blocked, rather than silently hanging.
 pub async fn bounded_board_horizon_for_card(
     airc: &Arc<Airc>,
     card_id: Option<WorkCardId>,
@@ -245,26 +286,33 @@ pub async fn bounded_board_horizon_for_card(
 ) -> Result<BoardHorizon, BoardReadTimedOut> {
     let start = Instant::now();
     let deadline = std::time::Duration::from_millis(timeout_ms);
-    match tokio::time::timeout(deadline, _walk_board_horizon(airc, card_id)).await {
+    // Progress shared with the walk: when the bound expires mid-read, the room whose board was
+    // still being read is what the typed outcome names.
+    let probe = std::sync::Arc::new(RoomProbe::default());
+    match tokio::time::timeout(deadline, _walk_board_horizon(airc, card_id, &probe)).await {
         Ok(result) => {
             let elapsed = start.elapsed().as_millis() as u64;
             update_measured_bound(elapsed);
-            result.map_err(|_| BoardReadTimedOut { waited_ms: timeout_ms })
+            // A walk that returned an error was not cancelled mid-read (board errors land in
+            // `unreadable`), so the probe names nothing here — carried for one typed shape.
+            result.map_err(|_| BoardReadTimedOut { waited_ms: timeout_ms, blocked_room: probe.blocked_room() })
         }
         Err(_) => {
             let elapsed = start.elapsed().as_millis() as u64;
             update_measured_bound(elapsed);
-            // The typed error is the named outcome — it carries waited_ms to the CLI, so no
-            // log statement duplicates it (log_statements only falls; a duplicate would rise).
-            Err(BoardReadTimedOut { waited_ms: timeout_ms })
+            // The typed error is the named outcome — it carries waited_ms and the blocking room to
+            // the caller, so no log statement duplicates it (log_statements only falls).
+            Err(BoardReadTimedOut { waited_ms: timeout_ms, blocked_room: probe.blocked_room() })
         }
     }
 }
 
-/// Internal walk: iterates subscriptions, reads each board, probes timing.
+/// Internal walk: iterates subscriptions and reads each board with the read bracketed by `probe`,
+/// so a timeout that cancels this future mid-await still leaves the blocked room nameable.
 async fn _walk_board_horizon(
     airc: &Arc<Airc>,
     card_id: Option<WorkCardId>,
+    probe: &RoomProbe,
 ) -> Result<BoardHorizon, airc_lib::AircError> {
     let set = airc.subscription_set().await?;
     let mut horizon = BoardHorizon {
@@ -273,7 +321,10 @@ async fn _walk_board_horizon(
     };
     for sub in set.all() {
         let room = sub.as_room();
-        match airc.work_board_in(&room).await {
+        probe.begin(&room.name);
+        let read = airc.work_board_in(&room).await;
+        probe.done();
+        match read {
             Ok(board) => {
                 let found = card_id.is_some_and(|id| board.card(id).is_some());
                 horizon.boards.push((room, board));
@@ -338,11 +389,15 @@ pub(crate) fn measured_bound_ms() -> u64 {
 pub(crate) fn update_measured_bound(elapsed_ms: u64) -> u64 {
     let bits = measured_ema_bits();
     let ema = f64::from_bits(bits.load(std::sync::atomic::Ordering::Relaxed));
-    // EMA weight 0.1 per observation — one slow room must not swing the bound far;
-    // +200 ms margin covers scheduling jitter between deriving the bound and spending it.
-    let next = 0.1 * elapsed_ms as f64 + 0.9 * ema;
+    let next = ema_next(ema, elapsed_ms);
     bits.store(f64::to_bits(next), std::sync::atomic::Ordering::Relaxed);
     derive_bound_ms(next)
+}
+
+/// One EMA step at weight 0.1 — one slow room must not swing the bound far; extracted pure so
+/// the weighting is unit-testable without racing the shared atomic (see `mod tests`).
+fn ema_next(ema_ms: f64, elapsed_ms: u64) -> f64 {
+    0.1 * elapsed_ms as f64 + 0.9 * ema_ms
 }
 
 /// EMA * 3 covers the ~95th percentile of a skewed walk-time distribution, clamped so
@@ -362,3 +417,63 @@ const MIN_BOUND_MS: u64 = 1_000;
 // room's read cannot stretch an operator's wait without limit.
 const MAX_BOUND_MS: u64 = 5_000;
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The measured bound tracks observations rather than a fixed constant (card 05f2ba7d):
+    /// EMA weight 0.1, bound = EMA * 3 + 200 ms margin, clamped to [MIN_BOUND_MS, MAX_BOUND_MS].
+    #[test]
+    fn derive_bound_ms_follows_the_formula_and_clamps() {
+        // Cold start: the seeded median (~200 ms) would derive a sub-second bound; the floor
+        // protects a session's first walk.
+        assert_eq!(derive_bound_ms(200.0), MIN_BOUND_MS);
+        assert_eq!(derive_bound_ms(0.0), MIN_BOUND_MS);
+        // Inside the clamp: 1000 * 3 + 200 = 3200, unclamped.
+        assert_eq!(derive_bound_ms(1_000.0), 3_200);
+        // The ceiling from measurement: one pathological room cannot stretch a wait without
+        // limit.
+        assert_eq!(derive_bound_ms(100_000.0), MAX_BOUND_MS);
+    }
+
+    #[test]
+    fn ema_next_weights_one_slow_observation_low() {
+        // Weight 0.1: one slow walk moves the EMA only a little (60 s observation from a
+        // 200 ms seed lands at 6,180, not 60,000).
+        assert!((ema_next(200.0, 60_000) - 6_180.0).abs() < 1e-6);
+        // A fast observation decays it only as fast — the bound tracks slowly in both
+        // directions by design.
+        assert!((ema_next(6_180.0, 200) - 5_582.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn update_measured_bound_records_the_observation_and_returns_the_new_bound() {
+        // MEASURED_EMA_BITS is process-global; keep the load -> record -> load sequence in ONE
+        // test so no parallel test interleaves between the reads.
+        let before = f64::from_bits(measured_ema_bits().load(std::sync::atomic::Ordering::Relaxed));
+        let elapsed_ms = 1_000u64;
+        let bound = update_measured_bound(elapsed_ms);
+        let after = f64::from_bits(measured_ema_bits().load(std::sync::atomic::Ordering::Relaxed));
+        assert!((after - ema_next(before, elapsed_ms)).abs() < 1e-6);
+        assert_eq!(bound, derive_bound_ms(after));
+    }
+
+    /// The typed outcome carries BOTH the wait and the room that blocked it — what lets a CLI
+    /// resolver branch programmatically (CommandError::TimedOut) instead of parsing prose. The
+    /// probe half is the September send-back's diagnostic: after cancellation mid-read, the
+    /// in-flight room is still nameable.
+    #[test]
+    fn board_read_timed_out_carries_wait_and_blocking_room() {
+        let err = BoardReadTimedOut { waited_ms: 1_500, blocked_room: Some("academy".to_string()) };
+        assert_eq!(err.waited_ms, 1_500);
+        assert_eq!(err.blocked_room.as_deref(), Some("academy"));
+
+        let probe = RoomProbe::default();
+        assert_eq!(probe.blocked_room(), None);
+        probe.begin("continuum");
+        assert_eq!(probe.blocked_room().as_deref(), Some("continuum"));
+        probe.done();
+        assert_eq!(probe.blocked_room(), None);
+    }
+}

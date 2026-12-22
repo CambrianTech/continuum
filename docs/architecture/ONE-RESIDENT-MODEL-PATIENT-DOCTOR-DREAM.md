@@ -85,6 +85,10 @@ Kimi's requirements #3 and #4 (in place ≠ auto-promoted; turns served mid-lear
 
 Dream steps are scheduled by the governor from the decode knee's headroom and the dream's boundary (idle, card boundary), so on a quiet node they pay zero borrow tax; a period that cannot wait pays residents a measured cost the health line shows (Kimi's #2 and #5: prefix reuse must not fall to 0% across a learning period, verified on the fleet line).
 
+**What a dream actually saw.** When a resident reviews older beliefs, the numbered list is both the reading material and the index for her verdict. Each belief appears once. A consolidation can also bring new observations alongside that list. The distiller returns the IDs of the observations it used and the beliefs it listed. If the prompt fits five of six beliefs, the sixth stays eligible. A cluster spanning multiple generations advances only through the observations each generation used.
+
+**When a review finishes.** The pass captures the pending acceptance IDs at selection. Its permit supplies the same pass ID to the selection, cluster and lifecycle events. A review arriving during inference belongs to a later pass. Once all required clusters succeed, the owner records completion before the optional historian or backlog review runs. A completed review establishes processing. Proving that a particular correction improved the resident still requires evidence of the trained rows and a comparison on unseen work after restart.
+
 ---
 
 ## 3. The engine we build in our fork (modular, with extension points)

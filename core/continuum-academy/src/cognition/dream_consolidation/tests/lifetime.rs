@@ -92,6 +92,10 @@ async fn a_slow_generation_finishes_and_ticks_meanwhile_ask_nothing() {
     her.settle().await;
     assert!(her.region.dreaming(), "still generating: neither a wall nor another engine ends it");
     assert_eq!(her.asked(), 1, "ten ticks, one request");
+    tokio::time::advance(slow() * 3 / 4).await;
+    her.settle().await;
+    assert!(her.region.dreaming(), "optional work still holds the permit");
+    assert!(!her.region.review_boundary_pending(her.persona, review), "the required cluster already settled");
     her.generations().await;
     assert!(!her.region.dreaming());
     assert_eq!(her.facts(), 1, "her episodes became a fact");

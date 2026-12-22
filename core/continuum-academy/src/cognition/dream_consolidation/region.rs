@@ -39,18 +39,16 @@ pub struct PersonaReflector {
     /// The served-model id the adapter must be asked for (the persona's live
     /// binding model). `None` only when the adapter has one implicit model.
     pub model: Option<String>,
+    pub window: std::num::NonZeroU32,
 }
 
-/// Default recall window: scan the last N engrams for undigested experience.
-// context-budget-exempt: how many engrams a lens WALKS, not how much text reaches the prompt (the observations block is separately bounded)
-const DEFAULT_RECALL_WINDOW: usize = 64;
-
-/// How many related prior beliefs the supersession review shows the distiller
-/// per cluster (#221 slice 2). Small on purpose: the review rides the SAME
-/// generation as the distillation, so this bounds prompt growth; the most
-/// recent related beliefs are the likeliest supersession targets, and beliefs
-/// missed this dream get reviewed by a future one (the dream is periodic).
-pub(super) const SUPERSESSION_REVIEW_LIMIT: usize = 6;
+impl PersonaReflector {
+    /// The distillation lens reserves a quarter of the granted tokens for its answer.
+    pub(super) fn observation_bytes(&self) -> usize {
+        let tokens = self.window.get() as usize;
+        (tokens - tokens / 4).saturating_mul(4)
+    }
+}
 
 /// How many of her OLDEST not-yet-reviewed beliefs each dream pass adds to the
 /// supersession review beyond the lexically-matched ones (#221 slice 2b) —
@@ -58,9 +56,8 @@ pub(super) const SUPERSESSION_REVIEW_LIMIT: usize = 6;
 /// store, a few beliefs per dream.
 pub(super) const ROTATING_REVIEW_PER_PASS: usize = 4;
 
-/// Batch size for a REVIEW-ONLY dream pass (#221 slice 2c) — how many of her
-/// oldest unreviewed beliefs a quiet-day dream re-examines at once.
-pub(super) const REVIEW_ONLY_BATCH: usize = 6;
+/// The same belief batch feeds both supersession and quiet-day review.
+pub(super) const BELIEF_REVIEW_BATCH: usize = 6;
 
 /// A belief must be at least this old before the review will re-examine it —
 /// re-judging a conclusion made minutes ago is churn, not hygiene. Mechanical
@@ -70,7 +67,7 @@ pub(super) const REVIEW_MIN_AGE_MS: u64 = 10 * 60 * 1000;
 /// Minimum wall-clock rest between two quiet-day REVIEW-ONLY passes for the SAME
 /// persona. Belief hygiene is a gentle background trickle, not a grind: without
 /// this, a persona with a large belief store (Atlas held 4,336 engrams) drains
-/// `REVIEW_ONLY_BATCH` at a time with NO pause, so the governor re-ticks the
+/// `BELIEF_REVIEW_BATCH` at a time with NO pause, so the governor re-ticks the
 /// drained-but-not-empty queue every few seconds and the review runs back-to-back
 /// for HOURS — a single-lane inference storm that starves reactive responding and
 /// makes an idle persona look comatose (glass-boxed live 2026-07-26: 4 personas
@@ -148,8 +145,6 @@ pub struct DreamConsolidationRegion {
     pub(super) source: Arc<dyn PersonaReflectionSource>,
     /// Who is hosted here: a pass lasts no longer than her stay.
     pub(super) hosts: Arc<dyn HostedStays>,
-    /// How many recent engrams to scan per tick for undigested experience.
-    pub(super) recall_window: usize,
     /// Per-persona memory of episodics already folded into a fact:
     /// clustering-input dedup so the dream does not re-spend inference on
     /// material it has already consolidated. This is an OPTIMIZATION, not the
@@ -157,7 +152,7 @@ pub struct DreamConsolidationRegion {
     /// durable backstop (survives restart; this in-memory set rebuilds by
     /// re-distilling once post-restart, where the content hash then drops the
     /// duplicate fact). `Arc` because the spawned dream pass owns a clone.
-    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
+    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
     /// The passes running now, one per persona at most: the governor's re-tick while a dream
     /// runs is a cheap no-op.
     pub(super) passes: Passes,
@@ -197,7 +192,6 @@ static GLOBAL_DREAM_REGION: std::sync::OnceLock<Arc<DreamConsolidationRegion>> =
 /// How many boundaries one read of the durable ledger brings back; the next page is read once these are finished.
 pub(super) const REVIEW_RECOVERY_PAGE: usize = 16;
 pub(super) const REVIEW_RECOVERY_IO_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-pub(super) const REVIEW_COMPLETION_IO_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A hosted mind's accepted reviews: one id each, so what her own work earned bounds them.
 #[derive(Default)]
@@ -238,7 +232,6 @@ impl DreamConsolidationRegion {
         Self {
             source,
             hosts,
-            recall_window: DEFAULT_RECALL_WINDOW,
             consolidated: Arc::new(Mutex::new(HashMap::new())),
             passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),

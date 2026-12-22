@@ -100,16 +100,6 @@ impl DreamConsolidationRegion {
             );
         }
 
-        // Read recent experience; only EPISODIC engrams are raw lived
-        // experience to consolidate (Semantic facts are already distilled;
-        // Tool/other kinds aren't the dream's material).
-        let episodics: Vec<Engram> = reflector
-            .admission
-            .recall_recent(self.recall_window)
-            .into_iter()
-            .filter(|e| e.kind == EngramKind::Episodic)
-            .collect();
-
         // The rest gate: which episodics have I not yet dreamed about? If too
         // little is fresh to form a pattern, there is nothing to consolidate —
         // sleep until more experience accrues. (No clock; her own state.)
@@ -120,7 +110,7 @@ impl DreamConsolidationRegion {
         // and prolonged thrash. The dream is deferrable by definition; it waits
         // for a healthy lane. Same pressure-gate spirit as the eval-lane memory
         // veto, applied to the mind's own background inference.
-        {
+        if reflector.adapter.serves_on_shared_pool() {
             let live = crate::inference::llama_server::current_serving();
             // "A lane exists but is not ready" = wedged / mid-respawn → defer.
             // No lane at all (adapter-only contexts, unit tests, cold boot)
@@ -149,8 +139,19 @@ impl DreamConsolidationRegion {
             );
             return rest();
         }
-        let fresh = fresh_episodics(&self.consolidated, persona_id, &episodics);
+        let (fresh, limited) = {
+            let seen = self.consolidated.lock().get(&persona_id).cloned();
+            reflector.admission.recall_episodes(seen.as_deref(), reflector.observation_bytes())
+        };
+        if limited {
+            continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
+                episodes = fresh.len(), bytes = reflector.observation_bytes(),
+                "bounded recall cannot prove absence of eligible episodes");
+        }
         if fresh.len() < 2 {
+            if limited && !boundary_ids.is_empty() {
+                return rest();
+            }
             if !boundary_ids.is_empty() {
                 finish_review_boundaries(
                     &self.review_boundaries,
@@ -180,6 +181,9 @@ impl DreamConsolidationRegion {
         // recall E2E, never deferred indefinitely.
         let clusters = cluster_by_recall_key(&fresh);
         if clusters.is_empty() {
+            if limited && !boundary_ids.is_empty() {
+                return rest();
+            }
             if !boundary_ids.is_empty() {
                 finish_review_boundaries(
                     &self.review_boundaries,
@@ -209,6 +213,7 @@ impl DreamConsolidationRegion {
         let boundaries = Arc::clone(&self.review_boundaries);
         #[cfg(test)]
         let idle_wait = self.idle_wait.clone();
+        let pass = permit.id();
         self.passes.launch(permit, PassKind::Consolidation, Some(asked), async move {
             // A dream pass runs while she works (row 6 of MIND-DATAFLOW-OVERHAUL, card a31e72a4):
             // it waited for HER sustained idle and her next act cancelled it, so a resident
@@ -223,13 +228,14 @@ impl DreamConsolidationRegion {
             if let Some(wait) = idle_wait {
                 wait.notified().await;
             }
-            let cluster_count = clusters.len();
             let Some(distiller) = distiller_for(&reflector) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
-            let end = dream_pass(Dream { reflector, distiller, persona_id, consolidated, reviewed }, clusters, fresh).await;
-            if matches!(end, PassEnd::Finished) && !boundary_ids.is_empty() {
-                finish_review_boundaries(&boundaries, persona_id, &boundary_ids, cluster_count, store.as_ref()).await;
-            }
-            end
+            let settlement = (!boundary_ids.is_empty()).then_some(ReviewSettlement {
+                pass,
+                ledger: &boundaries,
+                ids: &boundary_ids,
+                store: store.as_ref(),
+            });
+            dream_pass(Dream { reflector, distiller, persona_id, consolidated, reviewed }, clusters, fresh, settlement).await
         });
         // Launched, so rest: its results land through admit_reflection, never in this tick's count.
         rest()
@@ -259,7 +265,7 @@ impl DreamConsolidationRegion {
             .unwrap_or_default(); // nothing reviewed yet is the empty set
         // No window, no review: nothing says what one generation could list.
         let Some(distiller) = distiller_for(&reflector) else { return };
-        let beliefs = reviewable(&reflector.admission, &distiller, &already, REVIEW_ONLY_BATCH);
+        let beliefs = reviewable(&reflector.admission, &distiller, &already, BELIEF_REVIEW_BATCH);
         if beliefs.is_empty() {
             return;
         }

@@ -197,12 +197,17 @@ impl PersonaReflectionSource for crate::cognition::persona_workspace::PersonaWor
     }
 
     fn reflector_for(&self, persona_id: Uuid) -> Option<PersonaReflector> {
-        self.reflector_handles(&persona_id)
-            .map(|(admission, adapter, model)| PersonaReflector {
-                admission,
-                adapter,
-                model,
-            })
+        use continuum_engine::capacity::mind_window::{mind_window, MindWindow};
+        let (admission, binding) = self.reflector_handles(&persona_id)?;
+        let MindWindow::Decided(window) = mind_window(persona_id, binding.adapter.as_ref(), binding.context_window) else {
+            return None;
+        };
+        Some(PersonaReflector {
+            admission,
+            adapter: Arc::clone(&binding.adapter),
+            model: binding.model.clone(),
+            window: std::num::NonZeroU32::new(window.tokens())?,
+        })
     }
 }
 
@@ -280,6 +285,7 @@ pub mod test_support {
                 admission: self.admission.clone(),
                 adapter: self.adapter.clone(),
                 model: None,
+                window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture window"),
             })
         }
     }
