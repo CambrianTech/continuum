@@ -53,16 +53,16 @@ impl Thrown {
     /// tracing warning with no probe class, so neither the probe ledger nor `debug/probes` streams carry it. The log's
     /// writer is the node's (the core's is non-blocking, `tracing_init.rs`), never this thread's stderr, which stalled
     /// the engine thread that called native code whenever its pipe was full (Codex on #6511, card 09c48e30). The line is
-    /// one line whatever the text holds (control characters escaped); a log that takes no warnings is said in the refusal.
+    /// one line whatever the text holds (control characters escaped). Whether the line persists is the log's (its
+    /// filters, a lossy queue, the disk), so the refusal says only that the warning was handed over, never that it is kept.
     fn exported(&self, step: &'static str) -> Throw {
         let text = self.text();
         let kind = ThrowKind::of(self.kind);
         let fingerprint = fnv1a(&text);
         let cut = if self.truncated { " (cut at its buffer)" } else { "" };
         let said = String::from_utf8_lossy(&text);
-        let logged = tracing::enabled!(tracing::Level::WARN);
         tracing::warn!("[learn boundary] {step} threw {kind:?} #{fingerprint:08x}{cut}: {}", said.escape_debug());
-        Throw { kind, fingerprint, logged }
+        Throw { kind, fingerprint }
     }
 }
 
@@ -111,8 +111,6 @@ impl ThrowKind {
 pub(crate) struct Throw {
     pub(crate) kind: ThrowKind,
     pub(crate) fingerprint: u32,
-    /// Whether the node's log takes the warning that holds the text; when it does not, the fingerprint finds nothing there.
-    pub(crate) logged: bool,
 }
 
 /// FNV-1a over `bytes`: a stable 32-bit name for a text, not a secret.
@@ -185,10 +183,10 @@ impl Native {
         let message = match self {
             Self::Done | Self::Refused => return None,
             Self::NoMemory => "native code could not allocate what it needed: the step is refused and the core keeps running".to_owned(),
-            Self::Threw(throw) => {
-                let text = if throw.logged { "its text in this node's log" } else { "this node's log takes no warnings, so its text was not kept" };
-                format!("native code threw a {:?} exception (#{:08x}, {text}): the step is refused and the core keeps running", throw.kind, throw.fingerprint)
-            }
+            Self::Threw(throw) => format!(
+                "native code threw a {:?} exception (#{:08x}, its text handed to this node's log as a warning under that fingerprint): the step is refused and the core keeps running",
+                throw.kind, throw.fingerprint
+            ),
             Self::ThrewForeign => "native code threw something that is not a std::exception, so it carries no text: the step is refused and the core keeps running".to_owned(),
             Self::Unknown(code) => format!("native code returned outcome {code}, which this crate does not know"),
         };
@@ -514,22 +512,19 @@ mod tests {
     }
 
     // what this catches: a text with a line break splitting the node's log line (Codex on 6f896c574a), the text reaching
-    // the probe ledger (no probe class on its event), and a log that takes no warnings said as if the text were kept.
+    // the probe ledger (no probe class on its event), and the thrown text (which can name any path) reaching the refusal.
     #[test]
-    fn the_log_line_is_one_line_and_an_unkept_text_is_said() {
+    fn the_log_line_is_one_line_and_the_refusal_holds_no_text() {
         let log = Kept::default();
         let node = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
-        let throw = tracing::subscriber::with_default(node, || thrown(b"two\nlines\x1b[0m").exported("probe"));
+        let throw = tracing::subscriber::with_default(node, || thrown(b"/private/two\nlines\x1b[0m").exported("probe"));
         let line = String::from_utf8(log.0.lock().clone()).expect("test: the line is text"); // expect: the test's own precondition
         assert_eq!(line.matches('\n').count(), 1, "one line, ended once: {line:?}");
-        assert!(line.contains(r"two\nlines\u{1b}[0m"), "escaped: {line:?}");
+        assert!(line.contains(r"/private/two\nlines\u{1b}[0m"), "escaped: {line:?}");
         assert!(!line.contains("probe_class"), "a log line, not a probe: {line:?}");
-        assert!(throw.logged);
-        let quiet = tracing_subscriber::fmt().with_writer(Kept::default()).with_max_level(tracing::Level::ERROR).finish();
-        let lost = tracing::subscriber::with_default(quiet, || thrown(b"x").exported("probe"));
-        assert!(!lost.logged);
-        let message = Native::Threw(lost).failed("probe").expect("test: a throw is a refusal").message; // expect: the test's own precondition
-        assert!(message.contains("was not kept"), "{message}");
+        let message = Native::Threw(throw).failed("probe").expect("test: a throw is a refusal").message; // expect: the test's own precondition
+        assert!(message.contains(&format!("#{:08x}", throw.fingerprint)), "{message}");
+        assert!(!message.contains("/private") && !message.contains("lines"), "no thrown text in the refusal: {message}");
     }
 
     // what this catches: one thread reading another's throw, which a shared last-error slot would hand it.
