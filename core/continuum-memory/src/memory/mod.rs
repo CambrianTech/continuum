@@ -90,6 +90,8 @@ pub struct PersonaMemoryManager {
     embedding: Arc<dyn EmbeddingProvider>,
     recall_engine: MultiLayerRecall,
     consciousness_cache: MemoryCache<ConsciousnessKey, ConsciousnessContextResponse>,
+    /// Each corpus's byte account, read by the memory monitor with no corpus lock and no scan.
+    accounts: DashMap<String, Arc<corpus::CorpusAccount>>,
 }
 
 impl PersonaMemoryManager {
@@ -100,6 +102,7 @@ impl PersonaMemoryManager {
             embedding,
             recall_engine: MultiLayerRecall::new(),
             consciousness_cache: MemoryCache::new(Duration::from_secs(30)),
+            accounts: DashMap::new(),
         }
     }
 
@@ -134,6 +137,8 @@ impl PersonaMemoryManager {
         let timeline_event_count = corpus_events.len();
 
         let corpus = MemoryCorpus::from_corpus_data(corpus_memories, corpus_events);
+        // Its account first: an account with no corpus yet reads as held bytes, never the reverse.
+        self.accounts.insert(persona_id.to_string(), corpus.account());
         self.corpora
             .insert(persona_id.to_string(), Arc::new(RwLock::new(corpus)));
         self.corpus_access_times
@@ -329,7 +334,7 @@ impl PersonaMemoryManager {
         if let Ok(mut corpus) = corpus_lock.write() {
             corpus.backfill_next = next;
             for (id, v) in embedded {
-                corpus.memory_embeddings.insert(id, v);
+                corpus.insert_memory_vector(id, v);
             }
         }
         n
@@ -410,18 +415,12 @@ impl PersonaMemoryManager {
 
     // ─── Maintenance ──────────────────────────────────────────────────────────
 
-    /// What every mind's recall corpus holds now, and how much of it a shed could release.
+    /// What every mind's recall corpus holds now, and how much of it a shed could release: a sum of
+    /// their accounts, kept by each corpus's own mutations, so no corpus is locked or scanned.
     pub(crate) fn corpus_bytes(&self) -> CorpusBytes {
-        self.corpora.iter().fold(CorpusBytes { held: 0, releasable: 0 }, |sum, entry| {
-            let (held, releasable) = match entry.value().read() {
-                Ok(corpus) => (corpus.approx_size_bytes(), corpus.releasable_bytes()),
-                // a poisoned lock still holds the corpus: count it, never call it empty
-                Err(poisoned) => {
-                    let corpus = poisoned.into_inner();
-                    (corpus.approx_size_bytes(), corpus.releasable_bytes())
-                }
-            };
-            CorpusBytes { held: sum.held + held as u64, releasable: sum.releasable + releasable as u64 }
+        self.accounts.iter().fold(CorpusBytes { held: 0, releasable: 0 }, |sum, account| CorpusBytes {
+            held: sum.held + account.held(),
+            releasable: sum.releasable + account.releasable(),
         })
     }
 

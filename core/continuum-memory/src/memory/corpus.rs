@@ -9,7 +9,52 @@
 
 use crate::memory::types::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
+
+/// What a corpus holds, kept by the corpus's own mutations (each under its write lock), so the
+/// memory monitor reads it without a lock and without a scan. Ballpark: each record's struct and
+/// its text, each vector at its real width; map overhead and a record's other strings are not
+/// counted.
+#[derive(Debug, Default)]
+pub struct CorpusAccount {
+    held: AtomicU64,
+    /// The memory vectors: what a shed can release (see [`MemoryCorpus::shed_vectors`]).
+    releasable: AtomicU64,
+}
+
+impl CorpusAccount {
+    pub fn held(&self) -> u64 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    pub fn releasable(&self) -> u64 {
+        self.releasable.load(Ordering::Relaxed)
+    }
+
+    fn add(&self, held: u64, releasable: u64) {
+        self.held.fetch_add(held, Ordering::Relaxed);
+        self.releasable.fetch_add(releasable, Ordering::Relaxed);
+    }
+
+    fn sub(&self, held: u64, releasable: u64) {
+        self.held.fetch_sub(held, Ordering::Relaxed);
+        self.releasable.fetch_sub(releasable, Ordering::Relaxed);
+    }
+}
+
+fn record_bytes(memory: &MemoryRecord) -> u64 {
+    (std::mem::size_of::<MemoryRecord>() + memory.content.len()) as u64
+}
+
+fn event_bytes(event: &TimelineEvent) -> u64 {
+    (std::mem::size_of::<TimelineEvent>() + event.content.len()) as u64
+}
+
+fn vector_bytes(vector: &[f32]) -> u64 {
+    std::mem::size_of_val(vector) as u64
+}
 
 // ─── MemoryCorpus ─────────────────────────────────────────────────────────────
 
@@ -28,6 +73,8 @@ pub struct MemoryCorpus {
     /// batch starts after the last one asked, so under a shed that keeps releasing vectors every
     /// memory still gets its turn instead of the first batch being rebuilt forever.
     pub backfill_next: usize,
+    /// Its bytes, kept by its own mutations: every write goes through a method here, never a field.
+    account: Arc<CorpusAccount>,
 }
 
 impl MemoryCorpus {
@@ -38,6 +85,13 @@ impl MemoryCorpus {
         timeline_events: Vec<TimelineEvent>,
         event_embeddings: HashMap<String, Vec<f32>>,
     ) -> Self {
+        let account = Arc::new(CorpusAccount::default());
+        let memory_vectors: u64 = memory_embeddings.values().map(|vector| vector_bytes(vector)).sum();
+        let held = memories.iter().map(record_bytes).sum::<u64>()
+            + timeline_events.iter().map(event_bytes).sum::<u64>()
+            + event_embeddings.values().map(|vector| vector_bytes(vector)).sum::<u64>()
+            + memory_vectors;
+        account.add(held, memory_vectors);
         Self {
             memories,
             memory_embeddings,
@@ -45,7 +99,13 @@ impl MemoryCorpus {
             event_embeddings,
             loaded_at: Instant::now(),
             backfill_next: 0,
+            account,
         }
+    }
+
+    /// Its byte account, shared: read without taking this corpus's lock.
+    pub fn account(&self) -> Arc<CorpusAccount> {
+        Arc::clone(&self.account)
     }
 
     /// Create from corpus load request (CorpusMemory/CorpusTimelineEvent wrappers).
@@ -73,26 +133,12 @@ impl MemoryCorpus {
             timeline_events.push(ce.event);
         }
 
-        Self {
-            memories,
-            memory_embeddings,
-            timeline_events,
-            event_embeddings,
-            loaded_at: Instant::now(),
-            backfill_next: 0,
-        }
+        Self::new(memories, memory_embeddings, timeline_events, event_embeddings)
     }
 
     /// Empty corpus (no data loaded yet).
     pub fn empty() -> Self {
-        Self {
-            memories: vec![],
-            memory_embeddings: HashMap::new(),
-            timeline_events: vec![],
-            event_embeddings: HashMap::new(),
-            loaded_at: Instant::now(),
-            backfill_next: 0,
-        }
+        Self::new(vec![], HashMap::new(), vec![], HashMap::new())
     }
 
     // ─── Memory Queries (used by recall layers) ─────────────────────────────
@@ -241,19 +287,32 @@ impl MemoryCorpus {
     /// Caller must hold a write lock (via RwLock in PersonaMemoryManager).
     pub fn append_memory_mut(&mut self, corpus_memory: CorpusMemory) {
         if let Some(emb) = corpus_memory.embedding {
-            self.memory_embeddings
-                .insert(corpus_memory.record.id.clone(), emb);
+            self.insert_memory_vector(corpus_memory.record.id.clone(), emb);
         }
+        self.account.add(record_bytes(&corpus_memory.record), 0);
         self.memories.push(corpus_memory.record);
+    }
+
+    /// Give a memory its vector (the recall backfill, or an append that carries one).
+    pub fn insert_memory_vector(&mut self, id: String, vector: Vec<f32>) {
+        let added = vector_bytes(&vector);
+        self.account.add(added, added);
+        if let Some(replaced) = self.memory_embeddings.insert(id, vector) {
+            let removed = vector_bytes(&replaced);
+            self.account.sub(removed, removed);
+        }
     }
 
     /// Append a timeline event in-place. O(1) amortized — no cloning.
     /// Caller must hold a write lock (via RwLock in PersonaMemoryManager).
     pub fn append_event_mut(&mut self, corpus_event: CorpusTimelineEvent) {
         if let Some(emb) = corpus_event.embedding {
-            self.event_embeddings
-                .insert(corpus_event.event.id.clone(), emb);
+            self.account.add(vector_bytes(&emb), 0);
+            if let Some(replaced) = self.event_embeddings.insert(corpus_event.event.id.clone(), emb) {
+                self.account.sub(vector_bytes(&replaced), 0);
+            }
         }
+        self.account.add(event_bytes(&corpus_event.event), 0);
         self.timeline_events.push(corpus_event.event);
     }
 
@@ -275,31 +334,21 @@ impl MemoryCorpus {
     /// memory's immutable text. Event vectors arrive with their events and nothing rebuilds them,
     /// so they are never released.
     pub fn releasable_bytes(&self) -> usize {
-        self.memory_embeddings.values().map(|vector| std::mem::size_of_val(vector.as_slice())).sum()
+        self.account.releasable() as usize
     }
 
     /// Release the memory vectors (and only those: see [`Self::releasable_bytes`]) and return their
     /// bytes. Her memories, events and event vectors stay, so a shed never loses what she remembers.
     pub fn shed_vectors(&mut self) -> usize {
-        let bytes = self.releasable_bytes();
+        let bytes = self.account.releasable();
         self.memory_embeddings = HashMap::new();
-        bytes
+        self.account.sub(bytes, bytes);
+        bytes as usize
     }
 
-    /// Total approximate memory usage in bytes.
-    /// Ballpark, in what the memory monitor sheds by: each record's struct and its text, and each
-    /// vector at its real width (the live embedder is 1,024-dim; this assumed 384 until
-    /// 2026-12-22). Error bound: map overhead and a record's other strings are not counted.
+    /// Total approximate memory usage in bytes, from its account (see [`CorpusAccount`]).
     pub fn approx_size_bytes(&self) -> usize {
-        let memory_size: usize = self.memories.iter().map(|m| std::mem::size_of::<MemoryRecord>() + m.content.len()).sum();
-        let event_size: usize = self.timeline_events.iter().map(|e| std::mem::size_of::<TimelineEvent>() + e.content.len()).sum();
-        let embedding_size: usize = self
-            .memory_embeddings
-            .values()
-            .chain(self.event_embeddings.values())
-            .map(|vector| std::mem::size_of_val(vector.as_slice()))
-            .sum();
-        memory_size + event_size + embedding_size
+        self.account.held() as usize
     }
 
     // ─── Timeline Queries (continued) ────────────────────────────────────
@@ -447,5 +496,37 @@ mod tests {
 
         let none = corpus.last_event_in_context("room-nonexistent");
         assert!(none.is_none());
+    }
+
+    // what this catches: the account the memory monitor reads (no lock, no scan) drifting from what
+    // the corpus holds; every mutation keeps it, a replaced vector included, and a shed releases
+    // exactly the memory vectors (Codex's review of #6516: the monitor rescanned every vector).
+    #[test]
+    fn the_account_equals_a_full_scan_through_every_mutation() {
+        fn scanned(corpus: &MemoryCorpus) -> (u64, u64) {
+            let memory_vectors: u64 = corpus.memory_embeddings.values().map(|v| vector_bytes(v)).sum();
+            let held = corpus.memories.iter().map(record_bytes).sum::<u64>()
+                + corpus.timeline_events.iter().map(event_bytes).sum::<u64>()
+                + corpus.event_embeddings.values().map(|v| vector_bytes(v)).sum::<u64>()
+                + memory_vectors;
+            (held, memory_vectors)
+        }
+        let account = |corpus: &MemoryCorpus| (corpus.approx_size_bytes() as u64, corpus.releasable_bytes() as u64);
+        let mut corpus = MemoryCorpus::from_corpus_data(
+            vec![CorpusMemory { record: make_memory("m1", "loaded with a vector", 0.5, "2026-12-22T00:00:00Z"), embedding: Some(vec![0.1; 8]) }],
+            vec![CorpusTimelineEvent { event: make_event("e1", "room-1", "General", "2026-12-22T00:00:00Z", 0.5), embedding: Some(vec![0.2; 8]) }],
+        );
+        assert_eq!(account(&corpus), scanned(&corpus));
+
+        corpus.append_memory_mut(CorpusMemory { record: make_memory("m2", "appended bare", 0.5, "2026-12-22T00:01:00Z"), embedding: None });
+        corpus.append_event_mut(CorpusTimelineEvent { event: make_event("e2", "room-1", "General", "2026-12-22T00:01:00Z", 0.5), embedding: Some(vec![0.3; 8]) });
+        corpus.insert_memory_vector("m2".into(), vec![0.4; 16]);
+        corpus.insert_memory_vector("m1".into(), vec![0.5; 4]); // replaces its loaded vector
+        assert_eq!(account(&corpus), scanned(&corpus));
+
+        let released = corpus.shed_vectors() as u64;
+        assert_eq!(released, ((16 + 4) * std::mem::size_of::<f32>()) as u64);
+        assert_eq!(account(&corpus), scanned(&corpus));
+        assert_eq!(corpus.releasable_bytes(), 0);
     }
 }
