@@ -420,3 +420,48 @@ async fn consolidation_draws_from_the_interiority_budget() {
         "consolidation is the being's own inner work, never reactive stimulus-response",
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn slow_boundary_keeps_its_permit_and_settles_before_optional_history() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::time::{advance, Duration};
+    let persona = measured(Uuid::new_v4());
+    let seeds: Vec<_> = (0..3)
+        .map(|n| episodic(Uuid::new_v4(), &format!("project observation {n}"), &["project"]))
+        .collect();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+        boundary_store: None,
+        credit_unavailable: false,
+        persona_id: persona,
+        admission: seeded_admission(&seeds),
+        adapter: Arc::new(HeuristicInferenceAdapter::new()
+            .with_delay_ms(100_000)
+            .with_generate_observer(Arc::clone(&calls))),
+    }));
+    let first = Uuid::new_v4();
+    let later = Uuid::new_v4();
+    assert!(region.request_reviewed_boundary(persona, first));
+    region.consolidate(persona).await;
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    advance(Duration::from_secs(91)).await;
+    tokio::task::yield_now().await;
+    assert!(region.dreaming());
+    assert!(region.review_boundary_pending(persona, first));
+    assert!(region.request_reviewed_boundary(persona, later));
+    region.consolidate(persona).await;
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    advance(Duration::from_secs(10)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(region.dreaming(), "historian still in flight");
+    assert!(!region.review_boundary_pending(persona, first));
+    assert!(!region.request_reviewed_boundary(persona, first));
+    assert!(region.review_boundary_pending(persona, later));
+    advance(Duration::from_secs(101)).await;
+    drain(&region).await;
+    assert!(!region.dreaming());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

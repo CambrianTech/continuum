@@ -227,46 +227,23 @@ impl DreamConsolidationRegion {
                 continuum_base::probe!(
                     class = "dream.card_boundary",
                     persona = %persona_id,
-                    "a settled card is a consolidation boundary — one bounded pass, no boredom wait, not paged out by her next act"
+                    "a settled card is a consolidation boundary — one cluster snapshot, no boredom wait, not paged out by her next act"
                 );
-                let cluster_count = clusters.len();
-                let completed = tokio::time::timeout(
-                    std::time::Duration::from_secs(CARD_BOUNDARY_PASS_SECS),
-                    dream_pass(
-                        reflector,
-                        persona_id,
-                        clusters,
-                        fresh,
-                        consolidated,
-                        reviewed,
-                    ),
-                )
-                .await;
-                match completed {
-                    Ok(true) => {
-                        finish_review_boundaries(
-                            &boundaries,
-                            persona_id,
-                            &boundary_ids,
-                            cluster_count,
-                            store.as_ref(),
-                        )
-                        .await
-                    }
-                    other => {
-                        continuum_base::probe!(class = "dream.review_boundary_retry", persona = %persona_id,
-                            acceptances = boundary_ids.len(), timed_out = other.is_err(),
-                            "unfinished episode clusters retain their boundary for the existing governor");
-                    }
-                }
-                return;
             }
-            // A test parks the pass here, before inference, to deliver a review while it is in flight.
             #[cfg(test)]
-            if let Some(wait) = idle_wait {
-                wait.notified().await;
+            if trigger == DreamTrigger::Idle {
+                if let Some(wait) = idle_wait {
+                    wait.notified().await;
+                }
             }
-            dream_pass(reflector, persona_id, clusters, fresh, consolidated, reviewed).await;
+            // The lane owns generation completion. A competing deadline drops the
+            // receiver while the lane may still be serving this very request.
+            let boundary = (trigger == DreamTrigger::CardBoundary).then_some(BoundaryCompletion {
+                receipts: &boundaries,
+                acceptances: &boundary_ids,
+                store: store.as_ref(),
+            });
+            dream_pass(reflector, persona_id, clusters, fresh, consolidated, reviewed, boundary).await;
         });
 
         TickOutcome {

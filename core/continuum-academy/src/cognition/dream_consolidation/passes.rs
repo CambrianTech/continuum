@@ -37,9 +37,28 @@ pub(super) async fn finish_review_boundaries(
     }
 }
 
+/// Only acceptances selected under this permit can be acknowledged by this pass.
+pub(super) struct BoundaryCompletion<'a> {
+    pub(super) receipts: &'a Mutex<HashMap<Uuid, ReviewBoundaries>>,
+    pub(super) acceptances: &'a [Uuid],
+    pub(super) store: Option<&'a Arc<dyn ReviewBoundaryLedger>>,
+}
+
+impl BoundaryCompletion<'_> {
+    async fn settle(self, persona: Uuid, clusters: usize, complete: bool) {
+        if complete {
+            finish_review_boundaries(self.receipts, persona, self.acceptances, clusters, self.store).await;
+        } else {
+            continuum_base::probe!(class = "dream.review_boundary_retry", persona = %persona,
+                acceptances = self.acceptances.len(), eligible_clusters = clusters,
+                "unfinished episode clusters retain their boundary for the existing governor");
+        }
+    }
+}
+
 /// The inference-heavy dream pass — runs on ITS OWN tokio task, never inside
 /// the governor's timeout-isolated tick (see [`DreamConsolidationRegion::consolidate`]).
-/// Returns whether every selected episode cluster was admitted or deduplicated.
+/// Settle the selected acceptances once all required clusters have an outcome.
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
 pub(super) async fn dream_pass(
@@ -49,23 +68,8 @@ pub(super) async fn dream_pass(
     fresh: Vec<Engram>,
     consolidated: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
     reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
-) -> bool {
-    // CAUSAL EARLY-SKIP (restore-economy 1.a, the subscribe() consumer): while a
-    // measured solve holds the core, don't even ASSEMBLE the dream — cluster
-    // gathering, budget math and prompt composition are wasted work for a
-    // generation the adapter seam would only park at the door. Await the RELEASE
-    // EVENT instead (watch semantics: a transition cannot be missed), holding
-    // nothing while parked — the mind isn't locked, its idle-time work is
-    // simply queued behind measured work, which is what "idle-time" means
-    // ([[idle-is-self-directed-free-time]]). The adapter gate stays the
-    // enforcement (this is an optimization, not the guard); its 4h leak ceiling
-    // still bounds the pathological case for any dream that slips past here.
-    // #2561: superseded by the ACTIVITY GATE — boredom as substrate. The hold
-    // is one input of the gate (hold-active ⇒ Active), so waiting for boredom
-    // subsumes the old hold-park AND adds what it never had: in-flight turns and
-    // directed-conversation linger. The dream state does not ARISE while the
-    // organism is engaged; nothing is minted, nothing queues, nothing holds.
-
+    boundary: Option<BoundaryCompletion<'_>>,
+) {
     // #175 budget-at-assembly: derive the observation budget from the LIVE served
     // per-slot window (the single source of truth, same the deliberation clamp reads)
     // so a dream cluster is composed WITHIN the slot and can never overflow it →
@@ -194,6 +198,10 @@ pub(super) async fn dream_pass(
         }
     }
 
+    if let Some(boundary) = boundary {
+        boundary.settle(persona_id, clusters.len(), complete).await;
+    }
+
     // The wander pass (#145 outlier A): when the dream actually digested
     // something, the historian takes ONE look across the same fresh window
     // and leaves ONE provenance-tagged thought about the pattern in her own
@@ -262,7 +270,6 @@ pub(super) async fn dream_pass(
         probe_class = "persona.dream.pass_complete",
         "dream: pass ended; admitted counts and required-cluster outcome recorded"
     );
-    complete
 }
 
 /// Build the pass distiller with its observation budget derived from the LIVE

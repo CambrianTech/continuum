@@ -201,18 +201,13 @@ pub struct DreamConsolidationRegion {
 static GLOBAL_DREAM_REGION: std::sync::OnceLock<Arc<DreamConsolidationRegion>> =
     std::sync::OnceLock::new();
 
-/// Install the live region's handle (idempotent; first install wins).
-/// What asked for a consolidation pass: her sustained idle (the default, gated and
-/// cancellable), or a settled card of hers (bounded, never cancelled by her next act).
+/// Both triggers serve one snapshot on the ambient lane under the persona permit.
+/// A card boundary also settles the acceptances captured at selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DreamTrigger {
     Idle,
     CardBoundary,
 }
-
-/// The wall budget of a card-boundary pass — about one lane-minute of consolidation,
-/// then the pass ends whether or not every cluster was distilled.
-pub const CARD_BOUNDARY_PASS_SECS: u64 = 90;
 
 /// Receipt scheduling cache, not a curriculum or context limit. Excess pending
 /// requests remain retryable from durable credit acceptance; recent completed
@@ -347,7 +342,7 @@ impl DreamConsolidationRegion {
     /// A SETTLED CARD is a consolidation boundary for its maker (2026-09-14: five coders
     /// working all day → dream.awaiting_boredom ×26, dream.paged_out ×6, zero
     /// consolidations — the more they worked the less they learned from it). The pass
-    /// runs once, bounded, without waiting for her sustained idle and without being
+    /// runs once over a finite snapshot, without waiting for her sustained idle and without being
     /// cancelled by her next act; everything else — the clusters, the reflector, the
     /// exam courtesy, the serving check — is the idle pass's own.
     pub async fn consolidate_at_card_boundary(&self, persona_id: Uuid) -> TickOutcome {
