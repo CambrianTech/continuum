@@ -44,18 +44,35 @@ use serde::{Deserialize, Serialize};
 use crate::ai::embedding::{cosine_similarity, EmbeddingProvider};
 use crate::genome::corpus_ref::CorpusRef;
 
-/// Cluster admission floor for subspace detection. The recall space is
-/// anisotropic (unrelated pairs sit ~0.25–0.30, see `recall_faculty`'s war
-/// story), so this must clear the unrelated band by a wide margin — 0.55 keeps
-/// only genuinely themed neighborhoods.
-const SUBSPACE_MIN_SIMILARITY: f32 = 0.55;
+/// How far above the embedder's unrelated-pair mean, in its measured standard deviations, a
+/// neighborhood must sit to be a theme: the conventional 3 sigma, the same bar recall uses. A
+/// definition of "not chance", not a tuned cosine: the floor it gives is the live embedder's own.
+const THEME_SIGMAS: f32 = 3.0;
 
-/// A subspace must be a THEME, not an outlier pair.
-const SUBSPACE_MIN_CLUSTER_SIZE: usize = 3;
+/// The share of unrelated pairs that clear a 3 sigma floor: the normal upper tail at
+/// [`THEME_SIGMAS`], which follows from it (P(Z >= 3) = 0.0013499).
+const THEME_CHANCE: f64 = 0.001_349_9;
 
-/// Routing needs coarse domains, not a topic model — and the signature rides
-/// wire/cards, so its size is bounded. Largest clusters win the seats.
-const MAX_SUBSPACES: usize = 4;
+/// What a signature's subspaces were cut by, from the embedder's measured null: the similarity a
+/// theme's members share and how many a corpus of `n` needs for the theme to beat chance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ThemeBar {
+    floor: f32,
+    members: usize,
+}
+
+impl ThemeBar {
+    /// `None` when the embedder has no measured null: no subspaces are cut, never a default floor.
+    fn of(unrelated_null: Option<(f32, f32)>, n: usize) -> Option<Self> {
+        let (mean, std) = unrelated_null?;
+        // A theme's size beats what chance alone would gather from n texts: above the expected
+        // count n*p by 3 of its binomial deviations, and never a pair (one pair is not a theme).
+        let n = n as f64;
+        let chance = n * THEME_CHANCE + 3.0 * (n * THEME_CHANCE * (1.0 - THEME_CHANCE)).sqrt();
+        let members = (chance.floor() as usize + 1).max(2);
+        Some(Self { floor: mean + THEME_SIGMAS * std, members })
+    }
+}
 
 /// Why a signature was not minted: a caller matches on it; `Display` gives the words.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -81,8 +98,9 @@ pub struct GeneSignature {
     pub dim: usize,
     /// L2-normalized mean of the corpus embeddings.
     pub centroid: Vec<f32>,
-    /// Cluster centroids (each L2-normalized), largest clusters first,
-    /// at most [`MAX_SUBSPACES`]. May be empty (a corpus with one theme).
+    /// Cluster centroids (each L2-normalized), largest clusters first: every theme that beats
+    /// chance at the embedder's measured null. Empty for a corpus with one theme, or an embedder
+    /// with no measured null.
     pub subspaces: Vec<Vec<f32>>,
     /// Falsifiable mint provenance: which corpus, hashed, how big.
     pub corpus: CorpusRef,
@@ -170,16 +188,15 @@ impl GeneSignature {
         }
         normalize(&mut centroid);
 
-        // Subspaces: the shared clustering kernel, largest themes first.
-        let mut clusters = crate::ai::embedding::vector_math::detect_clusters(
-            &embeddings,
-            SUBSPACE_MIN_SIMILARITY,
-            SUBSPACE_MIN_CLUSTER_SIZE,
-        );
+        // Subspaces: the shared clustering kernel at the embedder's own bar, largest themes first.
+        // An embedder with no measured null cuts none (the centroid and region still route).
+        let mut clusters = match ThemeBar::of(embedder.unrelated_null(), embeddings.len()) {
+            Some(bar) => crate::ai::embedding::vector_math::detect_clusters(&embeddings, bar.floor, bar.members),
+            None => Vec::new(),
+        };
         clusters.sort_by_key(|c| std::cmp::Reverse(c.indices.len()));
         let subspaces = clusters
             .into_iter()
-            .take(MAX_SUBSPACES)
             .map(|c| {
                 let mut mean = vec![0.0f32; dim];
                 for &i in &c.indices {
@@ -343,6 +360,27 @@ mod tests {
         use std::sync::atomic::Ordering;
         assert_eq!(counting.batches.load(Ordering::SeqCst), 1, "one batched call for the corpus");
         assert_eq!(counting.calls.load(Ordering::SeqCst), 0, "never text by text");
+    }
+
+    // what this catches (Cormac, #6516): a subspace bar that is a cosine and a count chosen once
+    // (0.55, 3) instead of the live embedder's null. The floor is that null's mean + 3 sigma; a
+    // theme needs more members than chance gathers from the corpus at that floor (never fewer
+    // than 2); and an embedder with no measured null cuts no subspaces, never a default floor.
+    #[tokio::test]
+    async fn subspaces_are_cut_at_the_embedders_own_null() {
+        assert_eq!(ThemeBar::of(None, 1_000), None);
+        let bar = ThemeBar::of(Some((0.28, 0.05)), 100).expect("a measured null cuts");
+        assert!((bar.floor - 0.43).abs() < 1e-6, "mean + 3 sigma, got {}", bar.floor);
+        assert_eq!(bar.members, 2, "100 texts: chance gathers ~1.2 above the floor");
+        // 10,000 texts: n*p = 13.5, plus 3 deviations of 3.67 = 24.5, so a theme needs 25.
+        assert_eq!(ThemeBar::of(Some((0.28, 0.05)), 10_000).map(|bar| bar.members), Some(25));
+
+        let counting = Arc::new(crate::ai::embedding::CountingEmbedder::new("unmeasured"));
+        let embedder: Arc<dyn EmbeddingProvider> = counting;
+        let texts: Vec<String> = ["a", "a", "a", "a"].iter().map(|s| s.to_string()).collect();
+        let sig = GeneSignature::mint(&texts, corpus_ref(), &embedder, 0).await.expect("mint");
+        assert!(sig.subspaces.is_empty(), "no measured null, no subspaces");
+        assert!(sig.region.is_some(), "the centroid and region still route");
     }
 
     // what this catches: cross-SPACE comparison silently passing. A similarity
