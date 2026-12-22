@@ -95,8 +95,7 @@ impl MemoryCorpus {
         let mut result: Vec<&MemoryRecord> = self.memories.iter().collect();
         result.sort_by(|a, b| {
             b.importance
-                .partial_cmp(&a.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.importance)
                 .then_with(|| b.timestamp.cmp(&a.timestamp))
         });
         result
@@ -111,8 +110,7 @@ impl MemoryCorpus {
             .collect();
         result.sort_by(|a, b| {
             b.importance
-                .partial_cmp(&a.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.importance)
         });
         result.truncate(limit);
         result
@@ -150,18 +148,21 @@ impl MemoryCorpus {
             .memories
             .iter()
             .filter(|m| m.importance >= min_importance)
-            .map(|m| {
-                let access_time = m.last_accessed_at.as_deref().unwrap_or(&m.timestamp);
-                let days = chrono::DateTime::parse_from_rfc3339(access_time)
-                    .map(|t| (now - t.with_timezone(&chrono::Utc)).num_hours() as f64 / 24.0)
-                    .unwrap_or(0.0);
-                (m, days.max(0.0))
+            .filter_map(|m| {
+                // never accessed: last touched when it was written
+                let access_time = match m.last_accessed_at.as_deref() {
+                    Some(accessed) => accessed,
+                    None => &m.timestamp,
+                };
+                // a memory whose time does not read has no age to decay by: not eligible, never "0 days"
+                let at = chrono::DateTime::parse_from_rfc3339(access_time).ok()?;
+                let days = (now - at.with_timezone(&chrono::Utc)).num_hours() as f64 / 24.0;
+                Some((m, days.max(0.0)))
             })
             .collect();
         result.sort_by(|a, b| {
             b.0.importance
-                .partial_cmp(&a.0.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.0.importance)
         });
         result.truncate(limit);
         result
@@ -190,8 +191,7 @@ impl MemoryCorpus {
             .collect();
         result.sort_by(|a, b| {
             b.importance
-                .partial_cmp(&a.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.importance)
                 .then_with(|| b.timestamp.cmp(&a.timestamp))
         });
         result.truncate(limit);
@@ -273,8 +273,7 @@ impl MemoryCorpus {
         // Sort by importance DESC, keep top N
         self.memories.sort_by(|a, b| {
             b.importance
-                .partial_cmp(&a.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.importance)
         });
         let evicted = self.memories.len() - max_count;
         // Collect IDs of memories being removed so we can clean up embeddings
@@ -311,12 +310,18 @@ impl MemoryCorpus {
     }
 
     /// Total approximate memory usage in bytes.
+    /// Ballpark, in what the memory monitor sheds by: each record's struct and its text, and each
+    /// vector at its real width (the live embedder is 1,024-dim; this assumed 384 until
+    /// 2026-12-22). Error bound: map overhead and a record's other strings are not counted.
     pub fn approx_size_bytes(&self) -> usize {
-        let memory_size = self.memories.len() * std::mem::size_of::<MemoryRecord>();
-        let event_size = self.timeline_events.len() * std::mem::size_of::<TimelineEvent>();
-        // Each embedding is 384 f32s = 1536 bytes + HashMap overhead
-        let embedding_size =
-            (self.memory_embeddings.len() + self.event_embeddings.len()) * (384 * 4 + 64);
+        let memory_size: usize = self.memories.iter().map(|m| std::mem::size_of::<MemoryRecord>() + m.content.len()).sum();
+        let event_size: usize = self.timeline_events.iter().map(|e| std::mem::size_of::<TimelineEvent>() + e.content.len()).sum();
+        let embedding_size: usize = self
+            .memory_embeddings
+            .values()
+            .chain(self.event_embeddings.values())
+            .map(|vector| std::mem::size_of_val(vector.as_slice()))
+            .sum();
         memory_size + event_size + embedding_size
     }
 

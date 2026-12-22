@@ -22,6 +22,7 @@
 pub mod cache;
 pub mod consciousness;
 pub mod corpus;
+pub mod corpus_reporter;
 pub mod embedding;
 pub mod recall;
 pub mod timeline;
@@ -54,10 +55,6 @@ impl std::error::Error for MemoryError {}
 
 // ─── PersonaMemoryManager ─────────────────────────────────────────────────────
 
-/// Max memories per persona corpus before trimming (keep highest importance).
-const MAX_MEMORIES_PER_CORPUS: usize = 2000;
-/// Max timeline events per persona corpus before trimming (keep most recent).
-const MAX_EVENTS_PER_CORPUS: usize = 2000;
 /// What the consciousness cache is keyed BY: a persona and a room, as two fields.
 ///
 /// This was `format!("{persona}:{room}")`, and the packing hid a live defect for as
@@ -293,21 +290,8 @@ impl PersonaMemoryManager {
     /// is safe to call on every recall. Content is immutable, so a computed vector
     /// never goes stale.
     async fn ensure_memory_embeddings(&self, corpus_lock: &Arc<RwLock<MemoryCorpus>>) -> usize {
-        // Bound the work per recall so a SessionStart hook stays responsive:
-        // - MAX_PER_CALL caps how many missing memories we embed in one recall, so a
-        //   large cold corpus is embedded incrementally across several recalls
-        //   (amortized) instead of blocking one call on hundreds of GPU forward
-        //   passes. Content is immutable, so partial progress never goes stale.
-        // - FAIL_FAST: if the first handful of embeds all come back empty, the
-        //   embedder is DOWN/degenerate (e.g. the Qwen3 GGUF returning zero vectors
-        //   under GPU-OOM). Bail immediately rather than grind every remaining
-        //   candidate through a failing forward pass — the loud-degrade signal in
-        //   the caller already reports the resulting non-semantic recall.
-        const MAX_PER_CALL: usize = 64;
-        const FAIL_FAST: usize = 3;
-
         // 1. Snapshot the memories that lack a vector (read lock, dropped before await).
-        let missing: Vec<(String, String)> = {
+        let (ids, contents): (Vec<String>, Vec<String>) = {
             let corpus = match corpus_lock.read() {
                 Ok(c) => c,
                 Err(_) => return 0,
@@ -316,34 +300,23 @@ impl PersonaMemoryManager {
                 .memories
                 .iter()
                 .filter(|m| !corpus.memory_embeddings.contains_key(&m.id))
-                .take(MAX_PER_CALL)
                 .map(|m| (m.id.clone(), m.content.clone()))
-                .collect()
+                .unzip()
         };
-        if missing.is_empty() {
+        if ids.is_empty() {
             return 0;
         }
 
-        // 2. Embed each missing memory's content (async, cached) — no lock held.
-        //    A memory the embedder gives no vector for is skipped, so it is retried on a
-        //    later recall rather than kept as zeros. Fail fast if the embedder is clearly
-        //    down (a leading run of failures).
-        let mut embedded: Vec<(String, Vec<f32>)> = Vec::with_capacity(missing.len());
-        let mut consecutive_failed = 0usize;
-        for (id, content) in missing {
-            match self.embedding.embed(&content).await {
-                Ok(v) => {
-                    consecutive_failed = 0;
-                    embedded.push((id, v));
-                }
-                Err(_) => { // said by its provider, where it failed
-                    consecutive_failed += 1;
-                    if embedded.is_empty() && consecutive_failed >= FAIL_FAST {
-                        break; // embedder is down — stop grinding failing forward passes
-                    }
-                }
-            }
-        }
+        // 2. Embed the missing contents in ONE batched call, no lock held: the provider cuts it into
+        //    its own batches, one lease each (64 single embeds per recall, one lease apiece, until
+        //    2026-12-22, when the M5's embedder was refused 2,205 leases in 110 minutes). A memory
+        //    the embedder gives no vector for is skipped, so a later recall asks again rather than
+        //    keeping zeros; the provider said why where it failed.
+        let embedded: Vec<(String, Vec<f32>)> = ids
+            .into_iter()
+            .zip(self.embedding.embed_many(&contents).await)
+            .filter_map(|(id, embedded)| embedded.ok().map(|vector| (id, vector)))
+            .collect();
 
         // 3. Write the vectors back (write lock).
         let n = embedded.len();
@@ -402,16 +375,8 @@ impl PersonaMemoryManager {
                 "Failed to acquire write lock for {persona_id}: {e}"
             ))
         })?;
+        // RAM sizes the corpus, never an entry cap (corpus_reporter): no trim here.
         corpus.append_memory_mut(memory);
-        // Trim if over capacity
-        if corpus.memories.len() > MAX_MEMORIES_PER_CORPUS {
-            let evicted = corpus.trim_memories(MAX_MEMORIES_PER_CORPUS);
-            if evicted > 0 {
-                eprintln!(
-                    "🧠 MemoryManager: Trimmed {evicted} low-importance memories for {persona_id} (cap: {MAX_MEMORIES_PER_CORPUS})"
-                );
-            }
-        }
         drop(corpus); // Release write lock before invalidating cache
         self.consciousness_cache
             .invalidate_where(|k| &k.persona == persona_id);
@@ -432,15 +397,6 @@ impl PersonaMemoryManager {
             ))
         })?;
         corpus.append_event_mut(event);
-        // Trim if over capacity
-        if corpus.timeline_events.len() > MAX_EVENTS_PER_CORPUS {
-            let evicted = corpus.trim_events(MAX_EVENTS_PER_CORPUS);
-            if evicted > 0 {
-                eprintln!(
-                    "🧠 MemoryManager: Trimmed {evicted} old timeline events for {persona_id} (cap: {MAX_EVENTS_PER_CORPUS})"
-                );
-            }
-        }
         drop(corpus); // Release write lock before invalidating cache
         self.consciousness_cache
             .invalidate_where(|k| &k.persona == persona_id);
@@ -448,6 +404,37 @@ impl PersonaMemoryManager {
     }
 
     // ─── Maintenance ──────────────────────────────────────────────────────────
+
+    /// Bytes every mind's recall corpus holds now (what the memory monitor reads).
+    pub(crate) fn corpus_bytes(&self) -> u64 {
+        self.corpora
+            .iter()
+            .map(|entry| match entry.value().read() {
+                Ok(corpus) => corpus.approx_size_bytes() as u64,
+                // a poisoned lock still holds the corpus: count it, never call it empty
+                Err(poisoned) => poisoned.into_inner().approx_size_bytes() as u64,
+            })
+            .sum()
+    }
+
+    /// Keep `kept` (0 to 1) of every mind's corpus: each sheds its least important memories and
+    /// its oldest timeline events first. Returns `(memories, events)` given back.
+    pub(crate) fn shed_corpora(&self, kept: f64) -> (usize, usize) {
+        let mut shed = (0, 0);
+        for entry in self.corpora.iter() {
+            let mut corpus = match entry.value().write() {
+                Ok(corpus) => corpus,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let memories = (corpus.memories.len() as f64 * kept) as usize;
+            let events = (corpus.timeline_events.len() as f64 * kept) as usize;
+            shed.0 += corpus.trim_memories(memories);
+            shed.1 += corpus.trim_events(events);
+        }
+        // what she is conscious of was built from what was just shed
+        self.consciousness_cache.invalidate_where(|_| true);
+        shed
+    }
 
     /// Get memory usage stats for debugging.
     pub fn memory_stats(&self) -> Vec<(String, usize, usize, usize)> {
@@ -857,5 +844,32 @@ mod tests {
             resp.memories.len() >= 2,
             "Both embedded memories should be recalled"
         );
+    }
+
+    // what this catches: a corpus sized by RAM, not by a count: a shed keeps the asked fraction
+    // of each mind's corpus, her most important memories and newest events, drops the vectors of
+    // what went, and her byte count falls with it (the caps of 2,000 it replaced kept the same order).
+    #[test]
+    fn a_shed_keeps_her_most_important_memories() {
+        let manager = test_manager();
+        let memories = vec![
+            make_corpus_memory("low", "a passing remark", 0.1),
+            make_corpus_memory("high", "the deploy codename", 0.9),
+            make_corpus_memory("mid", "a review note", 0.5),
+            make_corpus_memory("top", "her own name", 1.0),
+        ];
+        manager.load_corpus(&"p1".into(), memories, vec![make_corpus_event("e1", "room-1", "General")]);
+        let before = manager.corpus_bytes();
+
+        assert_eq!(manager.shed_corpora(0.5), (2, 1));
+
+        let corpus = manager.get_corpus(&"p1".into()).expect("test: the corpus was loaded");
+        let corpus = corpus.read().expect("test: no writer panicked");
+        let mut kept: Vec<&str> = corpus.memories.iter().map(|m| m.id.as_str()).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["high", "top"]);
+        assert!(!corpus.memory_embeddings.contains_key("low"), "a shed memory's vector goes with it");
+        drop(corpus);
+        assert!(manager.corpus_bytes() < before);
     }
 }

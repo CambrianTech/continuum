@@ -261,9 +261,12 @@ impl ByteSized for CachedVector {
 impl Default for EmbeddingCache {
     fn default() -> Self {
         Self {
+            // Interactive, as the priority's own doc places embeddings: a shed vector costs a GPU
+            // forward pass against the serving lane to rebuild, so caches that rebuild for free
+            // (Background) yield first.
             vectors: Arc::new(ShedLru::new(
                 "embedding_cache",
-                continuum_kernel::system_resources::MemoryPriority::Background,
+                continuum_kernel::system_resources::MemoryPriority::Interactive,
             )),
         }
     }
