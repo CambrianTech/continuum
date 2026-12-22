@@ -106,7 +106,7 @@ pub(super) fn pin_fit_decision(
         base.usable_bytes = base.usable_bytes.saturating_add(inc.weights_bytes);
     }
     let budget_bytes = base.usable_bytes;
-    let weights_bytes = candidate.as_ref().map(|f| f.weights_bytes).unwrap_or(0);
+    let weights_bytes = candidate.as_ref().map(|f| f.weights_bytes).unwrap_or(0); // No footprint means no plan. Pin refuses before reading this display field.
     // Fit verdict at ONE lane — "can this model hold a lane at all"; the live plan
     // sizes lanes from demand separately. footprint None → not servable (plan None);
     // footprint Some but over budget → plan_serving degrades with fits_on_gpu=false,
