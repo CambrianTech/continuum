@@ -34,9 +34,19 @@ pub struct Null {
 }
 
 impl Null {
-    /// The null as `unrelated_null()` measures it; `None` when the embedder has not measured one.
+    /// The null as `unrelated_null()` measures it: `None` when the embedder has not measured one, or
+    /// when what it measured cannot judge significance (a non-finite mean, or a spread that is not
+    /// finite and positive: z is undefined at std 0). The one validity check every consumer shares.
     pub fn measured(unrelated_null: Option<(f32, f32)>) -> Option<Self> {
-        unrelated_null.map(|(mean, std)| Self { mean, std })
+        match unrelated_null {
+            Some((mean, std)) if mean.is_finite() && std.is_finite() && std > 0.0 => Some(Self { mean, std }),
+            _ => None,
+        }
+    }
+
+    /// The measured mean and std, for a consumer that reports them.
+    pub fn mean_std(&self) -> (f32, f32) {
+        (self.mean, self.std)
     }
 
     /// The cosine `sigmas` standard deviations above the unrelated mean.
@@ -76,7 +86,8 @@ mod tests {
 
     // what this catches: the stand-in's answers drifting from the normal distribution it claims:
     // the tail at 0, 1, 2 and 3 sigma within the approximation's stated bound, and the floor at
-    // mean + sigmas * std. An unmeasured embedder has no null, never a zero one.
+    // mean + sigmas * std. An unmeasured embedder has no null, never a zero one, and neither has
+    // one whose mean or spread cannot judge significance (Codex's review of #6516).
     #[test]
     fn the_null_answers_floor_and_tail_rate() {
         let null = Null::measured(Some((0.28, 0.05))).expect("measured");
@@ -86,5 +97,10 @@ mod tests {
         }
         assert_eq!(null.tail_basis(), TailBasis::NormalEstimate, "an estimate says so");
         assert_eq!(Null::measured(None), None);
+        // invalid pairs are not a null; a tiny finite positive spread is (no floor on it)
+        for invalid in [(0.28, 0.0), (0.28, -0.05), (0.28, f32::NAN), (0.28, f32::INFINITY), (f32::NAN, 0.05), (f32::INFINITY, 0.05)] {
+            assert_eq!(Null::measured(Some(invalid)), None, "{invalid:?}");
+        }
+        assert!(Null::measured(Some((0.28, 1e-6))).is_some(), "a tiny finite spread is measured");
     }
 }

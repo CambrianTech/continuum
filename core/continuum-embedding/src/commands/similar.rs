@@ -43,8 +43,8 @@ fn default_k() -> usize {
 /// scores two distinct cards at 0.70 on shared stopwords. A fixed 0.01 spread floor stood beside
 /// the semantic test until 2026-12-22; the measured neural null spreads ≈ 0.09-0.10 (the M5).
 pub fn gate_for(embedder: &dyn EmbeddingProvider) -> (&'static str, Option<(f32, f32)>) {
-    match embedder.unrelated_null() {
-        Some((mean, std)) if embedder.is_semantic() && std.is_finite() && std > 0.0 => ("z", Some((mean, std))),
+    match crate::ai::embedding::Null::measured(embedder.unrelated_null()) {
+        Some(null) if embedder.is_semantic() => ("z", Some(null.mean_std())),
         _ => ("uncalibrated", None),
     }
 }
