@@ -257,19 +257,13 @@ impl RecallFaculty {
     }
 }
 
-/// Strip the monotonic `[action #N] ` recency stamp that `WorkingMemory::record_action`
-/// prepends, returning the raw observation head the entry carries. The head is the
-/// first `WM_ACTION_HEAD_CHARS` of the SAME observation string whose full form is the
-/// admitted engram content (see `act_observe::apply_act`), so the stripped body is an
-/// exact PREFIX of that engram's content — which makes the dedup below a `starts_with`
-/// test, not a fuzzy match. A non-action reasoning trace (no stamp) is returned
-/// unchanged; it won't prefix an act engram, so it never spuriously dedups.
 /// Recall left `memories` unjudged this tick because the embedder gave no vector (for the query, so
 /// none were judged, or for these candidates). Counts and the cause's kind only, never a memory's text.
 fn recall_unjudged(persona_id: Uuid, memories: usize, why: &crate::ai::embedding::EmbedUnavailable, no_query: bool) {
     let cause = match why {
         crate::ai::embedding::EmbedUnavailable::Failed(_) => "embedder_failed",
         crate::ai::embedding::EmbedUnavailable::Miscounted { .. } => "embedder_miscounted",
+        crate::ai::embedding::EmbedUnavailable::Degenerate => "embedder_degenerate",
     };
     continuum_base::probe!(
         class = "recall.unjudged",
@@ -281,6 +275,13 @@ fn recall_unjudged(persona_id: Uuid, memories: usize, why: &crate::ai::embedding
     );
 }
 
+/// Strip the monotonic `[action #N] ` recency stamp that `WorkingMemory::record_action`
+/// prepends, returning the raw observation head the entry carries. The head is the
+/// first `WM_ACTION_HEAD_CHARS` of the SAME observation string whose full form is the
+/// admitted engram content (see `act_observe::apply_act`), so the stripped body is an
+/// exact PREFIX of that engram's content — which makes the dedup below a `starts_with`
+/// test, not a fuzzy match. A non-action reasoning trace (no stamp) is returned
+/// unchanged; it won't prefix an act engram, so it never spuriously dedups.
 fn strip_action_stamp(entry: &str) -> &str {
     match entry.strip_prefix("[action #").and_then(|rest| rest.find("] ").map(|i| &rest[i + 2..])) {
         Some(body) => body.trim(),

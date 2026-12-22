@@ -264,51 +264,6 @@ impl MemoryCorpus {
         }
     }
 
-    /// Trim memories to a max count, keeping highest-importance entries.
-    /// Returns number of entries evicted.
-    pub fn trim_memories(&mut self, max_count: usize) -> usize {
-        if self.memories.len() <= max_count {
-            return 0;
-        }
-        // Sort by importance DESC, keep top N
-        self.memories.sort_by(|a, b| {
-            b.importance
-                .total_cmp(&a.importance)
-        });
-        let evicted = self.memories.len() - max_count;
-        // Collect IDs of memories being removed so we can clean up embeddings
-        let removed_ids: Vec<String> = self.memories[max_count..]
-            .iter()
-            .map(|m| m.id.clone())
-            .collect();
-        self.memories.truncate(max_count);
-        for id in &removed_ids {
-            self.memory_embeddings.remove(id);
-        }
-        evicted
-    }
-
-    /// Trim timeline events to a max count, keeping most recent.
-    /// Returns number of entries evicted.
-    pub fn trim_events(&mut self, max_count: usize) -> usize {
-        if self.timeline_events.len() <= max_count {
-            return 0;
-        }
-        // Sort by timestamp DESC, keep most recent N
-        self.timeline_events
-            .sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-        let evicted = self.timeline_events.len() - max_count;
-        let removed_ids: Vec<String> = self.timeline_events[max_count..]
-            .iter()
-            .map(|e| e.id.clone())
-            .collect();
-        self.timeline_events.truncate(max_count);
-        for id in &removed_ids {
-            self.event_embeddings.remove(id);
-        }
-        evicted
-    }
-
     /// Total approximate memory usage in bytes.
     /// Ballpark, in what the memory monitor sheds by: each record's struct and its text, and each
     /// vector at its real width (the live embedder is 1,024-dim; this assumed 384 until

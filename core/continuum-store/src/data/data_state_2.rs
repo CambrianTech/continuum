@@ -22,6 +22,10 @@ impl DataState {
         require_public_collection(collection)?;
         require_field_name(text_field)?;
         require_query_fields(&filter, &None, &None)?;
+        // A page of 0 would read nothing forever and report the collection done.
+        if batch_size == 0 {
+            return Err(String::from("vector/backfill: batch_size must be at least 1"));
+        }
         use std::time::Instant;
         let start = Instant::now();
 
@@ -56,12 +60,14 @@ impl DataState {
 
         log_info!("data", "vector/backfill", "Starting backfill of {}", collection);
 
-        // One page of the caller's batch size at a time, never the whole collection in RAM. A write
-        // here changes a record's embedding, never its place in the collection, so the offset holds.
+        // One page of the caller's batch size at a time, never the whole collection in RAM, in id
+        // order so consecutive pages neither repeat nor skip a record. A write here changes a
+        // record's embedding, never its id, so the offset holds.
         loop {
             let page = StorageQuery {
                 collection: collection.to_string(),
                 filter: filter.clone(),
+                sort: Some(vec![SortSpec { field: String::from("id"), direction: SortDirection::Asc }]),
                 limit: Some(batch_size),
                 offset: Some(total),
                 ..Default::default()

@@ -14,6 +14,10 @@ pub enum EmbedUnavailable {
     /// A batch answered with a different number of vectors than texts.
     #[error("asked for {asked} embeddings, got {got}")]
     Miscounted { asked: usize, got: usize },
+    /// The backend answered a vector with no signal in it: empty, all zero, or not finite. Never
+    /// cached and never scored, where it would read as a cosine of 0.
+    #[error("the embedder answered an empty, zero or non-finite vector")]
+    Degenerate,
 }
 
 /// One text's embedding, or why there is none.
@@ -34,6 +38,9 @@ pub trait EmbeddingProvider: Send + Sync {
     fn dim(&self) -> usize;
     /// Embed text into a (typically L2-normalized) vector of length `dim()`, or say why there is none.
     async fn embed(&self, text: &str) -> Embedded;
+    /// How many texts one `embed_many` call embeds under one hold of the embedder (one lease). A
+    /// caller that must stay responsive asks at most this many at a time, and the rest on its next call.
+    async fn batch_width(&self) -> std::num::NonZeroUsize;
     /// Embed several texts, in order, one answer per text. The default embeds them one by one; a provider whose
     /// backend takes a batch overrides it, so N texts cost one call, one lease and one queue
     /// wait instead of N. Measured on the 5090 2026-10-10: a gene signature minted text by
@@ -227,6 +234,10 @@ impl EmbeddingProvider for LexicalEmbedder {
         self.dim
     }
 
+    /// Word overlap on the CPU holds no embedder lease: any number of texts is one batch.
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::MAX
+    }
     async fn embed(&self, text: &str) -> Embedded {
         Ok(self.embed_sync(text))
     }
@@ -469,6 +480,10 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
         self.inner.is_semantic()
     }
 
+    /// Its backend's: a cache hit costs no lease, so this bounds the misses.
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        self.inner.batch_width().await
+    }
     async fn embed(&self, text: &str) -> Embedded {
         let key = EmbeddingCache::key(self.inner.id(), text);
         if let Some(v) = self.cache.get(key) {
@@ -524,7 +539,7 @@ impl CachingEmbeddingProvider {
 /// so the GPU embed runs once per unique content and every persona reuses it.
 /// The most texts one neural embed request carries. derived-or-floor: a floor that bounds one
 /// request's body and the lane's batch, far above the 1 the per-text path paid per call.
-pub(super) const NEURAL_EMBED_BATCH: usize = 32;
+pub(super) const NEURAL_EMBED_BATCH: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(31); // 32
 
 pub struct NeuralEmbeddingProvider {
     pub(super) adapter: Arc<dyn AIProviderAdapter>,
@@ -587,6 +602,9 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
         self.dim
     }
 
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        NEURAL_EMBED_BATCH
+    }
     async fn embed(&self, text: &str) -> Embedded {
         let request = EmbeddingRequest {
             input: EmbeddingInput::Single(text.to_string()),
@@ -598,7 +616,11 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
         match self.adapter.create_embedding(request).await {
             Ok(resp) => {
                 let got = resp.embeddings.len();
-                resp.embeddings.into_iter().next().ok_or_else(|| self.unavailable(EmbedUnavailable::Miscounted { asked: 1, got }, 1))
+                match resp.embeddings.into_iter().next() {
+                    Some(vector) if probe_indicates_usable(&vector) => Ok(vector),
+                    Some(_) => Err(self.unavailable(EmbedUnavailable::Degenerate, 1)),
+                    None => Err(self.unavailable(EmbedUnavailable::Miscounted { asked: 1, got }, 1)),
+                }
             }
             Err(e) => Err(self.unavailable(EmbedUnavailable::Failed(e.to_string()), 1)), // cold: a failed embed's text
         }
@@ -606,7 +628,7 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
 
     async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         let mut out = Vec::with_capacity(texts.len());
-        for chunk in texts.chunks(NEURAL_EMBED_BATCH) {
+        for chunk in texts.chunks(NEURAL_EMBED_BATCH.get()) {
             let request = EmbeddingRequest {
                 input: EmbeddingInput::Multiple(chunk.to_vec()),
                 model: Some(self.model_slug.clone()),
@@ -614,7 +636,10 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
             };
             let failed = match self.adapter.create_embedding(request).await {
                 Ok(resp) if resp.embeddings.len() == chunk.len() => {
-                    out.extend(resp.embeddings.into_iter().map(Ok));
+                    out.extend(resp.embeddings.into_iter().map(|vector| match probe_indicates_usable(&vector) {
+                        true => Ok(vector),
+                        false => Err(self.unavailable(EmbedUnavailable::Degenerate, 1)),
+                    }));
                     continue;
                 }
                 Ok(resp) => EmbedUnavailable::Miscounted { asked: chunk.len(), got: resp.embeddings.len() },
@@ -644,11 +669,10 @@ pub const CANONICAL_EMBED_MODEL: &str = "qwen3-embedding-0.6b";
 /// length comes from the response).
 pub const CANONICAL_EMBED_DIM: usize = 1024;
 
-/// Does a probe vector indicate a *working* neural embedder? Usable = non-empty,
-/// at least one non-zero component, and all-finite. An empty / all-zero / NaN
-/// probe means the embed model isn't actually serving (model not loaded, endpoint
-/// error → `NeuralEmbeddingProvider` degraded to an empty vec), so the caller must
-/// fall back rather than embed every memory into "no signal". Pure → TDD'd.
+/// Does a vector carry signal? Usable = non-empty, at least one non-zero component, and
+/// all-finite. The resolver's probe uses it to tell a working embed model from one that is not
+/// serving, and every neural answer passes it or is refused as [`EmbedUnavailable::Degenerate`],
+/// so "no signal" is never stored or scored. Pure → TDD'd.
 pub(super) fn probe_indicates_usable(probe: &[f32]) -> bool {
     !probe.is_empty() && probe.iter().any(|x| *x != 0.0) && probe.iter().all(|x| x.is_finite())
 }

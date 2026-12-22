@@ -39,6 +39,9 @@ impl EmbeddingProvider for CountingEmbedder {
     fn dim(&self) -> usize {
         4
     }
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+    }
     async fn embed(&self, text: &str) -> Embedded {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(Self::vector_for(text))

@@ -290,7 +290,10 @@ impl PersonaMemoryManager {
     /// is safe to call on every recall. Content is immutable, so a computed vector
     /// never goes stale.
     async fn ensure_memory_embeddings(&self, corpus_lock: &Arc<RwLock<MemoryCorpus>>) -> usize {
-        // 1. Snapshot the memories that lack a vector (read lock, dropped before await).
+        // 1. Snapshot up to one embedder batch of the memories that lack a vector (read lock,
+        //    dropped before await): a recall stays responsive, and a cold corpus is embedded a
+        //    batch per recall. Content is immutable, so partial progress never goes stale.
+        let width = self.embedding.batch_width().await.get();
         let (ids, contents): (Vec<String>, Vec<String>) = {
             let corpus = match corpus_lock.read() {
                 Ok(c) => c,
@@ -300,6 +303,7 @@ impl PersonaMemoryManager {
                 .memories
                 .iter()
                 .filter(|m| !corpus.memory_embeddings.contains_key(&m.id))
+                .take(width)
                 .map(|m| (m.id.clone(), m.content.clone()))
                 .unzip()
         };
@@ -307,9 +311,9 @@ impl PersonaMemoryManager {
             return 0;
         }
 
-        // 2. Embed the missing contents in ONE batched call, no lock held: the provider cuts it into
-        //    its own batches, one lease each (64 single embeds per recall, one lease apiece, until
-        //    2026-12-22, when the M5's embedder was refused 2,205 leases in 110 minutes). A memory
+        // 2. Embed them in ONE batched call, no lock held: one lease (64 single embeds per recall,
+        //    one lease apiece, until 2026-12-22, when the M5's embedder was refused 2,205 leases in
+        //    110 minutes). A memory
         //    the embedder gives no vector for is skipped, so a later recall asks again rather than
         //    keeping zeros; the provider said why where it failed.
         let embedded: Vec<(String, Vec<f32>)> = ids
@@ -417,22 +421,37 @@ impl PersonaMemoryManager {
             .sum()
     }
 
-    /// Keep `kept` (0 to 1) of every mind's corpus: each sheds its least important memories and
-    /// its oldest timeline events first. Returns `(memories, events)` given back.
-    pub(crate) fn shed_corpora(&self, kept: f64) -> (usize, usize) {
-        let mut shed = (0, 0);
-        for entry in self.corpora.iter() {
-            let mut corpus = match entry.value().write() {
-                Ok(corpus) => corpus,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let memories = (corpus.memories.len() as f64 * kept) as usize;
-            let events = (corpus.timeline_events.len() as f64 * kept) as usize;
-            shed.0 += corpus.trim_memories(memories);
-            shed.1 += corpus.trim_events(events);
+    /// Give back at least `over` bytes: whole corpora, the least recently touched first. Every memory
+    /// is in her durable store before it is in her corpus, so a dropped corpus hydrates again on her
+    /// next touch (`hydrate_corpus_if_missing`); her timeline events live only here, as across a
+    /// restart. Returns the corpora and bytes given back.
+    pub(crate) fn shed_corpora(&self, over: u64) -> Shed {
+        let mut coldest: Vec<(Option<Instant>, String, u64)> = self
+            .corpora
+            .iter()
+            .map(|entry| {
+                let touched = self.corpus_access_times.get(entry.key()).map(|at| *at);
+                let bytes = match entry.value().read() {
+                    Ok(corpus) => corpus.approx_size_bytes() as u64,
+                    Err(poisoned) => poisoned.into_inner().approx_size_bytes() as u64,
+                };
+                (touched, entry.key().clone(), bytes)
+            })
+            .collect();
+        // never touched since loaded (None) sorts first: coldest
+        coldest.sort_unstable_by_key(|(touched, _, _)| *touched);
+        let mut shed = Shed { corpora: 0, bytes: 0 };
+        for (_, persona, bytes) in coldest {
+            if shed.bytes >= over {
+                break;
+            }
+            if self.corpora.remove(&persona).is_some() {
+                self.corpus_access_times.remove(&persona);
+                self.consciousness_cache.invalidate_where(|key| key.persona.as_str() == persona);
+                shed.corpora += 1;
+                shed.bytes += bytes;
+            }
         }
-        // what she is conscious of was built from what was just shed
-        self.consciousness_cache.invalidate_where(|_| true);
         shed
     }
 
@@ -457,6 +476,13 @@ impl PersonaMemoryManager {
     }
 }
 
+/// What a corpus shed gave back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shed {
+    pub(crate) corpora: usize,
+    pub(crate) bytes: u64,
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -476,6 +502,9 @@ mod tests {
         }
         fn dim(&self) -> usize {
             384
+        }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
         }
         async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
             Ok(vec![0.1; 384])
@@ -589,6 +618,7 @@ mod tests {
     struct DownEmbeddingProvider {
         batches: Arc<std::sync::atomic::AtomicUsize>,
         texts: Arc<std::sync::atomic::AtomicUsize>,
+        width: std::num::NonZeroUsize,
     }
     #[async_trait]
     impl EmbeddingProvider for DownEmbeddingProvider {
@@ -597,6 +627,9 @@ mod tests {
         }
         fn dim(&self) -> usize {
             384
+        }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            self.width
         }
         async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
             Err(crate::ai::embedding::EmbedUnavailable::Failed("down".into()))
@@ -608,10 +641,11 @@ mod tests {
         }
     }
 
-    // what this catches: a recall asks its embedder ONCE for every memory missing a vector (the
-    // provider batches it, one lease per batch), never one lease per memory: 64 single embeds per
-    // recall starved the M5's embedder (2,205 refused leases in 110 min, 2026-12-22). A refused
-    // batch stores nothing, so the memories stay unembedded and the next recall asks again.
+    // what this catches: a recall asks its embedder ONCE, for at most one batch of the memories
+    // missing a vector (one lease), never one lease per memory: 64 single embeds per recall starved
+    // the M5's embedder (2,205 refused leases in 110 min, 2026-12-22), and never the whole cold
+    // corpus, which would hold the recall for every batch. A refused batch stores nothing, so the
+    // memories stay unembedded and the next recall asks again.
     #[tokio::test]
     async fn a_recall_asks_its_embedder_once_and_keeps_nothing_refused() {
         let batches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -619,6 +653,7 @@ mod tests {
         let manager = PersonaMemoryManager::new(Arc::new(DownEmbeddingProvider {
             batches: Arc::clone(&batches),
             texts: Arc::clone(&texts),
+            width: std::num::NonZeroUsize::MIN.saturating_add(7), // 8
         }));
         let mems: Vec<_> = (0..20)
             .map(|i| {
@@ -632,7 +667,7 @@ mod tests {
 
         assert_eq!(manager.ensure_memory_embeddings(&corpus_lock).await, 0);
         assert_eq!(batches.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(texts.load(std::sync::atomic::Ordering::SeqCst), 20);
+        assert_eq!(texts.load(std::sync::atomic::Ordering::SeqCst), 8, "one batch of the 20 missing");
         let corpus = corpus_lock.read().expect("test: no writer panicked");
         assert!(corpus.memory_embeddings.is_empty(), "a refused vector is never stored");
     }
@@ -847,30 +882,22 @@ mod tests {
         );
     }
 
-    // what this catches: a corpus sized by RAM, not by a count: a shed keeps the asked fraction
-    // of each mind's corpus, her most important memories and newest events, drops the vectors of
-    // what went, and her byte count falls with it (the caps of 2,000 it replaced kept the same order).
+    // what this catches: a shed gives back whole corpora, the least recently touched first, and
+    // stops once its share is met; a shed corpus is gone from the cache (so `has_corpus` lets the
+    // hydrate gate reload it from her store) rather than trimmed in place for good (the review of
+    // #6516: a trimmed memory never came back while the core ran).
     #[test]
-    fn a_shed_keeps_her_most_important_memories() {
+    fn a_shed_drops_the_coldest_corpus_whole() {
         let manager = test_manager();
-        let memories = vec![
-            make_corpus_memory("low", "a passing remark", 0.1),
-            make_corpus_memory("high", "the deploy codename", 0.9),
-            make_corpus_memory("mid", "a review note", 0.5),
-            make_corpus_memory("top", "her own name", 1.0),
-        ];
-        manager.load_corpus(&"p1".into(), memories, vec![make_corpus_event("e1", "room-1", "General")]);
-        let before = manager.corpus_bytes();
+        manager.load_corpus(&"cold".into(), vec![make_corpus_memory("c1", "an old remark", 0.9)], vec![]);
+        manager.load_corpus(&"warm".into(), vec![make_corpus_memory("w1", "the deploy codename", 0.9)], vec![]);
+        manager.get_corpus(&"warm".into()).expect("test: the corpus was loaded"); // her touch
 
-        assert_eq!(manager.shed_corpora(0.5), (2, 1));
+        let shed = manager.shed_corpora(1);
 
-        let corpus = manager.get_corpus(&"p1".into()).expect("test: the corpus was loaded");
-        let corpus = corpus.read().expect("test: no writer panicked");
-        let mut kept: Vec<&str> = corpus.memories.iter().map(|m| m.id.as_str()).collect();
-        kept.sort_unstable();
-        assert_eq!(kept, ["high", "top"]);
-        assert!(!corpus.memory_embeddings.contains_key("low"), "a shed memory's vector goes with it");
-        drop(corpus);
-        assert!(manager.corpus_bytes() < before);
+        assert_eq!(shed.corpora, 1);
+        assert!(shed.bytes > 0);
+        assert!(!manager.has_corpus(&"cold".into()), "the coldest corpus goes, to hydrate on her next touch");
+        assert!(manager.has_corpus(&"warm".into()), "a shed stops once its share is met");
     }
 }

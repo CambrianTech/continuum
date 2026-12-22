@@ -259,6 +259,9 @@ impl EmbeddingProvider for LazyRecallEmbedder {
         self.resolved.get().map(|p| p.dim()).unwrap_or(0) // unwrap_or: an unresolved embedder has no dimension yet
     }
 
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        self.backend().await.batch_width().await
+    }
     async fn embed(&self, text: &str) -> Embedded {
         self.backend().await.embed(text).await
     }

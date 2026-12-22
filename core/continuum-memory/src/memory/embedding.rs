@@ -102,6 +102,9 @@ impl EmbeddingProvider for DeterministicEmbeddingProvider {
         384
     }
 
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+    }
     async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
         Ok(Self::embed_deterministic(text))
     }

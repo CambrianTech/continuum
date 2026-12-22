@@ -182,6 +182,9 @@
         fn dim(&self) -> usize {
             4
         }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+        }
         async fn embed(&self, _text: &str) -> Embedded {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             if n == 0 {

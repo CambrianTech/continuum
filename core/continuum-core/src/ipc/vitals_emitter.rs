@@ -65,17 +65,17 @@ const RECALL_FULL_SCALE: u64 = 6;
 /// page opened cold (a deep link to a citizen who is not in the viewer's focused
 /// room) reads the SAME map the roster tiles draw, from the one emitter.
 static LAST_VITALS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Uuid, (BTreeMap<String, u8>, std::time::Instant)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    parking_lot::Mutex<HashMap<Uuid, (BTreeMap<String, u8>, std::time::Instant)>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
 /// The most recent vitals map for `persona` and how long ago it was sampled.
 pub fn last_vitals(persona: Uuid) -> Option<(BTreeMap<String, u8>, Duration)> {
-    let last = LAST_VITALS.lock().unwrap_or_else(|e| e.into_inner());
+    let last = LAST_VITALS.lock();
     last.get(&persona).map(|(v, at)| (v.clone(), at.elapsed()))
 }
 
 fn remember_vitals(persona: Uuid, vitals: &BTreeMap<String, u8>) {
-    let mut last = LAST_VITALS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut last = LAST_VITALS.lock();
     last.insert(persona, (vitals.clone(), std::time::Instant::now()));
 }
 
@@ -133,7 +133,10 @@ pub(crate) fn sample_vitals(
         // ACTIVITY: the cycle-tick delta since we last sampled. First
         // sample seeds `last` = now → delta 0 ("no history yet").
         let ticks = cycle.cycle_count();
-        let delta = ticks.saturating_sub(last_ticks.get(&id).copied().unwrap_or(ticks));
+        let delta = match last_ticks.get(&id) {
+            Some(&last) => ticks.saturating_sub(last),
+            None => 0, // her first sample: no history yet
+        };
         last_ticks.insert(id, ticks);
         // The act pulse (held-work turns): drain this persona's executed-act
         // count since the last sample and let the LOUDER signal drive the bar.
@@ -311,7 +314,7 @@ pub fn spawn_vitals_emitter(rt: &tokio::runtime::Handle, bus: Arc<MessageBus>) {
                                 update.genes.clone(),
                             ),
                         );
-                        match serde_json::to_value(&update) {
+                        match serde_json::to_value(&update) { // boundary: the persona-vitals bus event the web client reads
                             Ok(payload) => bus.publish_async_only(PERSONA_VITALS, payload),
                             Err(e) => {
                                 tracing::warn!(
@@ -345,6 +348,9 @@ mod tests {
     use crate::cognition::admission_state::AdmissionState;
     use crate::cognition::recall_metadata::RecallMetadataRegistry;
 
+    /// The served window this fixture's resident is built with, and so the one her loadout carries.
+    const FIXTURE_WINDOW: u32 = 8192;
+
     /// A minimal resident persona in a LOCAL registry (never the process
     /// global), keyed by `peer_id` — the same uuid the spawn path would take
     /// from `identity.peer_id.as_uuid()`.
@@ -363,7 +369,7 @@ mod tests {
                 embedder: None,
                 tool_executor: None,
                 experience: None,
-                context_window: crate::inference::planning::MIN_SERVE_CTX,
+                context_window: FIXTURE_WINDOW,
                 defer_recall: false,
                 defer_grounding: false,
                 suppress_recall: false,
@@ -434,7 +440,7 @@ mod tests {
         );
         assert_eq!(
             loadout.context_window,
-            Some(crate::inference::planning::MIN_SERVE_CTX),
+            Some(FIXTURE_WINDOW),
             "the effective served window rides the loadout"
         );
     }

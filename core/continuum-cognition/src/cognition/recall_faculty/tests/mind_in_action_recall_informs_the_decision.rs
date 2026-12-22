@@ -352,6 +352,9 @@ use super::*;
         fn dim(&self) -> usize {
             2
         }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+        }
         async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
             Ok(if text.contains("BLUEHERON") {
                 vec![0.8, 0.6] // cos vs query = 0.8 → z = (0.8−0.27)/0.04 ≈ 13 — significant
