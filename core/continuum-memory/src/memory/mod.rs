@@ -421,35 +421,30 @@ impl PersonaMemoryManager {
             .sum()
     }
 
-    /// Give back at least `over` bytes: whole corpora, the least recently touched first. Every memory
-    /// is in her durable store before it is in her corpus, so a dropped corpus hydrates again on her
-    /// next touch (`hydrate_corpus_if_missing`); her timeline events live only here, as across a
-    /// restart. Returns the corpora and bytes given back.
+    /// Give back at least `over` bytes: the vectors of the least recently touched corpora first.
+    /// Every corpus and its memories stay where they are (nothing is evicted, so nothing races a
+    /// hydrate or a caller holding it); a released vector is rebuilt from its immutable text on a
+    /// later recall. Returns the corpora shed and the bytes released.
     pub(crate) fn shed_corpora(&self, over: u64) -> Shed {
-        let mut coldest: Vec<(Option<Instant>, String, u64)> = self
+        let mut coldest: Vec<(Option<Instant>, Arc<RwLock<MemoryCorpus>>)> = self
             .corpora
             .iter()
-            .map(|entry| {
-                let touched = self.corpus_access_times.get(entry.key()).map(|at| *at);
-                let bytes = match entry.value().read() {
-                    Ok(corpus) => corpus.approx_size_bytes() as u64,
-                    Err(poisoned) => poisoned.into_inner().approx_size_bytes() as u64,
-                };
-                (touched, entry.key().clone(), bytes)
-            })
+            .map(|entry| (self.corpus_access_times.get(entry.key()).map(|at| *at), Arc::clone(entry.value())))
             .collect();
         // never touched since loaded (None) sorts first: coldest
-        coldest.sort_unstable_by_key(|(touched, _, _)| *touched);
+        coldest.sort_unstable_by_key(|(touched, _)| *touched);
         let mut shed = Shed { corpora: 0, bytes: 0 };
-        for (_, persona, bytes) in coldest {
+        for (_, corpus) in coldest {
             if shed.bytes >= over {
                 break;
             }
-            if self.corpora.remove(&persona).is_some() {
-                self.corpus_access_times.remove(&persona);
-                self.consciousness_cache.invalidate_where(|key| key.persona.as_str() == persona);
+            let released = match corpus.write() {
+                Ok(mut corpus) => corpus.shed_vectors(),
+                Err(poisoned) => poisoned.into_inner().shed_vectors(),
+            };
+            if released > 0 {
                 shed.corpora += 1;
-                shed.bytes += bytes;
+                shed.bytes += released as u64;
             }
         }
         shed
@@ -882,12 +877,12 @@ mod tests {
         );
     }
 
-    // what this catches: a shed gives back whole corpora, the least recently touched first, and
-    // stops once its share is met; a shed corpus is gone from the cache (so `has_corpus` lets the
-    // hydrate gate reload it from her store) rather than trimmed in place for good (the review of
-    // #6516: a trimmed memory never came back while the core ran).
-    #[test]
-    fn a_shed_drops_the_coldest_corpus_whole() {
+    // what this catches: a shed releases vectors, the least recently touched corpus first, and
+    // stops once its share is met; every corpus and memory stays (Codex's review of #6516: evicting
+    // a corpus by name raced a hydrate or a caller holding it), and a released vector comes back on
+    // the next recall's backfill.
+    #[tokio::test]
+    async fn a_shed_releases_the_coldest_vectors_and_keeps_her_memories() {
         let manager = test_manager();
         manager.load_corpus(&"cold".into(), vec![make_corpus_memory("c1", "an old remark", 0.9)], vec![]);
         manager.load_corpus(&"warm".into(), vec![make_corpus_memory("w1", "the deploy codename", 0.9)], vec![]);
@@ -895,9 +890,13 @@ mod tests {
 
         let shed = manager.shed_corpora(1);
 
-        assert_eq!(shed.corpora, 1);
-        assert!(shed.bytes > 0);
-        assert!(!manager.has_corpus(&"cold".into()), "the coldest corpus goes, to hydrate on her next touch");
-        assert!(manager.has_corpus(&"warm".into()), "a shed stops once its share is met");
+        assert_eq!(shed, Shed { corpora: 1, bytes: (384 * std::mem::size_of::<f32>()) as u64 });
+        let cold = manager.get_corpus(&"cold".into()).expect("test: a shed keeps the corpus");
+        assert_eq!(cold.read().expect("test: no writer panicked").memories.len(), 1, "her memory stays");
+        assert!(cold.read().expect("test: no writer panicked").memory_embeddings.is_empty());
+        let warm = manager.get_corpus(&"warm".into()).expect("test: a shed keeps the corpus");
+        assert_eq!(warm.read().expect("test: no writer panicked").memory_embeddings.len(), 1, "a shed stops once its share is met");
+
+        assert_eq!(manager.ensure_memory_embeddings(&cold).await, 1, "the next recall rebuilds the released vector");
     }
 }

@@ -264,6 +264,21 @@ impl MemoryCorpus {
         }
     }
 
+    /// Release every vector this corpus holds and return their bytes. Its memories and events stay:
+    /// a vector is rebuilt from its immutable text (recall re-embeds the missing a batch at a time,
+    /// mostly from the shared embedding cache), so a shed never loses what she remembers.
+    pub fn shed_vectors(&mut self) -> usize {
+        let bytes = self
+            .memory_embeddings
+            .values()
+            .chain(self.event_embeddings.values())
+            .map(|vector| std::mem::size_of_val(vector.as_slice()))
+            .sum();
+        self.memory_embeddings = HashMap::new();
+        self.event_embeddings = HashMap::new();
+        bytes
+    }
+
     /// Total approximate memory usage in bytes.
     /// Ballpark, in what the memory monitor sheds by: each record's struct and its text, and each
     /// vector at its real width (the live embedder is 1,024-dim; this assumed 384 until
