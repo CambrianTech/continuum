@@ -35,6 +35,8 @@ pub use graph_gpu::{GraphGpu, OpTime};
 mod recover;
 pub use recover::Recovery;
 pub use decode_refusal::DecodeRefusal;
+mod embed_refusal;
+pub use embed_refusal::{Degenerate, EmbedRefusal};
 mod position;
 mod routing;
 pub use routing::{RoutingCapture, RoutingCaptureRefused};
