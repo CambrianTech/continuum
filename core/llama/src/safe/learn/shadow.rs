@@ -49,16 +49,19 @@ impl Thrown {
         self.text.iter().take(self.len).map(|c| c.to_ne_bytes()[0]).collect()
     }
 
-    /// The throw as a refusal may carry it, its text written to this node's log under the same fingerprint.
-    /// `log` is the node's own (stderr in the core). The line is one line whatever the text holds (control characters
-    /// escaped), and a log that cannot be written is said in the refusal, never a panic or a silent loss.
-    fn exported(&self, step: &'static str, log: &mut impl std::io::Write) -> Throw {
+    /// The throw as a refusal may carry it, its text written to this node's own log under the same fingerprint: a
+    /// tracing warning with no probe class, so neither the probe ledger nor `debug/probes` streams carry it. The log's
+    /// writer is the node's (the core's is non-blocking, `tracing_init.rs`), never this thread's stderr, which stalled
+    /// the engine thread that called native code whenever its pipe was full (Codex on #6511, card 09c48e30). The line is
+    /// one line whatever the text holds (control characters escaped); a log that takes no warnings is said in the refusal.
+    fn exported(&self, step: &'static str) -> Throw {
         let text = self.text();
         let kind = ThrowKind::of(self.kind);
         let fingerprint = fnv1a(&text);
         let cut = if self.truncated { " (cut at its buffer)" } else { "" };
         let said = String::from_utf8_lossy(&text);
-        let logged = writeln!(log, "[learn boundary] {step} threw {kind:?} #{fingerprint:08x}{cut}: {}", said.escape_debug()).is_ok();
+        let logged = tracing::enabled!(tracing::Level::WARN);
+        tracing::warn!("[learn boundary] {step} threw {kind:?} #{fingerprint:08x}{cut}: {}", said.escape_debug());
         Throw { kind, fingerprint, logged }
     }
 }
@@ -108,7 +111,7 @@ impl ThrowKind {
 pub(crate) struct Throw {
     pub(crate) kind: ThrowKind,
     pub(crate) fingerprint: u32,
-    /// Whether the text reached the node's log; when it did not, the fingerprint finds nothing there.
+    /// Whether the node's log takes the warning that holds the text; when it does not, the fingerprint finds nothing there.
     pub(crate) logged: bool,
 }
 
@@ -170,7 +173,7 @@ impl Native {
             0 => Self::Done,
             1 => Self::Refused,
             2 => Self::NoMemory,
-            3 => Self::Threw(thrown.exported(step, &mut std::io::stderr().lock())),
+            3 => Self::Threw(thrown.exported(step)),
             4 => Self::ThrewForeign,
             other => Self::Unknown(other),
         }
@@ -183,7 +186,7 @@ impl Native {
             Self::Done | Self::Refused => return None,
             Self::NoMemory => "native code could not allocate what it needed: the step is refused and the core keeps running".to_owned(),
             Self::Threw(throw) => {
-                let text = if throw.logged { "its text in this node's log" } else { "its text could not be written to this node's log" };
+                let text = if throw.logged { "its text in this node's log" } else { "this node's log takes no warnings, so its text was not kept" };
                 format!("native code threw a {:?} exception (#{:08x}, {text}): the step is refused and the core keeps running", throw.kind, throw.fingerprint)
             }
             Self::ThrewForeign => "native code threw something that is not a std::exception, so it carries no text: the step is refused and the core keeps running".to_owned(),
@@ -480,14 +483,22 @@ mod tests {
         }
     }
 
-    /// A log that refuses every write, as a closed stderr does.
-    struct Broken;
-    impl std::io::Write for Broken {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("closed"))
+    /// A node log that keeps what it is handed, for a subscriber the test installs.
+    #[derive(Clone, Default)]
+    struct Kept(std::sync::Arc<parking_lot::Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(bytes);
+            Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            Err(std::io::Error::other("closed"))
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Kept;
+        fn make_writer(&'a self) -> Kept {
+            self.clone()
         }
     }
 
@@ -502,20 +513,23 @@ mod tests {
         thrown
     }
 
-    // what this catches: a log that cannot be written panicking the core or losing the throw silently, and a text with a
-    // line break splitting the node's log line (Codex on 6f896c574a).
+    // what this catches: a text with a line break splitting the node's log line (Codex on 6f896c574a), the text reaching
+    // the probe ledger (no probe class on its event), and a log that takes no warnings said as if the text were kept.
     #[test]
-    fn the_log_line_is_one_line_and_a_failed_log_is_said() {
-        let mut log = Vec::new();
-        let throw = thrown(b"two\nlines\x1b[0m").exported("probe", &mut log);
-        let line = String::from_utf8(log).expect("test: the line is text"); // expect: the test's own precondition
+    fn the_log_line_is_one_line_and_an_unkept_text_is_said() {
+        let log = Kept::default();
+        let node = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
+        let throw = tracing::subscriber::with_default(node, || thrown(b"two\nlines\x1b[0m").exported("probe"));
+        let line = String::from_utf8(log.0.lock().clone()).expect("test: the line is text"); // expect: the test's own precondition
         assert_eq!(line.matches('\n').count(), 1, "one line, ended once: {line:?}");
         assert!(line.contains(r"two\nlines\u{1b}[0m"), "escaped: {line:?}");
+        assert!(!line.contains("probe_class"), "a log line, not a probe: {line:?}");
         assert!(throw.logged);
-        let lost = thrown(b"x").exported("probe", &mut Broken);
+        let quiet = tracing_subscriber::fmt().with_writer(Kept::default()).with_max_level(tracing::Level::ERROR).finish();
+        let lost = tracing::subscriber::with_default(quiet, || thrown(b"x").exported("probe"));
         assert!(!lost.logged);
         let message = Native::Threw(lost).failed("probe").expect("test: a throw is a refusal").message; // expect: the test's own precondition
-        assert!(message.contains("could not be written"), "{message}");
+        assert!(message.contains("was not kept"), "{message}");
     }
 
     // what this catches: one thread reading another's throw, which a shared last-error slot would hand it.
