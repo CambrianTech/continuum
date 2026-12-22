@@ -32,9 +32,11 @@ pub enum Degenerate {
 }
 
 impl Degenerate {
-    /// The vector's L2 norm, or why it has none worth dividing by. Summed in f64 so a finite vector never
-    /// reads as degenerate by overflowing the sum of its squares.
-    pub(crate) fn norm_of(values: &[f32]) -> Result<f32, Self> {
+    /// The vector scaled to unit length, or why it has none. Summed AND divided in f64: a finite
+    /// f32 vector's norm can leave f32's range (components near f32::MAX round it to infinity, every
+    /// result 0; subnormal ones round it to 0, every result inf or NaN), but each unit component is
+    /// at most 1 in magnitude, so it returns to f32 exactly representable in range.
+    pub(crate) fn unit(values: &[f32]) -> Result<Vec<f32>, Self> {
         let (nan, infinite) = values.iter().fold((0, 0), |(nan, infinite), value| (nan + usize::from(value.is_nan()), infinite + usize::from(value.is_infinite())));
         if nan + infinite > 0 {
             return Err(Self::NonFinite { nan, infinite, dimensions: values.len() });
@@ -43,7 +45,7 @@ impl Degenerate {
         if norm == 0.0 {
             return Err(Self::Zero { dimensions: values.len() });
         }
-        Ok(norm as f32)
+        Ok(values.iter().map(|value| (f64::from(*value) / norm) as f32).collect())
     }
 }
 
@@ -65,9 +67,15 @@ mod tests {
     // read as degenerate because the sum of its squares overflowed f32.
     #[test]
     fn a_degenerate_vector_names_which_values_were_wrong() {
-        assert_eq!(Degenerate::norm_of(&[0.0; 4]), Err(Degenerate::Zero { dimensions: 4 }));
-        assert_eq!(Degenerate::norm_of(&[1.0, f32::NAN, f32::INFINITY, f32::NAN]), Err(Degenerate::NonFinite { nan: 2, infinite: 1, dimensions: 4 }));
-        let large = Degenerate::norm_of(&[3.0e19, 4.0e19]).expect("a finite vector has a norm");
-        assert!((large / 5.0e19 - 1.0).abs() < 1e-6, "summed without overflow: {large}");
+        assert_eq!(Degenerate::unit(&[0.0; 4]), Err(Degenerate::Zero { dimensions: 4 }));
+        assert_eq!(Degenerate::unit(&[1.0, f32::NAN, f32::INFINITY, f32::NAN]), Err(Degenerate::NonFinite { nan: 2, infinite: 1, dimensions: 4 }));
+        // Codex's #6516 review: the norm was cast to f32 before the division. Near f32::MAX the norm
+        // (4.24e38) is past f32's range and became infinity, so every component read 0; subnormal
+        // components gave a norm that became 0, so every component read inf or NaN.
+        for vector in [[3.0e38_f32, 3.0e38], [3.0e19, 4.0e19], [1.0e-45, 1.0e-45]] {
+            let unit = Degenerate::unit(&vector).expect("test: a finite nonzero vector has a unit form");
+            let length = unit.iter().map(|value| f64::from(*value) * f64::from(*value)).sum::<f64>().sqrt();
+            assert!((length - 1.0).abs() < 1e-6, "{vector:?} scaled to length {length}: {unit:?}");
+        }
     }
 }
