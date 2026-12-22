@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 
 use crate::ai::adapter::AIProviderAdapter;
-use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Started, Work};
+use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Incarnation, Started, Work};
 use crate::inference::llama_server::{
     LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
 };
@@ -76,6 +76,38 @@ impl Loaded {
     }
 }
 
+/// The ready engine and its existing per-answer publication. A refusal never closes a turn
+/// window (driver::ending), so a failed request cannot wake itself by failing.
+#[derive(Clone)]
+pub struct ReadyEngine {
+    pub incarnation: Incarnation,
+    answers: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
+}
+
+impl ReadyEngine {
+    /// Arm at refusal, before the waiter is spawned. Older answers are already accounted for.
+    pub fn since_now(&self) -> Self {
+        let mut armed = self.clone();
+        armed.answers.borrow_and_update();
+        armed
+    }
+
+    /// An engine that went away cannot answer. Its replacement is announced by the ready owner.
+    pub async fn answered(mut self) {
+        if self.answers.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture(n: u64) -> (Self, impl Fn()) {
+        let (tx, answers) = tokio::sync::watch::channel(continuum_persona_engine::protocol::EngineSnapshot {
+            incarnation: n, frame: 0, observed_at_ms: 0, gpu_busy_permille: 0, longest_idle_ms: 0, minds: Vec::new(),
+        });
+        (Self { incarnation: Incarnation::fixture(n), answers }, move || tx.send_modify(|snapshot| snapshot.frame += 1))
+    }
+}
+
 /// The in-process engine serving controls. `None` inside = nothing loaded (idle).
 #[derive(Default)]
 pub struct InProcessEngine {
@@ -95,6 +127,9 @@ pub struct InProcessEngine {
     /// The engine serving now (its `engine/state` and `engine/work` topics), readable without awaiting the load lock:
     /// serving's tick reads it through [`LlamaServerControl::wedge_flag`], so a fault needs no task watching it.
     serving: parking_lot::RwLock<Option<Started>>,
+    /// The newest engine that became ready here. Each publication identifies a replacement
+    /// ([`Self::became_ready`]) without reading geometry (a replacement can have the same) or an ended engine's state.
+    ready: tokio::sync::watch::Sender<Option<ReadyEngine>>,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -141,6 +176,11 @@ impl InProcessEngine {
     /// The adapter every resident shares, once the engine is ready. `None` before serving served.
     pub fn adapter(&self) -> Option<Arc<dyn AIProviderAdapter>> {
         self.published.read().clone()
+    }
+
+    /// The newest engine that became ready (`None` before the first): a later value is an engine that replaced it.
+    pub fn became_ready(&self) -> tokio::sync::watch::Receiver<Option<ReadyEngine>> {
+        self.ready.subscribe()
     }
 
     /// The geometry the engine's context measured, while it serves.
@@ -279,6 +319,13 @@ impl LlamaServerControl for InProcessEngine {
         // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
         // stopped" until an operator restart.
         *self.serving.write() = Some(loaded.started.clone());
+        self.ready.send_if_modified(|newest| {
+            let later = Some(state.incarnation()) > newest.as_ref().map(|engine| engine.incarnation);
+            if later {
+                *newest = Some(ReadyEngine { incarnation: state.incarnation(), answers: loaded.started.answers.clone() });
+            }
+            later
+        });
         *guard = Some(loaded);
         Ok(())
     }

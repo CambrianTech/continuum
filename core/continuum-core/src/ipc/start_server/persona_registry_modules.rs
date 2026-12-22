@@ -104,10 +104,13 @@ pub(super) fn register_persona_registry_modules(
     // SelfReflection per dreaming tick — the first mind-wanderer. Hippocampus +
     // adapter resolve per tick from the live workspace registry (re-home-safe),
     // never a parallel persona→adapter map.
+    let hosts = registry.clone(); // a handle on the one registry
     let dream_region_concrete = Arc::new(
         crate::cognition::dream_consolidation::DreamConsolidationRegion::new(
             crate::cognition::persona_workspace::global()
                 as Arc<dyn crate::cognition::dream_consolidation::PersonaReflectionSource>,
+            Arc::new(hosts),
+            crate::inference::in_process_engine::node_engine().map(|engine| engine.became_ready()),
         ),
     );
     // Install the flywheel handle: `cognition/dream-now` drives THIS region

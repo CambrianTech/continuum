@@ -7,8 +7,8 @@ use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
 ///
-/// Carries full provenance: `source_ids` is every episodic engram that fed the
-/// distillation, in input order. The region that turns this into a `Semantic`
+/// Carries full provenance: `source_ids` is the episodic engrams the generation was
+/// shown, the first of those it was handed, in input order; the rest did not fit. The region that turns this into a `Semantic`
 /// `Engram` decides how to record that provenance against the engram model
 /// (`EngramOrigin::SelfReflection` carries a single `parent_engram_id` today;
 /// multi-source provenance on the engram is a follow-up slice). `tags` is the
@@ -18,7 +18,7 @@ use crate::cognition::working_set::EmissionStop;
 pub struct DistilledFact {
     /// The consolidated fact, as the model wrote it (trimmed).
     pub content: String,
-    /// Every source engram id that fed this distillation, in input order.
+    /// The sources shown whole to this generation: the first of those handed to it, always at least one.
     pub source_ids: Vec<Uuid>,
     /// Union of the sources' recall keys (first-seen order), so the fact is
     /// retrievable by the same keys its sources were.
@@ -29,6 +29,8 @@ pub struct DistilledFact {
     /// salience floor so the fresh belief out-ranks them in recall. Empty =
     /// nothing superseded (the common case).
     pub supersedes: Vec<Uuid>,
+    /// The prior beliefs listed to this generation, so the only ones its verdict covers.
+    pub reviewed: Vec<Uuid>,
 }
 
 /// Why a distillation could not be produced. Typed + loud — there is no silent
@@ -42,7 +44,7 @@ pub enum DistillError {
     NoSources,
     /// The inference adapter returned an error.
     #[error("distillation inference failed: {0}")]
-    Inference(String),
+    Inference(crate::ai::inference_error::InferenceError),
     /// The model returned empty text. We do NOT fabricate a fact from the raw
     /// transcript — an empty distillation is surfaced, not hidden.
     #[error("distillation produced empty output")]
@@ -225,6 +227,18 @@ impl SemanticDistiller {
         if sources.is_empty() {
             return Err(DistillError::NoSources);
         }
+        self.generate_from(lens, persona_id, sources, prior_beliefs).await
+    }
+
+    /// In a standalone review, the numbered beliefs are themselves the evidence.
+    /// Observations are present only for a consolidation or historian pass.
+    async fn generate_from(
+        &self,
+        lens: Lens,
+        persona_id: Option<Uuid>,
+        sources: &[Engram],
+        prior_beliefs: &[Engram],
+    ) -> Result<DistilledFact, DistillError> {
 
         // #175 budget-at-assembly: compose the observation block WITHIN the served
         // slot by including whole engrams up to the budget, dropping the tail — never
@@ -236,7 +250,7 @@ impl SemanticDistiller {
         //
         // The observations block has always been budgeted (whole engrams, tail
         // dropped, never truncated). The prior-beliefs list appended below was
-        // bounded only by COUNT (SUPERSESSION_REVIEW_LIMIT +
+        // bounded only by COUNT (BELIEF_REVIEW_BATCH +
         // ROTATING_REVIEW_PER_PASS) - and a belief is distilled prose of any
         // length, so N bounded beliefs times unbounded text is an unbounded
         // block. Both halves land in ONE user message, so the careful
@@ -263,7 +277,7 @@ impl SemanticDistiller {
         };
         let observation_budget = self.max_observation_chars.saturating_sub(belief_floor);
         let (mut block, kept_n) = Self::observations_block(sources, observation_budget);
-        let kept = &sources[..kept_n];
+        let observations = &sources[..kept_n];
         // How many prior beliefs the block actually lists (whole beliefs up to the budget): the only
         // ones a `supersedes` number may name.
         let mut listed = 0usize;
@@ -275,7 +289,7 @@ impl SemanticDistiller {
             // instruction". Glass-boxed 2026-07-22: 25 live reviews, zero
             // verdict lines, with the old conditional instruction placed BEFORE
             // the list.
-            block.push_str("\n\nPRIOR BELIEFS (numbered):\n");
+            block.push_str(PRIOR_BELIEFS);
             // Whole beliefs up to the remaining budget, dropping the tail - the
             // SAME rule the observations block follows, because a half-belief is a
             // malformed premise, not a smaller one
@@ -314,6 +328,14 @@ impl SemanticDistiller {
                 );
             }
         }
+        let kept = if sources.is_empty() {
+            if listed == 0 {
+                return Err(DistillError::NoSources);
+            }
+            &prior_beliefs[..listed]
+        } else {
+            observations
+        };
         // The shape she answers in, from the type the engine holds the answer to (`lesson`).
         block.push_str("\n\n");
         block.push_str(&DistilledLesson::instruction());
@@ -328,7 +350,7 @@ impl SemanticDistiller {
         // The 5090, 2026-12-19: blocks of 749,163 and 785,451 bytes, a first omitted belief alone 57,340 to 145,947
         // bytes, and frames of 146,137 and 151,341 tokens next in time (matched by time only, no request id then).
         let sized = |engrams: &[Engram]| engrams.iter().map(|engram| engram.content.trim().len()).fold(Half::default(), |half, bytes| Half { items: half.items + 1, bytes: half.bytes + bytes, max: half.max.max(bytes) });
-        let sizes = Sizes { cluster: sources.len(), observations: sized(kept), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: self.max_observation_chars };
+        let sizes = Sizes { cluster: sources.len(), observations: sized(observations), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: self.max_observation_chars };
         let format = DistilledLesson::format(listed)?;
         let prompt = LessonPrompt { lens: &lens, block: &block, format: &format, sizes };
         let mut room = LessonRoom::for_mind(persona_id)?;
@@ -377,6 +399,7 @@ impl SemanticDistiller {
             source_ids: kept.iter().map(|e| e.id).collect(),
             tags: Self::union_recall_keys(kept),
             supersedes: lesson.supersedes,
+            reviewed: prior_beliefs[..listed].iter().map(|belief| belief.id).collect(),
         })
     }
 
@@ -458,7 +481,7 @@ impl SemanticDistiller {
         )
         .await;
         let dispatch = crate::ai::types::DispatchTerms::thinking(Think::Budget(ThinkBudget(room.think)));
-        self.adapter.generate_under(request, dispatch).await.map_err(|e| DistillError::Inference(e.to_string()))
+        self.adapter.generate_under(request, dispatch).await.map_err(DistillError::Inference)
     }
 
     /// Render the cluster as a numbered observation list, BUDGETED to `budget_chars`
@@ -483,6 +506,30 @@ impl SemanticDistiller {
         (block, kept)
     }
 
+    /// A standalone review shows each prior once, including its ordinal and newline.
+    /// This predicate is used while selecting rows. It must never copy their text.
+    pub(super) fn review_fit(&self, beliefs: &[Engram]) -> usize {
+        let mut left = self.max_observation_chars.saturating_sub(PRIOR_BELIEFS.len());
+        beliefs.iter().enumerate().take_while(|(i, belief)| {
+            let digits = (i + 1).ilog10() as usize + 1;
+            let line = belief.content.trim().len().saturating_add(digits + ". \n".len());
+            let Some(next) = left.checked_sub(line) else { return false };
+            left = next;
+            true
+        }).count()
+    }
+
+    /// Whether a review can read and list `belief` at all at this window; one that cannot is never selected.
+    pub(super) fn can_review(&self, belief: &Engram) -> bool {
+        self.review_fit(std::slice::from_ref(belief)) == 1
+    }
+
+    /// A review of `beliefs`: the ones it can both read and list, in order, so every belief it reads it judges.
+    pub async fn review(&self, lens: Lens, persona_id: Option<Uuid>, beliefs: &[Engram]) -> Result<DistilledFact, DistillError> {
+        let judged = &beliefs[..self.review_fit(beliefs)];
+        self.generate_from(lens, persona_id, &[], judged).await
+    }
+
     /// Union of every source's recall keys, first-seen order preserved.
     pub(super) fn union_recall_keys(sources: &[Engram]) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
@@ -497,6 +544,9 @@ impl SemanticDistiller {
         out
     }
 }
+
+/// The heading of a review's numbered beliefs.
+const PRIOR_BELIEFS: &str = "\n\nPRIOR BELIEFS (numbered):\n";
 
 /// What one lesson is asked: the lens that frames it, the observation block, and the lesson's
 /// schema, borrowed for every attempt in one dream.
