@@ -448,7 +448,6 @@ mod tests {
     fn queue_vital_sums_staged_unread_across_the_personas_channels() {
         use crate::cognition::channel_digest::ChannelDigestBuilder;
         use crate::cognition::channel_element::ChannelElementCache;
-        use crate::ai::embedding::{CachingEmbeddingProvider, LexicalEmbedder};
         use crate::runtime::ready_buffer::ReadyBuffer as _;
         use airc_lib::RoomId;
 
@@ -457,9 +456,7 @@ mod tests {
 
         // Stage digests in TWO rooms for this persona (3 + 2 unread) and one
         // for a DIFFERENT persona (must not leak into the sum).
-        let cache = Arc::new(ChannelElementCache::new(Arc::new(
-            CachingEmbeddingProvider::new(Arc::new(LexicalEmbedder::new())),
-        )));
+        let cache = Arc::new(ChannelElementCache::new());
         let builder = ChannelDigestBuilder::new(cache);
         let digests = DigestBuffer::new();
         let stage = |persona: Uuid, room: RoomId, texts: &[&str]| {
