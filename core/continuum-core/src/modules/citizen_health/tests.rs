@@ -6,7 +6,7 @@
     static LEDGER_CLOSES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     fn h(resident: u64, lanes: u64, acts: u64, writes: u64) -> CitizenHealth {
-        CitizenHealth { window_secs: 3600, resident, lanes, lanes_now: lanes, lanes_sustained: lanes, directed_wait_p50_ms: 0, directed_wait_p90_ms: 0, directed_waits: 0, served_window: 66_000, acts, writes, lanes_granted: acts, learning: LearningHour::default(), review_queue: None, stops: StopCounts::default(), lane_starved: 0, generations: 0, generations_dropped: 0, knee: None, prompt_cached_tokens: 0, prompt_prefill_tokens: 0, moves_opportunity: 0, moves_failure: 0, oldest_dormant_turn_age_ms: None, held_for: None }
+        CitizenHealth { window_secs: 3600, resident, lanes, lanes_now: lanes, lanes_sustained: lanes, directed_wait_p50_ms: 0, directed_wait_p90_ms: 0, directed_waits: 0, served_window: 66_000, acts, writes, lanes_granted: acts, learning: LearningHour::default(), review_queue: None, stops: StopCounts::default(), lane_starved: 0, generations: 0, generations_dropped: 0, knee: None, prompt_cached_tokens: 0, prompt_prefill_tokens: 0, moves_opportunity: 0, moves_failure: 0, oldest_dormant_turn_age_ms: None, held_for: None, engine: EngineHour { seen: EngineSeen::default(), missing: None } }
     }
 
     // what this catches (card 10bba591): the line carries the grid's half — moves by
@@ -49,23 +49,39 @@
             verdict(&h(16, 8, 0, 0)),
             Verdict::Idle { resident: 16 }
         );
-        // NO ACTS IS NOT NO WORK (the M5 2026-12-22 23:21Z hour: 4 residents, 72 landed of 74
-        // generations, 0 acts, read "IDLE: no acts observed"). Each case below has 0 acts.
-        let answered = CitizenHealth { generations: 74, ..h(4, 1, 0, 0) };
-        assert_eq!(verdict(&answered), Verdict::Generating { resident: 4, generations: 74 });
-        assert!(line(&answered, &verdict(&answered)).contains("GENERATING: 74 generations for 4 residents"));
-        let learned = CitizenHealth { learning: LearningHour { boundaries_processed: 2, ..LearningHour::default() }, ..h(4, 1, 0, 0) };
-        assert_eq!(verdict(&learned), Verdict::Learning { resident: 4, boundaries: 2, submissions: 0 });
+        // NO ACTS IS NOT NO WORK (the M5 2026-12-22 23:21Z hour: 4 residents, 72 landed of 74 generations, 0 acts, read
+        // "IDLE: no acts observed"). Each case below has 0 acts; the engine's evidence is the run's account's.
+        let seen = |seen: EngineSeen| EngineHour { seen, missing: None };
+        let answered = CitizenHealth { generations: 74, engine: seen(EngineSeen { minds_served: 3, ..EngineSeen::default() }), ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&answered), Verdict::Generating { resident: 4, generations: 74, minds_served: 3 });
+        assert!(line(&answered, &verdict(&answered)).contains("GENERATING: 74 generations, 3 of 4 residents served"), "the served count is the account's, never inferred from generations");
+        // A long prefill with no completion yet: work, not idleness.
+        let prefilling = CitizenHealth { engine: seen(EngineSeen { running_at_end: 1, serving_ms: 1_800_000, ..EngineSeen::default() }), ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&prefilling), Verdict::Working { resident: 4, running: 1, serving_ms: 1_800_000 });
+        // Training only: learning on the engine, which review moving is not.
+        let trained = CitizenHealth { engine: seen(EngineSeen { learn_ms: 600_000, ..EngineSeen::default() }), ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&trained), Verdict::Learning { resident: 4, learn_ms: 600_000 });
+        let reviewed = CitizenHealth { learning: LearningHour { boundaries_processed: 2, ..LearningHour::default() }, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&reviewed), Verdict::Reviewing { resident: 4, boundaries: 2, submissions: 0 });
+        // Missing evidence is never a measured idle: no engine, or an account that misses part of the window.
+        let unserved = CitizenHealth { engine: EngineHour { seen: EngineSeen::default(), missing: Some(Unobserved::NoEngine) }, ..h(4, 0, 0, 0) };
+        assert_eq!(verdict(&unserved), Verdict::Unobserved { resident: 4, missing: Unobserved::NoEngine });
+        let partial = CitizenHealth { engine: EngineHour { seen: EngineSeen::default(), missing: Some(Unobserved::Gaps(2)) }, ..h(4, 1, 0, 0) };
+        assert_eq!(verdict(&partial), Verdict::Unobserved { resident: 4, missing: Unobserved::Gaps(2) });
+        assert!(line(&partial, &verdict(&partial)).contains("not a measured idle"));
+        // ...but what a partial window did see still counts.
+        let partial_served = CitizenHealth { generations: 5, ..partial.clone() };
+        assert_eq!(verdict(&partial_served), Verdict::Generating { resident: 4, generations: 5, minds_served: 0 });
         // Every turn waited and none reached the model: STARVED, which IDLE used to hide.
         let waited = CitizenHealth { lane_starved: 9, ..h(4, 1, 0, 0) };
         assert_eq!(verdict(&waited), Verdict::Starved { resident: 4, lanes: 1 });
         // Every generation reaped in flight: DROPPING, which IDLE used to hide.
         let reaped = CitizenHealth { generations: 6, generations_dropped: 6, ..h(4, 1, 0, 0) };
         assert_eq!(verdict(&reaped), Verdict::Dropping { dropped: 6, generations: 6 });
-        // Progress beside starvation: a waiting turn or two against an hour of answers is not
-        // starved; more waiting turns than answers is.
-        let busy = CitizenHealth { generations: 74, lane_starved: 3, ..h(4, 1, 0, 0) };
-        assert_eq!(verdict(&busy), Verdict::Generating { resident: 4, generations: 74 });
+        // Progress beside starvation: a few waiting turns against an hour of answers is not starved; more waiting turns
+        // than answers is.
+        let busy = CitizenHealth { generations: 74, lane_starved: 3, ..answered.clone() };
+        assert_eq!(verdict(&busy), Verdict::Generating { resident: 4, generations: 74, minds_served: 3 });
         let behind = CitizenHealth { generations: 5, lane_starved: 9, ..h(4, 1, 0, 0) };
         assert_eq!(verdict(&behind), Verdict::Starved { resident: 4, lanes: 1 });
         assert!(line(&behind, &verdict(&behind)).contains("9 turns never reached the model against 5 that did (5 generations, 0 acts)"));
