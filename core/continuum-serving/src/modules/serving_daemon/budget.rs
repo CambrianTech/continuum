@@ -276,11 +276,6 @@ impl ServingDaemonModule {
             let m = mode as u8;
             let was = LAST_MODE.swap(m, Ordering::Relaxed);
             if was != m {
-                eprintln!(
-                    "🎛 serving mode → {:?} ({} GiB free)",
-                    mode,
-                    available / (1 << 30)
-                );
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.mode.transition",
                     to = ?mode,
