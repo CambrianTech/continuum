@@ -61,14 +61,50 @@ impl ThemeBar {
     /// `None` when the embedder has no measured null: no subspaces are cut, never a default floor.
     fn of(null: Option<Null>, n: usize) -> Option<Self> {
         let null = null?;
-        // A theme's size beats what chance alone would gather from n texts: above the expected
-        // count n*p by 3 of its binomial deviations, and never a pair (one pair is not a theme).
+        // An unrelated pair clears the floor at the floor's own rate p, and a theme is a seed text
+        // with k-1 neighbors above it. Each seed's neighbor count is Binomial(n-1, p); with n seeds
+        // tried, a k is a theme when n * P(neighbors >= k-1) is still within p (family-corrected at
+        // the floor's significance). No k that small: no theme can be told from chance.
         let rate = null.tail_rate(THEME_SIGMAS);
-        let n = n as f64;
-        let chance = n * rate + 3.0 * (n * rate * (1.0 - rate)).sqrt();
-        let members = (chance.floor() as usize + 1).max(2);
+        let seeds = n as f64;
+        let members = match (2..=n).find(|&k| seeds * binomial_tail(n - 1, k - 1, rate) <= rate) {
+            Some(k) => k,
+            // more members than the corpus holds: the kernel cuts nothing
+            None => n + 1,
+        };
         Some(Self { floor: null.floor(THEME_SIGMAS), members })
     }
+}
+
+/// P(X >= at_least) for X ~ Binomial(trials, rate), summed directly from `at_least` up (never
+/// 1 - cdf, which loses the small tails this is asked for), all in logs: a term like
+/// (1 - rate)^trials underflows past ~5e5 trials, and the mass can sit far above `at_least`.
+fn binomial_tail(trials: usize, at_least: usize, rate: f64) -> f64 {
+    if at_least > trials {
+        return 0.0;
+    }
+    let log_odds = (rate / (1.0 - rate)).ln();
+    // log pmf(i + 1) = log pmf(i) + ln((trials - i) / (i + 1)) + ln(odds)
+    let step = |i: usize| ((trials - i) as f64 / (i + 1) as f64).ln() + log_odds;
+    let mut log_pmf = trials as f64 * (-rate).ln_1p();
+    for i in 0..at_least {
+        log_pmf += step(i);
+    }
+    let peak = trials as f64 * rate;
+    let mut log_tail = f64::NEG_INFINITY;
+    for i in at_least..=trials {
+        // log(e^a + e^b) without leaving logs
+        let (high, low) = if log_tail > log_pmf { (log_tail, log_pmf) } else { (log_pmf, log_tail) };
+        log_tail = high + (low - high).exp().ln_1p();
+        // past the peak the terms only shrink: stop once they no longer move the sum
+        if i as f64 > peak && log_pmf < log_tail + f64::EPSILON.ln() {
+            break;
+        }
+        if i < trials {
+            log_pmf += step(i);
+        }
+    }
+    log_tail.exp()
 }
 
 /// Why a signature was not minted: a caller matches on it; `Display` gives the words.
@@ -187,10 +223,29 @@ impl GeneSignature {
 
         // Subspaces: the shared clustering kernel at the embedder's own bar, largest themes first.
         // An embedder with no measured null cuts none (the centroid and region still route).
-        let mut clusters = match ThemeBar::of(Null::measured(embedder.unrelated_null()), embeddings.len()) {
+        let bar = ThemeBar::of(Null::measured(embedder.unrelated_null()), embeddings.len());
+        let mut clusters = match bar {
             Some(bar) => crate::ai::embedding::vector_math::detect_clusters(&embeddings, bar.floor, bar.members),
             None => Vec::new(),
         };
+        // Visible live until the null calibration's re-mint diff: what each mint cut by.
+        match bar {
+            Some(bar) => continuum_base::probe!(
+                class = "genome.signature.themes",
+                embedder = %embedder.id(),
+                texts = embeddings.len() as u64,
+                floor = f64::from(bar.floor),
+                members = bar.members as u64,
+                subspaces = clusters.len() as u64,
+                "a gene signature cut its subspaces at the embedder's measured null"
+            ),
+            None => continuum_base::probe!(
+                class = "genome.signature.themes_unmeasured",
+                embedder = %embedder.id(),
+                texts = embeddings.len() as u64,
+                "a gene signature cut no subspaces: its embedder has no measured null"
+            ),
+        }
         clusters.sort_by_key(|c| std::cmp::Reverse(c.indices.len()));
         let subspaces = clusters
             .into_iter()
@@ -360,17 +415,23 @@ mod tests {
     }
 
     // what this catches (Cormac, #6516): a subspace bar that is a cosine and a count chosen once
-    // (0.55, 3) instead of the live embedder's null. The floor is that null's mean + 3 sigma; a
-    // theme needs more members than chance gathers from the corpus at that floor (never fewer
-    // than 2); and an embedder with no measured null cuts no subspaces, never a default floor.
+    // (0.55, 3) instead of the live embedder's null; and a member count that admits chance pairs
+    // (n texts make n(n-1)/2 pairs). The floor is the null's mean + 3 sigma, a theme's size is
+    // the family-corrected binomial at the floor's own rate, and an embedder with no measured null
+    // cuts no subspaces, never a default floor.
     #[tokio::test]
     async fn subspaces_are_cut_at_the_embedders_own_null() {
         assert_eq!(ThemeBar::of(None, 1_000), None);
         let bar = ThemeBar::of(Null::measured(Some((0.28, 0.05))), 100).expect("a measured null cuts");
         assert!((bar.floor - 0.43).abs() < 1e-6, "mean + 3 sigma, got {}", bar.floor);
-        assert_eq!(bar.members, 2, "100 texts: chance gathers ~1.2 above the floor");
-        // 10,000 texts: n*p = 13.5, plus 3 deviations of 3.67 = 24.5, so a theme needs 25.
-        assert_eq!(ThemeBar::of(Null::measured(Some((0.28, 0.05))), 10_000).map(|bar| bar.members), Some(25));
+        // Cormac's exact binomial over each seed's neighbors, family-corrected over n seeds: chance
+        // pairs grow with n^2, so a theme needs more members as the corpus grows.
+        for (n, members) in [(20, 4), (50, 5), (200, 7), (1_000, 12)] {
+            assert_eq!(ThemeBar::of(Null::measured(Some((0.28, 0.05))), n).map(|bar| bar.members), Some(members), "{n} texts");
+        }
+        // A corpus past where (1 - p)^n underflows still needs a real theme, never a pair.
+        assert!(binomial_tail(999_999, 1, 0.001_349_9) > 0.999, "the tail is summed in logs");
+        assert_eq!(bar.members, 5, "100 texts");
 
         let counting = Arc::new(crate::ai::embedding::CountingEmbedder::new("unmeasured"));
         let embedder: Arc<dyn EmbeddingProvider> = counting;
