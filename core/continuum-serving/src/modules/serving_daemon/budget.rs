@@ -106,22 +106,16 @@ pub(super) fn pin_fit_decision(
         base.usable_bytes = base.usable_bytes.saturating_add(inc.weights_bytes);
     }
     let budget_bytes = base.usable_bytes;
-    let weights_bytes = candidate.as_ref().map(|f| f.weights_bytes).unwrap_or(0);
-    // Fit verdict at ONE lane — "can this model hold a lane at all"; the live plan
-    // sizes lanes from demand separately. footprint None → not servable (plan None);
-    // footprint Some but over budget → plan_serving degrades with fits_on_gpu=false,
-    // which `serving/pin` reads to refuse loud.
-    let plan = candidate.and_then(|f| {
-        plan_serving(
-            &base,
-            std::slice::from_ref(&f),
-            &ServingDemand::new(1, None),
-        )
-    });
-    PinFit {
-        plan,
-        weights_bytes,
-        budget_bytes,
+    let Some(footprint) = candidate else {
+        return PinFit::NoFootprint { budget_bytes };
+    };
+    let weights_bytes = footprint.weights_bytes;
+    // Fit verdict at ONE lane: "can this model hold a lane at all"; the live plan sizes lanes
+    // from demand separately. Over budget, plan_serving degrades with fits_on_gpu=false, which
+    // `serving/pin` reads to refuse loud.
+    match plan_serving(&base, std::slice::from_ref(&footprint), &ServingDemand::new(1, None)) {
+        Some(plan) => PinFit::Evaluated { plan, weights_bytes, budget_bytes },
+        None => PinFit::NoPlan { weights_bytes, budget_bytes },
     }
 }
 

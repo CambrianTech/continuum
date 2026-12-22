@@ -46,7 +46,7 @@ use ts_rs::TS;
 
 use crate::inference::llama_server::ServingSnapshot;
 use crate::model_registry::live::{Availability, ModelCatalog};
-use crate::modules::serving_daemon::PinFitChecker;
+use crate::modules::serving_daemon::{PinFit, PinFitChecker};
 use crate::modules::serving_pin_store::ServingPinStore;
 use crate::sdk_codegen::CommandError;
 
@@ -126,20 +126,28 @@ crate::action_command! {
         // 2. Fit-gate against the live budget BEFORE pinning — the same math the
         //    autonomic tick uses, so this verdict agrees with what the reconcile
         //    would actually do. Refuse loud rather than pin something unservable.
-        let verdict = (this.fit)(&live.model);
-        let plan = match verdict.plan {
-            Some(plan) if plan.fits_on_gpu => plan,
-            Some(_) => {
+        let (plan, weights_bytes, budget_bytes) = match (this.fit)(&live.model) {
+            PinFit::Evaluated { plan, weights_bytes, budget_bytes } if plan.fits_on_gpu => (plan, weights_bytes, budget_bytes),
+            PinFit::Evaluated { weights_bytes, budget_bytes, .. } => {
                 return Err(CommandError::Denied(format!(
                     "model '{}' needs ~{:.1}GB of weights but this host's serving budget is only \
                      ~{:.1}GB right now — it won't fit a lane. Pin a smaller model, free VRAM, or \
                      leave it to the autonomic planner.",
                     p.model_id,
-                    gb(verdict.weights_bytes),
-                    gb(verdict.budget_bytes),
+                    gb(weights_bytes),
+                    gb(budget_bytes),
                 )));
             }
-            None => {
+            PinFit::NoPlan { weights_bytes, budget_bytes } => {
+                return Err(CommandError::Denied(format!(
+                    "model '{}' ({:.1}GB of weights) got no serving plan against this host's ~{:.1}GB \
+                     budget — the planner refused it; nothing was pinned",
+                    p.model_id,
+                    gb(weights_bytes),
+                    gb(budget_bytes),
+                )));
+            }
+            PinFit::NoFootprint { .. } => {
                 let why = if live.status.availability == Availability::Ready {
                     "has no servable GGUF on disk"
                 } else {
@@ -180,8 +188,8 @@ crate::action_command! {
             pinned_model: p.model_id,
             previous_model,
             served_context_window: plan.served_context_window,
-            weights_gb: gb(verdict.weights_bytes),
-            budget_gb: gb(verdict.budget_bytes),
+            weights_gb: gb(weights_bytes),
+            budget_gb: gb(budget_bytes),
             detail,
         })
     }
@@ -229,15 +237,7 @@ mod tests {
 
     /// A fit-checker that returns a fixed verdict regardless of the model.
     fn fixed_fit(verdict: PinFit) -> PinFitChecker {
-        // PinFit is not Clone (carries a ServingPlan); rebuild it per call from its parts.
-        let plan = verdict.plan.clone();
-        let weights = verdict.weights_bytes;
-        let budget = verdict.budget_bytes;
-        Arc::new(move |_m| PinFit {
-            plan: plan.clone(),
-            weights_bytes: weights,
-            budget_bytes: budget,
-        })
+        Arc::new(move |_m| verdict.clone())
     }
 
     fn build(
@@ -280,8 +280,8 @@ mod tests {
     async fn unknown_model_is_not_found() {
         let (catalog, _id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: Some(plan(true)),
+            fixed_fit(PinFit::Evaluated {
+                plan: plan(true),
                 weights_bytes: 0,
                 budget_bytes: 0,
             }),
@@ -311,8 +311,8 @@ mod tests {
     async fn model_that_wont_fit_is_denied() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: Some(plan(false)),
+            fixed_fit(PinFit::Evaluated {
+                plan: plan(false),
                 weights_bytes: 30_000_000_000,
                 budget_bytes: 8_000_000_000,
             }),
@@ -336,9 +336,7 @@ mod tests {
     async fn not_downloaded_is_denied() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: None,
-                weights_bytes: 0,
+            fixed_fit(PinFit::NoFootprint {
                 budget_bytes: 8_000_000_000,
             }),
             catalog,
@@ -359,8 +357,8 @@ mod tests {
     async fn fitting_model_is_pinned() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: Some(plan(true)),
+            fixed_fit(PinFit::Evaluated {
+                plan: plan(true),
                 weights_bytes: 4_000_000_000,
                 budget_bytes: 40_000_000_000,
             }),
