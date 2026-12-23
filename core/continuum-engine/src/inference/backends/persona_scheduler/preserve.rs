@@ -562,6 +562,39 @@ mod tests {
         assert!(!next.path(&slab(1, 8)).exists(), "and the older stop's slab went with it");
     }
 
+    // what this catches (Codex on #6543 at a782474ece): a writer lock that only excludes openers in its own process.
+    // The contender here is a second PROCESS (this test binary run again on this one test, told the directory): it
+    // opens the store and holds it until its input closes. While it lives this process is refused; when it has
+    // exited, with nothing released by hand, this process opens the store.
+    #[test]
+    fn a_second_process_is_the_stores_writer_until_it_exits() {
+        const HOLD: &str = "CONTINUUM_TEST_HOLD_STORE";
+        if let Some(dir) = std::env::var_os(HOLD) {
+            // the other process: hold the store, say so, and live until the parent closes our input
+            let held = Preserved::at(PathBuf::from(dir));
+            println!("store {}", if held.is_ok() { "held" } else { "refused" });
+            let mut until_closed = String::new();
+            std::io::stdin().read_line(&mut until_closed).ok();
+            return;
+        }
+        use std::io::BufRead;
+        let dir = tempfile::tempdir().expect("test: a directory"); // expect: the test's own precondition
+        let mut holder = std::process::Command::new(std::env::current_exe().expect("test: this binary")) // expect: the test's own precondition
+            .args(["--exact", "inference::backends::persona_scheduler::preserve::tests::a_second_process_is_the_stores_writer_until_it_exits", "--nocapture", "--test-threads", "1"])
+            .env(HOLD, dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("test: the other process starts"); // expect: the test's own precondition
+        let mut said = std::io::BufReader::new(holder.stdout.take().expect("test: its output")).lines(); // expect: the test's own precondition
+        let holds = said.by_ref().map_while(Result::ok).any(|line| line.contains("store held"));
+        assert!(holds, "the other process opened the store first");
+        assert!(matches!(Preserved::at(dir.path().to_path_buf()), Err(StoreError::SecondWriter { .. })), "refused while another process is the writer");
+        drop(holder.stdin.take()); // its input closes: it returns from its test and exits
+        assert!(holder.wait().expect("test: it exits").success(), "the other process ended cleanly"); // expect: the test's own precondition
+        Preserved::at(dir.path().to_path_buf()).expect("test: its exit released the store"); // expect: the test's own precondition
+    }
+
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
     // pairing the old manifest's token histories with newer blocks. The new generation's file never
     // has the old one's name, so the published manifest still names blocks that are its own.
