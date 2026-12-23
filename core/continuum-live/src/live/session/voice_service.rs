@@ -3,24 +3,22 @@
 //! This layer sits between IPC and the domain logic (orchestrator, TTS, etc.)
 //! It handles:
 //! - UUID validation and parsing
-//! - Lock management
 //! - Error handling
 //! - Coordination between modules
 //!
 //! IPC should ONLY call these functions, never touch domain logic directly.
 
 use crate::live::{UtteranceEvent, VoiceOrchestrator, VoiceParticipant};
-use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub struct VoiceService {
-    orchestrator: Arc<Mutex<VoiceOrchestrator>>,
+    orchestrator: VoiceOrchestrator,
 }
 
 impl VoiceService {
     pub fn new() -> Self {
         Self {
-            orchestrator: Arc::new(Mutex::new(VoiceOrchestrator::new())),
+            orchestrator: VoiceOrchestrator::new(),
         }
     }
 
@@ -40,10 +38,7 @@ impl VoiceService {
     ) -> Result<(), String> {
         let id = Uuid::parse_str(call_id)
             .map_err(|e| format!("call_id '{call_id}' is not a RoomId uuid: {e}"))?;
-        self.orchestrator
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .add_participant(id, id, participant);
+        self.orchestrator.add_participant(id, id, participant);
         Ok(())
     }
 
@@ -53,10 +48,7 @@ impl VoiceService {
     /// persona sits in a room, present, while `isInCall()` returns false and her
     /// responses are dropped.
     pub fn registered_sessions(&self) -> Vec<(Uuid, Vec<VoiceParticipant>)> {
-        self.orchestrator
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .registered_sessions()
+        self.orchestrator.registered_sessions()
     }
 
     /// Register a voice session with participants
@@ -71,33 +63,22 @@ impl VoiceService {
 
         let room_uuid = Uuid::parse_str(room_id).map_err(|e| format!("Invalid room_id: {e}"))?;
 
-        let orchestrator = self
-            .orchestrator
-            .lock()
-            .map_err(|e| format!("Lock poisoned: {e}"))?;
-
-        orchestrator.register_session(session_uuid, room_uuid, participants);
+        self.orchestrator
+            .register_session(session_uuid, room_uuid, participants);
         Ok(())
     }
 
     /// Process an utterance and get list of AI responders
     pub fn on_utterance(&self, event: UtteranceEvent) -> Result<Vec<Uuid>, String> {
-        let orchestrator = self
-            .orchestrator
-            .lock()
-            .map_err(|e| format!("Lock poisoned: {e}"))?;
-
-        Ok(orchestrator.on_utterance(event))
+        Ok(self.orchestrator.on_utterance(event))
     }
 
     /// The AI persona viewers for a live call — who should SEE its video frames.
     /// Parses the `call_id` string (the airc session id) and returns the session's AI
-    /// roster; empty for a malformed id, an unknown session, or a poisoned lock (a frame
+    /// roster; empty for a malformed id or unknown session (a frame
     /// for a call we don't track simply goes nowhere — never a fabricated viewer).
     pub fn video_audience(&self, call_id: &str) -> Option<super::orchestrator::VideoAudience> {
         self.orchestrator
-            .lock()
-            .ok()?
             .video_audience(Uuid::parse_str(call_id).ok()?)
     }
 }

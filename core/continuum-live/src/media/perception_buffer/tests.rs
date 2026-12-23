@@ -103,9 +103,8 @@
         buffer
             .rings
             .lock()
-            .unwrap()
             .entry(source("alice"))
-            .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY))
+            .or_insert_with(|| FrameRing::with_capacity(buffer.ring_capacity))
             .push(frame.clone());
         let before = &buffer.current_percepts(uuid::Uuid::from_u128(11), &compute)[0];
         assert!(
@@ -189,16 +188,16 @@
         // alice gets a short history (3 distinct frames), bob one — pushed WITHOUT warming so
         // the read exercises structure (heads/window), not cell resolution.
         {
-            let mut rings = buffer.rings.lock().unwrap();
+            let mut rings = buffer.rings.lock();
             let alice = rings
                 .entry(source("alice"))
-                .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY));
+                .or_insert_with(|| FrameRing::with_capacity(buffer.ring_capacity));
             for (w, h) in [(11, 11), (12, 12), (13, 13)] {
                 alice.push(MediaFrame::from_bytes(png(w, h)));
             }
             rings
                 .entry(source("bob"))
-                .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY))
+                .or_insert_with(|| FrameRing::with_capacity(buffer.ring_capacity))
                 .push(MediaFrame::from_bytes(png(20, 20)));
         }
 
@@ -366,10 +365,10 @@
         f1.signature(&compute).await;
         f2.signature(&compute).await;
         {
-            let mut rings = buffer.rings.lock().unwrap();
+            let mut rings = buffer.rings.lock();
             let r = rings
                 .entry(src.clone())
-                .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY));
+                .or_insert_with(|| FrameRing::with_capacity(buffer.ring_capacity));
             r.push(f1.clone());
             r.push(f2.clone());
         }
@@ -384,7 +383,6 @@
         buffer
             .rings
             .lock()
-            .unwrap()
             .get_mut(src)
             .unwrap()
             .push(solid.clone());

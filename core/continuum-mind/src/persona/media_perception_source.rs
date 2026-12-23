@@ -56,11 +56,14 @@ impl MediaPerceptionSource {
         let has_ok_thumbnail = matches!(p.thumbnail.as_deref(), Some(Ok(_)));
         let content = match p.description.as_deref() {
             Some(Ok(desc)) if !desc.trim().is_empty() => {
-                format!("[seeing {}] {desc}", short(&p.source.participant))
+                format!(
+                    "[seeing {}] {desc}",
+                    continuum_base::shown_text::shown_text(&p.source.participant)
+                )
             }
             _ if has_ok_thumbnail => format!(
                 "[seeing {}] visible on the call — description still resolving",
-                short(&p.source.participant)
+                continuum_base::shown_text::shown_text(&p.source.participant)
             ),
             _ => return None,
         };
@@ -79,20 +82,14 @@ impl MediaPerceptionSource {
             )
             .with_summary(format!(
                 "[seeing {}] visible on the call",
-                short(&p.source.participant)
+                continuum_base::shown_text::shown_text(&p.source.participant)
             ))
             .with_pointer(format!(
                 "[{} on the call — {LOOK_COMMAND}]",
-                short(&p.source.participant)
+                continuum_base::shown_text::shown_text(&p.source.participant)
             )),
         )
     }
-}
-
-/// First 8 chars of an id for the grounding line (airc peer ids are long; the description
-/// carries the "who/what"). The full id rides in item metadata for provenance.
-fn short(id: &str) -> &str {
-    &id[..8.min(id.len())]
 }
 
 #[async_trait]

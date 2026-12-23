@@ -12,9 +12,10 @@
 //! these percepts under the flexbox RAG budget so perception never dominates context
 //! ([[perception-feedback-must-not-blow-rag]]).
 
+use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::frame::{FrameDescriber, MediaFrame};
 use super::image_ops::DestSize;
@@ -59,13 +60,12 @@ pub const AMBIENT_WARM_BASELINE_INTERVAL_MS: u64 = 5_000;
 /// scene is "static" and decays to the baseline floor.
 pub const CHANGE_THRESHOLD: u8 = 8;
 
-/// Depth of each source's sliding-window frame ring — how many recent frames are held
-/// per participant. The HEAD is the most-current frame ("latest"); the window (front K)
-/// is what the sliding-window read + change comparison see. Bounded so a 30fps source
-/// costs a fixed handful of `Arc` frame handles, never an unbounded backlog. A field on
-/// the buffer (defaulted from here) so the governor can deepen it for a source under
-/// scrutiny (#173).
-pub const AMBIENT_RING_CAPACITY: usize = 8;
+/// Keep one baseline interval of paired change samples. Under pressure the
+/// registry evicts history independently of the current frame.
+fn ambient_history() -> usize {
+    let pair_ms = 2 * AMBIENT_WARM_MIN_INTERVAL_MS;
+    AMBIENT_WARM_BASELINE_INTERVAL_MS.div_ceil(pair_ms).max(2) as usize
+}
 
 /// A bounded, per-source sliding window of recent frames — the shared "pre-warmed image
 /// cache" for ONE participant. Newest at the FRONT (the head = "latest"); the oldest is
@@ -222,7 +222,7 @@ pub struct PerceptionBuffer {
     /// The ambient forced-look size (~480w default) — the cheap thumbnail cell every tick
     /// warms + reads. Full-res / bigger is the drill-in tool, not the ambient path.
     ambient: DestSize,
-    /// Depth of each participant's ring (defaulted from [`AMBIENT_RING_CAPACITY`]) — a field
+    /// Depth of each participant's ring (defaulted from [`ambient_history()`]) — a field
     /// so the governor can deepen a source's window under scrutiny (#173).
     ring_capacity: usize,
     /// The warm cadence BAND, per participant — fields (not call-site constants) so the
@@ -239,7 +239,7 @@ impl PerceptionBuffer {
         Self {
             rings: Mutex::new(HashMap::new()),
             ambient,
-            ring_capacity: AMBIENT_RING_CAPACITY,
+            ring_capacity: ambient_history(),
             min_warm_interval_ms: AMBIENT_WARM_MIN_INTERVAL_MS,
             baseline_warm_interval_ms: AMBIENT_WARM_BASELINE_INTERVAL_MS,
         }
@@ -256,7 +256,6 @@ impl PerceptionBuffer {
     fn scene_recently_changed(&self, source: &VideoSource, compute: &SharedCompute) -> bool {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .get(source)
             .is_none_or(|ring| Self::changed(ring, compute))
     }
@@ -329,7 +328,7 @@ impl PerceptionBuffer {
         // The frame and its cadence share a lifetime. Never consult a detached
         // gate after removal or schedule work while holding the map.
         let lease = {
-            let mut rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rings = self.rings.lock();
             let ring = rings
                 .entry(source)
                 .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity));
@@ -380,7 +379,6 @@ impl PerceptionBuffer {
     pub fn current_percepts(&self, room: uuid::Uuid, compute: &SharedCompute) -> Vec<Percept> {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|(id, _)| id.room == room)
             .filter_map(|(pid, ring)| ring.head().map(|f| self.percept_of(pid, f, compute)))
@@ -396,16 +394,11 @@ impl PerceptionBuffer {
         k: usize,
         compute: &SharedCompute,
     ) -> Vec<Percept> {
-        self.rings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(source)
-            .map(|ring| {
-                ring.window(k)
-                    .map(|f| self.percept_of(source, f, compute))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.rings.lock().get(source).map_or_else(Vec::new, |ring| {
+            ring.window(k)
+                .map(|f| self.percept_of(source, f, compute))
+                .collect()
+        })
     }
 
     /// à la carte PULL: satisfy a persona's EXPLICIT request for image(s) — of one source or
@@ -425,7 +418,7 @@ impl PerceptionBuffer {
         // Snapshot the target heads UNDER the lock (cheap Arc-backed clones), then await
         // compute OUTSIDE it — never hold a Mutex across an await.
         let targets: Vec<(VideoSource, MediaFrame)> = {
-            let rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+            let rings = self.rings.lock();
             rings
                 .iter()
                 .filter(|(source, _)| {
@@ -462,18 +455,13 @@ impl PerceptionBuffer {
     /// perception owns and can reclaim. Derivatives (thumbnails/descriptions/signatures)
     /// live in the SHARED compute cache, not here, so they are not double-counted.
     pub fn resident_bytes(&self) -> u64 {
-        self.rings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .map(|r| r.resident_bytes())
-            .sum()
+        self.rings.lock().values().map(|r| r.resident_bytes()).sum()
     }
 
     /// Evict oldest ring frames across sources to free ~`want_bytes` (keeping each source's
     /// head — room-as-now). Returns bytes ACTUALLY freed (honest, never over-reports).
     pub fn evict_at_least(&self, want_bytes: u64) -> u64 {
-        let mut rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rings = self.rings.lock();
         let mut freed = 0u64;
         for ring in rings.values_mut() {
             if freed >= want_bytes {
@@ -490,7 +478,6 @@ impl PerceptionBuffer {
     pub fn seed_frame_for_test(&self, source: VideoSource, frame: MediaFrame) {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .entry(source)
             .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity))
             .push(frame);
@@ -499,21 +486,17 @@ impl PerceptionBuffer {
     pub(super) fn close_track(&self, call: uuid::Uuid, track: &str) {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .retain(|id, _| id.call != call || id.track.as_ref() != track);
     }
 
     /// Release one publication and its warm state.
     pub fn remove(&self, source: &VideoSource) {
-        self.rings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(source);
+        self.rings.lock().remove(source);
     }
 
     /// Number of participants currently held (for probes/tests).
     pub fn len(&self) -> usize {
-        self.rings.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.rings.lock().len()
     }
 
     pub fn is_empty(&self) -> bool {

@@ -164,53 +164,45 @@ impl LookView {
     /// mime + dimensions from the SAME bytes so the view never claims a size or type
     /// the pixels don't have. An `Err` look becomes a surfaced `error`, never an image.
     fn from_look_image(img: LookImage) -> Self {
-        match &*img.image {
-            Ok(bytes) => {
-                let (width, height, mime) = image_meta(bytes);
-                LookView {
-                    participant: img.source.participant.to_string(),
-                    call: img.source.call.to_string(),
-                    track: img.source.track.to_string(),
-                    content_hash: img.content_hash,
-                    image: Some(ObservedImage {
-                        data_url: Some(to_data_url(&mime, bytes)),
-                        filepath: None,
-                        width,
-                        height,
-                    }),
-                    error: None,
-                }
-            }
-            Err(e) => LookView {
-                participant: img.source.participant.to_string(),
-                call: img.source.call.to_string(),
-                track: img.source.track.to_string(),
-                content_hash: img.content_hash,
-                image: None,
-                error: Some(e.clone()),
-            },
+        let result = match &*img.image {
+            Ok(bytes) => observed_image(bytes),
+            Err(error) => Err(error.clone()),
+        };
+        let (image, error) = match result {
+            Ok(view) => (Some(view), None),
+            Err(why) => (None, Some(why)),
+        };
+        LookView {
+            participant: img.source.participant.to_string(),
+            call: img.source.call.to_string(),
+            track: img.source.track.to_string(),
+            content_hash: img.content_hash,
+            image,
+            error,
         }
     }
 }
 
-/// Dimensions + mime of an encoded image, both read from the same bytes. The mime
-/// falls back to PNG only for our own scaled derivatives (always PNG); a `Full` pull
-/// carries the source frame's real encoding.
-fn image_meta(bytes: &[u8]) -> (u32, u32, String) {
-    let mime = image::guess_format(bytes)
-        .map(|f| f.to_mime_type().to_string())
-        .unwrap_or_else(|_| "image/png".to_string());
-    let (width, height) = image::load_from_memory(bytes)
-        .map(|img| (img.width(), img.height()))
-        .unwrap_or((0, 0));
-    (width, height, mime)
+/// Only read the encoded header for dimensions. Decoding the complete raster
+/// here would duplicate the native perception worker for every viewer.
+fn observed_image(bytes: &[u8]) -> Result<ObservedImage, String> {
+    let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    Ok(ObservedImage {
+        data_url: Some(to_data_url(format.to_mime_type(), bytes)),
+        filepath: None,
+        width,
+        height,
+    })
 }
 
 /// Encode frame bytes as a `data:` URL — the inline pixels channel, exactly the
 /// shape a client-produced [`ObservedImage`] uses.
 fn to_data_url(mime: &str, bytes: &[u8]) -> String {
     use base64::Engine as _;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes); // External Look command response requires an inline image data URL.
     format!("data:{mime};base64,{b64}")
 }
 
@@ -270,9 +262,9 @@ impl ActionCommand for LookCommand {
         };
 
         let compute = crate::runtime::shared_compute::global();
-        let fidelity = match p.detail.unwrap_or_default() {
-            LookDetail::Thumbnail => LookFidelity::Thumbnail,
-            LookDetail::Full => LookFidelity::Full,
+        let fidelity = match p.detail {
+            None | Some(LookDetail::Thumbnail) => LookFidelity::Thumbnail,
+            Some(LookDetail::Full) => LookFidelity::Full,
         };
         let scope = match p.participant.as_deref() {
             Some(id) => LookScope::Source(id.to_string()),
@@ -322,6 +314,18 @@ mod tests {
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use std::io::Cursor;
     use uuid::Uuid;
+
+    #[test]
+    fn the_wire_view_rejects_unmeasured_dimensions() {
+        assert!(observed_image(b"invalid").is_err());
+        assert!(observed_image(b"\x89PNG\r\n\x1a\n").is_err());
+        let view = observed_image(&png(23, 17)).expect("valid PNG");
+        assert_eq!((view.width, view.height), (23, 17));
+        assert!(view
+            .data_url
+            .as_deref()
+            .is_some_and(|s| s.starts_with("data:image/png;base64,")));
+    }
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_fn(w, h, |x, _| {

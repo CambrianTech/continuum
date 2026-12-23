@@ -10,7 +10,7 @@ pub(super) fn reader_loop(
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut in_channels: HashMap<u16, InMediaBinding> = HashMap::new();
+    let mut in_channels: HashMap<u16, PublishedTrack> = HashMap::new();
 
     loop {
         let n = match stream.read(&mut buf) {
@@ -43,15 +43,15 @@ pub(super) fn reader_loop(
                 continuum_bridge_protocol::parse_media_frame(&data[4..4 + frame_len])
             {
                 match in_channels.get_mut(&channel) {
-                    Some(binding) if binding.kind != kind => {
+                    Some(track) if track.binding.kind != kind => {
                         clog_warn!(
                             "🌉 media frame kind {:?} ≠ bound {:?} on ch {} — dropped",
                             kind,
-                            binding.kind,
+                            track.binding.kind,
                             channel
                         );
                     }
-                    Some(binding) => match kind {
+                    Some(PublishedTrack { binding, track_sid }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
                             let samples: Vec<i16> = payload
@@ -87,7 +87,7 @@ pub(super) fn reader_loop(
                                     crate::media::perception_ingest::IngestFrame {
                                         received_at_ms: EpochMs::now().millis(),
                                         call_id: binding.call_id.clone(),
-                                        track_sid: binding.track_sid.clone(),
+                                        track_sid: track_sid.clone(),
                                         speaker_id: binding.speaker_id.clone(),
                                         update: crate::media::perception_ingest::VideoUpdate::Jpeg(
                                             jpeg.to_vec(),
@@ -149,14 +149,22 @@ pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<
     std::sync::OnceLock::new();
 
 // Loss of the transport tears down every binding through this same path.
-impl Drop for InMediaBinding {
+struct PublishedTrack {
+    track_sid: std::sync::Arc<str>,
+    binding: InMediaBinding,
+}
+
+impl Drop for PublishedTrack {
     fn drop(&mut self) {
-        if matches!(self.kind, continuum_bridge_protocol::MediaKind::VideoJpeg) {
+        if matches!(
+            self.binding.kind,
+            continuum_bridge_protocol::MediaKind::VideoJpeg
+        ) {
             use crate::media::perception_ingest::{try_enqueue, IngestFrame, VideoUpdate};
             try_enqueue(IngestFrame {
-                call_id: self.call_id.clone(),
+                call_id: self.binding.call_id.clone(),
                 track_sid: self.track_sid.clone(),
-                speaker_id: self.speaker_id.clone(),
+                speaker_id: self.binding.speaker_id.clone(),
                 received_at_ms: EpochMs::now().millis(),
                 update: VideoUpdate::Closed,
             });
@@ -193,11 +201,11 @@ impl AudioProcessor {
 }
 
 /// Handle a pushed event from the bridge.
-pub(super) fn handle_bridge_event(
+fn handle_bridge_event(
     event: BridgeEvent,
     binary: Option<&[u8]>,
     processors: &mut HashMap<String, AudioProcessor>,
-    in_channels: &mut HashMap<u16, InMediaBinding>,
+    in_channels: &mut HashMap<u16, PublishedTrack>,
 ) {
     match event {
         BridgeEvent::MediaChannelClosed { channel } => {
@@ -223,13 +231,15 @@ pub(super) fn handle_bridge_event(
             );
             in_channels.insert(
                 channel,
-                InMediaBinding {
+                PublishedTrack {
                     track_sid: track_sid.into(),
-                    kind,
-                    call_id: call_id.into(),
-                    speaker_id: speaker_id.into(),
-                    speaker_name: speaker_name.into(),
-                    frames: 0,
+                    binding: InMediaBinding {
+                        kind,
+                        call_id: call_id.into(),
+                        speaker_id: speaker_id.into(),
+                        speaker_name: speaker_name.into(),
+                        frames: 0,
+                    },
                 },
             );
         }
@@ -261,9 +271,9 @@ pub(super) fn handle_bridge_event(
 
             processor.frame_count += 1;
             if processor.frame_count == 1 || processor.frame_count % 3000 == 0 {
-                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max();
                 clog_info!(
-                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={}",
+                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={:?}",
                     processor.frame_count,
                     processor.speaker_name,
                     samples.len(),

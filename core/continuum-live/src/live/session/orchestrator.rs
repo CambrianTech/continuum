@@ -1,12 +1,18 @@
 use crate::clog_info;
 use crate::live::types::*;
+use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+/// A registration changes the room and its roster together. Readers take a
+/// snapshot before leaving the session owner, including during reconnect.
+struct Session {
+    context: ConversationContext,
+    participants: Vec<VoiceParticipant>,
+}
+
 pub struct VoiceOrchestrator {
-    session_participants: Arc<Mutex<HashMap<Uuid, Vec<VoiceParticipant>>>>,
-    session_contexts: Arc<Mutex<HashMap<Uuid, ConversationContext>>>,
+    sessions: RwLock<HashMap<Uuid, Session>>,
 }
 
 impl Default for VoiceOrchestrator {
@@ -25,8 +31,7 @@ pub struct VideoAudience {
 impl VoiceOrchestrator {
     pub fn new() -> Self {
         Self {
-            session_participants: Arc::new(Mutex::new(HashMap::new())),
-            session_contexts: Arc::new(Mutex::new(HashMap::new())),
+            sessions: RwLock::new(HashMap::new()),
         }
     }
 
@@ -36,29 +41,23 @@ impl VoiceOrchestrator {
         room_id: Uuid,
         participants: Vec<VoiceParticipant>,
     ) {
-        {
-            let mut sessions = self
-                .session_participants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            sessions.insert(session_id, participants.clone());
-        }
-        {
-            let mut contexts = self
-                .session_contexts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            contexts.insert(session_id, ConversationContext::new(session_id, room_id));
-        }
+        let count = participants.len();
         let audio_native_count = participants.iter().filter(|p| p.is_audio_native).count();
         let text_ai_count = participants
             .iter()
             .filter(|p| matches!(p.participant_type, SpeakerType::Persona) && !p.is_audio_native)
             .count();
+        self.sessions.write().insert(
+            session_id,
+            Session {
+                context: ConversationContext::new(session_id, room_id),
+                participants,
+            },
+        );
         clog_info!(
             "Registered session {} with {} participants ({} text-based AI, {} audio-native)",
-            &session_id.to_string()[..8],
-            participants.len(),
+            session_id,
+            count,
             text_ai_count,
             audio_native_count
         );
@@ -78,28 +77,27 @@ impl VoiceOrchestrator {
     /// roster.
     pub fn add_participant(&self, session_id: Uuid, room_id: Uuid, participant: VoiceParticipant) {
         {
-            let mut sessions = self
-                .session_participants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let entry = sessions.entry(session_id).or_default();
-            match entry.iter_mut().find(|p| p.user_id == participant.user_id) {
-                Some(existing) => *existing = participant.clone(),
-                None => entry.push(participant.clone()),
+            let mut sessions = self.sessions.write();
+            let session = sessions.entry(session_id).or_insert_with(|| Session {
+                context: ConversationContext::new(session_id, room_id),
+                participants: Vec::new(),
+            });
+            // A delayed join for the old room cannot grant access to a reused call.
+            if session.context.room_id != room_id {
+                return;
             }
-        }
-        {
-            let mut contexts = self
-                .session_contexts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            contexts
-                .entry(session_id)
-                .or_insert_with(|| ConversationContext::new(session_id, room_id));
+            match session
+                .participants
+                .iter_mut()
+                .find(|p| p.user_id == participant.user_id)
+            {
+                Some(existing) => *existing = participant.clone(),
+                None => session.participants.push(participant.clone()),
+            }
         }
         clog_info!(
             "Session {} += {} ({:?})",
-            &session_id.to_string()[..8],
+            session_id,
             participant.display_name,
             participant.participant_type
         );
@@ -118,24 +116,16 @@ impl VoiceOrchestrator {
     /// Returns a snapshot, not a guard: the caller is a periodic projection, and holding
     /// this lock across an await would put a rendering concern in the audio path.
     pub fn registered_sessions(&self) -> Vec<(Uuid, Vec<VoiceParticipant>)> {
-        self.session_participants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.sessions
+            .read()
             .iter()
-            .map(|(id, ps)| (*id, ps.clone()))
+            .map(|(id, session)| (*id, session.participants.clone()))
             .collect()
     }
 
     pub fn unregister_session(&self, session_id: Uuid) {
-        self.session_participants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&session_id);
-        self.session_contexts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&session_id);
-        clog_info!("Unregistered session {}", &session_id.to_string()[..8]);
+        self.sessions.write().remove(&session_id);
+        clog_info!("Unregistered session {}", session_id);
     }
 
     /// Process utterance and return ALL AI participant IDs (broadcast model)
@@ -147,98 +137,44 @@ impl VoiceOrchestrator {
             crate::live::audio::tts::truncate_str(&event.transcript, 50)
         );
 
-        // Get context
-        let mut contexts = self
-            .session_contexts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let context = match contexts.get_mut(&event.session_id) {
-            Some(ctx) => ctx,
-            None => {
-                clog_info!(
-                    "No context for session {}",
-                    crate::live::audio::tts::truncate_str(&event.session_id.to_string(), 8)
-                );
-                return Vec::new();
-            }
+        let mut sessions = self.sessions.write();
+        let Some(session) = sessions.get_mut(&event.session_id) else {
+            return Vec::new();
         };
-
-        // Update context
-        context.add_utterance(event.clone());
-
-        // Get participants
-        let participants = self
-            .session_participants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let session_participants = match participants.get(&event.session_id) {
-            Some(p) => p,
-            None => {
-                clog_info!(
-                    "No participants for session {}",
-                    &event.session_id.to_string()[..8]
-                );
-                return Vec::new();
-            }
-        };
-
+        let speaker = event.speaker_id;
+        session.context.add_utterance(event);
         // Get TEXT-BASED AI participants (excluding speaker AND audio-native AIs)
         // Audio-native AIs (Gemini Live, Qwen3-Omni, GPT-4o Realtime) hear raw audio
         // through the mixer's mix-minus stream — sending them transcriptions too would
         // cause them to respond twice (once to audio, once to text).
-        let ai_participants: Vec<&VoiceParticipant> = session_participants
+        session
+            .participants
             .iter()
             .filter(|p| {
                 matches!(p.participant_type, SpeakerType::Persona)
-                    && p.user_id != event.speaker_id
+                    && p.user_id != speaker
                     && !p.is_audio_native
             })
-            .collect();
-
-        if ai_participants.is_empty() {
-            clog_info!(
-                "No text-based AI participants to respond (audio-native AIs hear via mixer)"
-            );
-            return Vec::new();
-        }
-
-        // Broadcast to text-based AI participants only
-
-        ai_participants.iter().map(|p| p.user_id).collect()
+            .map(|p| p.user_id)
+            .collect()
     }
 
-    /// Every AI participant in the session — the video VIEWERS (who should SEE the
-    /// call's frames). Unlike [`on_utterance`](Self::on_utterance)'s audio broadcast,
-    /// this is NOT gated on `is_audio_native`: hearing is bridged per audio-capability,
-    /// but VISION is universal — every persona sees, and the system bridges the pixels
-    /// to a description for a non-vision model (the sensory-architecture contract). The
-    /// speaker-skip (a persona not seeing its OWN frame) is applied downstream by the
-    /// ingest fan-out, keyed on identity — here we return the full AI roster. Humans are
-    /// excluded (they see through their own client, not a PerceptionBuffer). Empty for an
-    /// unknown session.
+    /// Camera membership is independent of how each viewer hears audio.
     pub fn video_audience(&self, session_id: Uuid) -> Option<VideoAudience> {
-        let room = self
-            .session_contexts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&session_id)?
-            .room_id;
-        let viewers = self
-            .session_participants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&session_id)
-            .map(|ps| {
-                ps.iter()
-                    .filter(|p| {
-                        matches!(
-                            p.participant_type,
-                            SpeakerType::Persona | SpeakerType::Agent
-                        )
-                    })
-                    .map(|p| p.user_id)
-                    .collect()
-            })?;
+        let sessions = self.sessions.read();
+        let session = sessions.get(&session_id)?;
+        let room = session.context.room_id;
+        let viewers = session
+            .participants
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.participant_type,
+                    SpeakerType::Persona | SpeakerType::Agent
+                )
+            })
+            .map(|p| p.user_id)
+            .collect();
         Some(VideoAudience {
             call: session_id,
             room,
@@ -248,11 +184,10 @@ impl VoiceOrchestrator {
 }
 
 #[cfg(test)]
-#[path = "tests/orchestrator_tests.rs"]
-mod orchestrator_tests;
-
-#[cfg(test)]
-mod old_tests {
+#[path = "tests"]
+mod tests {
+    #[path = "orchestrator_tests.rs"]
+    mod suite;
     use super::*;
 
     #[test]
@@ -270,11 +205,26 @@ mod old_tests {
 
         orchestrator.register_session(session_id, room_id, vec![participant]);
 
-        let participants = orchestrator
-            .session_participants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        assert!(participants.contains_key(&session_id));
+        let audience = orchestrator.video_audience(session_id).expect("registered");
+        assert_eq!(audience.room, room_id);
+        let next_room = Uuid::new_v4();
+        let stale = orchestrator
+            .registered_sessions()
+            .pop()
+            .expect("roster")
+            .1
+            .pop()
+            .expect("participant");
+        orchestrator.register_session(session_id, next_room, vec![]);
+        orchestrator.add_participant(session_id, room_id, stale);
+        assert!(orchestrator.registered_sessions()[0].1.is_empty());
+        assert_eq!(
+            orchestrator
+                .video_audience(session_id)
+                .expect("replacement")
+                .room,
+            next_room
+        );
     }
 
     #[test]
