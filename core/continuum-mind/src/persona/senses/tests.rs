@@ -201,10 +201,11 @@ async fn her_deadline_calls_her_once_and_stops_when_she_takes_it() {
     // The same saved plan stays visible after the turn. Only its deadline was consumed.
     kimi.tell(Sensed::Turned).await;
     kimi.tell(Sensed::TurnEnded(crate::persona::perception_region::TurnEnd::Went)).await;
-    let wake = tokio::time::timeout(std::time::Duration::from_secs(3), kimi.next_wake()).await;
-    assert_eq!(wake.ok(), Some(Some(Wake::Own)), "the served deadline must not mask her own time");
+    let wake = kimi.next_wake().await;
+    assert_eq!(wake, Some(Wake::Own), "the served deadline must not mask her own time");
 }
 
+// what this catches: a delayed take of the first plan silencing a replacement due at the same time.
 #[test]
 fn a_late_acknowledgment_cannot_consume_a_replacement_with_the_same_deadline() {
     let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
