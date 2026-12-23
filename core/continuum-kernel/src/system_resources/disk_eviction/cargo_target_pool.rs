@@ -300,11 +300,7 @@ impl CargoTargetPool {
         }
         if freed > 0 {
             self.tracked.record_freed(freed);
-            crate::clog_warn!(
-                "💾 cargo-target eviction freed {} GB (budget {} GB) — derived artifacts only; next build recreates them",
-                freed / (1024 * 1024 * 1024),
-                self.capacity_bytes() / (1024 * 1024 * 1024)
-            );
+            continuum_base::probe!(class = "disk.cargo.freed", tier = %self.tier, tree = %root.display(), freed, "a cargo tree gave back build output; the next build makes it again");
             self.note_eviction();
         }
         PassEnd { freed, settles: !met && !transient }
