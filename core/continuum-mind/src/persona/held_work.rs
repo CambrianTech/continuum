@@ -134,7 +134,14 @@ async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], b
     let current = current(boards);
     // A review card's submission is someone else's: work/submission reads it.
     for held in holds.iter().filter(|held| matches!(held.role, crate::cognition::work_preconditions::CardRole::Code)) {
-        let card = &held.card;
+        // Her claim was read before her boards: where a board shows the card further along, that copy is the card. A
+        // merged or closed one has no submission to show, and a resubmitted one shows its latest, never the one her
+        // claim's older read still called latest.
+        let copy = current.get(&held.card.card_id);
+        if copy.is_some_and(Current::terminal) {
+            continue;
+        }
+        let card = copy.map_or(&held.card, |copy| copy.card);
         let Some(latest) = card.latest_submission() else { continue };
         let airc_work::SubmissionHead::At(head) = &latest.head else { continue };
         let base = latest.base_sha.to_string();
@@ -154,13 +161,13 @@ async fn submissions(persona: Uuid, holder: airc_core::PeerId, holds: &[Held], b
             }
             None => (Err(ChangesUnread::NoCheckout), Revision::Unread),
         };
-        let verdict = current.get(&card.card_id).and_then(|copy| copy.verdict(latest.submission_id));
+        let verdict = copy.and_then(Current::verdict);
         out.push(SubmissionChanges { card: card.card_id, title: card.title.clone(), submission: latest.submission_id, base, head, files, verdict, revision });
     }
     // Her judged work on cards she no longer holds: the verdict only. No checkout or git is read for it.
     for card in authored(&current, holder, holds) {
         let Some(latest) = card.latest_submission() else { continue };
-        let Some(verdict) = current.get(&card.card_id).and_then(|copy| copy.verdict(latest.submission_id)) else { continue };
+        let Some(verdict) = current.get(&card.card_id).and_then(Current::verdict) else { continue };
         let head = match &latest.head {
             airc_work::SubmissionHead::At(head) => head.to_string(),
             airc_work::SubmissionHead::Unrecorded => String::new(),
@@ -285,18 +292,24 @@ impl Current<'_> {
     /// Which copy is further along: changed later; at the same time the terminal one, then the one with more
     /// submissions; then by room, so two boards that disagree are never settled by the order they were read in.
     fn standing(&self) -> (u64, bool, usize, Uuid) {
-        let terminal = matches!(self.card.state, airc_work::CardState::Merged | airc_work::CardState::Closed);
-        (self.card.updated_at_ms, terminal, self.card.submissions.len(), self.board.room.as_uuid())
+        (self.card.updated_at_ms, self.terminal(), self.card.submissions.len(), self.board.room.as_uuid())
     }
 
-    /// PURE: the newest verdict anyone gave on `submission` of this card, with the reviewer's words, from the board
-    /// this copy was read from. Equal review times are ordered by review id, so every read picks the same one.
-    fn verdict(&self, submission: airc_work::SubmissionId) -> Option<SubmissionVerdict> {
+    fn terminal(&self) -> bool {
+        matches!(self.card.state, airc_work::CardState::Merged | airc_work::CardState::Closed)
+    }
+
+    /// PURE: the newest verdict anyone gave on this card's LATEST submission, with the reviewer's words, from the board
+    /// this copy was read from; none on a merged or closed card. A review of an earlier submission that the board still
+    /// lists is never a verdict on the card as it stands (Codex on #6497 at bff3e7520a). Equal review times are ordered
+    /// by review id, so every read picks the same one.
+    fn verdict(&self) -> Option<SubmissionVerdict> {
+        let latest = self.card.latest_submission().filter(|_| !self.terminal())?;
         self.board
             .board
             .submission_reviews
             .iter()
-            .filter(|review| review.card_id == self.card.card_id && review.submission_id == submission)
+            .filter(|review| review.card_id == self.card.card_id && review.submission_id == latest.submission_id)
             .max_by_key(|review| (review.reviewed_at_ms, review.review_id.as_uuid()))
             .map(|review| SubmissionVerdict { review: review.review_id, reviewer: review.reviewer, outcome: review.outcome, evidence: review.evidence_text.clone() })
     }
@@ -332,16 +345,14 @@ fn current(boards: &[ScopedBoard]) -> HashMap<WorkCardId, Current<'_>> {
 /// she may do with the card stays the board's to say. Rebuilt from the boards on every read, so a restart
 /// loses nothing.
 fn authored<'b>(current: &HashMap<WorkCardId, Current<'b>>, me: airc_core::PeerId, holds: &[Held]) -> Vec<&'b WorkCard> {
-    use airc_work::CardState;
     let mut found: Vec<&WorkCard> = current
         .values()
         .filter(|copy| {
             let card = copy.card;
             let Some(latest) = card.latest_submission() else { return false };
-            !matches!(card.state, CardState::Merged | CardState::Closed)
-                && latest.publisher == me
+            latest.publisher == me
                 && !holds.iter().any(|held| held.card.card_id == card.card_id)
-                && copy.verdict(latest.submission_id).is_some()
+                && copy.verdict().is_some()
         })
         .map(|copy| copy.card)
         .collect();
@@ -682,6 +693,16 @@ mod tests {
         for tied in [&merged_at_once, &resubmitted_at_once] {
             assert!(authored_on(&[boards[0].clone(), tied.clone()], me, &[]).is_empty(), "a tie is not settled toward the stale copy, stale first");
             assert!(authored_on(&[tied.clone(), boards[0].clone()], me, &[]).is_empty(), "nor stale last");
+        }
+        // what this catches (Codex on #6497 at bff3e7520a): a stale claim read beside a newer board that still lists
+        // the old review. The current copy is merged, or resubmitted, and its board keeps the review of her earlier
+        // submission: that review is not a verdict on the card as it stands, for a card she holds as for one she does not.
+        for later in [&merged_at_once, &resubmitted_at_once, &merged_elsewhere, &resubmitted_elsewhere] {
+            let both = [boards[0].clone(), later.clone()];
+            let now = current(&both);
+            let copy = now.get(&lapsed.card_id).expect("test: the card is on her boards");
+            assert!(later.board.submission_reviews.iter().any(|review| review.submission_id == hers), "the newer board still lists the old review");
+            assert_eq!(copy.verdict(), None, "an old review the board retains is not the current card's verdict");
         }
         // superseded: someone submitted after her, so her verdict is stale
         let mut superseded = reassigned;
