@@ -70,7 +70,7 @@ impl Store {
 
     /// Every record the account holds: the open admissions pruned past the horizon, then the records.
     fn all(&self) -> Vec<Record<RequestId>> {
-        self.open.iter().chain(self.records.iter()).cloned().collect()
+        self.open.iter().chain(self.records.iter()).chain(self.unsaid.iter()).cloned().collect()
     }
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
@@ -78,36 +78,45 @@ impl Store {
         self.said_through(record, log::say);
     }
 
-    /// [`Self::said`] through `say`. Held records stay in arrival order and are said oldest first; with no writer yet
-    /// each arrival costs one attempt (the oldest held), never a replay of everything held, and a record is cloned
-    /// only when it is held.
+    /// [`Self::said`] through `say`. A record the writer has not taken yet is held only in `unsaid` (read by every
+    /// window like any other) and moves to the kept records when said, so nothing is copied. Held records stay in
+    /// arrival order and are said oldest first; with no writer yet each arrival costs one attempt (the oldest held),
+    /// never a replay of everything held.
     fn said_through(&mut self, record: Record<RequestId>, mut say: impl FnMut(&Record<RequestId>) -> Result<(), log::Unrecorded>) {
         let at = record.at();
-        // past what any reload reads: let go, as lost
+        // past what any reload reads: kept for this process's windows, and counted lost to later ones
         while self.unsaid.front().is_some_and(|held| held.at().saturating_add(HORIZON_MS) < at) {
             let Some(held) = self.unsaid.pop_front() else { break };
-            self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded });
+            self.lost(held);
         }
         while let Some(held) = self.unsaid.front() {
-            let (held_at, said) = (held.at(), say(held));
-            match said {
-                Ok(()) => {}
-                Err(log::Unrecorded::NoWriterYet) => break,
-                // a record the log never took is kept here, so a window over it in this process is whole but a later one is not
-                Err(log::Unrecorded::WriterGone) => self.keep(Record::Lost { since: held_at, at: held_at, loss: Loss::Unrecorded }),
+            let said = say(held);
+            if let Err(log::Unrecorded::NoWriterYet) = said {
+                break;
             }
-            self.unsaid.pop_front();
+            let Some(held) = self.unsaid.pop_front() else { break };
+            match said {
+                Ok(()) | Err(log::Unrecorded::NoWriterYet) => self.keep(held),
+                Err(log::Unrecorded::WriterGone) => self.lost(held),
+            }
         }
         if !self.unsaid.is_empty() {
-            self.unsaid.push_back(record.clone()); // still no writer: behind the older ones
-        } else {
-            match say(&record) {
-                Ok(()) => {}
-                Err(log::Unrecorded::NoWriterYet) => self.unsaid.push_back(record.clone()),
-                Err(log::Unrecorded::WriterGone) => self.keep(Record::Lost { since: at, at, loss: Loss::Unrecorded }),
-            }
+            self.unsaid.push_back(record); // still no writer: behind the older ones
+            return;
         }
+        match say(&record) {
+            Ok(()) => self.keep(record),
+            Err(log::Unrecorded::NoWriterYet) => self.unsaid.push_back(record),
+            Err(log::Unrecorded::WriterGone) => self.lost(record),
+        }
+    }
+
+    /// A record the log never took: kept here, so a window over it in this process is whole, and marked lost for a
+    /// later one.
+    fn lost(&mut self, record: Record<RequestId>) {
+        let at = record.at();
         self.keep(record);
+        self.keep(Record::Lost { since: at, at, loss: Loss::Unrecorded });
     }
 
 
@@ -129,15 +138,14 @@ impl Store {
 
     /// A record of this process's boot, kept now and said with the first record heard (the capture writer starts after
     /// the account).
-    fn held_until_heard(&mut self, record: impl Fn() -> Record<RequestId>) {
-        self.keep(record());
-        self.unsaid.push_back(record());
+    fn held_until_heard(&mut self, record: Record<RequestId>) {
+        self.unsaid.push_back(record);
     }
 
     /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
     pub fn begin(&mut self, at: Ms, segment: Segment) {
         self.current = Some((at, segment.clone()));
-        self.held_until_heard(|| Record::Segment { at, segment: segment.clone() });
+        self.held_until_heard(Record::Segment { at, segment });
     }
 
     /// The account of `window`, with turns still running counted up to `now`.
@@ -359,7 +367,7 @@ impl Account {
                 Ok(0) => {}
                 Ok(unread) => {
                     continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them");
-                    store.held_until_heard(|| Record::Lost { since: now.saturating_sub(HORIZON_MS), at: now, loss: Loss::Unread(unread as u64) });
+                    store.held_until_heard(Record::Lost { since: now.saturating_sub(HORIZON_MS), at: now, loss: Loss::Unread(unread as u64) });
                 }
                 Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
             },
