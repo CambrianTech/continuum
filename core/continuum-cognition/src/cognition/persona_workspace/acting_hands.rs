@@ -96,7 +96,7 @@ pub async fn drive_create_workspace(
     if let Some(r) = ws_out.results.first() {
         if r.is_error.is_some() {
             return Err(crate::sdk_codegen::CommandError::Internal(format!(
-                "code/create-workspace rejected workspace_root '{root}': {} — refusing to run with \
+                "the workspace verb rejected workspace_root '{root}': {} — refusing to run with \
                  the persona's hands rooted at the wrong directory (would score a false zero).",
                 r.content
             )));
@@ -112,8 +112,8 @@ pub async fn drive_create_workspace(
 /// workspace map she perceives and the scope her receipts carry; set at the rooting seam,
 /// cleared on restore.
 pub(super) static ACTING_ROOTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<ActingKey, ActingPlace>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    parking_lot::Mutex<std::collections::HashMap<ActingKey, ActingPlace>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
 
 /// Whose place: the persona, and which of her hands (`None` = live).
 pub(super) type ActingKey = (uuid::Uuid, Option<crate::identity::hands_context::HandsContext>);
@@ -131,17 +131,17 @@ pub(super) struct ActingPlace {
 /// place ever moves (card fc9e9fd7). Set by [`root_at_held_card`], cleared when that
 /// claim's hands close.
 pub(super) static FOCUS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<uuid::Uuid, crate::identity::hands_context::HandsContext>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, crate::identity::hands_context::HandsContext>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
 
 pub fn focus_of(persona_id: uuid::Uuid) -> Option<crate::identity::hands_context::HandsContext> {
-    FOCUS.lock().unwrap_or_else(|e| e.into_inner()).get(&persona_id).copied() // poisoned lock = read the last state, same policy as every lock in this crate
+    FOCUS.lock().get(&persona_id).copied()
 }
 
 /// Point her perception at `context` (or home). The map she perceives re-renders when it moved.
 pub fn set_focus(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>) {
     let moved = {
-        let mut map = FOCUS.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
+        let mut map = FOCUS.lock();
         let before = match context {
             Some(c) => map.insert(persona_id, c),
             None => map.remove(&persona_id),
@@ -166,9 +166,8 @@ pub fn acting_root_of(persona_id: uuid::Uuid) -> Option<std::path::PathBuf> {
 pub fn acting_root_in(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>) -> Option<std::path::PathBuf> {
     ACTING_ROOTS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .get(&(persona_id, context))
-        .map(|p| p.root.clone()) // poisoned lock = read the last state, same policy as every lock in this crate
+        .map(|p| p.root.clone())
 }
 
 /// The card her hands are rooted at, if a held card rooted them. Her work
@@ -184,18 +183,16 @@ pub fn acting_card_of(persona_id: uuid::Uuid) -> Option<uuid::Uuid> {
 pub fn acting_card_in(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>) -> Option<uuid::Uuid> {
     ACTING_ROOTS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .get(&(persona_id, context))
-        .and_then(|p| p.card) // poisoned lock = read the last state, same policy as every lock in this crate
+        .and_then(|p| p.card)
 }
 
 pub fn note_acting_card_in(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>, card: uuid::Uuid) {
     if let Some(place) = ACTING_ROOTS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .get_mut(&(persona_id, context))
     {
-        // poisoned lock = read the last state, same policy as every lock in this crate
+
         place.card = Some(card);
     }
 }
@@ -206,7 +203,7 @@ pub fn note_acting_root_in(
     root: Option<std::path::PathBuf>,
 ) {
     {
-        let mut map = ACTING_ROOTS.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
+        let mut map = ACTING_ROOTS.lock();
         match root {
             Some(r) => {
                 map.insert(
@@ -240,7 +237,8 @@ pub fn note_acting_root_in(
 /// a live lease held by `her` → `None` (the card IS hers — a renewal or re-claim landed
 /// between the wake's two reads, nothing is gone); a live lease that is not hers →
 /// `HeldBy`; a card past the claimable states → `MovedOn` (its life advanced, not a
-/// lapse); otherwise `Lapsed` — the last lease, whoever's, ran out and nobody holds it.
+/// lapse); her own expired lease on a card still carrying her claim → `LapsedHers` (hers to
+/// renew); otherwise `Lapsed` — the last lease ran out and nobody holds it.
 /// `owner` is never read as authority: an expired claim still names its last holder, and
 /// that holder may be her.
 pub fn claim_gone_verdict(
@@ -267,6 +265,11 @@ pub fn claim_gone_verdict(
             // lapsed-and-open rather than invent a holder.
             None => ClaimGone::Lapsed { expired_at_ms },
         },
+        // Her own expired lease on a card that still carries her claim is hers to renew: the board resumes it
+        // for its owner and refuses nobody else a takeover, so it is said as that, not as a card she lost.
+        Hold::Lapsed | Hold::Unclaimed if card.claim_id.is_some() && card.owner.is_some_and(|peer| peer.as_uuid() == her) => {
+            ClaimGone::LapsedHers { expired_at_ms }
+        }
         Hold::Lapsed | Hold::Unclaimed => ClaimGone::Lapsed { expired_at_ms },
     })
 }
@@ -323,7 +326,6 @@ pub fn claim_has_ended(
 pub fn claimed_places_of(persona: uuid::Uuid) -> Vec<(crate::identity::hands_context::HandsContext, uuid::Uuid)> {
     ACTING_ROOTS
         .lock()
-        .unwrap_or_else(|e| e.into_inner()) // poisoned lock = read the last state, same policy as every lock in this crate
         .iter()
         .filter(|((owner, _), _)| *owner == persona)
         .filter_map(|((_, context), place)| Some(((*context)?, place.card?)))

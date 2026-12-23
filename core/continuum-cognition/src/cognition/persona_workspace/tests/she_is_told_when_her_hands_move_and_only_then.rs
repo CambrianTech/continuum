@@ -37,10 +37,14 @@ use super::*;
         let her = PeerId::new();
         let me = her.as_uuid();
         let peer = PeerId::new();
-        // Her own EXPIRED claim: the owner field still says her — the verdict must be Lapsed,
-        // never "her took it".
+        // Her own EXPIRED claim, still on the card: hers to renew (the board resumes it for its owner), never
+        // "her took it" and never a card she lost. Sahar was told NO LONGER YOURS 14 wakes in a row about a
+        // card whose claim renewed under the same id each time (5bd642f7, 2026-12-23).
         let lapsed_self = card(Some(her), true, Some(now - 1), CardState::Claimed);
-        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: Some(now - 1) }));
+        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1) }));
+        // Her name left on a card whose claim is gone (released, or reopened): that is history, and it is open.
+        let released_self = card(Some(her), false, None, CardState::Open);
+        assert_eq!(claim_gone_verdict(&released_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: None }));
         // Her own LIVE hold on the second read (a renewal or re-claim landed between the
         // wake's two board reads): nothing is gone — never "you lost it, <her uuid> took it".
         let held_self = card(Some(her), true, Some(now + 60_000), CardState::Claimed);

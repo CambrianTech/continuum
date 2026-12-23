@@ -346,6 +346,9 @@ pub enum ClaimGone {
     HeldBy { peer: uuid::Uuid, expires_at_ms: Option<u64> },
     /// The last lease (hers or anyone's) expired and nobody holds it; open to claim.
     Lapsed { expired_at_ms: Option<u64> },
+    /// Her own lease expired and the card still carries her claim: nobody took it, and the board renews that
+    /// claim when she comes back to it (airc's owner-resume rule, card 4fee35cf). Not gone, and never "held".
+    LapsedHers { expired_at_ms: Option<u64> },
     /// The card left the claimable states (Review / Merged / Closed) — its life advanced.
     MovedOn { state: &'static str },
     /// No board she stands in shows the card; nothing may be inferred.
