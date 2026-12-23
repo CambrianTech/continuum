@@ -264,7 +264,8 @@ mod tests {
         assert_eq!(pool.evict_at_least(u64::MAX), 0, "touched a moment ago: kept");
         // It goes idle, and nothing has observed the worktrees since.
         let long_ago = SystemTime::now() - IDLE - Duration::from_secs(60);
-        std::fs::File::open(&done).and_then(|dir| dir.set_modified(long_ago)).expect("the fixture ages its worktree");
+        // By path: Windows refuses to open a directory as a file (Codex on #6531, PermissionDenied).
+        filetime::set_file_mtime(&done, filetime::FileTime::from_system_time(long_ago)).expect("the fixture ages its worktree");
         assert_eq!(pool.evict_at_least(u64::MAX), 0, "the same observation: the pass is not repeated");
         assert!(done.exists());
 
