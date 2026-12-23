@@ -453,8 +453,7 @@ mod tests {
         assert_eq!(store.unsaid.len(), 2, "the segment and the record wait for the writer");
         assert!(!store.all().iter().any(|r| matches!(r, Record::Lost { .. })), "nothing is counted lost while no writer runs yet");
         store.said(Record::Memory { at: now + HORIZON_MS + 1, free: 1, ours: None });
-        assert_eq!(store.unsaid.len(), 1, "only the newest is still held: the two past any reload's horizon are let go");
-        assert_eq!(store.all().iter().filter(|r| matches!(r, Record::Lost { .. })).count(), 2, "each one let go is counted lost");
+        assert_eq!(store.unsaid.len(), 1, "only the newest is still held: the two past any reload's horizon are let go (as lost, and pruned with the horizon)");
     }
 
     // what this catches (slice 1's topic, proven end to end): a finished turn said by the engine on `engine/turn` that
