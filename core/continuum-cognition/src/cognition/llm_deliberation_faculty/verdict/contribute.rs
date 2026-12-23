@@ -322,7 +322,7 @@ impl LlmDeliberationFaculty {
             request.fresh = Some(crate::ai::fresh_provenance::FreshProvenance { activity, attempt: tried, decided: self.view_decided(activity, &view) });
             // Each act's seams as cognition sends them, so a missing one names its cause per act: no view laid (`view_len`
             // 0), or a view whose settled front is 0 (`settled_len`).
-            let hands = super::super::prompt::surface_receipt::Carried::of(&request);
+            let hands = super::super::prompt::surface_receipt::Carried::of(&mut self.hands_seen.lock(), &request);
             continuum_base::probe!(class = "delib.prompt.seams", request = %request.request_id, persona = ?request.persona_id,
                 messages = request.messages.len() as u64, view_messages = ?request.view_messages, settled_messages = ?request.settled_messages,
                 view_len = view.refit.view_len as u64, settled_len = view.refit.settled_len as u64,

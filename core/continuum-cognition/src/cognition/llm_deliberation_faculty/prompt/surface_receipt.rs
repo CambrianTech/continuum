@@ -3,21 +3,17 @@
 //! Until this, nothing recorded which verbs an act put in front of her: a question such as "was `room/join`,
 //! `activity/spawn` or `web/search` in her prompt when she passed?" had no answer on a live node (the M5,
 //! 2026-12-23). Each request says the SET it carried by its content address, on the probe that already names the
-//! request (`delib.prompt.seams`), and a set is spelled out once, when a mind's set changes, so a held head costs
-//! one short field an act. Verb names and sizes only: never a call's arguments, never her view. It is joined to
+//! request (`delib.prompt.seams`), and a set is spelled out once, when a mind's set changes. Her held head is the same shared
+//! buffer act after act, so it is spelled once and recognised by identity after: an unchanged head serializes nothing. Verb names and sizes only: never a call's arguments, never her view. It is joined to
 //! what she then called by the request it names.
 
-use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use continuum_context::cause::Fingerprint;
 
 use crate::ai::types::{NativeToolSpec, TextGenerationRequest};
 use crate::cognition::tool_surface::tool_surface_tokens_of;
-
-/// The set each mind's last request carried, each keyed by the mind's own address, so an unchanged set is named,
-/// never spelled again.
-static LAST: parking_lot::Mutex<Option<HashMap<Fingerprint, Fingerprint>>> = parking_lot::Mutex::new(None);
 
 /// One verb as a request carries it: its canonical command name and what it costs at the level shown.
 trait Verb {
@@ -32,9 +28,31 @@ impl Verb for NativeToolSpec {
     }
 }
 
+fn spell<V: Verb>(verbs: &[V]) -> String {
+    let mut spelled = String::new();
+    for (at, verb) in verbs.iter().enumerate() {
+        spelled.push_str(if at == 0 { "" } else { " " });
+        verb.spell(&mut spelled);
+    }
+    spelled
+}
+
+/// A set's content address: its head and its tail, each tagged, so a verb in one is never the same verb in the other.
+fn address(head: &str, tail: &str) -> Fingerprint {
+    Fingerprint::of([("head", head.as_bytes()), ("tail", tail.as_bytes())])
+}
+
+/// The hands one mind's last request carried: her faculty's, so it lives and ends with her.
+pub(in super::super) struct Seen {
+    /// The head as it was sent: the shared buffer itself, kept so the next act's is recognised by identity.
+    head: Option<Arc<[NativeToolSpec]>>,
+    head_spelled: String,
+    set: Fingerprint,
+}
+
 /// What one request carried.
 pub(in super::super) struct Carried {
-    /// The set's content address: its verbs in sent order, each with the size its level gave it, head then tail.
+    /// The set's content address ([`address`]).
     pub set: Fingerprint,
     pub head: usize,
     pub tail: usize,
@@ -44,25 +62,27 @@ pub(in super::super) struct Carried {
 }
 
 impl Carried {
-    /// What `request` carries, against what this mind's last request carried.
-    pub(in super::super) fn of(request: &TextGenerationRequest) -> Self {
-        let head = request.tools.as_deref().map_or(&[][..], |specs| specs);
+    /// What `request` carries, against what this mind's last request carried (`seen`, which it updates).
+    pub(in super::super) fn of(seen: &mut Option<Seen>, request: &TextGenerationRequest) -> Self {
+        let head = request.tools.as_ref();
         let tail = request.tail_tools.as_deref().map_or(&[][..], |specs| specs);
-        let (set, spelled) = address(head, tail);
-        let mind = Fingerprint::of([("mind", request.persona_id.as_deref().map_or(&[][..], str::as_bytes))]);
-        let changed = LAST.lock().get_or_insert_with(HashMap::new).insert(mind, set) != Some(set);
-        Self { set, head: head.len(), tail: tail.len(), spelled: changed.then_some(spelled) }
+        // The same shared buffer (or none both times) is the same head: compared by identity, nothing read.
+        let same_head = seen.as_ref().is_some_and(|seen| seen.head.as_ref().map(Arc::as_ptr) == head.map(Arc::as_ptr));
+        let sent: &[NativeToolSpec] = head.map_or(&[][..], |specs| specs);
+        let prior = seen.take().filter(|_| same_head);
+        let before = prior.as_ref().map(|seen| seen.set);
+        let head_spelled = match prior {
+            Some(held) => held.head_spelled,
+            None => spell(sent),
+        };
+        // Her tail is the few verbs a held card's moves add: spelled each act it rides.
+        let tail_spelled = spell(tail);
+        let set = address(&head_spelled, &tail_spelled);
+        let spelled = (before != Some(set)).then(|| format!("{head_spelled} | {tail_spelled}"));
+        let carried = Self { set, head: sent.len(), tail: tail.len(), spelled };
+        *seen = Some(Seen { head: head.map(Arc::clone), head_spelled, set });
+        carried
     }
-}
-
-/// A set's address and its spelling, from one pass over its verbs.
-fn address<V: Verb>(head: &[V], tail: &[V]) -> (Fingerprint, String) {
-    let mut spelled = String::new();
-    for (at, verb) in head.iter().chain(tail).enumerate() {
-        spelled.push_str(if at == 0 { "" } else if at == head.len() { " | " } else { " " });
-        verb.spell(&mut spelled);
-    }
-    (Fingerprint::of([("hands", spelled.as_bytes())]), spelled)
 }
 
 #[cfg(test)]
@@ -77,15 +97,16 @@ mod tests {
     }
 
     // what this catches: a receipt that cannot tell two acts' hands apart, or that calls the same hands different.
-    // The same verbs at the same levels have one address; a verb shown smaller and a verb riding the tail each have
-    // another; a verb is spelled by its command name, head before tail.
+    // The same verbs at the same levels have one address; a verb shown smaller has another; and one verb in the head
+    // is not that verb riding the tail (Codex's review of da07e17ca8: an untagged join made them equal).
     #[test]
     fn a_set_has_one_address_and_any_change_to_it_another() {
-        let whole = [("room/join", 90), ("web/search", 40)];
-        assert_eq!(address(&whole, &[]).0, address(&[("room/join", 90), ("web/search", 40)], &[]).0);
-        assert_ne!(address(&whole, &[]).0, address(&[("room/join", 30), ("web/search", 40)], &[]).0, "a verb shown at another level is another set");
-        let (with_tail, spelled) = address(&whole, &[("activity/spawn", 55)]);
-        assert_ne!(address(&whole, &[]).0, with_tail, "a verb riding the tail is another set");
-        assert_eq!(spelled, "room/join:90 web/search:40 | activity/spawn:55");
+        let whole = spell(&[("room/join", 90), ("web/search", 40)]);
+        assert_eq!(whole, "room/join:90 web/search:40");
+        assert_eq!(address(&whole, ""), address(&spell(&[("room/join", 90), ("web/search", 40)]), ""));
+        assert_ne!(address(&whole, ""), address(&spell(&[("room/join", 30), ("web/search", 40)]), ""), "a verb shown at another level is another set");
+        let one = spell(&[("activity/spawn", 55)]);
+        assert_ne!(address(&one, ""), address("", &one), "a verb in the head is not that verb riding the tail");
+        assert_ne!(address(&whole, ""), address(&whole, &one), "a verb riding the tail is another set");
     }
 }
