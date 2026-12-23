@@ -19,6 +19,12 @@ use super::{Loss, Ms, Record, Segment};
 /// The node's account log's owner: one fixed id, so its log is found across restarts ("run-account" + 1).
 pub const ACCOUNT_OWNER: Uuid = Uuid::from_u128(0x7275_6e2d_6163_636f_756e_7400_0000_0001);
 
+/// What the account's log keeps under any disk pressure: every record its reload reads back at start (`HORIZON_MS`),
+/// so a window over the build before a restart is still there to compare.
+pub fn retention() -> continuum_capture::capture_pool::Horizon {
+    continuum_capture::capture_pool::Horizon { owner: ACCOUNT_OWNER, need: continuum_capture::capture_pool::Need::WithinMs(super::HORIZON_MS) }
+}
+
 /// A record's bytes did not read as any record this layout writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Malformed;
