@@ -166,13 +166,24 @@ pub trait PersonaConversation: Send + Sync {
     }
 }
 
+/// Identifies one installed deadline through delivery and acknowledgment.
+/// Replacing the plan at the same time creates a distinct installation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeadlineId(Uuid);
+
+impl DeadlineId {
+    pub fn installed() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
 /// Why she is being woken. The activity rides on the wake; no room is implied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wake {
     /// An activity's delta is loud enough for her dial.
     Perceive { activity: Uuid, salience: salience::Salience },
     /// The time she expected something by has passed.
-    Continuation { plan: Uuid },
+    Continuation { plan: DeadlineId },
     /// First wake after a restart: continue what she was doing.
     Resume,
     /// Her own time: nothing calls her and her world moved since her last turn began (or she has

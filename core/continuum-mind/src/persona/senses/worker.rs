@@ -93,6 +93,7 @@ impl Component for Senses {
 
     async fn handle(&mut self, input: Sensed, ctx: &mut Ctx<Self>) {
         let now = EpochMs::now().millis();
+        let mut ended = None;
         match input {
             Sensed::Heard(event) => {
                 if let Some(overrun) = self.slack.heard(event.revision.through) {
@@ -140,13 +141,28 @@ impl Component for Senses {
                 Wake::Perceive { .. } | Wake::Own => {}
             },
             Sensed::Turned => self.region.turned(),
-            Sensed::TurnEnded(end) => self.region.turn_ended(end),
+            Sensed::TurnEnded(end) => {
+                self.region.turn_ended(end);
+                ended = Some(end);
+            }
             Sensed::Due => {}
         }
         self.schedule_due(now, ctx);
         // Her strip first: a part woken by what calls her reads a strip at least as new.
         self.publish_strip(now, ctx);
         self.publish(now, ctx);
+        if let Some(end) = ended {
+            // Read the decision already made. Asking the region again can consume a wake.
+            let next = match &self.published.wake {
+                Some(Wake::Resume) => "resume",
+                Some(Wake::Continuation { .. }) => "continuation",
+                Some(Wake::Perceive { .. }) => "perceive",
+                Some(Wake::Own) => "own",
+                None => "none",
+            };
+            continuum_base::probe!(class = "mind.turn.ended", persona = %self.identity.id, end = ?end, next,
+                "how the turn ended and what her senses currently offer");
+        }
     }
 }
 
