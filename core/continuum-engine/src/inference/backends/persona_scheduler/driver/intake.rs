@@ -187,7 +187,7 @@ impl Driver<'_, '_> {
         // whether it is private; a request that names no stream of hers is a one-off.
         let (id, one_off) = match req.stream {
             super::super::TurnStream::Resident(stream) => (PersonaId(stream.id()), false),
-            super::super::TurnStream::OneOff => (PersonaId(Uuid::new_v4()), true),
+            super::super::TurnStream::External(_) | super::super::TurnStream::OneOff => (PersonaId(Uuid::new_v4()), true),
         };
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.

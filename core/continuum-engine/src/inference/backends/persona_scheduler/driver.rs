@@ -120,7 +120,9 @@ impl From<super::TurnStream> for Tenure {
     fn from(stream: super::TurnStream) -> Self {
         match stream {
             super::TurnStream::Resident(_) => Self::Resident,
-            super::TurnStream::OneOff => Self::OneOff,
+            // An external session is not yet kept across calls: until the driver holds its context under its key
+            // (DRIVER-GATEWAY.md G2, the next slice) each of its calls runs and ends as a one-off, as it does today.
+            super::TurnStream::External(_) | super::TurnStream::OneOff => Self::OneOff,
         }
     }
 }
