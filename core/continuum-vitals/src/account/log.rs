@@ -380,13 +380,14 @@ pub(super) enum Unrecorded {
 /// Say `record` to the node's capture writer: it never waits on the disk. A record kind the log does not keep is said
 /// as nothing.
 pub(super) fn say(record: &Record<RequestId>) -> Result<(), Unrecorded> {
-    let bytes = encode(record);
-    if bytes.is_empty() {
-        return Ok(());
-    }
     let delivery = Delivery::Node;
+    // the room first: with no writer yet nothing is encoded (a held record is encoded once, when it is written)
     match delivery.reserve::<1>() {
         Ok([slot]) => {
+            let bytes = encode(record);
+            if bytes.is_empty() {
+                return Ok(()); // the unspent slot frees itself
+            }
             delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot);
             Ok(())
         }

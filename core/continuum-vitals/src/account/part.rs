@@ -32,7 +32,7 @@ pub struct Store {
     records: VecDeque<Record<RequestId>>,
     /// Records of this process's boot (its segment, a loss found reading the log), said to the log with the first record heard: at boot the node's
     /// capture writer is not started yet, and a record said then has no room.
-    unsaid: Vec<Record<RequestId>>,
+    unsaid: VecDeque<Record<RequestId>>,
     /// This process's segment, kept apart from the records so pruning by age never loses who is serving (Codex: a
     /// window two hours on read Whole with no segment named).
     current: Option<(Ms, Segment)>,
@@ -43,7 +43,7 @@ pub struct Store {
 
 impl Store {
     const fn new() -> Self {
-        Self { records: VecDeque::new(), unsaid: Vec::new(), current: None, open: Vec::new() }
+        Self { records: VecDeque::new(), unsaid: VecDeque::new(), current: None, open: Vec::new() }
     }
 
     /// An empty store, for a test that loads one.
@@ -75,18 +75,38 @@ impl Store {
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
     fn said(&mut self, record: Record<RequestId>) {
+        self.said_through(record, log::say);
+    }
+
+    /// [`Self::said`] through `say`. Held records stay in arrival order and are said oldest first; with no writer yet
+    /// each arrival costs one attempt (the oldest held), never a replay of everything held, and a record is cloned
+    /// only when it is held.
+    fn said_through(&mut self, record: Record<RequestId>, mut say: impl FnMut(&Record<RequestId>) -> Result<(), log::Unrecorded>) {
         let at = record.at();
-        let mut still = Vec::new();
-        for held in std::mem::take(&mut self.unsaid).into_iter().chain(std::iter::once(record.clone())) {
-            match log::say(&held) {
+        // past what any reload reads: let go, as lost
+        while self.unsaid.front().is_some_and(|held| held.at().saturating_add(HORIZON_MS) < at) {
+            let Some(held) = self.unsaid.pop_front() else { break };
+            self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded });
+        }
+        while let Some(held) = self.unsaid.front() {
+            let (held_at, said) = (held.at(), say(held));
+            match said {
                 Ok(()) => {}
-                // no writer yet (boot): held and said with the next record, unless it is already past what any reload reads
-                Err(log::Unrecorded::NoWriterYet) if held.at().saturating_add(HORIZON_MS) >= at => still.push(held),
+                Err(log::Unrecorded::NoWriterYet) => break,
                 // a record the log never took is kept here, so a window over it in this process is whole but a later one is not
-                Err(log::Unrecorded::NoWriterYet | log::Unrecorded::WriterGone) => self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded }),
+                Err(log::Unrecorded::WriterGone) => self.keep(Record::Lost { since: held_at, at: held_at, loss: Loss::Unrecorded }),
+            }
+            self.unsaid.pop_front();
+        }
+        if !self.unsaid.is_empty() {
+            self.unsaid.push_back(record.clone()); // still no writer: behind the older ones
+        } else {
+            match say(&record) {
+                Ok(()) => {}
+                Err(log::Unrecorded::NoWriterYet) => self.unsaid.push_back(record.clone()),
+                Err(log::Unrecorded::WriterGone) => self.keep(Record::Lost { since: at, at, loss: Loss::Unrecorded }),
             }
         }
-        self.unsaid = still;
         self.keep(record);
     }
 
@@ -111,7 +131,7 @@ impl Store {
     /// the account).
     fn held_until_heard(&mut self, record: impl Fn() -> Record<RequestId>) {
         self.keep(record());
-        self.unsaid.push(record());
+        self.unsaid.push_back(record());
     }
 
     /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
@@ -441,19 +461,34 @@ mod tests {
         }
     }
 
-    // what this catches (the M5, 2026-12-23 01:16:05Z: two vitals.account.unrecorded at boot): records said before
-    // boot starts the node capture writer counted lost instead of held, so a later process reading the log misses the
-    // segment that names the build. Held while no writer runs, and let go (as lost) only past what any reload reads.
+    // what this catches (the M5, 2026-12-23 01:16:05Z: two vitals.account.unrecorded at boot; Codex on #6521): records
+    // said before boot starts the node capture writer counted lost instead of held, so a later process misses the
+    // segment naming the build; a held backlog replayed on every arrival (N(N+1)/2 attempts); a flush out of order; and
+    // a held record kept past what any reload reads.
     #[test]
-    fn records_said_before_the_writer_starts_are_held_never_lost() {
+    fn records_said_before_the_writer_starts_are_held_then_written_in_order_once() {
         let mut store = Store::new();
         let now = EpochMs::now().millis();
+        let (mut attempts, mut written, mut ready) = (0usize, Vec::new(), false);
         store.begin(now, Segment { build: "held".into(), pid: 1 });
-        store.said(Record::Memory { at: now, free: 1, ours: None });
-        assert_eq!(store.unsaid.len(), 2, "the segment and the record wait for the writer");
+        for i in 0..1000 {
+            store.said_through(Record::Memory { at: now + i, free: i, ours: None }, |record| {
+                attempts += 1;
+                if ready { written.push(record.at()); Ok(()) } else { Err(log::Unrecorded::NoWriterYet) }
+            });
+        }
+        assert_eq!((store.unsaid.len(), attempts), (1001, 1000), "everything is held, one attempt per arrival, never a replay of the backlog");
         assert!(!store.all().iter().any(|r| matches!(r, Record::Lost { .. })), "nothing is counted lost while no writer runs yet");
-        store.said(Record::Memory { at: now + HORIZON_MS + 1, free: 1, ours: None });
-        assert_eq!(store.unsaid.len(), 1, "only the newest is still held: the two past any reload's horizon are let go (as lost, and pruned with the horizon)");
+        ready = true;
+        store.said_through(Record::Memory { at: now + 1000, free: 0, ours: None }, |record| {
+            if ready { written.push(record.at()); Ok(()) } else { Err(log::Unrecorded::NoWriterYet) }
+        });
+        let mut expected = vec![now];
+        expected.extend((0..=1000).map(|i| now + i));
+        assert_eq!((written, store.unsaid.len()), (expected, 0), "once the writer takes them, every held record is written once, oldest first, then the new one");
+        store.begin(now, Segment { build: "late".into(), pid: 2 });
+        store.said_through(Record::Memory { at: now + HORIZON_MS + 1, free: 0, ours: None }, |_| Err(log::Unrecorded::NoWriterYet));
+        assert_eq!(store.unsaid.len(), 1, "a held record past what any reload reads is let go (as lost); only the new one waits");
     }
 
     // what this catches (slice 1's topic, proven end to end): a finished turn said by the engine on `engine/turn` that
