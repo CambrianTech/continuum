@@ -178,10 +178,9 @@ pub enum DeclinedEviction {
     /// A live cargo build holds the target-dir lock. THIS IS THE GUARD WORKING,
     /// and until now it was indistinguishable from the guard never running.
     BuildHoldsRootLock,
-    /// A live cargo build holds `debug/.cargo-lock`. Same as above, one level in.
-    BuildHoldsDebugLock,
-    /// Release incremental state belongs to the release profile's build lock.
-    BuildHoldsReleaseLock,
+    /// A live cargo build holds this profile's `.cargo-lock`: the same, one level in. The whole
+    /// tree stands down, whichever profile is building.
+    BuildHoldsProfileLock { profile: PathBuf },
     /// The deletion owner cannot establish an unredirected path inside its root.
     UnsafePath(String),
     CitizenBusy(String),
@@ -211,10 +210,9 @@ impl DeclinedEviction {
         match self {
             Self::NoSuchDirectory => 0,
             Self::BuildHoldsRootLock => 1,
-            Self::BuildHoldsDebugLock => 2,
+            Self::BuildHoldsProfileLock { .. } => 2,
             Self::LockUnavailable(_) => 3,
             Self::ProfileInUse { .. } => 4,
-            Self::BuildHoldsReleaseLock => 5,
             Self::UnsafePath(_) => 6,
             Self::ActiveArtifact { .. } => 7,
             Self::ReleaseInputsRetained { .. } => 8,
@@ -234,11 +232,10 @@ impl DeclinedEviction {
                 "a live cargo build holds the target-dir lock — standing down, the \
                  build's cache is safe"
             }
-            Self::BuildHoldsDebugLock => {
-                "a live cargo build holds debug/.cargo-lock — standing down, the \
+            Self::BuildHoldsProfileLock { .. } => {
+                "a live cargo build holds a profile's .cargo-lock — standing down, the \
                  build's cache is safe"
             }
-            Self::BuildHoldsReleaseLock => "a live cargo build holds release/.cargo-lock — standing down",
             Self::UnsafePath(_) => "a cache path is redirected or unverifiable — refusing reclamation",
             Self::CitizenBusy(_) => "citizen-owned build residue waits for hands and node quiescence",
             Self::ProfileInUse { .. } => {
@@ -494,18 +491,6 @@ impl CargoTargetPool {
             gap_ms / 60_000,
             self.capacity_bytes() / (1024 * 1024 * 1024)
         );
-    }
-
-    /// The rungs, freed in order. Profile rungs preserve their custody and
-    /// installation inputs — see [`Self::free_rung`].
-    pub(super) fn ladder(root: &Path) -> [PathBuf; 5] {
-        [
-            root.join("debug/incremental"),
-            root.join("release/incremental"),
-            root.join("tests"),
-            root.join("debug"),
-            root.join("release"),
-        ]
     }
 
     /// Inspect every existing component under the owned root without following
