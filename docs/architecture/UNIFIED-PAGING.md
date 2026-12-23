@@ -1181,10 +1181,14 @@ A missing path, a `CACHEDIR.TAG`, an old mtime or an unknown card proves none of
 ladder (incremental state, then debug output, release inputs retained), exactly as an unrecorded tree does. Nothing a
 record does not name is ever taken whole.
 
-**Preparation stays in continuum.** airc's claim initializes no submodule (airc canary 52941c83). After claim,
-continuum prepares a continuum checkout: the vendored engines from the main checkout's objects, each verified at the
-commit the superproject pins, and the recorded target. This is repo-specific and trusted; it is never a blanket
-`submodule update --init` on an arbitrary repository.
+**Preparation.** airc's claim already initializes a checkout's submodules: `init_submodules`
+(`airc-lib/src/work_worktree.rs`, airc canary 52941c83) borrows each GitHub submodule's objects from the node's mirror
+of it, then runs `submodule update --init --recursive` under its network bound, for every repository. (This paragraph
+first said airc initialized none; that was wrong, from a search that missed `airc-lib`. Retracted 2026-12-23.) So
+continuum adds no submodule step of its own. What continuum does after claim, for a continuum checkout only, is verify
+that each vendored engine sits at the commit the superproject pins, and allocate and record the target. Whether airc's
+blanket recursive init is right for an arbitrary repository is airc's question, raised with its owner, not worked
+around here.
 
 **Validators before code is live** (each a fixture over the real pool):
 - reclaim against a concurrent build in the same target: the build's lock wins and nothing is cut;
