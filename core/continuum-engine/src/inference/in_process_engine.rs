@@ -61,11 +61,48 @@ struct Loaded {
     started: Started,
 }
 
+/// Which watchdog bound applies to this node's launch. The backends THIS build carries are a
+/// compile fact (features — not OS branches in logic); the chip and GPU it actually runs on come
+/// from the hardware probe, classified by the governor's own bridge (classify_silicon, whose #52
+/// fix separates Intel Macs that also report Metal via the platform string's arch hint).
+fn detect_device_class() -> crate::inference::micro_batch_sizing::DeviceClass {
+    use crate::inference::micro_batch_sizing::DeviceClass;
+    let profile = crate::inference_capability::hw_probe::probe_hardware_profile();
+    if cfg!(feature = "metal") && profile.has_metal {
+        return match crate::governor::types::classify_silicon(&profile) {
+            crate::governor::types::TargetSilicon::MacIntelMetal => DeviceClass::MetalIntelMac,
+            _ => DeviceClass::MetalAppleSilicon,
+        };
+    }
+    if cfg!(feature = "cuda") && profile.has_cuda {
+        return DeviceClass::Cuda;
+    }
+    // No Metal/CUDA backend this build carries on hardware that has one: nothing to bound.
+    DeviceClass::Cpu
+}
+
 /// The Core's micro-batch for `model`: the engine's own batch ([`crate::inference::lane_args::micro_batch`]), lowered (never raised) by the model's own
-/// catalog ceiling. Zero allows no batch, and the launch refuses it.
+/// catalog ceiling, and then by this node's command-buffer watchdog bound (card 42b8c483): on a device class with a MEASURED buffer timeout,
+/// the ubatch is sized so one ggml-metal command buffer stays inside it. Zero allows no batch, and the launch refuses it.
 pub fn micro_batch(model: &crate::model_registry::types::Model) -> u32 {
     let batch = crate::inference::lane_args::micro_batch();
-    model.serving.max_ubatch.map_or(batch, |cap| cap.min(batch)) // map_or: no catalog ceiling lowers nothing
+    let batch = model.serving.max_ubatch.map_or(batch, |cap| cap.min(batch)); // map_or: no catalog ceiling lowers nothing
+    watchdog_lowered(batch, &model.id)
+}
+
+/// The device-class watchdog bound on `batch`, inside the one owner — everything that asks for the micro-batch gets the same answer.
+/// Only THIS model's own measured rate bounds it, fresh or stale (a stale point of the same model still ranks above having none);
+/// another model's conservative curve is not this model's measurement. With no own rate at all, a class with a measured watchdog
+/// starts from the batch MEASURED to pass there ([`crate::inference::micro_batch_sizing::safe_start_batch`]), never from the ceiling:
+/// a cold start is when the 12-05 IntelMac timeout happened, and a rate that only switches on after four fresh samples cannot save it.
+/// Classes without a measured bound take `batch` unchanged.
+fn watchdog_lowered(batch: u32, model_id: &str) -> u32 {
+    let rate = crate::inference::prefill_rate::measured_rate_for(model_id);
+    let own_tps = match rate.source {
+        crate::inference::prefill_rate::RateSource::Fresh | crate::inference::prefill_rate::RateSource::Stale => rate.tps,
+        _ => None, // Conservative is another model's curve; None is no evidence — both fall to the safe start
+    };
+    crate::inference::micro_batch_sizing::launch_batch_for(batch, own_tps, detect_device_class())
 }
 
 impl Loaded {

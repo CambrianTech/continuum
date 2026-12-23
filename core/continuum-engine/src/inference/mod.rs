@@ -71,6 +71,7 @@ pub mod llama_server;
 pub mod llamacpp_adapter;
 pub mod in_process_engine;
 pub mod measured_hold;
+pub mod micro_batch_sizing;
 pub mod page_ref;
 pub mod slots;
 pub mod speed_pulse;
