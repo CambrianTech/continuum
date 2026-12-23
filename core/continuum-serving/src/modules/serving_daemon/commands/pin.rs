@@ -101,8 +101,9 @@ impl std::fmt::Display for PinRefused<'_> {
         match self.fit {
             PinFit::Evaluated { weights_bytes, budget_bytes, .. } => write!(
                 f,
-                "model '{model}' needs ~{:.1}GB of weights but this host's serving budget is only ~{:.1}GB right now: it won't fit a lane. \
-                 Pin a smaller model, free VRAM, or leave it to the autonomic planner.",
+                "model '{model}' won't fit a lane in this host's ~{1:.1}GB serving budget right now: a lane holds its ~{0:.1}GB of weights \
+                 plus its context, so it can exceed the budget even when the weights alone fit. Pin a smaller model, free VRAM, or leave it \
+                 to the autonomic planner.",
                 gb(*weights_bytes),
                 gb(*budget_bytes)
             ),
@@ -344,6 +345,26 @@ mod tests {
             .run(&Ctx::default(), ServingPinParams { model_id: id })
             .await
             .expect_err("undownloaded model must be denied");
+        assert!(matches!(err, CommandError::Denied(_)));
+        assert!(pin_rx.borrow().pinned.is_none());
+        assert_eq!(pin_rx.borrow().revision, 0, "refused pin changes no intent");
+    }
+
+    // what this catches: a model the planner gives no plan at all is refused, never pinned.
+    #[tokio::test]
+    async fn no_plan_is_denied() {
+        let (catalog, id) = catalog_and_id();
+        let (cmd, pin_rx, _dir) = build(
+            fixed_fit(|| PinFit::NoPlan {
+                weights_bytes: 4_000_000_000,
+                budget_bytes: 8_000_000_000,
+            }),
+            catalog,
+        );
+        let err = cmd
+            .run(&Ctx::default(), ServingPinParams { model_id: id })
+            .await
+            .expect_err("a model with no plan must be denied");
         assert!(matches!(err, CommandError::Denied(_)));
         assert!(pin_rx.borrow().pinned.is_none());
         assert_eq!(pin_rx.borrow().revision, 0, "refused pin changes no intent");
