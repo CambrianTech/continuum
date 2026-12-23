@@ -41,7 +41,7 @@ use super::*;
         // "her took it" and never a card she lost. Sahar was told NO LONGER YOURS 14 wakes in a row about a
         // card whose claim renewed under the same id each time (5bd642f7, 2026-12-23).
         let lapsed_self = card(Some(her), true, Some(now - 1), CardState::Claimed);
-        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1) }));
+        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1), state: "claimed" }));
         // Her name left on a card whose claim is gone (released, or reopened): that is history, and it is open.
         let released_self = card(Some(her), false, None, CardState::Open);
         assert_eq!(claim_gone_verdict(&released_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: None }));
@@ -60,6 +60,19 @@ use super::*;
         for state in [CardState::Review, CardState::Merged, CardState::Closed] {
             let moved = card(Some(her), true, Some(now + 60_000), state);
             assert!(matches!(claim_gone_verdict(&moved, now, me), Some(ClaimGone::MovedOn { .. })), "{state:?}");
+        }
+        // Her own Review card: the board renews an expired claim for its owner there too, so it is eligible,
+        // not "nothing to re-claim"; while her lease is live it has only moved on. Anyone else's Review card,
+        // and her own Merged or Closed one, moved on whatever the lease says.
+        let review_lapsed = card(Some(her), true, Some(now - 1), CardState::Review);
+        assert_eq!(claim_gone_verdict(&review_lapsed, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1), state: "review" }));
+        let review_live = card(Some(her), true, Some(now + 60_000), CardState::Review);
+        assert!(matches!(claim_gone_verdict(&review_live, now, me), Some(ClaimGone::MovedOn { .. })));
+        let review_peer = card(Some(peer), true, Some(now - 1), CardState::Review);
+        assert!(matches!(claim_gone_verdict(&review_peer, now, me), Some(ClaimGone::MovedOn { .. })));
+        for state in [CardState::Merged, CardState::Closed] {
+            let settled = card(Some(her), true, Some(now - 1), state);
+            assert!(matches!(claim_gone_verdict(&settled, now, me), Some(ClaimGone::MovedOn { .. })), "{state:?}");
         }
         // Unclaimed and open: lapsed-and-open is the honest word for "nobody holds it".
         let open = card(None, false, None, CardState::Open);

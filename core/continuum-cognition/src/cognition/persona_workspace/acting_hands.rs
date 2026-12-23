@@ -237,8 +237,9 @@ pub fn note_acting_root_in(
 /// a live lease held by `her` → `None` (the card IS hers — a renewal or re-claim landed
 /// between the wake's two reads, nothing is gone); a live lease that is not hers →
 /// `HeldBy`; a card past the claimable states → `MovedOn` (its life advanced, not a
-/// lapse); her own expired lease on a card still carrying her claim → `LapsedHers` (hers to
-/// renew); otherwise `Lapsed` — the last lease ran out and nobody holds it.
+/// lapse); her own expired lease on a card still carrying her claim, Review included →
+/// `LapsedHers` (eligible to renew at this read); otherwise `Lapsed` — the last lease ran out
+/// and nobody holds it.
 /// `owner` is never read as authority: an expired claim still names its last holder, and
 /// that holder may be her.
 pub fn claim_gone_verdict(
@@ -248,13 +249,20 @@ pub fn claim_gone_verdict(
 ) -> Option<crate::cognition::working_memory::ClaimGone> {
     use crate::cognition::working_memory::ClaimGone;
     use crate::cognition::card_holder::{hold_of, refused_by_claim, Hold};
-    if refused_by_claim(card.state) {
-        return Some(ClaimGone::MovedOn {
-            state: crate::cognition::card_facts::state_str(&card.state),
-        });
-    }
+    use airc_work::model::CardState;
+    let state = crate::cognition::card_facts::state_str(&card.state);
     let expired_at_ms = card.claim_expires_at_ms;
-    Some(match hold_of(card, now_ms) {
+    let hold = hold_of(card, now_ms);
+    // The board's own order (airc `claim_gate_for`): the owner coming back to a card that still carries her
+    // claim renews it in any state short of Merged or Closed, Review included, before settled states refuse.
+    let carries_her_claim = card.claim_id.is_some() && card.owner.is_some_and(|peer| peer.as_uuid() == her);
+    if carries_her_claim && !matches!(card.state, CardState::Merged | CardState::Closed) && hold != Hold::Held {
+        return Some(ClaimGone::LapsedHers { expired_at_ms, state });
+    }
+    if refused_by_claim(card.state) {
+        return Some(ClaimGone::MovedOn { state });
+    }
+    Some(match hold {
         Hold::Held => match card.owner {
             Some(peer) if peer.as_uuid() == her => return None,
             Some(peer) => ClaimGone::HeldBy {
@@ -265,11 +273,6 @@ pub fn claim_gone_verdict(
             // lapsed-and-open rather than invent a holder.
             None => ClaimGone::Lapsed { expired_at_ms },
         },
-        // Her own expired lease on a card that still carries her claim is hers to renew: the board resumes it
-        // for its owner and refuses nobody else a takeover, so it is said as that, not as a card she lost.
-        Hold::Lapsed | Hold::Unclaimed if card.claim_id.is_some() && card.owner.is_some_and(|peer| peer.as_uuid() == her) => {
-            ClaimGone::LapsedHers { expired_at_ms }
-        }
         Hold::Lapsed | Hold::Unclaimed => ClaimGone::Lapsed { expired_at_ms },
     })
 }

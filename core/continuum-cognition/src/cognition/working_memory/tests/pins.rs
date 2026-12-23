@@ -35,10 +35,11 @@ fn a_claim_gone_while_she_slept_is_said_from_the_boards_verdict_and_unknown_is_n
     assert!(f.contains("nobody holds it") && f.contains(&format!("work/claim {believed}")), "{f}");
     assert!(!f.contains("lease edge"), "no edge invented: {f}");
 
-    woke.note_claim_gone(believed, ClaimGone::LapsedHers { expired_at_ms: Some(1_790_000_000_000) });
+    woke.note_claim_gone(believed, ClaimGone::LapsedHers { expired_at_ms: Some(1_790_000_000_000), state: "review" });
     let f = facts(&woke);
-    assert!(!f.contains("NO LONGER YOURS") && !f.contains("nobody holds it") && !f.contains("takes it back"), "her own lapsed claim is not a lost card: {f}");
-    assert!(f.contains("still shows your claim") && f.contains("lease edge") && f.contains("untouched"), "{f}");
+    assert!(!f.contains("NO LONGER YOURS") && !f.contains("nobody") && !f.contains("takes it back"), "her own lapsed claim is not a lost card, and nothing is said of who came since: {f}");
+    assert!(f.contains("At the last read") && f.contains("if that is unchanged") && f.contains(&format!("work/claim {believed} renews it")), "eligible when read, never a promise: {f}");
+    assert!(f.contains("card in review") && f.contains("lease edge") && f.contains("untouched"), "{f}");
 
     woke.note_claim_gone(believed, ClaimGone::MovedOn { state: "review" });
     let f = facts(&woke);

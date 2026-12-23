@@ -521,11 +521,10 @@ impl WorkingMemory {
                  it. {untouched} work/claim {card} takes it back, then continue from your ledger.",
                 edge(expired_at_ms),
             ),
-            ClaimGone::LapsedHers { expired_at_ms } => format!(
-                "[claim] your lease on card {id} ran out while you were away{} and nobody took the \
-                 card: the board still shows your claim on it, and renews that claim when you act \
-                 on the card again. {untouched} Continue from your ledger; work/get {card} shows \
-                 the lease as it stands.",
+            ClaimGone::LapsedHers { expired_at_ms, state } => format!(
+                "[claim] your lease on card {id} ran out while you were away{}. At the last read \
+                 the board still showed your claim on it (card in {state}); if that is unchanged, \
+                 work/claim {card} renews it. {untouched} work/get {card} shows it as it stands now.",
                 edge(expired_at_ms),
             ),
             ClaimGone::MovedOn { state } => format!(
