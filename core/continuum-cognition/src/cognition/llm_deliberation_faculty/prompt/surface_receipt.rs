@@ -69,8 +69,9 @@ impl Carried {
         // The same shared buffer (or none both times) is the same head: compared by identity, nothing read.
         let same_head = seen.as_ref().is_some_and(|seen| seen.head.as_ref().map(Arc::as_ptr) == head.map(Arc::as_ptr));
         let sent: &[NativeToolSpec] = head.map_or(&[][..], |specs| specs);
+        // The set before is read whatever became of the buffer: the same hands in a new buffer are not a change.
+        let before = seen.as_ref().map(|seen| seen.set);
         let prior = seen.take().filter(|_| same_head);
-        let before = prior.as_ref().map(|seen| seen.set);
         let head_spelled = match prior {
             Some(held) => held.head_spelled,
             None => spell(sent),
