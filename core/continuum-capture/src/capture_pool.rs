@@ -46,6 +46,24 @@ pub struct CapturesPool {
     class: ClassWriter,
     /// The owners whose newest history is kept whatever is asked (none for prompt captures).
     keep: Vec<Horizon>,
+    /// Each closed generation's newest record time, by its frames file and the index length it was read at: a
+    /// generation takes no records once closed, so under permanent pressure each pass stats its files and reads an
+    /// index only when it grew, never the whole history again.
+    newest: parking_lot::Mutex<std::collections::HashMap<PathBuf, (u64, u64)>>,
+}
+
+/// What the horizons protect: generations by their frames file, and whole owners whose generations did not list (an
+/// owner whose history cannot be listed is protected whole, never treated as holding nothing).
+#[derive(Default)]
+struct Protection {
+    files: std::collections::HashSet<PathBuf>,
+    unlisted: std::collections::HashSet<uuid::Uuid>,
+}
+
+impl Protection {
+    fn covers(&self, gen: &Generation) -> bool {
+        self.files.contains(&gen.frames) || self.unlisted.contains(&gen.owner)
+    }
 }
 
 /// One closed generation that may be removed: its files, their bytes and when it was last written.
@@ -65,6 +83,7 @@ struct Closed {
 }
 
 /// When a generation's newest record was said.
+#[derive(Clone, Copy)]
 enum Newest {
     At(u64),
     /// It holds no record (emptied under pressure, or opened and never written).
@@ -73,16 +92,6 @@ enum Newest {
     Unread,
 }
 
-/// The latest time any of a generation's records says, over every entry (records need not arrive in time order).
-fn newest_at(scoped: &ClassWriter, generation: u64) -> Newest {
-    match capture_log::entries(scoped, generation) {
-        Ok(entries) => match entries.iter().map(|entry| entry.captured_at_ms).max() {
-            Some(at) => Newest::At(at),
-            None => Newest::Empty,
-        },
-        Err(_) => Newest::Unread,
-    }
-}
 
 /// One generation of one owner, as the class holds it now.
 struct Generation {
@@ -102,12 +111,12 @@ fn size(path: &Path) -> Option<u64> {
 
 impl CapturesPool {
     pub fn new(class: &ClassWriter) -> Self {
-        Self { class: class.clone(), keep: Vec::new() }
+        Self { class: class.clone(), keep: Vec::new(), newest: Default::default() }
     }
 
     /// A pool that keeps each of `keep`'s owners' horizons: under any pressure, only history past them is offered.
     pub fn keeping(class: &ClassWriter, keep: &[Horizon]) -> Self {
-        Self { class: class.clone(), keep: keep.to_vec() }
+        Self { class: class.clone(), keep: keep.to_vec(), newest: Default::default() }
     }
 
     /// Every generation of every owner, live ones included.
@@ -133,11 +142,17 @@ impl CapturesPool {
     /// The generations each horizon keeps, newest back: until they hold its records, or any that holds a record said
     /// within its span of `now` (every generation is looked at: no order between generations is assumed). A
     /// generation whose count or times cannot be read is kept (a need not measured is never assumed away).
-    fn kept(&self, now: u64) -> std::collections::HashSet<PathBuf> {
-        let mut kept = std::collections::HashSet::new();
+    fn kept(&self, now: u64) -> Protection {
+        let mut kept = Protection::default();
         for horizon in &self.keep {
             let scoped = self.class.owned_by(horizon.owner);
-            let gens = capture_log::generations(&scoped).unwrap_or_default(); // unwrap_or_default: an owner with no generations keeps nothing
+            let gens = match capture_log::generations(&scoped) {
+                Ok(gens) => gens,
+                Err(_) => {
+                    kept.unlisted.insert(horizon.owner); // fail closed: nothing of an owner whose history did not list is offered
+                    continue;
+                }
+            };
             let mut held = 0u64;
             for generation in gens.into_iter().rev() {
                 let keep = match horizon.need {
@@ -146,18 +161,52 @@ impl CapturesPool {
                         held += capture_log::entry_count(&scoped, generation).map_or(records, u64::from); // map_or: an unreadable count holds the horizon
                         true
                     }
-                    Need::WithinMs(span) => match newest_at(&scoped, generation) {
+                    Need::WithinMs(span) => match self.newest_at(&scoped, generation) {
                         Newest::Empty => false, // an emptied generation holds nothing to keep
                         Newest::At(at) => at.saturating_add(span) >= now,
                         Newest::Unread => true,
                     },
                 };
-                if let (true, Ok(frames)) = (keep, scoped.path(Path::new(&format!("{generation:016}.frames")))) {
-                    kept.insert(frames);
+                if keep {
+                    match scoped.path(Path::new(&format!("{generation:016}.frames"))) {
+                        Ok(frames) => {
+                            kept.files.insert(frames);
+                        }
+                        Err(_) => {
+                            kept.unlisted.insert(horizon.owner); // a kept generation with no path: its owner is kept whole
+                        }
+                    }
                 }
             }
         }
         kept
+    }
+
+    /// The latest time any of a generation's records says, over every entry (records need not arrive in time order).
+    /// Read once per index length: a stat when nothing changed.
+    fn newest_at(&self, scoped: &ClassWriter, generation: u64) -> Newest {
+        let (Ok(frames), Ok(index)) = (scoped.path(Path::new(&format!("{generation:016}.frames"))), scoped.path(Path::new(&format!("{generation:016}.index")))) else {
+            return Newest::Unread;
+        };
+        let Some(length) = size(&index) else { return Newest::Unread };
+        if length == 0 {
+            return Newest::Empty;
+        }
+        if let Some(&(read_at, at)) = self.newest.lock().get(&frames) {
+            if read_at == length {
+                return Newest::At(at);
+            }
+        }
+        match capture_log::entries(scoped, generation) {
+            Ok(entries) => match entries.iter().map(|entry| entry.captured_at_ms).max() {
+                Some(at) => {
+                    self.newest.lock().insert(frames, (length, at));
+                    Newest::At(at)
+                }
+                None => Newest::Empty,
+            },
+            Err(_) => Newest::Unread,
+        }
     }
 
     /// The closed generations past every horizon, oldest written first. The closed set is frozen FIRST and the
@@ -168,7 +217,7 @@ impl CapturesPool {
         let kept = self.kept(EpochMs::now().millis());
         let mut closed: Vec<Closed> = frozen
             .into_iter()
-            .filter(|gen| !kept.contains(&gen.frames))
+            .filter(|gen| !kept.covers(gen))
             .filter_map(|gen| {
                 let modified = std::fs::metadata(&gen.frames).and_then(|m| m.modified()).ok()?;
                 let (index_bytes, frames_bytes) = (size(&gen.index)?, size(&gen.frames)?);
@@ -199,7 +248,7 @@ impl ResourcePool for CapturesPool {
     /// history a reader needs is not offered, so relief never weighs this pool by bytes it will not give.
     fn usage_bytes(&self) -> u64 {
         let kept = self.kept(EpochMs::now().millis());
-        self.generations().iter().filter(|gen| !kept.contains(&gen.frames)).flat_map(|gen| [size(&gen.index), size(&gen.frames)]).flatten().sum()
+        self.generations().iter().filter(|gen| !kept.covers(gen)).flat_map(|gen| [size(&gen.index), size(&gen.frames)]).flatten().sum()
     }
 
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
@@ -211,7 +260,7 @@ impl ResourcePool for CapturesPool {
         // becomes evictable too (Codex on #6236). Only their owners roll: a roll that closes only kept history frees
         // nothing and leaves a new generation behind on every pass, and a protected writer is never rolled for nothing
         let kept = self.kept(EpochMs::now().millis());
-        let eligible: std::collections::HashSet<uuid::Uuid> = self.generations().into_iter().filter(|gen| capture_log::is_live(&gen.frames) && !kept.contains(&gen.frames)).map(|gen| gen.owner).collect();
+        let eligible: std::collections::HashSet<uuid::Uuid> = self.generations().into_iter().filter(|gen| capture_log::is_live(&gen.frames) && !kept.covers(gen)).map(|gen| gen.owner).collect();
         #[cfg(test)]
         if ANOTHER_ROLL_FIRST.with(|first| first.replace(false)) {
             capture_log::roll_open(); // a concurrent pool's roll, landing between this pool's two looks
@@ -225,7 +274,7 @@ impl ResourcePool for CapturesPool {
         // concurrent pool's) closed is weighed with every record it took before closing
         let freed = self.evict_closed(want_bytes, freed);
         let kept = self.kept(EpochMs::now().millis());
-        let protected: u64 = self.generations().iter().filter(|gen| kept.contains(&gen.frames)).flat_map(|gen| [size(&gen.index), size(&gen.frames)]).flatten().sum();
+        let protected: u64 = self.generations().iter().filter(|gen| kept.covers(gen)).flat_map(|gen| [size(&gen.index), size(&gen.frames)]).flatten().sum();
         continuum_base::probe!(class = "capture.retention.short", class_name = %self.class.class(), want_bytes, freed, rolled = rolled as u64, protected,
             "relief asked more than this class holds past its readers' horizons: it gave what was past them and kept the rest");
         freed
@@ -259,6 +308,7 @@ impl CapturesPool {
                 Err(error) => continuum_base::probe!(class = "capture.generation.frames_kept", frames = %gen.frames.display(), error = %error,
                     "a capture generation's index was removed but its frames file was not: unlisted bytes remain"),
             }
+            self.newest.lock().remove(&gen.frames); // a removed or emptied generation's read time is forgotten with it
             continuum_base::probe!(class = "capture.generation.evicted", frames = %gen.frames.display(), bytes = gen.index_bytes + gen.frames_bytes,
                 "a closed capture generation was removed under disk pressure, oldest first");
         }
