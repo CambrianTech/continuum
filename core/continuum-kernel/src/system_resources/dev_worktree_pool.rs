@@ -26,12 +26,14 @@ use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 pub struct DevWorktreePool {
     tracked: Arc<TrackedDir>,
     tier: String,
+    /// The observation of the worktrees at which a pass found nothing more to give.
+    settled: super::settled::Settled,
 }
 
 impl DevWorktreePool {
     pub fn new(tracked: Arc<TrackedDir>) -> Self {
         let tier = format!("disk-{}", tracked.name());
-        Self { tracked, tier }
+        Self { tracked, tier, settled: super::settled::Settled::open() }
     }
 }
 
@@ -140,7 +142,28 @@ impl ResourcePool for DevWorktreePool {
         crate::paging::pool::Recovery::Remade
     }
 
+    /// One full pass per measurement ([`super::settled`]): every fact that keeps a worktree (recent, dirty,
+    /// unpushed, borrowed from) is read by git in each one, so a pass that came up short repeats to the same
+    /// answer until the scanner observes the worktrees again.
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
+        let observation = self.tracked.observation();
+        if self.settled.at(observation) {
+            return 0;
+        }
+        let freed = self.evict_pass(want_bytes);
+        if freed < want_bytes {
+            self.settled.settle(observation);
+        }
+        freed
+    }
+
+    fn snapshot(&self) -> Vec<ResourcePoolEntry> {
+        Vec::new()
+    }
+}
+
+impl DevWorktreePool {
+    fn evict_pass(&self, want_bytes: u64) -> u64 {
         let now = SystemTime::now();
         let found = checkouts_by_touch(self.tracked.path());
         // The first rung: idle worktrees give back the output their project declares, and stay.
@@ -166,10 +189,6 @@ impl ResourcePool for DevWorktreePool {
             }
         }
         freed
-    }
-
-    fn snapshot(&self) -> Vec<ResourcePoolEntry> {
-        Vec::new()
     }
 }
 
@@ -221,5 +240,36 @@ mod tests {
         std::fs::create_dir_all(&borrower).expect("dirs");
         std::fs::write(borrower.join("alternates"), format!("{}\n", lender_admin.join("modules/sub/objects").display())).expect("write");
         assert!(matches!(removable(&lender, SystemTime::now(), old, &mut Lenders::new()), Err(Kept::BorrowedFrom(_))));
+    }
+
+    // what this catches (the M5, 2026-12-23, card f8a71b84): relief asked this pool 91 times in 54 minutes
+    // on a volume at High, 3.3 s of git reads each, for 0 bytes. A pass that came up short settles at the
+    // scanner's observation of the worktrees and is not repeated until the next one; what changed in
+    // between (here a worktree gone idle) is read then, and given.
+    #[test]
+    fn a_pass_that_came_up_short_is_not_repeated_until_the_worktrees_are_observed_again() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let root = tmp.path().canonicalize().expect("the fixture root resolves");
+        let (origin, main, worktrees) = (root.join("origin.git"), root.join("main"), root.join("worktrees"));
+        run(&root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        run(&root, &["clone", "-q", origin.to_str().unwrap(), main.to_str().unwrap()]);
+        run(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        run(&main, &["push", "-q", "origin", "HEAD:main"]);
+        let done = worktrees.join("done");
+        run(&main, &["worktree", "add", "-q", "--detach", done.to_str().unwrap(), "HEAD"]);
+        let tracked = TrackedDir::new("worktrees", worktrees);
+        tracked.set_bytes(1);
+        let pool = DevWorktreePool::new(Arc::clone(&tracked));
+
+        assert_eq!(pool.evict_at_least(u64::MAX), 0, "touched a moment ago: kept");
+        // It goes idle, and nothing has observed the worktrees since.
+        let long_ago = SystemTime::now() - IDLE - Duration::from_secs(60);
+        std::fs::File::open(&done).and_then(|dir| dir.set_modified(long_ago)).expect("the fixture ages its worktree");
+        assert_eq!(pool.evict_at_least(u64::MAX), 0, "the same observation: the pass is not repeated");
+        assert!(done.exists());
+
+        tracked.set_bytes(1);
+        pool.evict_at_least(u64::MAX);
+        assert!(!done.exists(), "observed again, the idle worktree is read and given");
     }
 }

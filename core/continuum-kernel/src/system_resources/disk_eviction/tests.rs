@@ -167,8 +167,8 @@
             "nothing else is reclaimable: the pool waits on the image and the scanner, reading nothing");
         RUNNING.store(false, Relaxed);
         let freed = past_spawn_windows(&pool, |f| *f, || pool.evict_at_least(u64::MAX));
-        assert!(freed > 0, "its exit reopens the pool at once: decline={} settled_at={} observation={}",
-            pool.last_decline.load(Relaxed), pool.settled_at.load(Relaxed), tracked.observation());
+        assert!(freed > 0, "its exit reopens the pool at once: decline={} settled={:?} observation={}",
+            pool.last_decline.load(Relaxed), pool.settled, tracked.observation());
         assert!(!tmp.path().join("debug/lib.rlib").exists());
         assert_eq!(tracked.observation(), observation, "with no new measurement");
     }
@@ -588,9 +588,9 @@
         active.release(&certified.join("build/input"));
         let remaining = tracked.bytes();
         assert_eq!(past_spawn_windows(&pool, |f| *f, || broker.relieve().bytes_freed), closure_bytes,
-            "release-only intermediate pressure has a real eviction owner: decline={}, observation={}, settled_at={}, active_pin={}",
+            "release-only intermediate pressure has a real eviction owner: decline={}, observation={}, settled={:?}, active_pin={}",
             pool.last_decline.load(std::sync::atomic::Ordering::Relaxed), tracked.observation(),
-            pool.settled_at.load(std::sync::atomic::Ordering::Relaxed), active.protects(&release));
+            pool.settled, active.protects(&release));
         assert_eq!(tracked.bytes(), remaining - closure_bytes);
         for child in custody::CHILDREN { assert!(!certified.join(child).exists()); assert!(unknown.join(child).join("input").exists()); }
         assert!(!cargo_output.exists(), "withdraw Cargo's captured output so missing inputs regenerate");

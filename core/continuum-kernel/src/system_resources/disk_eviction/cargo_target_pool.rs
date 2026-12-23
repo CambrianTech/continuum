@@ -47,12 +47,12 @@ impl ResourcePool for CargoTargetPool {
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
         use std::sync::atomic::Ordering::Relaxed;
         let observation = self.tracked.observation();
-        if self.settled_at.load(Relaxed) == observation && !self.a_watched_image_exited() {
+        if self.settled.at(observation) && !self.a_watched_image_exited() {
             return self.declined(DeclinedEviction::AwaitingMeasurement);
         }
         let pass = self.evict_pass(want_bytes);
         if pass.settles {
-            self.settled_at.store(observation, Relaxed);
+            self.settled.settle(observation);
         }
         pass.freed
     }
