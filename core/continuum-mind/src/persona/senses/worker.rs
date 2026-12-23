@@ -113,17 +113,8 @@ impl Component for Senses {
             Sensed::Admit(admission) => self.admission = Some(admission),
             Sensed::ReadStanding(citizen) => ctx.run(async move { citizen.standing().await }, Sensed::StandingRead),
             Sensed::StandingRead(Ok(Ok(standing))) => self.take_standing(standing, now),
-            Sensed::StandingRead(Ok(Err(error))) => continuum_base::probe!(
-                class = "mind.feed.her_cards_unread",
-                persona = %self.identity.id,
-                error = %error,
-                "her board did not read at join: her senses learn her cards from what she hears from now"
-            ),
-            Sensed::StandingRead(Err(continuum_sage::component::Panicked)) => continuum_base::probe!(
-                class = "mind.feed.her_cards_unread",
-                persona = %self.identity.id,
-                "her board read panicked at join: her senses learn her cards from what she hears from now"
-            ),
+            Sensed::StandingRead(Ok(Err(error))) => self.standing_unread(error),
+            Sensed::StandingRead(Err(continuum_sage::component::Panicked)) => self.standing_unread("board read panicked"),
             Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor),
             Sensed::Continuation { continuation, dir, saved } => {
                 self.region.set_continuation(continuation);
@@ -153,13 +144,7 @@ impl Component for Senses {
         self.publish(now, ctx);
         if let Some(end) = ended {
             // Read the decision already made. Asking the region again can consume a wake.
-            let next = match &self.published.wake {
-                Some(Wake::Resume) => "resume",
-                Some(Wake::Continuation { .. }) => "continuation",
-                Some(Wake::Perceive { .. }) => "perceive",
-                Some(Wake::Own) => "own",
-                None => "none",
-            };
+            let next = Wake::route(self.published.wake.as_ref());
             continuum_base::probe!(class = "mind.turn.ended", persona = %self.identity.id, end = ?end, next,
                 "how the turn ended and what her senses currently offer");
         }
@@ -167,6 +152,11 @@ impl Component for Senses {
 }
 
 impl Senses {
+    fn standing_unread(&self, error: impl std::fmt::Display) {
+        continuum_base::probe!(class = "mind.feed.her_cards_unread", persona = %self.identity.id, error = %error,
+            "her board did not read at join: her senses learn her cards from what she hears from now");
+    }
+
     /// Her standing board, taken in: her cards seed, and what opened while she was away is perceived
     /// now through the one path a live opening takes, so salience judges it the same way. One fold
     /// per room, never per review: a room's openings arrive as one delta.

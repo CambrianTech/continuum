@@ -192,18 +192,19 @@ impl Attention {
 }
 
 impl PerceptionRegion {
+    /// Private resumes carry no activity identity.
+    fn record_resume(me: PeerId, activity: Option<Uuid>) {
+        continuum_base::probe!(class = "mind.resume", persona = %me, private = activity.is_none(),
+            activity = ?activity, "her first wake continues a saved activity");
+    }
+
     /// Boot: load her durable state from `peer_dir`. If a continuation was saved,
     /// the first [`wake_for`](Self::wake_for) is `Wake::Resume`.
     pub fn boot(me: PeerId, peer_dir: &Path, turn_budget_tokens: u32) -> Self {
         let state = MindState::load(peer_dir);
         let resumed = state.continuation.is_none();
         if !resumed {
-            continuum_base::probe!(
-                class = "mind.resume",
-                persona = %me,
-                activity = ?state.continuation.as_ref().map(|c| c.activity),
-                "a saved continuation: her first wake continues it"
-            );
+            Self::record_resume(me, state.continuation.as_ref().map(|c| c.activity));
         }
         let pending_deadline = Self::deadline_for(state.continuation.as_ref());
         Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
@@ -530,7 +531,7 @@ impl PerceptionRegion {
     /// (`mind_room::sealed_continuation`). Restored exactly like a saved open one: her
     /// first wake is `Wake::Resume`, so her private thread continues after a restart.
     pub fn restore_private_continuation(&mut self, continuation: Continuation) {
-        continuum_base::probe!(class = "mind.resume", persona = %self.me, private = true, "a sealed private continuation: her first wake continues it");
+        Self::record_resume(self.me, None);
         self.set_continuation(Some(continuation));
         self.resumed = false;
     }

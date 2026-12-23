@@ -190,3 +190,16 @@ pub enum Wake {
     /// not had one in this life). Not an instruction; the turn is the same one every wake runs.
     Own,
 }
+
+impl Wake {
+    /// Public route only. Activity identity and salience stay with the mind.
+    pub fn route(offered: Option<&Self>) -> &'static str {
+        match offered {
+            Some(Self::Resume) => "resume",
+            Some(Self::Continuation { .. }) => "continuation",
+            Some(Self::Perceive { .. }) => "perceive",
+            Some(Self::Own) => "own",
+            None => "none",
+        }
+    }
+}
