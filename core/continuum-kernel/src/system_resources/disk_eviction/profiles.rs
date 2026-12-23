@@ -70,12 +70,26 @@ pub(super) fn found(root: &Path) -> std::io::Result<Vec<Profile>> {
     Ok(profiles)
 }
 
+/// `tests/` as loose output the pool may cut whole, which it is only when it is not a profile. Asked
+/// through the very path that would be cut, so a name that differs only by case or normalization on a
+/// filesystem that folds them cannot hide a profile behind it; anything but a plain absence of the lock
+/// (a lock, a link, a directory, an unreadable entry) keeps the directory. Cut as loose output, a
+/// profile named `tests` lost its lock file and every output with it, and a second build could then
+/// lock a new file over the tree being deleted (Codex on #6530).
+fn loose_tests(root: &Path) -> Option<PathBuf> {
+    let tests = root.join("tests");
+    match std::fs::symlink_metadata(tests.join(".cargo-lock")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(tests),
+        Ok(_) | Err(_) => None,
+    }
+}
+
 /// The rungs of one tree, freed in order: every profile's incremental state, the loose test
 /// output, then the profiles the pool knows whole. Profile rungs keep their custody and
 /// installation inputs (`CargoTargetPool::free_rung`).
 pub(super) fn ladder(root: &Path, profiles: &[Profile]) -> Vec<PathBuf> {
     let mut rungs: Vec<PathBuf> = profiles.iter().map(Profile::incremental).collect();
-    rungs.push(root.join("tests"));
+    rungs.extend(loose_tests(root));
     for known in [Custody::Debug, Custody::Release] {
         rungs.extend(profiles.iter().filter(|profile| profile.custody == known).map(Profile::whole));
     }

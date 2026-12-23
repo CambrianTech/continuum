@@ -228,6 +228,8 @@
     // the debug cut. A directory that only looks like a profile, a profile that is a link out of the
     // tree, and an incremental directory that is one, are never cut; a build holding the found
     // profile's lock stands the whole tree down, and the lock file is the same file afterwards.
+    // A profile NAMED `tests` (Codex on #6530 5fac0f3e) is a profile, not the loose `tests` output:
+    // cut as loose output it lost its lock file and its deps, and a second build could lock anew.
     #[cfg(unix)]
     #[test]
     fn a_profile_found_in_the_tree_gives_its_incremental_state_and_only_that() {
@@ -243,6 +245,9 @@
         file(root.join("dev-fast/.cargo-lock"), 0);
         file(root.join("dev-fast/incremental/unit/a.o"), 5000);
         file(root.join("dev-fast/deps/lib.rlib"), 7000);
+        file(root.join("tests/.cargo-lock"), 0);
+        file(root.join("tests/incremental/unit/t.o"), 600);
+        file(root.join("tests/deps/sentinel.rlib"), 3000);
         // No lock file: not a profile, whatever it holds.
         file(root.join("lookalike/incremental/b.o"), 900);
         // A profile that is a link out of the tree, and one whose incremental state is.
@@ -259,6 +264,7 @@
         // A build in the found profile owns the whole tree.
         let lock_path = root.join("dev-fast/.cargo-lock");
         let inode = std::fs::metadata(&lock_path).unwrap().ino();
+        let tests_inode = std::fs::metadata(root.join("tests/.cargo-lock")).unwrap().ino();
         let build = continuum_host::durable::lock_path(&lock_path, false).unwrap();
         assert_eq!(pool.evict_at_least(u64::MAX), 0);
         assert_eq!(pool.last_decline.load(Relaxed), DeclinedEviction::BuildHoldsProfileLock { profile: root.join("dev-fast") }.discriminant());
@@ -266,7 +272,10 @@
         drop(build);
 
         let freed = past_spawn_windows(&pool, |f| *f, || pool.evict_at_least(u64::MAX));
-        assert_eq!(freed, 5000, "the found profile's incremental state, and nothing else in this tree");
+        assert_eq!(freed, 5600, "the two found profiles' incremental state, and nothing else in this tree, however much was asked");
+        let tests_lock = root.join("tests/.cargo-lock");
+        assert!(!root.join("tests/incremental").exists() && root.join("tests/deps/sentinel.rlib").exists(), "a profile named tests keeps its outputs");
+        assert!(continuum_host::durable::lock_path(&tests_lock, false).is_ok() && std::fs::metadata(&tests_lock).unwrap().ino() == tests_inode, "and its lock is the file a build would take");
         assert!(!root.join("dev-fast/incremental").exists());
         assert!(root.join("dev-fast/deps/lib.rlib").exists(), "an unknown profile's outputs stay");
         assert_eq!(std::fs::metadata(&lock_path).unwrap().ino(), inode, "the lock a build takes is the same file");
