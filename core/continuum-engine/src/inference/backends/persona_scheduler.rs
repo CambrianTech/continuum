@@ -36,7 +36,7 @@ pub use busy::{Doing, Work, ENGINE_WORK};
 pub(crate) use admission::Capacity;
 mod transition;
 mod handoff;
-pub use handoff::StillRunning;
+pub use handoff::LastEnginePanicked;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
@@ -381,11 +381,11 @@ pub struct Scheduler {
 }
 
 /// The engines of this process in order (handoff.rs): the one a stop suspends, and the last one's thread.
-static ENGINES: parking_lot::Mutex<handoff::Handoff<Submission>> = parking_lot::Mutex::new(handoff::Handoff::new());
+static ENGINES: handoff::Handoff<Submission> = handoff::Handoff::new();
 
 /// This engine started: a stop suspends it from here (the driver says so once its store is open and its minds resumed).
 fn engine_started(engine: tokio::sync::mpsc::WeakUnboundedSender<Submission>) {
-    ENGINES.lock().started(engine);
+    ENGINES.started(engine);
 }
 
 /// What a stop's report adds about its turns' records: nothing when processed with no failed write.
@@ -410,7 +410,7 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
     }
 
     fn settle(&self, _turns_time: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
-        let sender = ENGINES.lock().suspends(); // cold: once, when the node stops
+        let sender = ENGINES.suspends(); // cold: once, when the node stops
         Box::pin(async move {
             let held = |why: &str| {
                 vec![crate::runtime::HeldCustody { endpoint: format!("persona_engine: {why}"), process: None, state: crate::runtime::CustodyState::Retained }]
@@ -469,9 +469,10 @@ impl Scheduler {
         let overrun = continuum_sage::component::start(busy::Overrun::of(&busy, incarnation.key()), continuum_sage::component::node(),
             continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), incarnation.get());
         let runtime = tokio::runtime::Handle::current();
-        // the last engine of this process has ended before this one's thread exists: it was its store's writer
-        let leaving = ENGINES.lock().leaving().map_err(SchedulerError::LastEngine)?;
-        leaving.ended().map_err(SchedulerError::LastEngine)?;
+        // one start at a time, and after an engine that is leaving has ended: it was its store's writer (handoff.rs)
+        let starting = ENGINES.begin();
+        starting.after_a_leaving_engine().map_err(SchedulerError::LastEngine)?;
+        let alive = request_tx.downgrade();
         let thread = std::thread::Builder::new()
             .name("persona-scheduler".to_string())
             .spawn(move || {
@@ -490,7 +491,7 @@ impl Scheduler {
                 }
             })
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
-        ENGINES.lock().spawned(thread);
+        starting.spawned(alive, thread);
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
         Ok(Self { request_tx, state, work, snapshot, progress })
     }
@@ -535,7 +536,7 @@ pub enum SchedulerError {
     #[error("the persona scheduler has stopped")]
     Closed,
     #[error("this engine does not start: {0}")]
-    LastEngine(StillRunning),
+    LastEngine(LastEnginePanicked),
     #[error("the persona scheduler was started outside a tokio runtime, so its Emit stage has nowhere to run")]
     NoRuntime,
     #[error("the persona scheduler was given no window, so its stages have no capacity")]
