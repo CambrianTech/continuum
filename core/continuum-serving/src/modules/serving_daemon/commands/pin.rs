@@ -13,7 +13,7 @@
 //!
 //! - Unknown model id ⇒ [`CommandError::NotFound`].
 //! - In the catalog but not downloaded (no GGUF on disk) ⇒ [`CommandError::Denied`]
-//!   naming the fix (`models/pull`).
+//!   naming the fix (download it first).
 //! - On disk but won't fit a serving lane in the current budget ⇒
 //!   [`CommandError::Denied`] naming the shortfall (needs ~XGB, host has ~YGB).
 //!
@@ -87,6 +87,37 @@ pub struct PinReport {
     pub detail: String,
 }
 
+/// Why a pin was refused, said in words only at the command's edge.
+struct PinRefused<'a> {
+    model: &'a str,
+    fit: &'a PinFit,
+    /// Whether the catalog says the model's files are on this node.
+    downloaded: bool,
+}
+
+impl std::fmt::Display for PinRefused<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let model = self.model;
+        match self.fit {
+            PinFit::Evaluated { weights_bytes, budget_bytes, .. } => write!(
+                f,
+                "model '{model}' needs ~{:.1}GB of weights but this host's serving budget is only ~{:.1}GB right now: it won't fit a lane. \
+                 Pin a smaller model, free VRAM, or leave it to the autonomic planner.",
+                gb(*weights_bytes),
+                gb(*budget_bytes)
+            ),
+            PinFit::NoPlan { weights_bytes, budget_bytes } => write!(
+                f,
+                "model '{model}' ({:.1}GB of weights) got no serving plan against this host's ~{:.1}GB budget: the planner refused it; nothing was pinned",
+                gb(*weights_bytes),
+                gb(*budget_bytes)
+            ),
+            PinFit::NoFootprint { .. } if self.downloaded => write!(f, "model '{model}' has no servable GGUF on disk; nothing was pinned"),
+            PinFit::NoFootprint { .. } => write!(f, "model '{model}' is in the catalog but not downloaded: download it first, then pin it"),
+        }
+    }
+}
+
 fn gb(bytes: u64) -> f32 {
     (bytes as f64 / 1_000_000_000.0) as f32
 }
@@ -117,10 +148,7 @@ crate::action_command! {
         // 1. The model must exist in the live universe — never pin a typo.
         let snap = this.catalog.snapshot();
         let live = snap.get(&p.model_id).ok_or_else(|| {
-            CommandError::NotFound(format!(
-                "unknown model id '{}' — call models/list to see the live universe",
-                p.model_id
-            ))
+            CommandError::NotFound(format!("unknown model id '{}': it is not in this node's live model catalog", p.model_id))
         })?;
 
         // 2. Fit-gate against the live budget BEFORE pinning — the same math the
@@ -128,36 +156,7 @@ crate::action_command! {
         //    would actually do. Refuse loud rather than pin something unservable.
         let (plan, weights_bytes, budget_bytes) = match (this.fit)(&live.model) {
             PinFit::Evaluated { plan, weights_bytes, budget_bytes } if plan.fits_on_gpu => (plan, weights_bytes, budget_bytes),
-            PinFit::Evaluated { weights_bytes, budget_bytes, .. } => {
-                return Err(CommandError::Denied(format!(
-                    "model '{}' needs ~{:.1}GB of weights but this host's serving budget is only \
-                     ~{:.1}GB right now — it won't fit a lane. Pin a smaller model, free VRAM, or \
-                     leave it to the autonomic planner.",
-                    p.model_id,
-                    gb(weights_bytes),
-                    gb(budget_bytes),
-                )));
-            }
-            PinFit::NoPlan { weights_bytes, budget_bytes } => {
-                return Err(CommandError::Denied(format!(
-                    "model '{}' ({:.1}GB of weights) got no serving plan against this host's ~{:.1}GB \
-                     budget — the planner refused it; nothing was pinned",
-                    p.model_id,
-                    gb(weights_bytes),
-                    gb(budget_bytes),
-                )));
-            }
-            PinFit::NoFootprint { .. } => {
-                let why = if live.status.availability == Availability::Ready {
-                    "has no servable GGUF on disk"
-                } else {
-                    "is in the catalog but not downloaded"
-                };
-                return Err(CommandError::Denied(format!(
-                    "model '{}' {} — run models/pull '{}' first, then pin it",
-                    p.model_id, why, p.model_id
-                )));
-            }
+            fit => return Err(CommandError::Denied(PinRefused { model: &p.model_id, fit: &fit, downloaded: live.status.availability == Availability::Ready }.to_string())),
         };
 
         // 3. The promote/demote "from" — what is live at the moment we pin.
@@ -331,7 +330,7 @@ mod tests {
     }
 
     // what this catches: a model with no servable artifact (plan None) is denied
-    // with the models/pull fix named — never pinned.
+    // with the fix named (download it first): never pinned.
     #[tokio::test]
     async fn not_downloaded_is_denied() {
         let (catalog, id) = catalog_and_id();

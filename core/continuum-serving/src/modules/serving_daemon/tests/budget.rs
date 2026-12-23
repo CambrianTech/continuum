@@ -110,7 +110,7 @@ fn pin_swap_down_credits_the_evicted_incumbents_weights() {
 
     // No incumbent credited → the 14GB candidate is planned and refused: the raw 12GB budget
     // holds no lane for it.
-    match pin_fit_decision(base, Some(candidate.clone()), None) {
+    match pin_fit_decision(base, Some(&candidate), None) {
         PinFit::Evaluated { plan, weights_bytes, budget_bytes } => {
             assert!(!plan.fits_on_gpu, "candidate must not fit the raw 12GB budget");
             assert_eq!((weights_bytes, budget_bytes), (14 * GB, 12 * GB));
@@ -119,7 +119,7 @@ fn pin_swap_down_credits_the_evicted_incumbents_weights() {
     }
 
     // Crediting the evicted 20GB incumbent lifts the budget to 32GB → it fits.
-    match pin_fit_decision(base, Some(candidate), Some(&incumbent)) {
+    match pin_fit_decision(base, Some(&candidate), Some(&incumbent)) {
         PinFit::Evaluated { plan, budget_bytes, .. } => {
             assert_eq!(budget_bytes, 12 * GB + 20 * GB, "the evicted incumbent's weights are credited back into the pin budget");
             assert!(plan.fits_on_gpu, "candidate must fit its lane once the incumbent is evicted");
