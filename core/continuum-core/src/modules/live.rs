@@ -12,7 +12,6 @@
 //!
 //! Priority: Realtime — voice operations are time-critical.
 
-use continuum_base::time::EpochMs;
 use crate::live::audio::buffer::AudioBufferPool;
 use crate::live::audio::resource_lifecycle::AudioResourceLifecycle;
 use crate::live::session::voice_service::VoiceService;
@@ -31,6 +30,7 @@ use std::sync::Arc;
 mod voice_response_field_responder_ids;
 pub use voice_response_field_responder_ids::*;
 mod voice_module;
+pub mod perception;
 
 #[cfg(test)]
 mod tests;

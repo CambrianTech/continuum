@@ -26,31 +26,37 @@
 //! exact anti-pattern this codebase forbids
 //! (`[[no-hardcoded-heuristics-to-steer-cognition]]`).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::ai::adapter::AIProviderAdapter;
 use crate::ai::types::{ChatMessage, TextGenerationRequest};
 use crate::cognition::admission_state::AdmissionState;
-use crate::cognition::engram::{AdmissionDecision, Engram, EngramKind, EngramOrigin, TrustState};
+use crate::cognition::engram::{AdmissionDecision, AdmissionDropReason, Engram, EngramKind, EngramOrigin, TrustState};
 use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile, PressureSignalKind, RegionContext, RegionId, TickOutcome};
 
 mod consolidate;
 mod distiller;
 mod lesson;
 mod lesson_room;
+mod lifetime;
 mod passes;
 mod region;
 mod review_boundary_ledger;
+mod running;
 
 pub use distiller::*;
+pub use lifetime::*;
 pub use region::*;
 pub use review_boundary_ledger::*;
+pub use running::EngineReady;
 use passes::*;
+use running::{Asked, PassEnd, PassKind, Passes, Permit, Unfinished, Until};
 use lesson::DistilledLesson;
 pub use lesson::UnreadableLesson;
 
@@ -105,14 +111,14 @@ impl BrainRegion for DreamConsolidationRegion {
                 )
                 .await
             }
-            None => sleep(),
+            None => rest(),
         }
     }
 }
 
 /// Idle outcome that asks the governor to let the region sleep until experience
 /// accrues — the organism resting, not a clock ticking.
-fn sleep() -> TickOutcome {
+fn rest() -> TickOutcome {
     TickOutcome {
         cadence_hint: Some(CadenceHint::Sleep),
         ..TickOutcome::idle()
@@ -120,10 +126,10 @@ fn sleep() -> TickOutcome {
 }
 
 /// Cluster episodics that share a recall key. Each engram lands in at most one
-/// cluster (its FIRST recall key — deterministic), and only clusters of at least
-/// `min_cluster` survive. Mechanical grouping; the learned step is the
+/// cluster (its FIRST recall key — deterministic), and only a key that recurs is a pattern: one
+/// episode is not. Mechanical grouping; the learned step is the
 /// distillation, not this.
-fn cluster_by_recall_key(episodics: &[Engram], min_cluster: usize) -> Vec<Vec<Engram>> {
+fn cluster_by_recall_key(episodics: &[Engram]) -> Vec<Vec<Engram>> {
     let mut buckets: BTreeMap<String, Vec<Engram>> = BTreeMap::new();
     for e in episodics {
         if let Some(key) = e.recall_keys.first() {
@@ -132,7 +138,7 @@ fn cluster_by_recall_key(episodics: &[Engram], min_cluster: usize) -> Vec<Vec<En
     }
     buckets
         .into_values()
-        .filter(|bucket| bucket.len() >= min_cluster)
+        .filter(|bucket| bucket.len() > 1)
         .collect()
 }
 
@@ -191,12 +197,17 @@ impl PersonaReflectionSource for crate::cognition::persona_workspace::PersonaWor
     }
 
     fn reflector_for(&self, persona_id: Uuid) -> Option<PersonaReflector> {
-        self.reflector_handles(&persona_id)
-            .map(|(admission, adapter, model)| PersonaReflector {
-                admission,
-                adapter,
-                model,
-            })
+        use continuum_engine::capacity::mind_window::{mind_window, MindWindow};
+        let (admission, binding) = self.reflector_handles(&persona_id)?;
+        let MindWindow::Decided(window) = mind_window(persona_id, binding.adapter.as_ref(), binding.context_window) else {
+            return None;
+        };
+        Some(PersonaReflector {
+            admission,
+            adapter: Arc::clone(&binding.adapter),
+            model: binding.model.clone(),
+            window: std::num::NonZeroU32::new(window.tokens())?,
+        })
     }
 }
 
@@ -274,6 +285,7 @@ pub mod test_support {
                 admission: self.admission.clone(),
                 adapter: self.adapter.clone(),
                 model: None,
+                window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture window"),
             })
         }
     }
@@ -315,12 +327,42 @@ pub mod test_support {
         admission: Arc<AdmissionState>,
         boundary_store: Option<Arc<dyn ReviewBoundaryLedger>>,
     ) -> DreamConsolidationRegion {
-        DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+        region_of(StubReflectionSource {
             persona_id,
             admission,
             adapter: Arc::new(HeuristicInferenceAdapter::new()),
             boundary_store,
             credit_unavailable: false,
-        }))
+        })
+    }
+
+    /// A region over `source` whose minds are all hosted, with no engine owner to hear from.
+    pub fn region_of(source: StubReflectionSource) -> DreamConsolidationRegion {
+        DreamConsolidationRegion::new(Arc::new(source), Arc::new(StubHost::hosting()), None)
+    }
+
+    /// One hosting every mind shares; a test ends it, or begins another as a rehost does.
+    pub struct StubHost(parking_lot::Mutex<Option<Hosting>>);
+
+    impl StubHost {
+        pub fn hosting() -> Self {
+            Self(parking_lot::Mutex::new(Some(Hosting::begin())))
+        }
+
+        /// She departs: her stay is over and she is hosted no more.
+        pub fn depart(&self) {
+            drop(self.0.lock().take());
+        }
+
+        /// Another slot replaces hers: the old stay ends and a new one begins at once.
+        pub fn rehost(&self) {
+            drop(self.0.lock().replace(Hosting::begin()));
+        }
+    }
+
+    impl HostedStays for StubHost {
+        fn stay(&self, _persona: Uuid) -> Option<Stay> {
+            self.0.lock().as_ref().map(Hosting::stay)
+        }
     }
 }

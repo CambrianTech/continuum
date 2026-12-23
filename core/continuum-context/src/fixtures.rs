@@ -88,7 +88,7 @@ impl Source<String> for Fake {
                 let visibility = if self.private.contains(key) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared };
                 let item = item(key, text, summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility); // cold: a fixture only tests call
                 match self.attributed.iter().find(|(k, _)| k == key) {
-                    Some((_, attribution)) => item.with_attribution(*attribution),
+                    Some((_, attribution)) => item.with_attribution(*attribution, visibility),
                     None => item,
                 }
             })

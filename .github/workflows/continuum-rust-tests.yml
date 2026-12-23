@@ -120,6 +120,9 @@ jobs:
           bash tools/scripts/tests/start-server-airc-recovery.test.sh
           bash tools/scripts/tests/install-llama-server-slots.test.sh
           python3 tools/scripts/tests/test_ci_lib_test_artifact.py
+          # card 760d8496: a red cargo build must render its compile errors — the wrapper's
+          # failure path is pinned by this test (jsonl with one error record in, rendered text out).
+          bash tools/scripts/tests/ci-cargo-build.test.sh
           # `json` (not `json-render-diagnostics`): the warning ratchet below reads the
           # compiler-message records, which the render-diagnostics form sends to stderr
           # as text instead. The artifact script reads compiler-artifact records, present

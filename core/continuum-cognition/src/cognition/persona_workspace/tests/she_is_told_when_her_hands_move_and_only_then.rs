@@ -37,10 +37,14 @@ use super::*;
         let her = PeerId::new();
         let me = her.as_uuid();
         let peer = PeerId::new();
-        // Her own EXPIRED claim: the owner field still says her — the verdict must be Lapsed,
-        // never "her took it".
+        // Her own EXPIRED claim, still on the card: hers to renew (the board resumes it for its owner), never
+        // "her took it" and never a card she lost. Sahar was told NO LONGER YOURS 14 wakes in a row about a
+        // card whose claim renewed under the same id each time (5bd642f7, 2026-12-23).
         let lapsed_self = card(Some(her), true, Some(now - 1), CardState::Claimed);
-        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: Some(now - 1) }));
+        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1), state: "claimed" }));
+        // Her name left on a card whose claim is gone (released, or reopened): that is history, and it is open.
+        let released_self = card(Some(her), false, None, CardState::Open);
+        assert_eq!(claim_gone_verdict(&released_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: None }));
         // Her own LIVE hold on the second read (a renewal or re-claim landed between the
         // wake's two board reads): nothing is gone — never "you lost it, <her uuid> took it".
         let held_self = card(Some(her), true, Some(now + 60_000), CardState::Claimed);
@@ -56,6 +60,19 @@ use super::*;
         for state in [CardState::Review, CardState::Merged, CardState::Closed] {
             let moved = card(Some(her), true, Some(now + 60_000), state);
             assert!(matches!(claim_gone_verdict(&moved, now, me), Some(ClaimGone::MovedOn { .. })), "{state:?}");
+        }
+        // Her own Review card: the board renews an expired claim for its owner there too, so it is eligible,
+        // not "nothing to re-claim"; while her lease is live it has only moved on. Anyone else's Review card,
+        // and her own Merged or Closed one, moved on whatever the lease says.
+        let review_lapsed = card(Some(her), true, Some(now - 1), CardState::Review);
+        assert_eq!(claim_gone_verdict(&review_lapsed, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1), state: "review" }));
+        let review_live = card(Some(her), true, Some(now + 60_000), CardState::Review);
+        assert!(matches!(claim_gone_verdict(&review_live, now, me), Some(ClaimGone::MovedOn { .. })));
+        let review_peer = card(Some(peer), true, Some(now - 1), CardState::Review);
+        assert!(matches!(claim_gone_verdict(&review_peer, now, me), Some(ClaimGone::MovedOn { .. })));
+        for state in [CardState::Merged, CardState::Closed] {
+            let settled = card(Some(her), true, Some(now - 1), state);
+            assert!(matches!(claim_gone_verdict(&settled, now, me), Some(ClaimGone::MovedOn { .. })), "{state:?}");
         }
         // Unclaimed and open: lapsed-and-open is the honest word for "nobody holds it".
         let open = card(None, false, None, CardState::Open);
@@ -124,7 +141,7 @@ use super::*;
     // SURVIVE the next checkpoint. `snapshot()` writes `acting_card: None` and the writer
     // stamps the ambient root; with her hands unheld and the board unseen, that wrote None
     // and a second restart forgot the comparison. Restore → unknown → save → restore must
-    // carry the same card; once the board has answered (take), the next save stamps the
+    // carry the same card; once the board has answered, the next save stamps the
     // ambient root again.
     #[test]
     pub(super) fn an_unanswered_belief_survives_the_next_checkpoint() {
@@ -138,10 +155,10 @@ use super::*;
         snap.acting_card = Some(believed);
         let woke = WorkingMemory::new(8);
         woke.restore(snap);
-        assert_eq!(woke.peek_restored_acting_card(), Some(believed));
+        assert_eq!(woke.unanswered_claim(), Some(believed));
         // The board is unseen this lifetime (Unknown keeps the belief); hands unheld, so
         // the ambient root is None. The periodic checkpoint runs.
-        woke.note_claim_gone(believed, crate::cognition::working_memory::ClaimGone::Unknown);
+        woke.board_answered(believed, crate::cognition::working_memory::BoardSays::Unseen);
         assert_eq!(acting_card_of(persona), None, "fixture premise: hands unheld");
         save_volatile(persona, SaveReason::Seam, None, &woke, None).unwrap();
         let persisted = load_volatile(persona).unwrap().expect("checkpoint written");
@@ -149,9 +166,9 @@ use super::*;
         // Second restart: the comparison is still pending.
         let again = WorkingMemory::new(8);
         again.restore(persisted.wm);
-        assert_eq!(again.peek_restored_acting_card(), Some(believed));
+        assert_eq!(again.unanswered_claim(), Some(believed));
         // The board answers: consumed. The next checkpoint stamps the ambient root (None here).
-        again.take_restored_acting_card();
+        again.board_answered(believed, crate::cognition::working_memory::BoardSays::Hers);
         save_volatile(persona, SaveReason::Seam, None, &again, None).unwrap();
         let settled = load_volatile(persona).unwrap().expect("checkpoint written");
         assert_eq!(settled.wm.acting_card, None, "answered beliefs are not resurrected");

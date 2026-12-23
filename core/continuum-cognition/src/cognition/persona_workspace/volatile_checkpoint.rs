@@ -79,7 +79,7 @@ pub(super) fn save_volatile(
     // pending comparison is recoverable from nowhere else — a checkpoint that wrote the
     // ambient root would settle it by forgetting (Astra on #4315, round 2).
     let acting_card = wm
-        .peek_restored_acting_card()
+        .unanswered_claim()
         .or_else(|| acting_card_of(persona_id));
     let mark = Mark {
         instance: wm.instance_id(),

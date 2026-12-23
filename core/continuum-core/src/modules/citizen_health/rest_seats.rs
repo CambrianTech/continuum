@@ -114,11 +114,11 @@ fn assemble(read: Read) -> CitizenHealth {
     let window_secs = now_ms.saturating_sub(opened_ms) / 1000;
     // the hour's prefix reuse is the run's account over the same window (OBSERVABILITY, "A run's account"): resident
     // turns' reused and fresh prompt tokens, never a counter of its own; a window holding no time holds no turns
-    let (prompt_cached_tokens, prompt_prefill_tokens) = match crate::cognition::account::Window::new(opened_ms, now_ms) {
-        Some(window) => {
-            let turns = crate::cognition::account::store().write().window(window, now_ms);
-            (turns.reused_tokens, turns.fresh_tokens)
-        }
+    // and the engine's evidence for the verdict is the same read: the minds it served, its turns still running, its time
+    let window_read = crate::cognition::account::Window::new(opened_ms, now_ms)
+        .map(|window| crate::cognition::account::store().write().read(window, now_ms));
+    let (prompt_cached_tokens, prompt_prefill_tokens) = match &window_read {
+        Some(read) => (read.account.reused_tokens, read.account.fresh_tokens),
         None => (0, 0),
     };
     let c = hour(read);
@@ -167,6 +167,10 @@ fn assemble(read: Read) -> CitizenHealth {
         moves_failure: c.moves_failure,
         oldest_dormant_turn_age_ms: oldest_dormant_turn_age_ms(),
         held_for: serving.held_for.clone(),
+        engine: match &window_read {
+            Some(read) => EngineHour::of(read, lanes),
+            None => EngineHour::UNREAD,
+        },
     }
 }
 

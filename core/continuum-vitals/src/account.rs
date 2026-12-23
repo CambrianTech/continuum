@@ -18,10 +18,12 @@ use std::hash::Hash;
 use continuum_engine::inference::engine_turn::{EngineDiverged, Served};
 use uuid::Uuid;
 
+mod held;
+mod kept;
 mod log;
 mod part;
 pub use part::{store, Account, Coverage, Gap, Heard, SegmentRead, Store, WindowRead, HORIZON_MS};
-pub use log::ACCOUNT_OWNER;
+pub use log::{retention, ACCOUNT_OWNER};
 
 
 /// Milliseconds since the epoch: the one clock every record is stamped on.

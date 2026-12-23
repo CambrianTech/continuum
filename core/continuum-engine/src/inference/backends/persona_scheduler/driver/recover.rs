@@ -69,8 +69,19 @@ impl Driver<'_, '_> {
         };
         let to = match history.deepest_at_or_below(held) {
             Some(end) => {
-                let snapshot = history.take_at(end).ok_or(TurnError::NoneActive)?;
-                let rewound = self.engine.rewind_bound(turn.id, snapshot.blocks());
+                let mut snapshot = history.take_at(end).ok_or(TurnError::NoneActive)?;
+                // §548's check at her first rewind after a restore: a mismatched proof loses this rung — the snapshot
+                // is dropped, never put back — and fails this recovery as a failed rewind already does.
+                if !snapshot.prove_pending() {
+                    return Err(TurnError::RungUnverified);
+                }
+                // A sealed point's rows are read where they lie (card ef91d28c): the extent pins her slab for the call.
+                // The body is never taken out, so a refusal puts her rung back exactly as it was and fails this
+                // recovery as a failed rewind already does.
+                let rewound = snapshot.with_body(|body| match body {
+                    super::history::CheckpointBody::Sealed { blocks, rows, .. } => rows.read(|bytes| self.engine.rewind_bound_from(turn.id, blocks, bytes)),
+                    super::history::CheckpointBody::Warm(blocks) => self.engine.rewind_bound(turn.id, blocks),
+                });
                 self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.put_back(snapshot);
                 rewound?;
                 end

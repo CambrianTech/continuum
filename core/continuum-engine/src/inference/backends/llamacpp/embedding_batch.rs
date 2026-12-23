@@ -74,7 +74,7 @@ impl EmbeddingBatch {
         let mut ctx = model.new_pooled_context(pooled_params(self.widest))?;
         embed_plans(&self.sequences, &self.plans, |tokens| {
             ctx.memory_clear(true);
-            ctx.embed(tokens)
+            ctx.embed(tokens).map_err(|refusal| refusal.to_string()) // cold: a refusal's text, once per refused embed at this String seam
         })
     }
 }

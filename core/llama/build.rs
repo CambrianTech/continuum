@@ -70,6 +70,8 @@ fn main() {
         .compile("continuum_chat_boundary");
     // A fresh shadow for in-place learning (common's one adapter writer), before llama-common links.
     println!("cargo:rerun-if-changed=learn_boundary.cpp");
+    println!("cargo:rerun-if-changed=learn_boundary.h");
+    println!("cargo:rerun-if-changed=learn_boundary_probe.cpp");
     cc::Build::new()
         .cpp(true)
         .std("c++17")
@@ -80,6 +82,7 @@ fn main() {
         .include(submodule.join("common"))
         .include(submodule.join("vendor"))
         .file(manifest_dir.join("learn_boundary.cpp"))
+        .file(manifest_dir.join("learn_boundary_probe.cpp")) // tests only; unreferenced, so never linked into the core
         .compile("continuum_learn_boundary");
     println!("cargo:rerun-if-changed={}", submodule.display());
     println!("cargo:rerun-if-changed=build.rs");
@@ -145,7 +148,7 @@ fn main() {
     // GCC-world `stdc++`/`gomp`.
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let portable_cpu = env::var(cpu_target::PORTABLE_ENV).as_deref() == Ok("1");
-    for (name, value) in cpu_target::definitions(&target_arch, portable_cpu) {
+    for (name, value) in cpu_target::definitions(&target_os, &target_arch, portable_cpu) {
         cfg.define(name, value);
     }
 

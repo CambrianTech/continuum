@@ -11,7 +11,7 @@
 
 use continuum_flow::dataflow::{OwnerId, Reader, Snapshot};
 use continuum_flow::Qos;
-use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, KV_ROOM};
+use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, KV_ROOM};
 use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Urgency, Wiring};
 
 use super::*;
@@ -128,6 +128,11 @@ impl Arrivals {
         matches!(self.said, Some((_, Held::Room(seen))) if self.revision() == seen)
     }
 
+    /// The arrival said for `mind` at this very price, if it stands: a price that moved in either part is a new attempt.
+    fn said_at(&self, mind: PersonaId, price: Price) -> Option<Coming> {
+        self.said.map(|(coming, _)| coming).filter(|coming| coming.mind == mind && coming.price == price)
+    }
+
     fn hold(&mut self, held: Held) {
         if let Some((_, was)) = self.said.as_mut() {
             *was = held;
@@ -144,16 +149,17 @@ impl Driver<'_, '_> {
             return Ok(Admit::Go); // bound already: her step moves nothing
         }
         let hers = self.parked.get(&turn.id).map(|her| &her.parts().blocks);
-        let need = self.engine.tier().arriving(hers, turn.prompt.len());
+        let price = self.engine.tier().arriving(hers, turn.prompt.len());
+        let need = price.need();
         if need == 0 {
             self.withdraw(turn.id); // everything her bind reads is resident already
             return Ok(Admit::Go);
         }
-        let coming = match self.arrival.said {
-            Some((coming, _)) if coming.mind == turn.id && coming.need == need => coming,
-            Some(_) | None => {
+        let coming = match self.arrival.said_at(turn.id, price) {
+            Some(coming) => coming,
+            None => {
                 self.arrival.attempts += 1;
-                let coming = Coming { mind: turn.id, attempt: self.arrival.attempts, need };
+                let coming = Coming { mind: turn.id, attempt: self.arrival.attempts, price };
                 let residency = hers.map(|blocks| blocks.residency().0);
                 self.arrival.said = Some((coming, Held::Not));
                 self.tell_pager(KvAct::Coming { coming, residency });
@@ -191,7 +197,7 @@ impl Driver<'_, '_> {
             // nobody else is bound and every parked mind that could go has gone: binding her would fail the device
             None => return Err(super::admission::NoRoom { need, short: answer.short }.into()),
         };
-        continuum_base::probe!(class = "persona.engine.left_for", persona = %left.0, coming = %coming.mind.0, need = coming.need, short = answer.short,
+        continuum_base::probe!(class = "persona.engine.left_for", persona = %left.0, coming = %coming.mind.0, need = coming.price.need(), short = answer.short,
             bound = self.bound() as u64, "a bound mind left her stream so the one coming fits");
         self.retire_previous()?; // she parks: the pager hears it, lets her pages go and answers again
         Ok(Admit::Waits)
@@ -216,6 +222,7 @@ impl Driver<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use continuum_persona_llama::kv_pager::Reached;
 
     fn arrivals(bus: &continuum_sage::component::Bus, said: Option<(Coming, Held)>) -> Arrivals {
         let waker = start(Waker { wake: Box::new(|| true) }, bus, OwnerId(uuid::Uuid::nil()), 0);
@@ -254,7 +261,8 @@ mod tests {
         let bus = continuum_sage::component::Bus::new();
         let mut says = continuum_sage::component::Source::<KvRoom>::on(&bus, KV_ROOM, Key::ONE, "test-room").expect("test: the first claim");
         let (coming, other) = (mind(), mind());
-        let arriving = Coming { mind: coming, attempt: 1, need: 4 };
+        let price = Price { reach: 12, read: Some(Reached { pages: 3, resident: 4 }) };
+        let arriving = Coming { mind: coming, attempt: 1, price };
         let queue = || [(coming, Urgency::Content)].into_iter();
         let waits = arrivals(&bus, Some((arriving, Held::Room(None))));
         assert!(!waits.offers(queue())(coming, Urgency::Content) && waits.waits(), "nothing said yet: her turn is held and the thread may sleep");
@@ -271,6 +279,11 @@ mod tests {
         assert!(!seen.offers(queue())(coming, Urgency::Content) && seen.waits(), "the same room she already read");
         let said = arrivals(&bus, Some((arriving, Held::Not)));
         assert!(said.offers(queue())(coming, Urgency::Content) && !said.waits(), "just said: she asks the room");
+        // a prompt that reaches further while her pages came back needs the same 8 bytes, and is another arrival
+        assert_eq!(said.said_at(coming, price), Some(arriving));
+        let further = Price { reach: 16, read: Some(Reached { pages: 4, resident: 8 }) };
+        assert_eq!(further.need(), price.need());
+        assert_eq!((said.said_at(coming, further), said.said_at(other, price)), (None, None));
         let nobody = arrivals(&bus, None);
         assert!(nobody.offers(std::iter::empty())(other, Urgency::Content) && !nobody.waits(), "nobody coming: every turn is offered and nothing sleeps on the room");
     }

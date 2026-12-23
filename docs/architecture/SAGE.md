@@ -47,7 +47,7 @@ All in `core/continuum-sage/src`.
 | `Qos` | Interactive, Work, Utility, Background: a component's class floor |
 | `Stage`, `spawn_stage`, `Capacity`, `Overflow` | the raw queue-thread worker `Component` stands on (CBAR's `QueueThread`): reliable or keep-newest intake, a capacity its owner grants |
 | `Outbox` | a stage's undelivered output, retained until its consumer has room |
-| `dataflow` | the stage contract's types, the runner, publication and artifacts ([STAGE-CONTRACT.md](STAGE-CONTRACT.md)) |
+| `dataflow` | the stage contract's types, the runner, publication and artifacts ([STAGE-CONTRACT.md](STAGE-CONTRACT.md)); the rules for a batch handed to a consumer that is not ready yet are [there](STAGE-CONTRACT.md#a-batch-handed-to-a-consumer-that-is-not-ready-yet) |
 | `place` | the placement ledger, the `Placer`, the flexbox, the `Resident` parent ([SHARED-RESOURCES.md](SHARED-RESOURCES.md)) |
 | `decide` | one parent for every decision: use cases, policies, records, replay, the learned lifecycle (below; the lane's use case in [THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md)) |
 | `slice::sim`, `slice::trace`, `slice::room` | the simulator: any law against any workload, or one fitted from a live trace |

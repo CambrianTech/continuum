@@ -160,8 +160,8 @@ impl HeldWorkStream {
         };
         Item::whole(occurrence, Cause::Of(submission.id()), format!("review:{review}"), ContextMessage::user(whole))
             .with_pointer(ContextMessage::user(pointer))
-            .with_visibility(self.visibility(changes.card))
-            .with_attribution(attribution)
+            // The review is read where its card's room says: that room's visibility, and private when the room is unknown.
+            .with_attribution(attribution, self.visibility(changes.card))
     }
 
     fn ended(&self, ended: &EndedClaim) -> Item<ContextMessage> {
@@ -483,6 +483,8 @@ mod tests {
             _ => None,
         };
         assert_eq!(words, Some(evidence), "the block names its review and exactly the reviewer's words, no template: {:?}", items[2].attribution());
+        // what this catches: a review of unknown room kept as shared, so her saved view would name it (Codex on #6496).
+        assert_eq!(items[2].visibility(), continuum_context::perceived::Visibility::Private, "a review whose room is unknown is private");
     }
 
     // what this catches: Benchy on the M5, 2026-11-16 12:49Z. After a FAILED verdict he pushed a fix

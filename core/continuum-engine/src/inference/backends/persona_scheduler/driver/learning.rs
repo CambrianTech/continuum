@@ -426,7 +426,7 @@ impl Driver<'_, '_> {
             Phase::Quarantined { shadow, retained } => {
                 if let Err(attached) = self.engine.detach_shadow(mind) {
                     self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained }, ..entry });
-                    return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
+                    return say(Said::Seat { seat, state: SeatState::ReleaseRefused { why: attached.to_string().into() } });
                 }
                 (Some(shadow), retained)
             }
@@ -440,7 +440,7 @@ impl Driver<'_, '_> {
             if let Some(shadow) = shadow {
                 self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: true }, ..entry });
             }
-            return say(Said::Seat { seat, state: SeatState::Quarantined { why: refusal.to_string().into() } }); // cold: a quarantined seat
+            return say(Said::Seat { seat, state: SeatState::ReleaseRefused { why: refusal.to_string().into() } }); // cold: a quarantined seat
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);

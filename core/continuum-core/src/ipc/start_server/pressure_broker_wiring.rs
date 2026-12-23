@@ -46,6 +46,8 @@ pub(super) fn register_pressure_broker(
             // it is relieved, so a volume that cannot reach its warning line never takes the evidence for nothing
             let horizons = [
                 continuum_capture::decision_frames::horizon(continuum_capture::decision_frames::LANE_OWNER, continuum_sage::decide::cases::lane::DECISIONS),
+                // the run account: the windows a deploy is compared over, read back across the restart between them
+                crate::cognition::account::retention(),
             ];
             pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::keeping(&decisions, &horizons)));
             continuum_capture::capture_writer::start_node(continuum_capture::capture_writer::Classes { prompts, decisions });

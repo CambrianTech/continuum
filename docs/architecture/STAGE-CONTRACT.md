@@ -154,6 +154,25 @@ A stage emits what it delivers and whatever needs it subscribes (`dataflow::arti
 Consumers: prefill during the tool (`cognition/llm_deliberation_faculty/prefill_during_tool.rs`) and the
 endpoint-retained page IO's result (`inference/turn_admission/paging_lifetime.rs`).
 
+### A batch handed to a consumer that is not ready yet
+
+Not extracted (agreed by Codex and Fable, 2026-12-23): one concurrent consumer exists today, live perception's
+`Pending` (`continuum-core/src/modules/live/perception.rs`). A second one extracts the seam into `dataflow`; until
+then a new consumer keeps these rules, which are the contract the shared owner will hold:
+
+- One wake when the batch goes from empty to nonempty, never one per item.
+- The consumer detaches the whole batch atomically before it looks anything up.
+- A publish after the detach wakes again, even while the previous batch is still being delivered.
+- A displaced item (a newer view of the same key) is dropped outside the critical section.
+- Delivered is a separate fact from detached: a detached batch that reached no one is not a delivery.
+- A gap keeps its exact identity (which key, how many superseded), never a bare count.
+
+Two things that look alike and stay apart:
+- A single-owner ordered queue that retries when its writer refuses (the run account's `Held`,
+  `continuum-vitals/src/account/held.rs`) has no concurrent producer, so it takes no lock and no wake.
+- Read-ahead of restored extents (`KvPager`) is a SAGE worker with partial progress, a budget, a weak generation and
+  cancellation per mapping.
+
 ## The scheduler and the authority
 
 Per capacity, the Core first:
