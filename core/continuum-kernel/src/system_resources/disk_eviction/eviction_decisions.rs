@@ -22,7 +22,8 @@ pub(super) const OWNED: &[&str] = &[
         // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
         // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
         "decisions",
-        // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
+        // Owner: DevWorktreePool: the declared build output of idle checkouts. It removes no checkout: a hand-made
+        // worktree has no recorded owner to say it is finished (card 5b3cd1be).
         "worktrees",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
         // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,

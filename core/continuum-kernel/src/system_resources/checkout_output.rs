@@ -8,8 +8,8 @@
 //! `node_modules`, `.venv`, `dist` and `target` sat in idle agent checkouts no pool could shed, while
 //! the volume reached 478 MB free.
 //!
-//! The first rung of both checkout pools: an idle checkout gives its declared output back before any
-//! checkout is removed whole; its tracked files, commits and tool state stay.
+//! The first rung of airc's checkout pool, and all the development worktree pool does: an idle checkout
+//! gives its declared output back; its tracked files, commits and tool state stay.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

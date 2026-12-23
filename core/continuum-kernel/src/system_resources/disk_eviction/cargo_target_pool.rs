@@ -45,7 +45,6 @@ impl ResourcePool for CargoTargetPool {
     /// found running under a profile is watched by identity: its exit reopens a settled pool at
     /// once, with the measurement unchanged.
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
-        use std::sync::atomic::Ordering::Relaxed;
         let observation = self.tracked.observation();
         if self.settled.at(observation) && !self.a_watched_image_exited() {
             return self.declined(DeclinedEviction::AwaitingMeasurement);
