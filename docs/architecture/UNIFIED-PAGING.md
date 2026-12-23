@@ -1122,6 +1122,83 @@ model blocks whose levels are the NVMe tier and the cold drive.
 | a mind's record, KV, tokens, checkpoints | `None` | she is bound | the durable-block lifecycle above |
 | cargo target, tool-output spill, logs, probes | `Rebuild`, or `None` for receipts a card cites | a build or reader holds it | a cargo target is a cache; dropping it costs only its rebuild time |
 
+### A checkout has one lifecycle owner, and its build tree is an attachment (card 8f4d85b9; Codex accepted 2026-12-23)
+
+What it replaces (the M5, 2026-12-23, #6529 to #6533):
+- a development worktree was made by hand in three steps (`git worktree add`, a submodule init by reference, a
+  copy-on-write cargo target), under `<home>/worktrees`, with no record of who made it;
+- two pools read a path, a root mtime and a `.gitignore` line as if they were that record. The removal rung never
+  removed one (git refuses a worktree whose index holds a submodule; 0 removed, 33 refusals in five hours), forcing it
+  missed four cases in review, and the ignore-based sweep listed a resident's `.airc/` state as build output;
+- the per-worktree cargo targets, which nothing tied to their checkout, took the volume to High, and relief then took
+  captures. Both sweeps are deleted (#6533): nothing is taken from inside a checkout.
+
+**The rule: no second lifecycle.** A checkout an agent or a resident works in is a *card checkout*: airc makes it at
+claim and airc alone retires it (`worktree_retirement`), under the card's lifecycle lock with the board re-read,
+writing a recovery ref first, never forcing git, and refusing on an uncommitted or unpushed change, on any ignored file
+but the checkout's own `.airc/`, on an unsent event in its scope, and on a submodule off its recorded commit.
+Authority is the card, never a path or a timestamp. `<home>/worktrees` gets no new entries; the checkouts already
+there are finished by their makers and no code removes them.
+
+**The attachment.** A checkout's cargo target is declared, not inferred. When continuum prepares a claimed checkout it
+allocates the target and records it in the cargo pool's own state (an ORM entity):
+
+| Field | Why |
+|---|---|
+| repo, card | what the tree was built for |
+| generation | which claim of the card this is |
+| checkout instance | a stable id minted when the checkout is created, separate from the claim generation: the same path made again is a different instance, so a reused path proves nothing. airc mints it; if a checkout has none, continuum mints one at preparation and writes it in the record |
+| target | the one directory this record owns; never shared with another record |
+| lease | the pool-owned lease file for this target, kept OUTSIDE the tree it guards |
+
+**The target lease.** Cargo's own locks are per profile and live inside the tree, so they cannot exclude a profile
+that does not exist yet, or the target being made again after it is cut. The pool therefore owns one lease per
+recorded target, a lock file beside the record and outside the deletable tree. Allocation takes it, every prepared
+build holds it shared for its duration, and reclaim takes it exclusively. It is held in addition to Cargo's locks,
+never instead of them.
+
+**The retirement event.** Evidence that a checkout went is a typed, durable event airc publishes *after* the removal
+has succeeded and while it still holds the card's lifecycle lock, naming the card and the checkout instance. The
+recovery ref is not that evidence: it is written before removal. Nor is `Retirement` as it stands at airc canary
+52941c83: it reports only `retained_branch`, which is set on a checkout that *was* removed. The event is new work in
+airc and comes first.
+
+The pool may take a recorded tree **whole** only when all of these hold:
+1. airc's retirement event for this checkout instance has been read from the durable store;
+2. the card is Merged or Closed on the board, re-read at that moment;
+3. the pool holds the target lease exclusively, and under it every existing profile's Cargo lock, with no process
+   executing an image under the tree;
+4. the record's instance matches the event's, and the target on disk is the one the record names.
+
+If exclusive access cannot be demonstrated, nothing is removed whole. A build started by hand with
+`CARGO_TARGET_DIR` pointed at a recorded target holds no lease, and one that starts a fresh profile holds no existing
+Cargo lock either: it bypasses both. So wherever a writer outside continuum's preparation is possible, the pool does
+not claim exclusive access and does not take the tree whole. Open, to settle in the first code PR: what makes an
+external writer impossible for a recorded target (rather than merely unseen), and until that has an answer the
+whole-tree rung stays off.
+
+A missing path, a `CACHEDIR.TAG`, an old mtime or an unknown card proves none of these: the tree then keeps today's
+ladder (incremental state, then debug output, release inputs retained), exactly as an unrecorded tree does. Nothing a
+record does not name is ever taken whole.
+
+**Preparation stays in continuum.** airc's claim initializes no submodule (airc canary 52941c83). After claim,
+continuum prepares a continuum checkout: the vendored engines from the main checkout's objects, each verified at the
+commit the superproject pins, and the recorded target. This is repo-specific and trusted; it is never a blanket
+`submodule update --init` on an arbitrary repository.
+
+**Validators before code is live** (each a fixture over the real pool):
+- reclaim against a concurrent build in the same target: the build's lock wins and nothing is cut;
+- reclaim against a re-claim, and against the same path made again: the new instance's record never matches the old
+  tree's event;
+- a build that starts a profile the tree did not have while reclaim is deciding: the lease refuses one of them;
+- a hand build that starts a fresh profile in a recorded target, holding neither the lease nor any existing lock:
+  nothing is taken whole;
+- a retirement event that never arrives (lost, or airc stopped between removal and publish): no evidence, so the tree
+  keeps its ladder, and the event's later arrival is what opens it;
+- two records naming one target: refused at allocation;
+- retirement interrupted after the recovery ref and before removal: no evidence, so the tree keeps its ladder;
+- a hand-made checkout and its target: untouched by every path above.
+
 **Gate:** the M5 runs a day with no operator disk step, and its data volume stays inside its budget with every
 `None` block intact. A replayed 1.5x growth (the 12-11 day) drains to budget, and the drain's log names each
 dropped block, its remake, and the worth it was ranked by.
