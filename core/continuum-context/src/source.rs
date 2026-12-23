@@ -130,9 +130,12 @@ impl<T: Block> Item<T> {
         self.visibility
     }
 
-    /// Its content came from this attribution (`crate::attribution`).
-    pub fn with_attribution(mut self, attribution: crate::attribution::Attribution) -> Self {
+    /// Its content came from this attribution (`crate::attribution`), read where `visibility` says who may read
+    /// it. An attributed item has no default visibility: a private or unknown room's must be said here, or what she
+    /// keeps would name it (`attribution::named` reads this; Codex's review of #6496 at ba303a6115).
+    pub fn with_attribution(mut self, attribution: crate::attribution::Attribution, visibility: crate::perceived::Visibility) -> Self {
         self.attribution = Some(Box::new(attribution));
+        self.visibility = visibility;
         self
     }
 

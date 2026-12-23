@@ -120,6 +120,13 @@ fn a_block_that_cannot_teach_the_correction_says_why_and_a_private_one_is_never_
     assert_eq!(reasons(&restored), reasons(&view), "attribution is kept with the view");
     assert!(placed(&restored).iter().all(|s| s.showing == Showing::Unknown), "a restored view does not know what was served");
     assert!(!private_named(&restored));
+    // And at her next request from the restored view (Codex on #6496 at ba303a6115: save, reload, next request): the
+    // private review is still in her sources, and still nothing she keeps or places names it.
+    let mut next = restored;
+    next.advance(&[&work]);
+    assert!(!private_named(&next), "the next request after a reload names no private block");
+    let private_review = review(5, 11, ReviewOutcome::Failed, Some(7));
+    assert!(placed(&next).iter().all(|s| s.attribution != private_review), "nor is it placed for a reader");
 
     Ok(())
 }
