@@ -37,7 +37,8 @@ impl ServiceModule for VoiceModule {
         // Safety net: detect orphaned sessions (browser crash, lost WebSocket, deploy)
         self.state.resource_lifecycle.spawn_orphan_watchdog();
 
-        super::perception::connect(&self.state)
+        // ServiceModule owns the text boundary. Keep failures typed until here.
+        super::perception::connect(&self.state).map_err(String::from)
     }
 
     async fn handle_command(&self, command: &str, params: Value) -> Result<CommandResult, String> {

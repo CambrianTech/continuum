@@ -110,8 +110,16 @@ pub struct IngestFrame {
 type FrameSink = Box<dyn Fn(IngestFrame) + Send + Sync>;
 static INGEST_SINK: OnceLock<FrameSink> = OnceLock::new();
 
-pub fn install_sink(sink: impl Fn(IngestFrame) + Send + Sync + 'static) -> Result<(), String> {
-    INGEST_SINK.set(Box::new(sink)).map_err(|_| "live perception already installed".to_owned())
+#[derive(Debug, thiserror::Error)]
+pub enum InstallError {
+    #[error("live perception already has a producer")]
+    ProducerTaken,
+    #[error("live perception already has a sink")]
+    SinkTaken,
+}
+
+pub fn install_sink(sink: impl Fn(IngestFrame) + Send + Sync + 'static) -> Result<(), InstallError> {
+    INGEST_SINK.set(Box::new(sink)).map_err(|_| InstallError::SinkTaken)
 }
 
 pub fn try_enqueue(frame: IngestFrame) {

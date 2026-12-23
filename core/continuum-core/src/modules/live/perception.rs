@@ -1,7 +1,7 @@
-//! A bridge publishes a wake when a batch becomes nonempty. Pixels stay in
+//! A bridge publishes a wake when a batch becomes nonempty. JPEGs stay in
 //! native memory. The worker detaches the batch before looking up any viewer.
 use super::VoiceState;
-use crate::media::perception_ingest::{install_sink, FrameIngest, IngestFrame};
+use crate::media::perception_ingest::{install_sink, FrameIngest, IngestFrame, InstallError};
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
@@ -34,10 +34,20 @@ struct Pending {
     frames: Mutex<Batch>,
 }
 
-pub(super) fn connect(voice: &Arc<VoiceState>) -> Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+#[error("live perception initialization failed: {0}")]
+pub(super) struct ConnectError(#[from] InstallError);
+
+impl From<ConnectError> for String {
+    fn from(error: ConnectError) -> Self {
+        error.to_string()
+    }
+}
+
+pub(super) fn connect(voice: &Arc<VoiceState>) -> Result<(), ConnectError> {
     let wake = Mutex::new(
         Source::<Pending>::on(node(), READY, Key::ONE, "live-bridge")
-            .map_err(|taken| format!("{} already has a producer", taken.0 .0))?,
+            .map_err(|_| InstallError::ProducerTaken)?,
     );
     let pending = Arc::new(Pending {
         voice: Arc::downgrade(voice),
@@ -48,9 +58,10 @@ pub(super) fn connect(voice: &Arc<VoiceState>) -> Result<(), String> {
         // after take() gets its own wake even while fan-out is still running.
         let first = pending.frames.lock().offer(frame);
         if first {
-            wake.lock().say_shared(pending.clone());
+            wake.lock().say_shared(Arc::clone(&pending));
         }
-    })
+    })?;
+    Ok(())
 }
 
 /// Node-level ingress evidence. No media, room or participant identity crosses this topic.
@@ -104,6 +115,9 @@ impl Component for Perception {
         let pending = input.value;
         let batch = std::mem::take(&mut *pending.frames.lock());
         let views = batch.latest.len();
+        if views == 0 {
+            return;
+        }
         let superseded = batch.superseded;
         let outcome = self.deliver(&pending, batch);
         ctx.publish(
@@ -134,13 +148,6 @@ impl Perception {
             }
         };
         let mut views_with_viewers = 0;
-        if batch.superseded > 0 {
-            continuum_base::probe!(
-                class = "live.perception.coalesced",
-                superseded = batch.superseded as u64,
-                "newer views arrived before fan-out"
-            );
-        }
         for frame in batch.latest.into_values() {
             let viewers = state.voice_service.video_viewers(&frame.call_id);
             if viewers.is_empty() {
@@ -224,7 +231,7 @@ mod tests {
         for i in 1..=2 {
             assert!(pending.frames.lock().offer(frame("a", "b", i)));
             assert!(!pending.frames.lock().offer(frame("a", "b", i + 1)));
-            source.say_shared(pending.clone());
+            source.say_shared(Arc::clone(&pending));
             let receipt = seen.changed().await.expect("test: worker still owned");
             assert_eq!(
                 *receipt.value,

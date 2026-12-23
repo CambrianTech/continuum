@@ -96,7 +96,7 @@ impl VoiceState {
         let aliases = self
             .legacy_call_aliases
             .lock();
-        aliases.get(id).cloned().unwrap_or_else(|| id.to_string())
+        aliases.get(id).map_or(id, String::as_str).to_owned()
     }
 }
 
