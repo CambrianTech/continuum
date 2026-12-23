@@ -32,6 +32,10 @@ pub(super) enum StoreError {
     Unregistered,
     #[error("persona-blocks {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: std::io::Error },
+    /// Another core holds this store ([`Preserved::at`]). This one starts no engine on it: it would load a
+    /// manifest the holder is about to replace, and its own stop would publish over the holder's and sweep its files.
+    #[error("persona-blocks {}: another core is this store's writer; this one does not start on it", dir.display())]
+    SecondWriter { dir: PathBuf },
     #[error(transparent)]
     Save(#[from] SaveError),
 }
@@ -272,12 +276,9 @@ pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], writ
 /// slab of a (mind, epoch, generation) that `manifest` or `held` carries is kept, whether or not a record of it can
 /// be read, and one of any other stop is removable. A working slab's file is not a sealed one and is never listed.
 ///
-/// Only of a mind `in_custody`, the minds this core holds custody of. The store has no writer lock of its own, only
-/// each mind's (mind_files.rs), so another core beside this one may have sealed a mind of its own and not yet
-/// published: that stop is in no manifest this core has read, and its slabs are not this core's to judge (Codex on
-/// #6543 at 78175944a7). A mind held here from her restore or first stop to this publish had no other writer in that
-/// time, so every stop of hers that still stands is in `manifest` or `held`.
-fn unreferenced(dir: &Path, manifest: &[PreservedMind], held: &[PreservedMind], in_custody: &std::collections::HashMap<uuid::Uuid, continuum_host::durable::Lock>) -> std::io::Result<Vec<PathBuf>> {
+/// Judging a stop that is in no manifest this core read is safe only because this core is the store's one writer
+/// from its load to this sweep (`Preserved::at`): no other core can have sealed a stop here in that time.
+fn unreferenced(dir: &Path, manifest: &[PreservedMind], held: &[PreservedMind]) -> std::io::Result<Vec<PathBuf>> {
     let named: HashSet<String> = manifest.iter().flat_map(PreservedMind::files).collect(); // cold: a publish sweep builds the named set once per stop
     let standing: HashSet<(uuid::Uuid, u64, u64)> = manifest.iter().chain(held).map(|mind| (mind.persona, mind.epoch, mind.generation)).collect(); // cold: as above
     let mut out = Vec::new();
@@ -291,7 +292,7 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind], held: &[PreservedMind], 
         // replaced by an extent of her slab; no manifest names one and this build writes none, so dead runs' leftovers
         // ride the same channel. What cleanup cannot do rides this function's own channel — named, never fatal.
         let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".kept", ".kept.tmp", ".ckpr"].iter().any(|suffix| name.ends_with(suffix));
-        let left_by_another_stop = continuum_persona_llama::SealedName::parse(name).is_some_and(|sealed| in_custody.contains_key(&sealed.persona) && !standing.contains(&(sealed.persona, sealed.epoch, sealed.generation)));
+        let left_by_another_stop = continuum_persona_llama::SealedName::parse(name).is_some_and(|sealed| !standing.contains(&(sealed.persona, sealed.epoch, sealed.generation)));
         if (ours && !named.contains(name)) || left_by_another_stop {
             out.push(path);
         }
@@ -325,6 +326,8 @@ pub(super) struct Preserved {
     /// The minds this core holds custody of, from her restore (or her first stop) to the end of the
     /// process: one OS lock per mind, so two cores never both move her files (mind_files.rs).
     custody: std::collections::HashMap<uuid::Uuid, continuum_host::durable::Lock>,
+    /// This process is the store's one writer while this is held (`Preserved::at`); released when the store is dropped.
+    _writer: continuum_host::durable::Lock,
     /// Entries this core could not read at its resume (another layout, a smaller window): what each of those minds last
     /// had. Every manifest it publishes carries them as they are, beside her newer entry, so their files are never
     /// swept, and a core that can read one resumes her from it (the M5, 2026-12-12 14:02Z: a build that refused four
@@ -342,11 +345,21 @@ impl Preserved {
         Self::at(class.path().to_path_buf())
     }
 
+    /// The store in `dir`, with this process its one writer from here to the end of this value: the lock is taken
+    /// before anything is read, and every load, hand-over rename, manifest save and sweep runs under it. A store has
+    /// one manifest, replaced whole by each publish, and each publish removes what its manifest does not name; two
+    /// cores on one store would each publish over the other and sweep its minds (Codex on #6543). A second opener is
+    /// refused here, typed, before it reads or renames a file, and its engine does not start (driver.rs).
     fn at(dir: PathBuf) -> Result<Self, StoreError> {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
-        Ok(Self { store: Store::at(dir.to_path_buf()), rooms: served_rooms::ServedRooms::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
+        let writer = match continuum_host::durable::lock_path(&dir.join("store.writer"), false) {
+            Ok(lock) => lock,
+            Err(held) if held.kind() == std::io::ErrorKind::WouldBlock => return Err(StoreError::SecondWriter { dir }),
+            Err(source) => return Err(StoreError::Dir { dir, source }),
+        };
+        Ok(Self { _writer: writer, store: Store::at(dir.to_path_buf()), rooms: served_rooms::ServedRooms::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
     }
 
     /// The last complete generation, as loaded at start.
@@ -415,7 +428,7 @@ impl Preserved {
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
-        let unnamed = match unreferenced(&self.dir, &self.last, &self.held, &self.custody) {
+        let unnamed = match unreferenced(&self.dir, &self.last, &self.held) {
             Ok(unnamed) => unnamed,
             Err(listing) => return Ok(vec![(self.dir.clone(), listing)]), // cold: a store directory that would not list
         };
@@ -455,6 +468,7 @@ mod tests {
         assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
 
         // the next life resumes generation one in room A, works in room B, and its stop publishes and cleans up
+        drop(preserved); // that core closed: the store has one writer at a time
         let mut next = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
         next.remember(&[entry(first)]);
         assert_eq!(next.rooms.room(her), Some(a), "her resumed blocks are in the room they were published with");
@@ -466,6 +480,7 @@ mod tests {
         assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
         assert!(!next.path(&first.record(her)).exists(), "the first generation's blocks were swept");
 
+        drop(next); // that core closed: the store has one writer at a time
         let mut last = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
         let loaded = last.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "the manifest loads: {}", loaded.describe());
@@ -482,47 +497,69 @@ mod tests {
     // forever (538 files, 255 GB allocated, 42 stops), because the sweep matched a `.kept` suffix a sealed slab's name
     // does not end with. And the other way: a sweep taking a slab of a standing generation (written, carried
     // unwritten, or held because its record could not be read), a working slab's file, or a file that is not ours.
-    // And between two cores on one store (Codex on #6543): core A has sealed its mind's slabs and not yet published;
-    // core B, holding another mind, publishes and sweeps. A's stop is in no manifest B read, and its slabs stay.
     #[test]
-    fn a_sealed_slab_goes_with_its_stop_only_for_a_mind_this_core_holds() {
+    fn a_sealed_slab_goes_with_its_stop_and_never_while_its_generation_stands() {
         let sealed_at = |persona: u128, epoch: u64, generation: u64, slab: u32| format!("{}", continuum_persona_llama::SealedName { persona: uuid::Uuid::from_u128(persona), epoch, generation, slab });
         let sealed = |persona: u128, generation: u64, slab: u32| sealed_at(persona, 1, generation, slab);
         let at = |persona: u128, generation: u64| PreservedMind { generation, ..mind(persona, &format!("{persona}.{generation}.cpb")) };
         let dir = tempfile::tempdir().expect("test: a directory"); // expect: the test's own precondition
-        let served = ServedModel { model: "m".into() };
-        let mut b = Preserved::at(dir.path().to_path_buf()).expect("test: core B's store"); // expect: the test's own precondition
-        let mut a = Preserved::at(dir.path().to_path_buf()).expect("test: core A's store"); // expect: the test's own precondition
-        // B holds minds 1, 2 and 3; A holds mind 5 and has sealed her stop 6, unpublished. Mind 4 is held by no one.
-        for hers in [1, 2, 3] {
-            b.take_custody(uuid::Uuid::from_u128(hers)).expect("test: B takes her"); // expect: the test's own precondition
-        }
-        a.take_custody(uuid::Uuid::from_u128(5)).expect("test: A takes her"); // expect: the test's own precondition
-        // B's standing entries: written this stop (mind 1 at 9), carried unwritten (mind 2 at 4), held unreadable (mind 3 at 2)
-        b.hold(at(3, 2));
-        let manifest = [at(1, 9), at(2, 4), at(3, 2)];
-        let stay = [sealed(1, 9, 0), sealed(1, 9, 1), sealed(2, 4, 0), sealed(3, 2, 7), sealed(5, 6, 0), sealed(4, 9, 0), format!("{}.1.kept.0", uuid::Uuid::from_u128(1)), format!("{}.1.kept.8.0.tmp", uuid::Uuid::from_u128(1))];
-        // of B's own minds: an older stop, an interrupted stop newer than the manifest, another epoch
-        let go = [sealed(1, 8, 0), sealed(2, 5, 0), sealed_at(1, 2, 9, 0)];
+        // written this stop (mind 1 at 9), carried unwritten from an older stop (mind 2 at 4), held unreadable (mind 3 at 2)
+        let (manifest, held) = ([at(1, 9), at(2, 4)], [at(3, 2)]);
+        let stay = [sealed(1, 9, 0), sealed(1, 9, 1), sealed(2, 4, 0), sealed(3, 2, 7), format!("{}.1.kept.0", uuid::Uuid::from_u128(1)), format!("{}.1.kept.8.0.tmp", uuid::Uuid::from_u128(1))];
+        // an older stop of a written mind, an interrupted stop newer than the manifest, another epoch, a mind in no entry
+        let go = [sealed(1, 8, 0), sealed(2, 5, 0), sealed_at(1, 2, 9, 0), sealed(4, 9, 0)];
         for name in stay.iter().chain(&go).map(String::as_str).chain(["notes.txt"]) {
             std::fs::write(dir.path().join(name), b"rows").expect("test: write"); // expect: the test's own precondition
         }
-        for mind in &manifest {
-            std::fs::write(b.path(&mind.record), b"record").expect("test: write"); // expect: the test's own precondition
-            std::fs::write(b.path(&mind.tokens.name), b"tokens").expect("test: write"); // expect: the test's own precondition
-        }
-        let unremoved = b.publish(&served, &manifest).expect("test: B publishes"); // expect: the test's own precondition
-        assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
+        let listed = unreferenced(dir.path(), &manifest, &held).expect("test: the store lists"); // expect: the test's own precondition
+        let is_listed = |name: &str| listed.iter().any(|path| path.file_name().and_then(|file| file.to_str()) == Some(name));
         for name in &go {
-            assert!(!dir.path().join(name).exists(), "a slab of a stop none of B's standing entries carries goes: {name}");
+            assert!(is_listed(name), "a slab of a stop no standing entry carries goes: {name}");
         }
         for name in stay.iter().map(String::as_str).chain(["notes.txt"]) {
-            assert!(dir.path().join(name).exists(), "this one stays: {name}");
+            assert!(!is_listed(name), "this one stays: {name}");
         }
-        // A's stop then publishes its own mind: her sealed slab is hers, standing, and still there to restore from
-        std::fs::write(a.path(&at(5, 6).record), b"record").expect("test: write"); // expect: the test's own precondition
-        a.publish(&served, &[at(5, 6)]).expect("test: A publishes"); // expect: the test's own precondition
-        assert!(dir.path().join(sealed(5, 6, 0)).exists(), "A's own standing slab outlives both publishes");
+        assert_eq!(listed.len(), go.len(), "and nothing else is listed: {listed:?}");
+    }
+
+    // what this catches (Codex on #6543): two cores on one store. Each would load the manifest, publish its own over
+    // the other's and sweep the files its manifest does not name, so the later stop deletes the earlier one's minds.
+    // The second opener is refused before it reads or renames anything; once the first has closed, the next opener
+    // finds the whole generation the first published: its manifest, and every record, token history and sealed slab.
+    #[test]
+    fn a_store_has_one_writer_and_the_next_finds_all_it_published() {
+        let dir = tempfile::tempdir().expect("test: a directory"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let at = |persona: u128, generation: u64| PreservedMind { generation, ..mind(persona, &format!("{persona}.{generation}.cpb")) };
+        let slab = |persona: u128, generation: u64| format!("{}", continuum_persona_llama::SealedName { persona: uuid::Uuid::from_u128(persona), epoch: 1, generation, slab: 0 });
+        let manifest = [at(1, 9), at(2, 4)];
+        let mut first = Preserved::at(dir.path().to_path_buf()).expect("test: the first core opens the store"); // expect: the test's own precondition
+        // a true contender: another open of the same directory while the first is alive, in a thread of its own
+        let contended = dir.path().to_path_buf();
+        let second = std::thread::spawn(move || Preserved::at(contended).map(|_| ())).join().expect("test: the contender ran"); // expect: the test's own precondition
+        assert!(matches!(second, Err(StoreError::SecondWriter { .. })), "the second opener is refused, typed: {second:?}");
+        for mind in &manifest {
+            for name in [mind.record.as_str(), mind.tokens.name.as_str(), slab(mind.persona.as_u128(), mind.generation).as_str()] {
+                std::fs::write(first.path(name), b"hers").expect("test: write"); // expect: the test's own precondition
+            }
+        }
+        std::fs::write(first.path(&slab(1, 8)), b"an older stop's").expect("test: write"); // expect: the test's own precondition
+        let unremoved = first.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
+        assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
+        // still refused while the first lives, after its publish
+        assert!(matches!(Preserved::at(dir.path().to_path_buf()), Err(StoreError::SecondWriter { .. })), "held to the end of the first");
+        drop(first); // the first core closes: its process releases the store
+        let next = Preserved::at(dir.path().to_path_buf()).expect("test: the next core opens it"); // expect: the test's own precondition
+        let loaded = next.store.load(&Singleton, &served);
+        assert!(matches!(loaded, Loaded::Matched(_)), "the manifest loads: {}", loaded.describe());
+        let Loaded::Matched(loaded) = loaded else { return };
+        assert_eq!(loaded.0, manifest, "the whole generation the first published");
+        for mind in &manifest {
+            for name in [mind.record.as_str(), mind.tokens.name.as_str(), slab(mind.persona.as_u128(), mind.generation).as_str()] {
+                assert!(next.path(name).exists(), "hers is there to restore from: {name}");
+            }
+        }
+        assert!(!next.path(&slab(1, 8)).exists(), "and the older stop's slab went with it");
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
@@ -543,6 +580,7 @@ mod tests {
         assert_ne!(first.record(uuid::Uuid::from_u128(1)), second.record(uuid::Uuid::from_u128(1)), "a new generation never overwrites a named file");
         std::fs::write(preserved.path(&second.record(uuid::Uuid::from_u128(1))), b"generation two").expect("test: write"); // expect: the test's own precondition
 
+        drop(preserved); // that core closed: the store has one writer at a time
         let reopened = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
         let loaded = reopened.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "the last manifest loads: {}", loaded.describe());
@@ -600,6 +638,7 @@ mod tests {
 
         // the smaller boot: her manifest loads, her read is refused, so she never enters the warm
         // table; the stop before her next turn writes nobody
+        drop(saved_at); // that core closed: the store has one writer at a time
         let mut refused_at = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
         let loaded = refused_at.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "her manifest loads: {}", loaded.describe());
@@ -610,6 +649,7 @@ mod tests {
         assert!(unremoved.is_empty(), "{unremoved:?}");
 
         // the boot that fits her
+        drop(refused_at); // that core closed: the store has one writer at a time
         let fits = Preserved::at(dir.path().to_path_buf()).expect("test: reopen"); // expect: the test's own precondition
         let back = fits.store.load(&Singleton, &served);
         assert!(matches!(back, Loaded::Matched(_)), "her manifest loads: {}", back.describe());
