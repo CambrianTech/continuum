@@ -35,6 +35,8 @@ mod busy;
 pub use busy::{Doing, Work, ENGINE_WORK};
 pub(crate) use admission::Capacity;
 mod transition;
+mod turn_stream;
+pub use turn_stream::TurnStream;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
@@ -273,11 +275,9 @@ pub struct TurnRequest {
     pub response_tx: tokio::sync::mpsc::UnboundedSender<TokenEvent>,
     /// How much her mind needs this turn: the lane ranks by it (driver/lane.rs).
     pub urgency: continuum_sage::component::Urgency,
-    /// The stream of a mind this turn continues (her own, or her mind room's for private thinking): the engine keeps
-    /// each stream's blocks, held view and preserved files, and switches between them by pointer; the stream says whose
-    /// it is and whether it is private. `None` is a one-off (a probe, a test rig): it runs as a mind of its own and its
-    /// blocks are released when the turn ends.
-    pub stream: Option<continuum_base::mind_room::Stream>,
+    /// What this turn continues ([`TurnStream`]): a resident's stream, whose blocks, held view and preserved files the
+    /// engine keeps and switches by pointer, or nothing (a one-off).
+    pub stream: TurnStream,
     /// The submitted request's identity, carried through every transition this turn reports, so a
     /// stall says how far it got, and what her answered turn is marked by.
     pub request: RequestId,

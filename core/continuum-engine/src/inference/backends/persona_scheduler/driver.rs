@@ -116,6 +116,15 @@ enum Tenure {
     OneOff,
 }
 
+impl From<super::TurnStream> for Tenure {
+    fn from(stream: super::TurnStream) -> Self {
+        match stream {
+            super::TurnStream::Resident(_) => Self::Resident,
+            super::TurnStream::OneOff => Self::OneOff,
+        }
+    }
+}
+
 mod arrival;
 mod compute_watch;
 mod ending;

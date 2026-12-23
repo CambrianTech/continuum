@@ -13,7 +13,7 @@ impl Driver<'_, '_> {
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
     /// refused copy-out keeps the occupant's stream bound: the next mind waits, and the copy-out is
     /// retried at the start of the next turn.
-    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
+    pub(super) fn switch_to(&mut self, id: PersonaId, tenure: Tenure) -> Result<(), TurnError> {
         self.retire_previous()?;
         self.release_finished_one_off()?;
         if self.engine.active() == Some(id) {
@@ -29,7 +29,6 @@ impl Driver<'_, '_> {
             None => {
                 let first = MindId { persona: id, epoch: Epoch(1) };
                 let blocks = self.engine.blocks_for(first)?;
-                let tenure = if one_off { Tenure::OneOff } else { Tenure::Resident };
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: (), decode: tenure })
             }
         };
@@ -105,11 +104,11 @@ impl Driver<'_, '_> {
 
     /// Report that `turn` reached `at`; its record stage writes it.
     pub(super) fn transition(&mut self, turn: &Turn, at: transition::At) {
-        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request, persona: turn.id.0, one_off: turn.one_off, at }));
+        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request, persona: turn.id.0, one_off: turn.tenure() == Tenure::OneOff, at }));
     }
 
     pub(super) fn finish_one_off(&mut self, turn: &Turn) {
-        if turn.one_off {
+        if turn.tenure() == Tenure::OneOff {
             self.parked.remove(&turn.id);
             self.live_one_offs.remove(&turn.id);
             self.lane.observe(Observation::Left { mind: turn.id });
@@ -155,8 +154,8 @@ impl Driver<'_, '_> {
     /// Attribute what the active mind holds to her in the footprint registry: her own footprint
     /// (tokens, checkpoint) and her blocks in the context, each asked of its owner (one-offs are not
     /// attributed).
-    pub(super) fn report_footprint(&mut self, id: PersonaId, one_off: bool) {
-        if one_off {
+    pub(super) fn report_footprint(&mut self, id: PersonaId, tenure: Tenure) {
+        if tenure == Tenure::OneOff {
             return;
         }
         let Some(her) = self.engine.active_mut().filter(|her| her.id() == id) else { return };

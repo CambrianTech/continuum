@@ -8,7 +8,6 @@ use super::*;
 pub(super) struct Turn {
     pub(super) req: TurnRequest,
     pub(super) id: PersonaId,
-    pub(super) one_off: bool,
     pub(super) prompt: std::sync::Arc<[i32]>,
     /// Where her blocks ended when this act followed a generation of hers: she must still hold through it when bound.
     pub(super) seam: Option<usize>,
@@ -35,7 +34,12 @@ impl Turn {
     /// Whose turn this is, whichever stream of hers it continues: her learning is hers, not a stream's. `None` for
     /// a one-off.
     pub(super) fn owner(&self) -> Option<PersonaId> {
-        self.req.stream.map(|stream| PersonaId(stream.owner()))
+        self.req.stream.resident().map(|stream| PersonaId(stream.owner()))
+    }
+
+    /// How long her blocks stay: a resident's are parked between turns, a one-off's end with this turn.
+    pub(super) fn tenure(&self) -> Tenure {
+        self.req.stream.into()
     }
 }
 
