@@ -95,14 +95,29 @@ pub fn micro_batch(model: &crate::model_registry::types::Model) -> u32 {
 /// another model's conservative curve is not this model's measurement. With no own rate at all, a class with a measured watchdog
 /// starts from the batch MEASURED to pass there ([`crate::inference::micro_batch_sizing::safe_start_batch`]), never from the ceiling:
 /// a cold start is when the 12-05 IntelMac timeout happened, and a rate that only switches on after four fresh samples cannot save it.
-/// Classes without a measured bound take `batch` unchanged.
+/// Classes without a measured bound take `batch` unchanged — and consult no rate AT ALL for them (card dcbcb741):
+/// [`crate::inference::prefill_rate::measured_rate_for`] lazily loads the persisted-rate file on first call and takes its mutex,
+/// work that is thrown away at once on a class whose bound is `None`.
 fn watchdog_lowered(batch: u32, model_id: &str) -> u32 {
-    let rate = crate::inference::prefill_rate::measured_rate_for(model_id);
-    let own_tps = match rate.source {
-        crate::inference::prefill_rate::RateSource::Fresh | crate::inference::prefill_rate::RateSource::Stale => rate.tps,
-        _ => None, // Conservative is another model's curve; None is no evidence — both fall to the safe start
-    };
-    crate::inference::micro_batch_sizing::launch_batch_for(batch, own_tps, detect_device_class())
+    watchdog_lowered_with(batch, detect_device_class(), || {
+        let rate = crate::inference::prefill_rate::measured_rate_for(model_id);
+        match rate.source {
+            crate::inference::prefill_rate::RateSource::Fresh | crate::inference::prefill_rate::RateSource::Stale => rate.tps,
+            _ => None, // Conservative is another model's curve; None is no evidence — both fall to the safe start
+        }
+    })
+}
+
+/// The same lowering with this node's device class and the model's own-rate lookup injected: the class gate runs FIRST, so a class
+/// without a measured command-buffer bound never touches the rate store (card dcbcb741). Pure seam — both halves are pinned below.
+fn watchdog_lowered_with<F>(batch: u32, device_class: crate::inference::micro_batch_sizing::DeviceClass, own_rate: F) -> u32
+where
+    F: FnOnce() -> Option<f64>,
+{
+    if crate::inference::micro_batch_sizing::watchdog_bound_secs(device_class).is_none() {
+        return batch; // no measured command-buffer watchdog on this class: the ceiling governs, and the rate store is not touched at all
+    }
+    crate::inference::micro_batch_sizing::launch_batch_for(batch, own_rate(), device_class)
 }
 
 impl Loaded {
@@ -447,5 +462,41 @@ impl crate::inference::learning::LearnPort for InProcessEngine {
             Some(port) => port.tell(learning),
             None => Err(crate::inference::learning::Unavailable { returned: learning }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::watchdog_lowered_with;
+    use crate::inference::micro_batch_sizing::DeviceClass;
+
+    // what this catches: the rate store being consulted for a class that has no bound to impose (card dcbcb741) —
+    // measured_rate_for lazily loads the persisted-rate file on first call and takes its mutex, work launch_batch_for
+    // would discard at once. If the gate is ever reordered back behind the lookup, the flag fires here.
+    #[test]
+    fn a_class_without_a_bound_never_consults_the_rate() {
+        for class in [DeviceClass::MetalAppleSilicon, DeviceClass::Cuda, DeviceClass::Cpu] {
+            let consulted = std::cell::Cell::new(false);
+            let batch = watchdog_lowered_with(2048, class, || {
+                consulted.set(true);
+                Some(20.0) // a rate that WOULD bound the batch if the gate ever ran
+            });
+            assert_eq!(batch, 2048, "the ceiling governs unchanged on {class:?}");
+            assert!(!consulted.get(), "the rate store was touched for a class with no measured bound ({class:?})");
+        }
+    }
+
+    // what this catches: the early return swallowing a BOUNDED class — IntelMac's own-rate formula must still lower.
+    #[test]
+    fn a_class_with_a_bound_still_lowers_by_its_own_rate() {
+        let batch = watchdog_lowered_with(2048, DeviceClass::MetalIntelMac, || Some(20.0));
+        assert_eq!(batch, 977, "floor(44 / (0.9 * 0.05)) — the number micro_batch_sizing's own tests pin");
+    }
+
+    // what this catches: a cold bounded start reading absence as "ceiling governs" — the 12-05 IntelMac timeout's shape.
+    #[test]
+    fn a_class_with_a_bound_and_no_rate_starts_at_the_safe_start() {
+        let batch = watchdog_lowered_with(2048, DeviceClass::MetalIntelMac, || None);
+        assert_eq!(batch, 512, "the batch measured to pass governs first launches");
     }
 }
