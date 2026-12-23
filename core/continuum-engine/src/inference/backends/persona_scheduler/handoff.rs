@@ -20,8 +20,10 @@ pub(super) struct Handoff<T> {
 }
 
 struct Engines<T> {
-    /// The last engine spawned: its queue, held weakly (it lives while a handle of it does), and its thread.
-    last: Option<(WeakUnboundedSender<T>, JoinHandle<()>)>,
+    /// Every engine spawned whose end no start has waited for yet: its queue, held weakly (it lives while a handle of
+    /// it does), and its thread. More than one when a start ran beside a live engine: the one that is the store's
+    /// writer is among them whichever it is, and its thread is kept until its own close is waited for.
+    spawned: Vec<(WeakUnboundedSender<T>, JoinHandle<()>)>,
     /// The last engine that started (its store open, its minds resumed): the one a stop suspends.
     started: Option<WeakUnboundedSender<T>>,
 }
@@ -39,7 +41,7 @@ pub(super) struct Starting<'a, T> {
 
 impl<T> Handoff<T> {
     pub(super) const fn new() -> Self {
-        Self { starting: parking_lot::Mutex::new(()), engines: parking_lot::Mutex::new(Engines { last: None, started: None }) }
+        Self { starting: parking_lot::Mutex::new(()), engines: parking_lot::Mutex::new(Engines { spawned: Vec::new(), started: None }) }
     }
 
     /// Begin a start: the one start in progress from here. A start already in progress is waited for (its own end
@@ -60,29 +62,30 @@ impl<T> Handoff<T> {
 }
 
 impl<T> Starting<'_, T> {
-    /// Wait for the last engine's thread to end when every handle of it is gone: it is closing, or has, and its end
-    /// is the event. An engine that still has a handle (serving, or itself still starting) is not waited for.
-    pub(super) fn after_a_leaving_engine(&self) -> Result<(), LastEnginePanicked> {
+    /// Wait for the end of every engine that is leaving: one no handle of which is left, so it is closing, or has, and
+    /// its thread's end is the event. An engine that still has a handle (serving, or itself still starting) is kept
+    /// and not waited for. All of them, never only the newest: the store's writer may be an older one (Codex on #6543
+    /// at 8c5616c0: A wrote the store, B spawned beside it and was refused, and a start after A was dropped waited
+    /// for B alone while A was still closing).
+    pub(super) fn after_leaving_engines(&self) -> Result<(), LastEnginePanicked> {
         let leaving = {
             let mut engines = self.of.engines.lock();
-            match engines.last.take() {
-                Some((alive, thread)) if alive.upgrade().is_some() => {
-                    engines.last = Some((alive, thread));
-                    None
-                }
-                Some((_gone, thread)) => Some(thread),
-                None => None,
+            let (live, leaving): (Vec<_>, Vec<_>) = std::mem::take(&mut engines.spawned).into_iter().partition(|(alive, _)| alive.upgrade().is_some());
+            engines.spawned = live;
+            leaving
+        }; // the wait is outside the lock: a leaving engine and a stop still reach this owner
+        let mut whole = Ok(());
+        for (_gone, thread) in leaving {
+            if thread.join().is_err() {
+                whole = Err(LastEnginePanicked); // every one is still waited for
             }
-        }; // the wait is outside the lock: the leaving engine and a stop still reach this owner
-        match leaving.map(JoinHandle::join) {
-            Some(Err(_panic)) => Err(LastEnginePanicked),
-            Some(Ok(())) | None => Ok(()),
         }
+        whole
     }
 
     /// This start's engine exists: its queue and its thread are the last engine's from here.
     pub(super) fn spawned(self, alive: WeakUnboundedSender<T>, thread: JoinHandle<()>) {
-        self.of.engines.lock().last = Some((alive, thread));
+        self.of.engines.lock().spawned.push((alive, thread));
     }
 }
 
@@ -95,19 +98,60 @@ mod tests {
     /// An engine as this owner sees one: a thread that lives until its last handle is dropped, then closes. It says it
     /// started only when `start` is released, so a test can hold it in its startup.
     fn engine(handoff: &'static Handoff<()>, start: std::sync::mpsc::Receiver<()>, closed: Arc<AtomicBool>) -> UnboundedSender<()> {
+        let (close, may_close) = std::sync::mpsc::channel();
+        drop(close); // nothing holds its close
+        engine_closing_on(handoff, start, may_close, closed)
+    }
+
+    /// The same, whose close waits until `may_close` is released or dropped: an engine paused inside its close, its
+    /// store still locked.
+    fn engine_closing_on(handoff: &'static Handoff<()>, start: std::sync::mpsc::Receiver<()>, may_close: std::sync::mpsc::Receiver<()>, closed: Arc<AtomicBool>) -> UnboundedSender<()> {
         let (handle, mut requests) = tokio::sync::mpsc::unbounded_channel::<()>();
         let (alive, stop_target) = (handle.downgrade(), handle.downgrade());
         let starting = handoff.begin();
-        starting.after_a_leaving_engine().expect("test: the last engine ended whole"); // expect: the test's own precondition
+        starting.after_leaving_engines().expect("test: the last engine ended whole"); // expect: the test's own precondition
         let thread = std::thread::spawn(move || {
             if start.recv().is_ok() {
                 handoff.started(stop_target);
             }
             while requests.blocking_recv().is_some() {}
+            may_close.recv().ok();
             closed.store(true, Ordering::SeqCst); // its close: the last thing it does
         });
         starting.spawned(alive, thread);
         handle
+    }
+
+    // what this catches (Codex on #6543 at 8c5616c0): the store's actual writer forgotten. A is the writer; B is
+    // spawned beside it (and would be refused the store) and stays held; A is dropped and pauses inside its close,
+    // its store still locked. C's start must wait for A's close, though A is not the newest engine, and must not wait
+    // for B, which is alive.
+    #[test]
+    fn a_start_waits_for_an_older_engine_still_closing_beside_a_newer_live_one() {
+        static HANDOFF: Handoff<()> = Handoff::new();
+        let (closed_a, closed_b, closed_c) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (start_a, a_starts) = std::sync::mpsc::channel();
+        let (release_a, a_may_close) = std::sync::mpsc::channel();
+        let a = engine_closing_on(&HANDOFF, a_starts, a_may_close, Arc::clone(&closed_a));
+        start_a.send(()).expect("test: A starts"); // expect: the test's own precondition
+        let (_start_b, b_starts) = std::sync::mpsc::channel();
+        let b = engine(&HANDOFF, b_starts, Arc::clone(&closed_b));
+        drop(a); // A's last handle: it enters its close and pauses there
+        let (c_began, c_has_begun) = std::sync::mpsc::channel();
+        let closed = Arc::clone(&closed_c);
+        let c_start = std::thread::spawn(move || {
+            let (_start_c, c_starts) = std::sync::mpsc::channel();
+            let c = engine(&HANDOFF, c_starts, closed);
+            c_began.send(()).ok();
+            c
+        });
+        assert!(c_has_begun.try_recv().is_err(), "C's start is held while A is still closing");
+        assert!(!closed_a.load(Ordering::SeqCst));
+        release_a.send(()).expect("test: A finishes its close"); // expect: the test's own precondition
+        c_has_begun.recv().expect("test: C's start then proceeds"); // expect: the test's own precondition
+        assert!(closed_a.load(Ordering::SeqCst), "it proceeded on A's close");
+        assert!(!closed_b.load(Ordering::SeqCst), "and never waited for B, which is alive");
+        drop((b, c_start.join().expect("test: C's start ended"))); // expect: the test's own precondition
     }
 
     // what this catches (Codex on #6543 at a782474ece, bc7e9151): the stop's target keeping a dropped engine alive so
@@ -156,7 +200,7 @@ mod tests {
             std::thread::yield_now(); // C's thread reaches its start
         }
         drop(c);
-        HANDOFF.begin().after_a_leaving_engine().expect("test: C ended whole"); // expect: the test's own precondition
+        HANDOFF.begin().after_leaving_engines().expect("test: C ended whole"); // expect: the test's own precondition
         assert!(closed_c.load(Ordering::SeqCst) && HANDOFF.suspends().is_none(), "ended: waited for, and no stop's target");
     }
 }

@@ -471,7 +471,7 @@ impl Scheduler {
         let runtime = tokio::runtime::Handle::current();
         // one start at a time, and after an engine that is leaving has ended: it was its store's writer (handoff.rs)
         let starting = ENGINES.begin();
-        starting.after_a_leaving_engine().map_err(SchedulerError::LastEngine)?;
+        starting.after_leaving_engines().map_err(SchedulerError::LastEngine)?;
         let alive = request_tx.downgrade();
         let thread = std::thread::Builder::new()
             .name("persona-scheduler".to_string())
