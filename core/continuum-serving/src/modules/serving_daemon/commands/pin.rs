@@ -234,9 +234,9 @@ mod tests {
         }
     }
 
-    /// A fit-checker that returns a fixed verdict regardless of the model.
-    fn fixed_fit(verdict: PinFit) -> PinFitChecker {
-        Arc::new(move |_m| verdict.clone())
+    /// A fit-checker that returns the same verdict for every model, built fresh per call.
+    fn fixed_fit(verdict: impl Fn() -> PinFit + Send + Sync + 'static) -> PinFitChecker {
+        Arc::new(move |_m| verdict())
     }
 
     fn build(
@@ -279,7 +279,7 @@ mod tests {
     async fn unknown_model_is_not_found() {
         let (catalog, _id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit::Evaluated {
+            fixed_fit(|| PinFit::Evaluated {
                 plan: plan(true),
                 weights_bytes: 0,
                 budget_bytes: 0,
@@ -310,7 +310,7 @@ mod tests {
     async fn model_that_wont_fit_is_denied() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit::Evaluated {
+            fixed_fit(|| PinFit::Evaluated {
                 plan: plan(false),
                 weights_bytes: 30_000_000_000,
                 budget_bytes: 8_000_000_000,
@@ -335,7 +335,7 @@ mod tests {
     async fn not_downloaded_is_denied() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit::NoFootprint {
+            fixed_fit(|| PinFit::NoFootprint {
                 budget_bytes: 8_000_000_000,
             }),
             catalog,
@@ -356,7 +356,7 @@ mod tests {
     async fn fitting_model_is_pinned() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit::Evaluated {
+            fixed_fit(|| PinFit::Evaluated {
                 plan: plan(true),
                 weights_bytes: 4_000_000_000,
                 budget_bytes: 40_000_000_000,
