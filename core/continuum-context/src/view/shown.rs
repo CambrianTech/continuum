@@ -41,6 +41,14 @@ pub struct Shown {
     pub uncovered: u32,
 }
 
+/// Whether a block shows its occurrence to the engine for the first time ([`Served::showing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Showing {
+    First,
+    Again,
+    Unknown,
+}
+
 /// What the engine has served of her view.
 #[derive(Clone, Debug, Default)]
 pub(super) enum Served {
@@ -80,6 +88,21 @@ impl Served {
     pub(super) fn served_before<T: Block>(&self, event: &Event<T>) -> bool {
         let Self::Through { before, .. } = self else { return false };
         event.element.is_some_and(|element| before.occurrences.contains(&element))
+    }
+
+    /// Whether the block at `at`, `event`, shows its occurrence for the first time. `Again`: served earlier in this
+    /// epoch, or laid down again in the bytes it was served in before the start (replay). `Unknown`: an occurrence served
+    /// before in other bytes, or a view whose serving is unknown. The one owner of this judgement: what a prompt shows
+    /// for the first time ([`View::shown`]) and what it shows of feedback ([`View::attributed`]) both read it.
+    pub(super) fn showing<T: Block>(&self, at: usize, event: &Event<T>) -> Showing {
+        let Self::Through { events, before } = self else { return Showing::Unknown };
+        if at < *events || before.bytes.contains(&fingerprint(&event.source, &event.text)) {
+            return Showing::Again;
+        }
+        match event.element {
+            Some(element) if !before.occurrences.contains(&element) => Showing::First,
+            _ => Showing::Unknown,
+        }
     }
 
     /// What a start carries over: nothing of the new epoch is served yet, and what `old` served stands as served
@@ -123,26 +146,19 @@ impl<T: Block> View<T> {
         let events = self.epoch.events();
         let head = self.epoch.head_len();
         let placed = view_messages == head + events.len();
-        let (from, before) = match &self.served {
-            Served::Unknown => (0, None),
-            Served::Through { events, before } => (*events, Some(before)),
+        let from = match &self.served {
+            Served::Unknown => 0,
+            Served::Through { events, .. } => *events,
         };
         for (at, event) in events.iter().enumerate().skip(from) {
             let Some(element) = event.element else { continue };
             if event.retired || event.source.source() == LOG || !listed(&event.level) {
                 continue;
             }
-            let Some(before) = before else {
-                shown.uncovered += 1;
-                continue;
-            };
-            if before.bytes.contains(&fingerprint(&event.source, &event.text)) {
-                continue; // laid down again as it was served
-            }
-            let messages = one(head + at).filter(|_| placed && !before.occurrences.contains(&element));
-            match messages {
-                Some(messages) => shown.new.push(NewOccurrence { messages, element, version: Some(event.version) }),
-                None => shown.uncovered += 1,
+            match (self.served.showing(at, event), one(head + at).filter(|_| placed)) {
+                (Showing::Again, _) => {} // laid down again as it was served
+                (Showing::First, Some(messages)) => shown.new.push(NewOccurrence { messages, element, version: Some(event.version) }),
+                (Showing::First, None) | (Showing::Unknown, _) => shown.uncovered += 1,
             }
         }
         shown

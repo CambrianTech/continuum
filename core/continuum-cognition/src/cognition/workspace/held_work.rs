@@ -97,6 +97,8 @@ pub enum ChangesUnread {
 /// The newest verdict on a submission, with the reviewer's own words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmissionVerdict {
+    /// The judgement's identity on the board: what her view attributes the reviewer's words to.
+    pub review: airc_work::WorkReviewId,
     pub reviewer: airc_core::PeerId,
     pub outcome: airc_work::WorkReviewOutcome,
     pub evidence: Option<String>,
