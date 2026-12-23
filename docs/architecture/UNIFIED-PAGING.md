@@ -1170,7 +1170,12 @@ The pool may take a recorded tree **whole** only when all of these hold:
    executing an image under the tree;
 4. the record's instance matches the event's, and the target on disk is the one the record names.
 
-If exclusive access cannot be demonstrated, nothing is removed whole.
+If exclusive access cannot be demonstrated, nothing is removed whole. A build started by hand with
+`CARGO_TARGET_DIR` pointed at a recorded target holds no lease, and one that starts a fresh profile holds no existing
+Cargo lock either: it bypasses both. So wherever a writer outside continuum's preparation is possible, the pool does
+not claim exclusive access and does not take the tree whole. Open, to settle in the first code PR: what makes an
+external writer impossible for a recorded target (rather than merely unseen), and until that has an answer the
+whole-tree rung stays off.
 
 A missing path, a `CACHEDIR.TAG`, an old mtime or an unknown card proves none of these: the tree then keeps today's
 ladder (incremental state, then debug output, release inputs retained), exactly as an unrecorded tree does. Nothing a
@@ -1186,6 +1191,8 @@ commit the superproject pins, and the recorded target. This is repo-specific and
 - reclaim against a re-claim, and against the same path made again: the new instance's record never matches the old
   tree's event;
 - a build that starts a profile the tree did not have while reclaim is deciding: the lease refuses one of them;
+- a hand build that starts a fresh profile in a recorded target, holding neither the lease nor any existing lock:
+  nothing is taken whole;
 - a retirement event that never arrives (lost, or airc stopped between removal and publish): no evidence, so the tree
   keeps its ladder, and the event's later arrival is what opens it;
 - two records naming one target: refused at allocation;
