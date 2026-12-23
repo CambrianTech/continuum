@@ -141,7 +141,7 @@ use super::*;
     // SURVIVE the next checkpoint. `snapshot()` writes `acting_card: None` and the writer
     // stamps the ambient root; with her hands unheld and the board unseen, that wrote None
     // and a second restart forgot the comparison. Restore → unknown → save → restore must
-    // carry the same card; once the board has answered (take), the next save stamps the
+    // carry the same card; once the board has answered, the next save stamps the
     // ambient root again.
     #[test]
     pub(super) fn an_unanswered_belief_survives_the_next_checkpoint() {
@@ -155,10 +155,10 @@ use super::*;
         snap.acting_card = Some(believed);
         let woke = WorkingMemory::new(8);
         woke.restore(snap);
-        assert_eq!(woke.peek_restored_acting_card(), Some(believed));
+        assert_eq!(woke.unanswered_claim(), Some(believed));
         // The board is unseen this lifetime (Unknown keeps the belief); hands unheld, so
         // the ambient root is None. The periodic checkpoint runs.
-        woke.note_claim_gone(believed, crate::cognition::working_memory::ClaimGone::Unknown);
+        woke.board_answered(believed, crate::cognition::working_memory::BoardSays::Unseen);
         assert_eq!(acting_card_of(persona), None, "fixture premise: hands unheld");
         save_volatile(persona, SaveReason::Seam, None, &woke, None).unwrap();
         let persisted = load_volatile(persona).unwrap().expect("checkpoint written");
@@ -166,9 +166,9 @@ use super::*;
         // Second restart: the comparison is still pending.
         let again = WorkingMemory::new(8);
         again.restore(persisted.wm);
-        assert_eq!(again.peek_restored_acting_card(), Some(believed));
+        assert_eq!(again.unanswered_claim(), Some(believed));
         // The board answers: consumed. The next checkpoint stamps the ambient root (None here).
-        again.take_restored_acting_card();
+        again.board_answered(believed, crate::cognition::working_memory::BoardSays::Hers);
         save_volatile(persona, SaveReason::Seam, None, &again, None).unwrap();
         let settled = load_volatile(persona).unwrap().expect("checkpoint written");
         assert_eq!(settled.wm.acting_card, None, "answered beliefs are not resurrected");

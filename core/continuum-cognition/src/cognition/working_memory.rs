@@ -203,10 +203,9 @@ pub struct WorkingMemory {
     /// until re-pinned: her view retires each one's notice instead of showing an ended
     /// condition until its next turnover. Bounded by the pin keys in use (a handful).
     ended_pins: Mutex<Vec<String>>,
-    /// The card the restored checkpoint said her hands were rooted at, until her first
-    /// held-card turn reads the board and either confirms the hold or tells her it is
-    /// gone (`[claim]`). Set by `restore`, taken once by the turn; `None` otherwise.
-    restored_acting_card: Mutex<Option<uuid::Uuid>>,
+    /// What her restored checkpoint believed about the card she was working and what the board
+    /// has said since (`claim_belief`).
+    claim_belief: Mutex<claim_belief::ClaimBelief>,
     /// This mind's live served context window, in tokens — the source of every re-injection
     /// bound below. `0` = not yet known (cold boot / mid-relaunch), which means NO clipping:
     /// the deliberation guard still trims the assembled prompt to the real `n_ctx`, so an
@@ -336,7 +335,7 @@ pub enum WmKind {
 /// EXCLUDES engrams (already durable in sqlite) and dispatched handles (the
 /// checkpoint cannot establish whether their operations are still in flight).
 /// What the BOARD says became of a card her checkpoint believed she held — the input to
-/// [`WorkingMemory::note_claim_gone`], decided by the caller from the holder projection
+/// [`WorkingMemory::board_answered`], decided by the caller from the holder projection
 /// (`card_holder`), never from an owner field alone (Astra on #4315: an expired claim
 /// still names its last holder, so `owner` is history, not authority; and a card the
 /// caller cannot see is UNKNOWN, not vacant).
@@ -662,6 +661,8 @@ pub mod act_times;
 pub mod held_tools;
 mod collapsed_receipt;
 pub(crate) use collapsed_receipt::CollapsedReceipt;
+mod claim_belief;
+pub use claim_belief::{BoardSays, ClaimSaid};
 mod continuity;
 mod ledger;
 mod perception;

@@ -248,15 +248,13 @@ pub fn claim_gone_verdict(
     her: uuid::Uuid,
 ) -> Option<crate::cognition::working_memory::ClaimGone> {
     use crate::cognition::working_memory::ClaimGone;
-    use crate::cognition::card_holder::{hold_of, refused_by_claim, Hold};
-    use airc_work::model::CardState;
+    use crate::cognition::card_holder::{hold_of, owner_renews, refused_by_claim, Hold};
     let state = crate::cognition::card_facts::state_str(&card.state);
     let expired_at_ms = card.claim_expires_at_ms;
     let hold = hold_of(card, now_ms);
-    // The board's own order (airc `claim_gate_for`): the owner coming back to a card that still carries her
-    // claim renews it in any state short of Merged or Closed, Review included, before settled states refuse.
-    let carries_her_claim = card.claim_id.is_some() && card.owner.is_some_and(|peer| peer.as_uuid() == her);
-    if carries_her_claim && !matches!(card.state, CardState::Merged | CardState::Closed) && hold != Hold::Held {
+    // The board's own order (airc `claim_gate_for`): the owner's renewal is asked before settled
+    // states refuse, so her own lapsed claim on a Review card is eligible, not past claiming.
+    if hold != Hold::Held && owner_renews(card, her) {
         return Some(ClaimGone::LapsedHers { expired_at_ms, state });
     }
     if refused_by_claim(card.state) {

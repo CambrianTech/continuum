@@ -380,7 +380,7 @@ impl WorkingMemory {
         }
         self.next_action_seq
             .store(snap.next_action_seq.max(1), Ordering::Relaxed);
-        *self.restored_acting_card.lock() = snap.acting_card;
+        self.believe_restored(snap.acting_card);
 
         // THE HANDOFF FIRST (card 49b5e806): pins render in pin order, and the record
         // that names what she was doing, holding, and owing outranks the notices about
@@ -471,74 +471,4 @@ impl WorkingMemory {
             ), 2);
         }
     }
-
-    /// The card the restored checkpoint believed she held, taken ONCE: the first held-card
-    /// turn after a wake reads the board and answers it. `None` after that, and on a wake
-    /// whose snapshot rooted nowhere.
-    pub fn take_restored_acting_card(&self) -> Option<uuid::Uuid> {
-        self.restored_acting_card.lock().take()
-    }
-
-    /// The same belief WITHOUT consuming it — for a read that could not reach a verdict
-    /// (the board did not show the card) and must ask again next turn. Consumed only by
-    /// [`Self::take_restored_acting_card`] once the board has answered.
-    pub fn peek_restored_acting_card(&self) -> Option<uuid::Uuid> {
-        *self.restored_acting_card.lock()
-    }
-
-    /// THE EVENT KIMI ASKED FOR FIRST (card c8303c32, 2026-09-21): her checkpoint restored
-    /// a workspace rooted at a card, and the board no longer counts the card as hers. Until
-    /// now the only signal was a submit refusal, hours later — "a checkpoint can restore me
-    /// with a workspace and no claim, and right now nothing tells me those two disagree."
-    /// A fact into her window, pinned for two turns like `[released]`: the wake's turn and
-    /// the one that decides what to pull. The verdict is the BOARD'S (see [`ClaimGone`]),
-    /// never inferred from an owner field — an expired claim still names its last holder,
-    /// and a card in Review is absent from her live claims for a reason that is not a lapse.
-    pub fn note_claim_gone(&self, card: uuid::Uuid, verdict: ClaimGone) {
-        // Ids whole, as the verbs that take them read them: a prefix is a cut, and the board
-        // resolves either form (`continuum_base::id_resolve`).
-        let id = card.simple();
-        let edge = |ms: Option<u64>| {
-            ms.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
-                .map(|t| format!(" (lease edge {}Z)", t.format("%H:%M")))
-                .unwrap_or_default() // unwrap_or_default: a lease with no recorded edge names none
-        };
-        let untouched = "Your checkout and your patch are untouched.";
-        let text = match verdict {
-            // Each sentence is what the board SHOWS NOW — never a story about how it got
-            // there (the wake did not watch the lease lapse or the transfer happen).
-            ClaimGone::HeldBy { peer, expires_at_ms } => format!(
-                "[claim] card {id} is NO LONGER YOURS: your checkpoint had you working it, and \
-                 the board now shows {} holding it{}. {untouched} Do not resume as its holder — \
-                 work/get {card} shows its state; take it back with work/claim only when it \
-                 reads claimable.",
-                peer.simple(),
-                edge(expires_at_ms),
-            ),
-            ClaimGone::Lapsed { expired_at_ms } => format!(
-                "[claim] card {id} is NO LONGER YOURS: your checkpoint had you working it, and \
-                 the board now shows it unheld — the last lease on it ran out{} and nobody holds \
-                 it. {untouched} work/claim {card} takes it back, then continue from your ledger.",
-                edge(expired_at_ms),
-            ),
-            ClaimGone::LapsedHers { expired_at_ms, state } => format!(
-                "[claim] your lease on card {id} ran out while you were away{}. At the last read \
-                 the board still showed your claim on it (card in {state}); if that is unchanged, \
-                 work/claim {card} renews it. {untouched} work/get {card} shows it as it stands now.",
-                edge(expired_at_ms),
-            ),
-            ClaimGone::MovedOn { state } => format!(
-                "[claim] card {id} is no longer in your hands: the board now shows it in {state} \
-                 — that is the card's life advancing, not a lapse. {untouched} Nothing to \
-                 re-claim; work/get {card} shows where it stands."
-            ),
-            ClaimGone::Unknown => format!(
-                "[claim] your checkpoint had you working card {id}, but no board you stand in \
-                 shows it now, so nothing can be said about who holds it. {untouched} \
-                 work/get {card} before assuming it is yours or free."
-            ),
-        };
-        self.pin_fact_for_turns("claim", &text, 2);
-    }
-
 }
