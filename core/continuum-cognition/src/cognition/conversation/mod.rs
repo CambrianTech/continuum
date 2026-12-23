@@ -172,7 +172,7 @@ pub enum Wake {
     /// An activity's delta is loud enough for her dial.
     Perceive { activity: Uuid, salience: salience::Salience },
     /// The time she expected something by has passed.
-    Continuation,
+    Continuation { plan: Uuid },
     /// First wake after a restart: continue what she was doing.
     Resume,
     /// Her own time: nothing calls her and her world moved since her last turn began (or she has
