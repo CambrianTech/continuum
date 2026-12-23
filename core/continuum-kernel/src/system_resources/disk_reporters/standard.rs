@@ -107,7 +107,7 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         TrackedDir::new("genome-models", continuum.join("genome/models")),
         kept(continuum, "citizens"),
         // Development worktrees, one checkout per branch an agent works on: 40 GB untracked on the M5
-        // (2026-11-22). Owner: DevWorktreePool, which gives back idle checkouts' declared build output only.
+        // (2026-11-22). Measured, and evicted by nothing until a lifecycle owner records custody (card 8f4d85b9).
         kept(continuum, "worktrees"),
         // Per-persona durable mind state: longterm.db + working-set.json, one dir per uuid.
         // UNTRACKED until 2026-08-20, which made it invisible to BOTH halves of the governed-

@@ -22,9 +22,6 @@ pub(super) const OWNED: &[&str] = &[
         // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
         // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
         "decisions",
-        // Owner: DevWorktreePool: the declared build output of idle checkouts. It removes no checkout: a hand-made
-        // worktree has no recorded owner to say it is finished (card 5b3cd1be).
-        "worktrees",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
         // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,
         // 2026-11-24, while relief wanted 74 GB and freed 67 KB).
@@ -58,6 +55,11 @@ pub(super) const OWNED: &[&str] = &[
 
 /// Classes whose eviction is deferred, each with the reason and the task that owns it.
 pub(super) const DEFERRED: &[(&str, &str)] = &[
+    // Hand-made development worktrees. No pool takes anything from them: a path, an idle timestamp and a
+    // `.gitignore` line are not a record of who owns a directory or whether it can be made again (Codex on #6533:
+    // an ignored `.private/` of notes, a resident's `.airc/` in her card checkout). Card 8f4d85b9 owns it: a
+    // lifecycle owner that creates a disposable worktree with a custody record and is its only remover.
+    ("worktrees", "card 8f4d85b9: a worktree lifecycle owner with a custody record; until then nothing is evicted"),
         // CONTINUUM-ENGINE 4.16 (restore is the norm). Deferred, not owned: a mind's file is her
         // only copy across a restart, so no age- or size-based pool may delete it (Codex on
         // 2990b44831). Its owner is the persona engine's manifest: one generation per mind,
