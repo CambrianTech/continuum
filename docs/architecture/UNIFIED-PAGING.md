@@ -1146,16 +1146,31 @@ allocates the target and records it in the cargo pool's own state (an ORM entity
 | Field | Why |
 |---|---|
 | repo, card | what the tree was built for |
-| generation | a card claimed again is a new checkout; the old record never matches it |
-| checkout identity | the checkout's own identity as airc gives it, so a path reused by another card proves nothing |
+| generation | which claim of the card this is |
+| checkout instance | a stable id minted when the checkout is created, separate from the claim generation: the same path made again is a different instance, so a reused path proves nothing. airc mints it; if a checkout has none, continuum mints one at preparation and writes it in the record |
 | target | the one directory this record owns; never shared with another record |
+| lease | the pool-owned lease file for this target, kept OUTSIDE the tree it guards |
 
-The pool may take a recorded tree **whole** only when all of these hold, read under the tree's own Cargo locks:
-1. airc has given affirmative evidence that this generation's checkout was retired (its retirement record, not an
-   absent directory);
+**The target lease.** Cargo's own locks are per profile and live inside the tree, so they cannot exclude a profile
+that does not exist yet, or the target being made again after it is cut. The pool therefore owns one lease per
+recorded target, a lock file beside the record and outside the deletable tree. Allocation takes it, every prepared
+build holds it shared for its duration, and reclaim takes it exclusively. It is held in addition to Cargo's locks,
+never instead of them.
+
+**The retirement event.** Evidence that a checkout went is a typed, durable event airc publishes *after* the removal
+has succeeded and while it still holds the card's lifecycle lock, naming the card and the checkout instance. The
+recovery ref is not that evidence: it is written before removal. Nor is `Retirement` as it stands at airc canary
+52941c83: it reports only `retained_branch`, which is set on a checkout that *was* removed. The event is new work in
+airc and comes first.
+
+The pool may take a recorded tree **whole** only when all of these hold:
+1. airc's retirement event for this checkout instance has been read from the durable store;
 2. the card is Merged or Closed on the board, re-read at that moment;
-3. the target is idle and exclusively held: every profile's Cargo lock taken, no process executing an image under it;
-4. the record's identity matches what is on disk.
+3. the pool holds the target lease exclusively, and under it every existing profile's Cargo lock, with no process
+   executing an image under the tree;
+4. the record's instance matches the event's, and the target on disk is the one the record names.
+
+If exclusive access cannot be demonstrated, nothing is removed whole.
 
 A missing path, a `CACHEDIR.TAG`, an old mtime or an unknown card proves none of these: the tree then keeps today's
 ladder (incremental state, then debug output, release inputs retained), exactly as an unrecorded tree does. Nothing a
@@ -1168,7 +1183,11 @@ commit the superproject pins, and the recorded target. This is repo-specific and
 
 **Validators before code is live** (each a fixture over the real pool):
 - reclaim against a concurrent build in the same target: the build's lock wins and nothing is cut;
-- reclaim against a re-claim: the new generation's record never matches the old tree's evidence;
+- reclaim against a re-claim, and against the same path made again: the new instance's record never matches the old
+  tree's event;
+- a build that starts a profile the tree did not have while reclaim is deciding: the lease refuses one of them;
+- a retirement event that never arrives (lost, or airc stopped between removal and publish): no evidence, so the tree
+  keeps its ladder, and the event's later arrival is what opens it;
 - two records naming one target: refused at allocation;
 - retirement interrupted after the recovery ref and before removal: no evidence, so the tree keeps its ladder;
 - a hand-made checkout and its target: untouched by every path above.
