@@ -41,21 +41,87 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ai::embedding::{cosine_similarity, EmbeddingProvider};
+use crate::ai::embedding::{cosine_similarity, EmbeddingProvider, Null};
 use crate::genome::corpus_ref::CorpusRef;
 
-/// Cluster admission floor for subspace detection. The recall space is
-/// anisotropic (unrelated pairs sit ~0.25–0.30, see `recall_faculty`'s war
-/// story), so this must clear the unrelated band by a wide margin — 0.55 keeps
-/// only genuinely themed neighborhoods.
-const SUBSPACE_MIN_SIMILARITY: f32 = 0.55;
+/// How far above the embedder's unrelated-pair mean, in its measured standard deviations, a
+/// neighborhood must sit to be a theme: the conventional 3 sigma, the same bar recall uses. A
+/// definition of "not chance", not a tuned cosine: the floor it gives is the live embedder's own.
+const THEME_SIGMAS: f32 = 3.0;
 
-/// A subspace must be a THEME, not an outlier pair.
-const SUBSPACE_MIN_CLUSTER_SIZE: usize = 3;
+/// What a signature's subspaces were cut by, from the embedder's measured null: the similarity a
+/// theme's members share and how many a corpus of `n` needs for the theme to beat chance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ThemeBar {
+    floor: f32,
+    members: usize,
+    /// Where the chance rate behind `members` came from (an estimate until the null is counted).
+    basis: crate::ai::embedding::TailBasis,
+}
 
-/// Routing needs coarse domains, not a topic model — and the signature rides
-/// wire/cards, so its size is bounded. Largest clusters win the seats.
-const MAX_SUBSPACES: usize = 4;
+impl ThemeBar {
+    /// `None` when the embedder has no measured null: no subspaces are cut, never a default floor.
+    fn of(null: Option<Null>, n: usize) -> Option<Self> {
+        let null = null?;
+        // An unrelated pair clears the floor at the floor's own rate p, and a theme is a seed text
+        // with k-1 neighbors above it. Each seed's neighbor count is Binomial(n-1, p); with n seeds
+        // tried, a k is a theme when n * P(neighbors >= k-1) is still within p (family-corrected at
+        // the floor's significance). No k that small: no theme can be told from chance.
+        let rate = null.tail_rate(THEME_SIGMAS);
+        let seeds = n as f64;
+        let members = match (2..=n).find(|&k| seeds * binomial_tail(n - 1, k - 1, rate) <= rate) {
+            Some(k) => k,
+            // more members than the corpus holds: the kernel cuts nothing
+            None => n + 1,
+        };
+        Some(Self { floor: null.floor(THEME_SIGMAS), members, basis: null.tail_basis() })
+    }
+}
+
+/// P(X >= at_least) for X ~ Binomial(trials, rate), summed directly from `at_least` up (never
+/// 1 - cdf, which loses the small tails this is asked for), all in logs: a term like
+/// (1 - rate)^trials underflows past ~5e5 trials, and the mass can sit far above `at_least`.
+fn binomial_tail(trials: usize, at_least: usize, rate: f64) -> f64 {
+    if at_least > trials {
+        return 0.0;
+    }
+    let log_odds = (rate / (1.0 - rate)).ln();
+    // log pmf(i + 1) = log pmf(i) + ln((trials - i) / (i + 1)) + ln(odds)
+    let step = |i: usize| ((trials - i) as f64 / (i + 1) as f64).ln() + log_odds;
+    let mut log_pmf = trials as f64 * (-rate).ln_1p();
+    for i in 0..at_least {
+        log_pmf += step(i);
+    }
+    let peak = trials as f64 * rate;
+    let mut log_tail = f64::NEG_INFINITY;
+    for i in at_least..=trials {
+        // log(e^a + e^b) without leaving logs
+        let (high, low) = if log_tail > log_pmf { (log_tail, log_pmf) } else { (log_pmf, log_tail) };
+        log_tail = high + (low - high).exp().ln_1p();
+        // past the peak the terms only shrink: stop once they no longer move the sum
+        if i as f64 > peak && log_pmf < log_tail + f64::EPSILON.ln() {
+            break;
+        }
+        if i < trials {
+            log_pmf += step(i);
+        }
+    }
+    log_tail.exp()
+}
+
+/// Why a signature was not minted: a caller matches on it; `Display` gives the words.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MintRefusal {
+    /// A signature minted from nothing would route by noise.
+    #[error("gene signature mint refused: empty corpus (routing by noise)")]
+    EmptyCorpus,
+    #[error("embedder '{embedder}' returned {got} vectors for {asked} texts — refusing a corrupt signature")]
+    Miscounted { embedder: String, asked: usize, got: usize },
+    #[error("embedder '{embedder}' gave no vector for a corpus text ({unavailable}) — refusing a partial signature")]
+    Unembedded { embedder: String, unavailable: crate::ai::embedding::EmbedUnavailable },
+    #[error("embedder '{embedder}' returned {got} dims (declared {declared}) — refusing a corrupt signature")]
+    WrongDimensions { embedder: String, declared: usize, got: usize },
+}
 
 /// A gene's computed identity in embedding space. See the module docs.
 /// `PartialEq` (never `Eq`: f32) so layer structs comparing themselves can hold one.
@@ -67,8 +133,9 @@ pub struct GeneSignature {
     pub dim: usize,
     /// L2-normalized mean of the corpus embeddings.
     pub centroid: Vec<f32>,
-    /// Cluster centroids (each L2-normalized), largest clusters first,
-    /// at most [`MAX_SUBSPACES`]. May be empty (a corpus with one theme).
+    /// Cluster centroids (each L2-normalized), largest clusters first: every theme that beats
+    /// chance at the embedder's measured null. Empty for a corpus with one theme, or an embedder
+    /// with no measured null.
     pub subspaces: Vec<Vec<f32>>,
     /// Falsifiable mint provenance: which corpus, hashed, how big.
     pub corpus: CorpusRef,
@@ -116,9 +183,9 @@ impl GeneSignature {
         corpus: CorpusRef,
         embedder: &Arc<dyn EmbeddingProvider>,
         now_ms: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MintRefusal> {
         if corpus_texts.is_empty() {
-            return Err("gene signature mint refused: empty corpus (routing by noise)".into());
+            return Err(MintRefusal::EmptyCorpus);
         }
         let started = std::time::Instant::now();
         // One batched pass over the corpus (card d157d382): text by text cost a call and a
@@ -133,19 +200,15 @@ impl GeneSignature {
             "a gene signature's corpus was embedded"
         );
         if embeddings.len() != corpus_texts.len() {
-            return Err(format!(
-                "embedder '{}' returned {} vectors for {} texts — refusing a corrupt signature",
-                embedder.id(),
-                embeddings.len(),
-                corpus_texts.len()
-            ));
+            return Err(MintRefusal::Miscounted { embedder: embedder.id().to_owned(), asked: corpus_texts.len(), got: embeddings.len() });
         }
+        // A corpus text with no vector is refused, never minted into the centroid as zeros.
+        let embeddings: Vec<Vec<f32>> = embeddings
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(|unavailable| MintRefusal::Unembedded { embedder: embedder.id().to_owned(), unavailable })?;
         if let Some(e) = embeddings.iter().find(|e| e.len() != dim) {
-            return Err(format!(
-                "embedder '{}' returned {} dims (declared {dim}) — refusing a corrupt signature",
-                embedder.id(),
-                e.len()
-            ));
+            return Err(MintRefusal::WrongDimensions { embedder: embedder.id().to_owned(), declared: dim, got: e.len() });
         }
         // Centroid: mean of (already-normalized) embeddings, re-normalized.
         let mut centroid = vec![0.0f32; dim];
@@ -160,16 +223,35 @@ impl GeneSignature {
         }
         normalize(&mut centroid);
 
-        // Subspaces: the shared clustering kernel, largest themes first.
-        let mut clusters = crate::ai::embedding::vector_math::detect_clusters(
-            &embeddings,
-            SUBSPACE_MIN_SIMILARITY,
-            SUBSPACE_MIN_CLUSTER_SIZE,
-        );
+        // Subspaces: the shared clustering kernel at the embedder's own bar, largest themes first.
+        // An embedder with no measured null cuts none (the centroid and region still route).
+        let bar = ThemeBar::of(Null::measured(embedder.unrelated_null()), embeddings.len());
+        let mut clusters = match bar {
+            Some(bar) => crate::ai::embedding::vector_math::detect_clusters(&embeddings, bar.floor, bar.members),
+            None => Vec::new(),
+        };
+        // Visible live until the null calibration's re-mint diff: what each mint cut by.
+        match bar {
+            Some(bar) => continuum_base::probe!(
+                class = "genome.signature.themes",
+                embedder = %embedder.id(),
+                texts = embeddings.len() as u64,
+                floor = f64::from(bar.floor),
+                members = bar.members as u64,
+                tail_basis = bar.basis.as_str(),
+                subspaces = clusters.len() as u64,
+                "a gene signature cut its subspaces at the embedder's measured null"
+            ),
+            None => continuum_base::probe!(
+                class = "genome.signature.themes_unmeasured",
+                embedder = %embedder.id(),
+                texts = embeddings.len() as u64,
+                "a gene signature cut no subspaces: its embedder has no measured null"
+            ),
+        }
         clusters.sort_by_key(|c| std::cmp::Reverse(c.indices.len()));
         let subspaces = clusters
             .into_iter()
-            .take(MAX_SUBSPACES)
             .map(|c| {
                 let mut mean = vec![0.0f32; dim];
                 for &i in &c.indices {
@@ -258,8 +340,8 @@ impl SignatureStore {
         }
     }
 
-    /// Stamp (insert or replace) one gene's signature and persist atomically
-    /// (tmp + rename — a crash never leaves a torn store).
+    /// Stamp (insert or replace) one gene's signature and persist through the durable writer
+    /// (staged, synced, renamed: a crash never leaves a torn store).
     pub fn stamp_at(
         path: &std::path::Path,
         gene_path: &str,
@@ -270,10 +352,8 @@ impl SignatureStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         }
-        let tmp = path.with_extension("json.tmp");
-        let text = serde_json::to_string_pretty(&store).map_err(|e| format!("serialize: {e}"))?;
-        std::fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+        let text = serde_json::to_vec_pretty(&store).map_err(|e| format!("serialize: {e}"))?; // boundary: disk, the gene signature store's file format
+        continuum_host::durable::write_replace(path, &text).map_err(|e| format!("write {}: {e}", path.display()))
     }
 }
 
@@ -318,7 +398,7 @@ mod tests {
         let err = GeneSignature::mint(&[], corpus_ref(), &embedder, 1_000)
             .await
             .expect_err("empty corpus must refuse");
-        assert!(err.contains("empty corpus"), "{err}");
+        assert_eq!(err, MintRefusal::EmptyCorpus);
     }
 
     // what this catches (card d157d382, the 5090 2026-10-10): a signature minted text by
@@ -337,6 +417,33 @@ mod tests {
         assert_eq!(counting.calls.load(Ordering::SeqCst), 0, "never text by text");
     }
 
+    // what this catches (Cormac, #6516): a subspace bar that is a cosine and a count chosen once
+    // (0.55, 3) instead of the live embedder's null; and a member count that admits chance pairs
+    // (n texts make n(n-1)/2 pairs). The floor is the null's mean + 3 sigma, a theme's size is
+    // the family-corrected binomial at the floor's own rate, and an embedder with no measured null
+    // cuts no subspaces, never a default floor.
+    #[tokio::test]
+    async fn subspaces_are_cut_at_the_embedders_own_null() {
+        assert_eq!(ThemeBar::of(None, 1_000), None);
+        let bar = ThemeBar::of(Null::measured(Some((0.28, 0.05))), 100).expect("a measured null cuts");
+        assert!((bar.floor - 0.43).abs() < 1e-6, "mean + 3 sigma, got {}", bar.floor);
+        // Cormac's exact binomial over each seed's neighbors, family-corrected over n seeds: chance
+        // pairs grow with n^2, so a theme needs more members as the corpus grows.
+        for (n, members) in [(20, 4), (50, 5), (200, 7), (1_000, 12)] {
+            assert_eq!(ThemeBar::of(Null::measured(Some((0.28, 0.05))), n).map(|bar| bar.members), Some(members), "{n} texts");
+        }
+        // A corpus past where (1 - p)^n underflows still needs a real theme, never a pair.
+        assert!(binomial_tail(999_999, 1, 0.001_349_9) > 0.999, "the tail is summed in logs");
+        assert_eq!(bar.members, 5, "100 texts");
+
+        let counting = Arc::new(crate::ai::embedding::CountingEmbedder::new("unmeasured"));
+        let embedder: Arc<dyn EmbeddingProvider> = counting;
+        let texts: Vec<String> = ["a", "a", "a", "a"].iter().map(|s| s.to_string()).collect();
+        let sig = GeneSignature::mint(&texts, corpus_ref(), &embedder, 0).await.expect("mint");
+        assert!(sig.subspaces.is_empty(), "no measured null, no subspaces");
+        assert!(sig.region.is_some(), "the centroid and region still route");
+    }
+
     // what this catches: cross-SPACE comparison silently passing. A similarity
     // between vectors from different embedders (or dims) is meaningless; returning
     // 0.0 would quietly demote every signed gene instead of falling back — the
@@ -349,7 +456,7 @@ mod tests {
             .await
             .expect("mint");
 
-        let near = embedder.embed("parse the tokens").await;
+        let near = embedder.embed("parse the tokens").await.expect("test: lexical always embeds");
         let sim = sig
             .similarity_in(embedder.id(), &near)
             .expect("same space answers");
@@ -374,11 +481,11 @@ mod tests {
         let region = sig.region.expect("a minted signature files its region");
         let mut inside = 0;
         for t in &texts {
-            let sim = sig.similarity_in(embedder.id(), &embedder.embed(t).await).expect("same space");
+            let sim = sig.similarity_in(embedder.id(), &embedder.embed(t).await.expect("test: lexical always embeds")).expect("same space");
             inside += usize::from(sim >= region);
         }
         assert!(inside * 10 >= texts.len() * 9, "{inside} of {} examples inside", texts.len());
-        let far = embedder.embed("quarterly tax spreadsheet").await;
+        let far = embedder.embed("quarterly tax spreadsheet").await.expect("test: lexical always embeds");
         assert!(sig.similarity_in(embedder.id(), &far).expect("same space") < region);
 
         let mut old = serde_json::to_value(&sig).expect("serialize");

@@ -127,11 +127,11 @@ pub async fn settle_card_credit_bound(
                 ),
             }
         }
-        // The card is a boundary for its maker: one bounded consolidation pass, now.
+        // The card is a boundary for its maker: one consolidation pass, now.
         if let Some(region) = crate::cognition::dream_consolidation::global() {
             let pid = persona_id;
             tokio::spawn(async move {
-                let _ = region.consolidate_at_card_boundary(pid).await;
+                let _ = region.consolidate(pid).await;
             });
         }
         continuum_base::probe!(

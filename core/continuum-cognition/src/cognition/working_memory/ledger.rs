@@ -76,7 +76,7 @@ impl WorkingMemory {
             capacity: capacity.max(1),
             pinned: Mutex::new(Vec::new()),
             ended_pins: Mutex::new(Vec::new()),
-            restored_acting_card: Mutex::new(None),
+            claim_belief: Mutex::new(claim_belief::ClaimBelief::Settled),
             entries: Mutex::new(VecDeque::new()),
             next_entry_seq: AtomicU64::new(1),
             scope: Mutex::new(None),

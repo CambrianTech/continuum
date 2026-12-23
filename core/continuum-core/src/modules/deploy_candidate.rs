@@ -2,7 +2,7 @@
 //! Tracking selects an authorized candidate; only the consumer downloads and verifies it.
 
 use continuum_cli_lifecycle::{
-    deploy_tracker::Checks,
+    deploy_tracker::{Checks, ChecksFault},
     prebuilt_artifact::{select_published_core, PublishedCoreError, PublishedCoreSource},
 };
 use std::{path::Path, time::Duration};
@@ -82,12 +82,13 @@ impl PublishedCoreSource for CandidateProbe<'_> {
     async fn published(&self, key: &str) -> Result<bool, String> {
         ci_core_published(key, self.platform).await
     }
-    async fn checks(&self, key: &str) -> Result<Checks, String> {
+    async fn checks(&self, key: &str) -> Result<Checks, ChecksFault> {
         let repo = self.repo.to_path_buf();
         let key = key.to_string();
-        tokio::task::spawn_blocking(move || super::deploy_tracker::revision_checks(&repo, &key))
-            .await
-            .map_err(|e| format!("candidate checks task: {e}"))?
+        match tokio::task::spawn_blocking(move || super::deploy_tracker::revision_checks(&repo, &key)).await {
+            Ok(read) => read,
+            Err(ended) => Err(ChecksFault::Task { panicked: ended.is_panic() }),
+        }
     }
     async fn fetch(&self, _key: &str) -> Result<Option<()>, PublishedCoreError> {
         Ok(Some(()))
@@ -132,12 +133,11 @@ mod tests {
         async fn published(&self, key: &str) -> Result<bool, String> {
             Ok(key == "new-tip" || self.ancestor.is_some())
         }
-        async fn checks(&self, key: &str) -> Result<Checks, String> {
+        async fn checks(&self, key: &str) -> Result<Checks, ChecksFault> {
             if key == "new-tip" {
                 Ok(Checks::Pending)
             } else {
-                self.ancestor
-                    .ok_or_else(|| "unpublished ancestor".to_string())
+                self.ancestor.ok_or(ChecksFault::NoRuntime) // any fault: an unpublished ancestor is unreadable
             }
         }
         async fn fetch(&self, key: &str) -> Result<Option<()>, PublishedCoreError> {

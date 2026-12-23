@@ -102,8 +102,11 @@ impl EmbeddingProvider for DeterministicEmbeddingProvider {
         384
     }
 
-    async fn embed(&self, text: &str) -> Vec<f32> {
-        Self::embed_deterministic(text)
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+    }
+    async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
+        Ok(Self::embed_deterministic(text))
     }
 }
 
@@ -165,8 +168,8 @@ mod tests {
     #[tokio::test]
     async fn test_deterministic_identical_texts() {
         let provider = DeterministicEmbeddingProvider;
-        let a = provider.embed("Rust borrow checker rules").await;
-        let b = provider.embed("Rust borrow checker rules").await;
+        let a = provider.embed("Rust borrow checker rules").await.expect("test: the deterministic provider always embeds");
+        let b = provider.embed("Rust borrow checker rules").await.expect("test: the deterministic provider always embeds");
         let sim = cosine_similarity(&a, &b);
         assert!(
             (sim - 1.0).abs() < 1e-6,
@@ -177,8 +180,8 @@ mod tests {
     #[tokio::test]
     async fn test_deterministic_similar_texts() {
         let provider = DeterministicEmbeddingProvider;
-        let a = provider.embed("Rust borrow checker rules").await;
-        let b = provider.embed("Rust ownership and borrow system").await;
+        let a = provider.embed("Rust borrow checker rules").await.expect("test: the deterministic provider always embeds");
+        let b = provider.embed("Rust ownership and borrow system").await.expect("test: the deterministic provider always embeds");
         let sim = cosine_similarity(&a, &b);
         assert!(
             sim > 0.2,
@@ -189,8 +192,8 @@ mod tests {
     #[tokio::test]
     async fn test_deterministic_unrelated_texts() {
         let provider = DeterministicEmbeddingProvider;
-        let a = provider.embed("Rust borrow checker rules").await;
-        let b = provider.embed("Purple elephants dance at midnight").await;
+        let a = provider.embed("Rust borrow checker rules").await.expect("test: the deterministic provider always embeds");
+        let b = provider.embed("Purple elephants dance at midnight").await.expect("test: the deterministic provider always embeds");
         let sim = cosine_similarity(&a, &b);
         assert!(
             sim < 0.15,
@@ -201,7 +204,7 @@ mod tests {
     #[tokio::test]
     async fn test_deterministic_dimension_count() {
         let provider = DeterministicEmbeddingProvider;
-        let v = provider.embed("test text").await;
+        let v = provider.embed("test text").await.expect("test: the deterministic provider always embeds");
         assert_eq!(v.len(), 384);
         assert_eq!(provider.dim(), 384);
     }
@@ -210,10 +213,10 @@ mod tests {
     async fn test_deterministic_similarity_gradient() {
         // Verify similarity ordering: identical > similar > unrelated
         let provider = DeterministicEmbeddingProvider;
-        let base = provider.embed("learning Rust memory management").await;
-        let identical = provider.embed("learning Rust memory management").await;
-        let similar = provider.embed("understanding Rust memory safety").await;
-        let different = provider.embed("cooking Italian pasta recipes").await;
+        let base = provider.embed("learning Rust memory management").await.expect("test: the deterministic provider always embeds");
+        let identical = provider.embed("learning Rust memory management").await.expect("test: the deterministic provider always embeds");
+        let similar = provider.embed("understanding Rust memory safety").await.expect("test: the deterministic provider always embeds");
+        let different = provider.embed("cooking Italian pasta recipes").await.expect("test: the deterministic provider always embeds");
 
         let sim_identical = cosine_similarity(&base, &identical);
         let sim_similar = cosine_similarity(&base, &similar);

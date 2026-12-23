@@ -7,5 +7,5 @@
 mod unified_tier;
 pub mod kv_pager;
 
-pub use unified_tier::{HandedOver, KeptAt, KeptKey, KeptRefusal, Leaving, Lost, Restored, Seal, TakenBack};
+pub use unified_tier::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, Seal, TakenBack};
 pub use unified_tier::{base_genes, Blocks, Decoded, Genes, HandOverRefusal, KvHome, LiveFiles, GeneBlock, Held, LearnReply, Moved, Learns, Rebind, Step, Stream, Tokens, UnifiedTier, worth_a_row};

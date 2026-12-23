@@ -20,6 +20,12 @@ impl Incarnation {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// A named incarnation, for a test that stands in for an engine's owner.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture(n: u64) -> Self {
+        Self(n)
+    }
+
     pub fn get(self) -> u64 {
         self.0
     }

@@ -58,6 +58,8 @@ pub(super) enum TurnError {
     NothingDecoded,
     #[error("the caller released this turn")]
     CallerReleased,
+    #[error("her restored rows are not the ones her stop sealed: that rung is lost and she re-prefills from below it")]
+    RungUnverified,
 }
 
 impl TurnError {
@@ -117,7 +119,7 @@ enum Tenure {
 mod arrival;
 mod compute_watch;
 mod ending;
-mod history;
+pub(in crate::inference::backends::persona_scheduler) mod history;
 mod lane;
 mod learning;
 mod lesson_stream;
@@ -466,7 +468,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
-            busy.begin(Doing::Waiting);
+            busy.begin(Doing::parked(holding, turns.is_empty()));
             let parked_at = Instant::now();
             let emit_pending = driver.emit.waiting();
             let record_pending = driver.record.waiting();

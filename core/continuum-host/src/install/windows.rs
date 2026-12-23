@@ -16,6 +16,10 @@ use super::{
 /// at runtime (Fable, review of #6381).
 pub const SERVICE_HANDOFF: bool = true;
 
+/// Whether a published release carries this platform's engine companion, so installing it runs no engine script.
+/// Stated at compile time, never an OS compare at runtime.
+pub const ENGINE_IN_RELEASE: bool = true;
+
 #[link(name = "shell32")]
 extern "C" {
     fn IsUserAnAdmin() -> i32;

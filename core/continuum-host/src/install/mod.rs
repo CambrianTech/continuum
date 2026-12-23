@@ -395,7 +395,7 @@ use unix_generic as platform;
 pub use platform::{
     add_dir_to_user_path, check_browser_drift, check_engine_drift, core_task_description,
     install_guard, install_supervisor, run_elevated_child, supervisor_status_arm,
-    uninstall_macos_arm, user_choice_ok, user_path, CLI_ARM_PRESENT, SERVICE_HANDOFF,
+    uninstall_macos_arm, user_choice_ok, user_path, CLI_ARM_PRESENT, ENGINE_IN_RELEASE, SERVICE_HANDOFF,
 };
 
 // The Windows scheduler boundary fns: consumed by continuum-cli-lifecycle's maintenance tree

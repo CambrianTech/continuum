@@ -26,8 +26,11 @@ use tokio::sync::oneshot;
 
 use crate::cognition::room::feed::{Worked, WORK};
 
+mod standing;
 #[cfg(test)]
 mod tests;
+
+use standing::{Heard, Landed, Standing, Why};
 
 /// Each followed room's newest board, keyed by the room.
 pub const ROOM_BOARD: TopicName = TopicName("node/room-board");
@@ -74,22 +77,6 @@ pub fn room_board(bus: &Bus, room: RoomId) -> Reader<RoomBoard> {
     bus.reader(ROOM_BOARD, Key::of(room.as_uuid()))
 }
 
-/// Why a room was read from the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Why {
-    Followed,
-    /// An event older than one already folded.
-    OutOfOrder,
-    /// airc's fold refused the event.
-    Refused,
-    /// The feed moved past events this part never heard.
-    Gap,
-    /// An event came while the last read was running or after it failed.
-    MovedSince,
-    /// One of this node's minds wrote to it and waits to read her write back.
-    Wrote,
-}
-
 pub enum BoardsIn {
     Heard(Event<Worked>),
     /// Someone on the node is in `room`; `log` reads it as them.
@@ -106,20 +93,11 @@ impl From<Event<Worked>> for BoardsIn {
     }
 }
 
-enum Fold {
-    /// A read is running; `moved` is why another follows it, when something came since it began.
-    Reading { moved: Option<Why> },
-    Current { board: WorkBoardProjection, through: Option<u64> },
-    /// The last read failed: the last board said stands, and the room's next event reads it again.
-    Failed,
-}
-
 struct Followed {
     room: Room,
     log: Arc<dyn BoardLog>,
     said: Publisher<RoomBoard>,
-    fold: Fold,
-    has_read: bool,
+    standing: Standing,
     /// Writers the running read answers, and those that came after it began.
     answers: Vec<oneshot::Sender<()>>,
     waiting: Vec<oneshot::Sender<()>>,
@@ -144,7 +122,7 @@ impl Boards {
         }
         match self.bus.publisher(ROOM_BOARD, Key::of(id.as_uuid())) {
             Ok(said) => {
-                let mut followed = Followed { room, log, said, fold: Fold::Failed, has_read: false, answers: Vec::new(), waiting: Vec::new() };
+                let mut followed = Followed { room, log, said, standing: Standing::unread(), answers: Vec::new(), waiting: Vec::new() };
                 followed.read(Why::Followed, ctx);
                 self.rooms.insert(id, followed);
             }
@@ -157,79 +135,56 @@ impl Followed {
     /// Read the room off this worker; its board stays as last said until the read lands.
     fn read(&mut self, why: Why, ctx: &Ctx<Boards>) {
         let (room, log, id) = (self.room.clone(), Arc::clone(&self.log), self.room.channel);
-        self.fold = Fold::Reading { moved: None };
+        self.standing.reading();
         self.answers.append(&mut self.waiting);
         continuum_base::probe!(class = "boards.read", room = %id, why = ?why, "a room's board is read from airc's log");
         ctx.run(async move { log.board(&room).await }, move |ended| BoardsIn::Read { room: id, ended });
     }
 
     fn hear(&mut self, worked: &Worked, ctx: &Ctx<Boards>) {
-        let lamport = worked.lamport;
-        match &mut self.fold {
-            Fold::Reading { moved } => *moved = Some(Why::MovedSince),
-            Fold::Failed => self.read(Why::MovedSince, ctx),
-            Fold::Current { through: Some(through), .. } if lamport < *through => self.read(Why::OutOfOrder, ctx),
-            Fold::Current { board, through } => match board.apply_windowed(&worked.event) {
-                Ok(()) => {
-                    *through = Some(lamport);
-                    let said = RoomBoard::Read(Arc::new(board.snapshot()));
-                    ctx.publish(&mut self.said, said);
-                }
-                Err(refused) => {
-                    continuum_base::probe!(class = "boards.refused", room = %self.room.channel, error = %refused, "airc's fold refused an event: the room is read again");
-                    self.read(Why::Refused, ctx);
-                }
-            },
+        match self.standing.hear(worked) {
+            Heard::Quiet => {}
+            Heard::News(board) => {
+                ctx.publish(&mut self.said, board);
+            }
+            Heard::Read(why) => self.read(why, ctx),
+            Heard::Refused(refused) => {
+                continuum_base::probe!(class = "boards.refused", room = %self.room.channel, error = %refused, "airc's fold refused an event: the room is read again");
+                self.read(Why::Refused, ctx);
+            }
         }
     }
 
     fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) {
-        let moved = match self.fold {
-            Fold::Reading { moved } => moved,
-            Fold::Current { .. } | Fold::Failed => None,
+        let (board, unread) = match ended {
+            Ok(Ok(board)) => (Some(board), None),
+            Ok(Err(error)) => (None, Some(error.to_string())),
+            Err(Panicked) => (None, Some(String::from("the read panicked"))),
         };
-        match ended {
-            Ok(Ok(board)) => {
-                let said = RoomBoard::Read(Arc::new(board.snapshot()));
-                ctx.publish(&mut self.said, said);
-                self.has_read = true;
-                self.fold = Fold::Current { board, through: None };
-                for seen in self.answers.drain(..) {
-                    if seen.send(()).is_err() {
-                        continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
-                    }
-                }
-            }
-            Ok(Err(error)) => {
-                self.failed(ctx);
-                continuum_base::probe!(class = "boards.unread", room = %self.room.channel, error = %error, "a room's board did not read: the last one stands until its next event");
-            }
-            Err(Panicked) => {
-                self.failed(ctx);
-                continuum_base::probe!(class = "boards.unread", room = %self.room.channel, "a room's board read panicked: the last one stands until its next event");
+        if let Some(error) = &unread {
+            continuum_base::probe!(class = "boards.unread", room = %self.room.channel, error = %error, "a room's board did not read: the last one stands until its next event");
+        }
+        let read = board.is_some();
+        let Landed { says, again } = self.standing.landed(board);
+        if let Some(says) = says {
+            ctx.publish(&mut self.said, says);
+        }
+        // A read that failed answers no writer: her write was not read back, and she is dropped unanswered.
+        for seen in self.answers.drain(..) {
+            if read && seen.send(()).is_err() {
+                continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
             }
         }
         // The log may or may not have held what came while it was read.
-        if let Some(why) = moved {
+        if let Some(why) = again {
             self.read(why, ctx);
-        }
-    }
-
-    /// The last board said stands; a room that never read says so. Its writers are dropped unanswered: their writes
-    /// were not read back.
-    fn failed(&mut self, ctx: &Ctx<Boards>) {
-        self.fold = Fold::Failed;
-        self.answers.clear();
-        if !self.has_read {
-            ctx.publish(&mut self.said, RoomBoard::Unreadable);
         }
     }
 
     /// Read the room again: now, or right after the read that is running.
     fn read_again(&mut self, why: Why, ctx: &Ctx<Boards>) {
-        match &mut self.fold {
-            Fold::Reading { moved } => *moved = Some(why),
-            Fold::Current { .. } | Fold::Failed => self.read(why, ctx),
+        if let Some(why) = self.standing.asked(why) {
+            self.read(why, ctx);
         }
     }
 }
@@ -248,6 +203,7 @@ impl Component for Boards {
             BoardsIn::Heard(event) => {
                 if let Some(overrun) = self.slack.heard(event.revision.through) {
                     ctx.resize(WORK, overrun.holds);
+                    continuum_base::probe!(class = "boards.gap", missed = overrun.missed, holds = overrun.holds.get() as u64, rooms = self.rooms.len() as u64, "the work feed overran this part's window: it grows by what it missed, and every followed room is read again");
                     for followed in self.rooms.values_mut() {
                         followed.read_again(Why::Gap, ctx);
                     }

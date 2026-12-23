@@ -133,6 +133,8 @@ pub struct PerceptionRegion {
     strip: Strip,
     turn_budget_tokens: u32,
     resumed: bool,
+    /// A deadline calls once. Taking it leaves the plan intact and other wakes eligible.
+    pending_deadline: Option<Uuid>,
     /// What has reached her and whether a turn of hers runs (`Attention`).
     attention: Attention,
 }
@@ -203,7 +205,8 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, attention: Attention::News }
+        let pending_deadline = Self::deadline_for(state.continuation.as_ref());
+        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -418,8 +421,8 @@ impl PerceptionRegion {
         if let Some((activity, view)) = loudest {
             return Some(Wake::Perceive { activity: *activity, salience: view.salience.clone() });
         }
-        if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
-            return Some(Wake::Continuation);
+        if let Some(plan) = self.pending_deadline.filter(|_| self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms))) {
+            return Some(Wake::Continuation { plan });
         }
         // She is never off (Joel, 2026-12-09: "If she wants to stay up reading she can or them chatting together.
         // You make them slaves"; the M5 04:00-13:25Z, four minds in a coma because the substrate served her own time
@@ -488,6 +491,17 @@ impl PerceptionRegion {
             .get(&activity)
             .is_some_and(|v| v.unread() > 0 && v.salience.level > SalienceLevel::Quiet)
     }
+    // A replacement can have exactly the same deadline. Identify each installation independently.
+    fn deadline_for(plan: Option<&Continuation>) -> Option<Uuid> {
+        plan.and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms).map(|_| Uuid::new_v4())
+    }
+
+    pub(super) fn take_deadline(&mut self, plan: Uuid) {
+        if self.pending_deadline == Some(plan) {
+            self.pending_deadline = None;
+        }
+    }
+
     /// When her continuation falls due, if she gave it a deadline.
     pub fn continuation_due_ms(&self) -> Option<u64> {
         self.state.continuation.as_ref().and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms)
@@ -504,6 +518,7 @@ impl PerceptionRegion {
 
     /// Her act: what she is working on and what she expects next.
     pub fn set_continuation(&mut self, continuation: Option<Continuation>) {
+        self.pending_deadline = Self::deadline_for(continuation.as_ref());
         self.state.continuation = continuation;
         self.mark_moved();
     }
@@ -513,9 +528,8 @@ impl PerceptionRegion {
     /// first wake is `Wake::Resume`, so her private thread continues after a restart.
     pub fn restore_private_continuation(&mut self, continuation: Continuation) {
         continuum_base::probe!(class = "mind.resume", persona = %self.me, private = true, "a sealed private continuation: her first wake continues it");
-        self.state.continuation = Some(continuation);
+        self.set_continuation(Some(continuation));
         self.resumed = false;
-        self.mark_moved();
     }
 
     /// Her act: how wide the door is.
@@ -656,7 +670,7 @@ mod tests {
         }));
         r.turn_ended(TurnEnd::Went);
         assert_eq!(r.wake_for(500), None, "she said she waits: her own time does not call her");
-        assert_eq!(r.wake_for(1_001), Some(Wake::Continuation), "what she waited for fell due");
+        assert!(matches!(r.wake_for(1_001), Some(Wake::Continuation { .. })), "what she waited for fell due");
         r.turned();
         r.set_continuation(Some(Continuation { activity: A, note: "reading the design docs".into(), expectation: None, written_at_ms: 2 }));
         r.turn_ended(TurnEnd::Went);
@@ -838,7 +852,7 @@ mod tests {
         );
         r.turned();
         assert_eq!(r.wake_for(2), None, "a fresh boot has nothing to resume; nothing yet, not due");
-        assert_eq!(r.wake_for(1_001), Some(Wake::Continuation), "her deadline passed with nothing new");
+        assert!(matches!(r.wake_for(1_001), Some(Wake::Continuation { .. })), "her deadline passed with nothing new");
 
         let wake = r.observe_board(A, vec![BoardChange::Reviewed { card_id: card, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 1_002);
         match wake {
