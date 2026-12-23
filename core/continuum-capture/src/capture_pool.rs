@@ -18,6 +18,8 @@ use crate::capture_log;
 thread_local! {
     /// Have another pool's roll land between this thread's next eviction's first look and its own roll.
     static ANOTHER_ROLL_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Run once just before this thread's next roll: a writer appending between a sweep and the roll.
+    static BEFORE_ROLL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
 /// How much of one owner's history is its measured need, never offered under pressure (ONE-BUDGET.md: a claim's floor
@@ -71,16 +73,26 @@ enum Newest {
     Unread,
 }
 
+/// The latest time any of a generation's records says, over every entry (records need not arrive in time order).
 fn newest_at(scoped: &ClassWriter, generation: u64) -> Newest {
-    match capture_log::entry_count(scoped, generation) {
-        Ok(0) => Newest::Empty,
-        Ok(count) => match capture_log::entries_from(scoped, generation, count - 1).map(|last| last.first().map(|entry| entry.captured_at_ms)) {
-            Ok(Some(at)) => Newest::At(at),
-            Ok(None) => Newest::Empty,
-            Err(_) => Newest::Unread,
+    match capture_log::entries(scoped, generation) {
+        Ok(entries) => match entries.iter().map(|entry| entry.captured_at_ms).max() {
+            Some(at) => Newest::At(at),
+            None => Newest::Empty,
         },
         Err(_) => Newest::Unread,
     }
+}
+
+/// One generation of one owner, as the class holds it now.
+struct Generation {
+    owner: uuid::Uuid,
+    index: PathBuf,
+    frames: PathBuf,
+    /// Its owner's newest generation.
+    newest: bool,
+    scoped: ClassWriter,
+    number: u64,
 }
 
 /// A file's bytes; `None` for one already gone.
@@ -98,8 +110,8 @@ impl CapturesPool {
         Self { class: class.clone(), keep: keep.to_vec() }
     }
 
-    /// Every generation of every owner, live ones included, as (index, frames, its owner's newest).
-    fn generations(&self) -> Vec<(PathBuf, PathBuf, bool, ClassWriter, u64)> {
+    /// Every generation of every owner, live ones included.
+    fn generations(&self) -> Vec<Generation> {
         let owners = self.class.owners().unwrap_or_default(); // unwrap_or_default: an unreadable class root holds nothing this pool can free
         owners
             .into_iter()
@@ -108,19 +120,19 @@ impl CapturesPool {
                 let gens = capture_log::generations(&scoped).unwrap_or_default(); // unwrap_or_default: an unreadable owner holds nothing this pool can free
                 let newest = gens.last().copied();
                 gens.into_iter()
-                    .filter_map(move |generation| {
-                        let index = scoped.path(Path::new(&format!("{generation:016}.index"))).ok()?;
-                        let frames = scoped.path(Path::new(&format!("{generation:016}.frames"))).ok()?;
-                        Some((index, frames, Some(generation) == newest, scoped.clone(), generation))
+                    .filter_map(move |number| {
+                        let index = scoped.path(Path::new(&format!("{number:016}.index"))).ok()?;
+                        let frames = scoped.path(Path::new(&format!("{number:016}.frames"))).ok()?;
+                        Some(Generation { owner, index, frames, newest: Some(number) == newest, scoped: scoped.clone(), number })
                     })
                     .collect::<Vec<_>>()
             })
             .collect()
     }
 
-    /// The generations each horizon keeps, newest back: until they hold its records, or while they hold a record said
-    /// within its span of `now`. A generation whose count or newest time cannot be read is kept (a need not measured
-    /// is never assumed away).
+    /// The generations each horizon keeps, newest back: until they hold its records, or any that holds a record said
+    /// within its span of `now` (every generation is looked at: no order between generations is assumed). A
+    /// generation whose count or times cannot be read is kept (a need not measured is never assumed away).
     fn kept(&self, now: u64) -> std::collections::HashSet<PathBuf> {
         let mut kept = std::collections::HashSet::new();
         for horizon in &self.keep {
@@ -135,9 +147,9 @@ impl CapturesPool {
                         true
                     }
                     Need::WithinMs(span) => match newest_at(&scoped, generation) {
-                        Newest::Empty => false, // an emptied generation holds nothing to keep; older ones may
-                        Newest::At(at) if at.saturating_add(span) < now => break, // one writer per owner: every older one is older still
-                        Newest::At(_) | Newest::Unread => true,
+                        Newest::Empty => false, // an emptied generation holds nothing to keep
+                        Newest::At(at) => at.saturating_add(span) >= now,
+                        Newest::Unread => true,
                     },
                 };
                 if let (true, Ok(frames)) = (keep, scoped.path(Path::new(&format!("{generation:016}.frames")))) {
@@ -148,17 +160,20 @@ impl CapturesPool {
         kept
     }
 
-    /// The closed generations past every horizon, oldest written first.
-    fn closed(&self, kept: &std::collections::HashSet<PathBuf>) -> Vec<Closed> {
-        let mut closed: Vec<Closed> = self
-            .generations()
+    /// The closed generations past every horizon, oldest written first. The closed set is frozen FIRST and the
+    /// horizons are read after it: a closed generation never takes another record, so its protection read after it
+    /// closed is final, while a snapshot taken before a roll could miss records the writer appended before closing it.
+    fn closed(&self) -> Vec<Closed> {
+        let frozen: Vec<Generation> = self.generations().into_iter().filter(|gen| !capture_log::is_live(&gen.frames)).collect();
+        let kept = self.kept(EpochMs::now().millis());
+        let mut closed: Vec<Closed> = frozen
             .into_iter()
-            .filter(|(_, frames, ..)| !capture_log::is_live(frames) && !kept.contains(frames))
-            .filter_map(|(index, frames, newest, scoped, generation)| {
-                let modified = std::fs::metadata(&frames).and_then(|m| m.modified()).ok()?;
-                let (index_bytes, frames_bytes) = (size(&index)?, size(&frames)?);
+            .filter(|gen| !kept.contains(&gen.frames))
+            .filter_map(|gen| {
+                let modified = std::fs::metadata(&gen.frames).and_then(|m| m.modified()).ok()?;
+                let (index_bytes, frames_bytes) = (size(&gen.index)?, size(&gen.frames)?);
                 // an emptied newest holds nothing to free
-                (index_bytes + frames_bytes > 0).then_some(Closed { index_bytes, frames_bytes, index, frames, modified, newest, scoped, generation })
+                (index_bytes + frames_bytes > 0).then_some(Closed { index_bytes, frames_bytes, index: gen.index, frames: gen.frames, modified, newest: gen.newest, scoped: gen.scoped, generation: gen.number })
             })
             .collect();
         closed.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.frames.cmp(&b.frames))); // equal times: the lower generation first
@@ -184,28 +199,33 @@ impl ResourcePool for CapturesPool {
     /// history a reader needs is not offered, so relief never weighs this pool by bytes it will not give.
     fn usage_bytes(&self) -> u64 {
         let kept = self.kept(EpochMs::now().millis());
-        self.generations().iter().filter(|(_, frames, ..)| !kept.contains(frames)).flat_map(|(index, frames, ..)| [size(index), size(frames)]).flatten().sum()
+        self.generations().iter().filter(|gen| !kept.contains(&gen.frames)).flat_map(|gen| [size(&gen.index), size(&gen.frames)]).flatten().sum()
     }
 
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
-        let kept = self.kept(EpochMs::now().millis());
-        let freed = self.evict_closed(&kept, want_bytes, 0);
+        let freed = self.evict_closed(want_bytes, 0);
         if freed >= want_bytes {
             return freed;
         }
-        // not enough closed history: close what the running writer holds open, so its own generations become
-        // evictable too (Codex on #6236), but only when one of them is past every horizon: a roll that closes only
-        // kept history frees nothing and leaves a new generation behind on every pass
-        let eligible_live = self.generations().iter().any(|(_, frames, ..)| capture_log::is_live(frames) && !kept.contains(frames));
+        // not enough closed history: close the open generations past every horizon, so a running writer's own history
+        // becomes evictable too (Codex on #6236). Only their owners roll: a roll that closes only kept history frees
+        // nothing and leaves a new generation behind on every pass, and a protected writer is never rolled for nothing
+        let kept = self.kept(EpochMs::now().millis());
+        let eligible: std::collections::HashSet<uuid::Uuid> = self.generations().into_iter().filter(|gen| capture_log::is_live(&gen.frames) && !kept.contains(&gen.frames)).map(|gen| gen.owner).collect();
         #[cfg(test)]
         if ANOTHER_ROLL_FIRST.with(|first| first.replace(false)) {
             capture_log::roll_open(); // a concurrent pool's roll, landing between this pool's two looks
         }
-        let rolled = if eligible_live { capture_log::roll_open() } else { 0 };
-        // swept again whatever a roll closed: a concurrent pool's roll may already have closed this class's logs,
-        // leaving them reclaimable though this call rolled none (Codex on #6236)
-        let freed = self.evict_closed(&kept, want_bytes, freed);
-        let protected: u64 = self.generations().iter().filter(|(_, frames, ..)| kept.contains(frames)).flat_map(|(index, frames, ..)| [size(index), size(frames)]).flatten().sum();
+        #[cfg(test)]
+        if let Some(append) = BEFORE_ROLL.with(|hook| hook.borrow_mut().take()) {
+            append();
+        }
+        let rolled = if eligible.is_empty() { 0 } else { capture_log::roll_owners(&eligible) };
+        // swept again, on a freshly frozen set with the horizons read after it: whatever a roll (this one or a
+        // concurrent pool's) closed is weighed with every record it took before closing
+        let freed = self.evict_closed(want_bytes, freed);
+        let kept = self.kept(EpochMs::now().millis());
+        let protected: u64 = self.generations().iter().filter(|gen| kept.contains(&gen.frames)).flat_map(|gen| [size(&gen.index), size(&gen.frames)]).flatten().sum();
         continuum_base::probe!(class = "capture.retention.short", class_name = %self.class.class(), want_bytes, freed, rolled = rolled as u64, protected,
             "relief asked more than this class holds past its readers' horizons: it gave what was past them and kept the rest");
         freed
@@ -218,10 +238,13 @@ impl ResourcePool for CapturesPool {
 
 impl CapturesPool {
     /// Remove closed generations past every horizon, oldest first, until `want_bytes` (counting `freed` already) are free.
-    fn evict_closed(&self, kept: &std::collections::HashSet<PathBuf>, want_bytes: u64, mut freed: u64) -> u64 {
-        for gen in self.closed(kept) {
+    fn evict_closed(&self, want_bytes: u64, mut freed: u64) -> u64 {
+        for gen in self.closed() {
             if freed >= want_bytes {
                 break;
+            }
+            if capture_log::is_live(&gen.frames) {
+                continue; // a generation is never reopened once closed; checked again at the moment of removal all the same
             }
             // the index first: a removal cut short leaves frames no reader lists. The owner's newest is
             // emptied in place instead, so its number is never reused.
@@ -321,6 +344,40 @@ mod tests {
         OpenLogs::default().append(&kept_class, &record(account, now)).expect("test: a recent record");
         let kept_pool = CapturesPool::keeping(&kept_class, &[Horizon { owner: account, need: Need::WithinMs(2 * hour) }]);
         assert_eq!((kept_pool.usage_bytes(), kept_pool.evict_at_least(u64::MAX)), (0, 0), "a class holding only kept history offers and gives nothing");
+    }
+
+    // what this catches (Codex on #6521): protection read once before a roll and reused after it. A protected writer's
+    // open generation, old when relief first looked, takes a fresh record, the roll closes it, and a sweep weighing it
+    // by the earlier look removes the fresh record. Also a generation whose records arrived out of time order judged
+    // by its last entry instead of its newest.
+    #[test]
+    fn a_record_appended_before_the_roll_is_protected_in_the_sweep_after_it() {
+        use crate::capture_log::{CaptureRecord, OpenLogs};
+        let dir = tempfile::tempdir().expect("test: dir");
+        let class = TrackedDir::new("account-pool-late-test", dir.path().to_path_buf()).writer();
+        let (account, reordered) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (now, hour) = (EpochMs::now().millis(), 3_600_000);
+        let record = move |owner, at| CaptureRecord { owner, kind: FrameKind::AccountRecord, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 256][..])], captured_at_ms: at };
+        let times = |owner| {
+            let mut said = Vec::new();
+            for generation in capture_log::generations(&class.owned_by(owner)).expect("test: generations") {
+                said.extend(capture_log::entries(&class.owned_by(owner), generation).expect("test: entries").iter().map(|e| e.captured_at_ms));
+            }
+            said
+        };
+        {
+            let closed = OpenLogs::default();
+            closed.append(&class, &record(reordered, now)).expect("test: the newer record first");
+            closed.append(&class, &record(reordered, now - 3 * hour)).expect("test: then an older one");
+        }
+        let logs = OpenLogs::shared();
+        logs.append(&class, &record(account, now - 3 * hour)).expect("test: an old record in the open generation");
+        let (late, late_class) = (std::sync::Arc::clone(&logs), class.clone());
+        BEFORE_ROLL.with(|hook| *hook.borrow_mut() = Some(Box::new(move || late.append(&late_class, &record(account, now)).expect("test: the late record"))));
+        let within = Need::WithinMs(2 * hour);
+        CapturesPool::keeping(&class, &[Horizon { owner: account, need: within }, Horizon { owner: reordered, need: within }]).evict_at_least(u64::MAX);
+        assert!(times(account).contains(&now), "the record appended before the roll survives the sweep after it");
+        assert_eq!(times(reordered), vec![now, now - 3 * hour], "a generation is judged by its newest record, wherever it sits in the index");
     }
 
     // what this catches: retention that deletes the generation a live log is still appending to (its

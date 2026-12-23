@@ -276,13 +276,21 @@ fn registry() -> &'static parking_lot::Mutex<Vec<std::sync::Weak<OpenLogs>>> {
     REGISTRY.get_or_init(Default::default)
 }
 
-/// Roll every registered open-log set (forgetting those gone): under disk pressure the generations a
-/// running writer holds open become evictable, so a long-running node can reclaim its own history
-/// (Codex on #6236). Returns the logs closed.
-pub fn roll_open() -> usize {
+/// Roll every registered open-log set (forgetting those gone): a concurrent pool's roll, as tests stage it. Relief
+/// itself rolls only the owners past every horizon ([`roll_owners`]). Returns the logs closed.
+#[cfg(test)]
+pub(crate) fn roll_open() -> usize {
     let mut registered = registry().lock();
     registered.retain(|logs| logs.strong_count() > 0);
     registered.iter().filter_map(std::sync::Weak::upgrade).map(|logs| logs.roll()).sum()
+}
+
+/// Roll only `owners`' open logs in every registered set: what relief closes when only those owners hold history past
+/// their readers' horizons. Returns the logs closed.
+pub fn roll_owners(owners: &std::collections::HashSet<Uuid>) -> usize {
+    let mut registered = registry().lock();
+    registered.retain(|logs| logs.strong_count() > 0);
+    registered.iter().filter_map(std::sync::Weak::upgrade).map(|logs| logs.roll_only(owners)).sum()
 }
 
 /// Each owner's open log, opened on its first record: the one place records are appended, shared
@@ -307,6 +315,14 @@ impl OpenLogs {
         let closed = logs.len();
         logs.clear();
         closed
+    }
+
+    /// Close only `owners`' open logs, under the append lock. Returns how many it closed.
+    pub fn roll_only(&self, owners: &std::collections::HashSet<Uuid>) -> usize {
+        let mut logs = self.0.lock();
+        let before = logs.len();
+        logs.retain(|owner, _| !owners.contains(owner));
+        before - logs.len()
     }
 
     /// Append `record` to its owner's open log in `class`, opening the owner's next generation first.
