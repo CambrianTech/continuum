@@ -7,7 +7,9 @@ use continuum_base::time::EpochMs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+pub mod engine_hour;
 pub mod learning;
+pub use engine_hour::{EngineHour, EngineSeen, Unobserved};
 pub use learning::{learning_terms, CreditOutcome, CreditOutcomeCounts, LearningHour, ReviewQueue};
 
 /// One hour: long enough for a fair sample of a roster that gets a lane every few
@@ -484,6 +486,8 @@ pub struct CitizenHealth {
     /// The hold live work had on the engine at the tick, as serving published it (card
     /// a18452d6): a node held for a mind's training reads HELD with the work, not EMPTY.
     pub held_for: Option<continuum_engine::inference::llama_server::serving_hold::ServingHold>,
+    /// What the run's account saw the engine do over the same window, and what it could not see (`engine_hour`).
+    pub engine: EngineHour,
 }
 
 /// The hour's PREFIX REUSE as a whole percentage — `cached / (cached + prefilled)`,
@@ -527,10 +531,24 @@ pub enum Verdict {
     Dropping { dropped: u64, generations: u64 },
     /// Acts without writes: reading and re-orienting, never delivering.
     Reading { acts: u64 },
-    /// Residents, no acts observed in the window. Observational only: zero acts names no
-    /// cause (she may hold a card while inference, tools or context stall), and no
-    /// benchmark round is "owed" an idle roster (no harness, Joel 2026-10-19).
+    /// Residents, and nothing happened that any seam measures: no tool act, no generation, no turn waiting for or
+    /// running on the model, no Core time, no learning or review, over a window the account holds whole with an engine
+    /// serving. Observational only: no benchmark round is "owed" an idle roster (no harness, Joel 2026-10-19).
     Idle { resident: u64 },
+    /// No act and nothing seen, but the evidence is not whole (no engine served, or the account misses part of the
+    /// window): not a measured idle.
+    Unobserved { resident: u64, missing: Unobserved },
+    /// The model answered, and no tool act followed: the minds spoke, thought or chose rest without acting. The M5
+    /// 2026-12-22 23:21Z hour landed 72 of 74 generations with 0 acts and read "IDLE: no acts observed".
+    Generating { resident: u64, generations: u64, minds_served: u64 },
+    /// No generation finished and no act, but the engine worked: turns still running at the window's end, or Core time
+    /// on serving (a long prefill has no completion yet).
+    Working { resident: u64, running: u64, serving_ms: u64 },
+    /// No generation and no act; the engine spent time on learning jobs.
+    Learning { resident: u64, learn_ms: u64 },
+    /// No generation, no act and no engine learning, but review moved: credit staged or settled, or a consolidation
+    /// boundary processed. Review is not a lesson committed on the engine.
+    Reviewing { resident: u64, boundaries: u64, submissions: u64 },
     /// Writes happen, but too few for the roster: fewer than one write per
     /// [`RESIDENTS_PER_WRITE_HOUR`] residents in the hour.
     Slow { writes: u64, resident: u64 },
@@ -555,6 +573,11 @@ impl Verdict {
             Verdict::Dropping { .. } => "dropping",
             Verdict::Reading { .. } => "reading",
             Verdict::Idle { .. } => "idle",
+            Verdict::Unobserved { .. } => "unobserved",
+            Verdict::Generating { .. } => "generating",
+            Verdict::Working { .. } => "working",
+            Verdict::Learning { .. } => "learning",
+            Verdict::Reviewing { .. } => "reviewing",
             Verdict::Slow { .. } => "slow",
             Verdict::Empty { .. } => "empty",
             Verdict::Held { .. } => "held",
@@ -587,15 +610,15 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     if h.resident == 0 {
         return Verdict::Empty { lanes: h.lanes, lanes_granted: h.lanes_granted };
     }
-    if h.acts == 0 {
-        return Verdict::Idle { resident: h.resident };
-    }
     // STARVED IS MEASURED, NEVER A RATIO (Joel, 2026-11-22: "Remember we're one slot"). Many
     // minds share one slot by switching their KV in and out between frames, so minds per lane
     // says nothing; a starved roster is one whose turns did not reach the model: more turns
-    // that never reached it than acts that did, the window's own counts (as DROPPING is).
+    // that never reached it than turns that did, the window's own counts (as DROPPING is). A
+    // turn that reached the model is a generation, whether or not a tool act followed, so the
+    // reached side is the larger of the two: an hour of answers without acts is not starved by
+    // one waiting turn, and an hour of waiting turns with no acts at all still is.
     // SUSTAINED, NOT PEAK (card `6d444769`): the variants carry the lanes the hour held.
-    if h.lane_starved > h.acts {
+    if h.lane_starved > h.acts.max(h.generations) {
         return match h.knee {
             Some(knee) if h.lanes_sustained >= knee => {
                 Verdict::AtKnee { resident: h.resident, lanes: h.lanes_sustained, knee }
@@ -611,6 +634,14 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     if h.generations_dropped > h.generations.saturating_sub(h.generations_dropped) {
         return Verdict::Dropping { dropped: h.generations_dropped, generations: h.generations };
     }
+    // NO ACTS IS NOT NO WORK. Starvation (turns that never reached the model) and dropping (work
+    // thrown away) are judged above for an hour without acts too: a roster whose every turn
+    // waited, or whose every generation was reaped, has 0 acts and must not read IDLE. Below
+    // them, an hour without acts is named by what it did do, from the inference and learning
+    // seams; IDLE is left for an hour in which none of them moved.
+    if h.acts == 0 {
+        return quiet(h);
+    }
     if h.writes == 0 {
         return Verdict::Reading { acts: h.acts };
     }
@@ -618,6 +649,33 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
         return Verdict::Slow { writes: h.writes, resident: h.resident };
     }
     Verdict::Healthy
+}
+
+/// An hour without tool acts, named by what the engine and the ledger saw it do. Each check reads evidence that was
+/// measured; IDLE is left for a whole, served window in which none of it moved.
+fn quiet(h: &CitizenHealth) -> Verdict {
+    let resident = h.resident;
+    let seen = h.engine.seen;
+    if h.generations > 0 {
+        return Verdict::Generating { resident, generations: h.generations, minds_served: seen.minds_served };
+    }
+    if seen.learn_ms > 0 {
+        return Verdict::Learning { resident, learn_ms: seen.learn_ms };
+    }
+    if seen.running_at_end > 0 || seen.serving_ms > 0 {
+        return Verdict::Working { resident, running: seen.running_at_end, serving_ms: seen.serving_ms };
+    }
+    if h.learning != LearningHour::default() {
+        return Verdict::Reviewing {
+            resident,
+            boundaries: h.learning.boundaries_processed,
+            submissions: h.learning.submissions_staged,
+        };
+    }
+    match h.engine.missing {
+        Some(missing) => Verdict::Unobserved { resident, missing },
+        None => Verdict::Idle { resident },
+    }
 }
 
 /// What holds the engine, in the line's words: each job with its consumer and engine, or why
@@ -638,14 +696,25 @@ fn held_by(by: &continuum_engine::inference::llama_server::serving_hold::HoldCau
     }
 }
 
+/// What a verdict built from the run's account must say when the account does not hold the whole window: its counts
+/// are what the held part saw, a floor, not the hour's total.
+fn partial(h: &CitizenHealth) -> String {
+    match h.engine.missing {
+        None => String::new(),
+        Some(Unobserved::NoEngine) => " (no engine served lanes: the account's counts are partial)".to_string(),
+        Some(Unobserved::NoWindow) => " (the window held no time: nothing from the account)".to_string(),
+        Some(Unobserved::Gaps(gaps)) => format!(" (the account misses {gaps} parts of the window: these counts are partial)"),
+    }
+}
+
 /// The org-room line: numbers first, the verdict last, one line.
 pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
     let tail = match v {
         Verdict::Healthy => "healthy".to_string(),
         Verdict::Starved { resident, lanes } => {
             format!(
-                "STARVED: {} turns never reached the model against {} acts, {resident} minds on {lanes} slots — switching owes them turns",
-                h.lane_starved, h.acts
+                "STARVED: {} turns never reached the model against {} that did ({} generations, {} acts), {resident} minds on {lanes} slots — switching owes them turns",
+                h.lane_starved, h.acts.max(h.generations), h.generations, h.acts
             )
         }
         Verdict::AtKnee { resident, lanes, knee } => format!(
@@ -660,7 +729,32 @@ pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
         Verdict::Reading { acts } => {
             format!("READING: {acts} acts, no writes — the progress note / governor owes a delivery")
         }
-        Verdict::Idle { resident } => format!("IDLE: {resident} resident, no acts observed in this window"),
+        Verdict::Idle { resident } => format!(
+            "IDLE: {resident} resident, no acts, generations, engine work, waiting turns or review in this window"
+        ),
+        Verdict::Unobserved { resident, missing } => format!(
+            "UNOBSERVED: {resident} resident, no acts and nothing seen, but {} — not a measured idle",
+            match missing {
+                Unobserved::NoEngine => "no engine served lanes".to_string(),
+                Unobserved::NoWindow => "the window held no time".to_string(),
+                Unobserved::Gaps(gaps) => format!("the run's account misses {gaps} parts of the window"),
+            }
+        ),
+        Verdict::Generating { resident, generations, minds_served } => format!(
+            "GENERATING: {generations} generations, no tool acts; the account saw {minds_served} minds with a turn (roster now {resident}){}",
+            partial(h)
+        ),
+        Verdict::Working { resident, running, serving_ms } => format!(
+            "WORKING: {resident} resident, no generation finished; {running} turns running, {serving_ms} ms of Core time serving{}",
+            partial(h)
+        ),
+        Verdict::Learning { resident, learn_ms } => format!(
+            "LEARNING: {resident} resident, no generations or acts; {learn_ms} ms of Core time on learning{}",
+            partial(h)
+        ),
+        Verdict::Reviewing { resident, boundaries, submissions } => format!(
+            "REVIEWING: {resident} resident, no generations, acts or engine learning; {submissions} submissions staged, {boundaries} boundaries processed"
+        ),
         Verdict::Empty { lanes, lanes_granted } => format!(
             "EMPTY: no residents — {lanes} lanes offered, {lanes_granted} grants this hour"
         ),
