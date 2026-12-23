@@ -39,6 +39,7 @@ pub mod confinement;
 pub mod memory_pressure;
 pub mod monitor;
 pub mod rotation_log_pool;
+mod settled;
 pub mod swap_activity;
 pub mod sustained;
 pub mod ports;

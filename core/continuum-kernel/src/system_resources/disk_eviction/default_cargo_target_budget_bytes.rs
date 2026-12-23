@@ -287,7 +287,7 @@ pub struct CargoTargetPool {
     /// ladder short of its want (`u64::MAX` before any). Never a cached permission: it only defers
     /// the next full pass (locks, content reads, the process table) until the measurement owner
     /// observes the root again (card b958bed4).
-    pub(super) settled_at: std::sync::atomic::AtomicU64,
+    pub(super) settled: crate::system_resources::settled::Settled,
     /// The kernel's one process-table read, at most once per pass; a seam so a test can count
     /// the reads repeated passes make.
     pub(super) process_table: fn() -> crate::system_resources::process_tree::ProcessTable,
@@ -380,7 +380,7 @@ impl CargoTargetPool {
             decline_repeats: std::sync::atomic::AtomicU32::new(0),
             last_eviction_ms: std::sync::atomic::AtomicU64::new(0),
             fast_gaps: std::sync::atomic::AtomicU32::new(0),
-            settled_at: std::sync::atomic::AtomicU64::new(u64::MAX),
+            settled: crate::system_resources::settled::Settled::open(),
             process_table: crate::system_resources::process_tree::ProcessTable::read,
             process_alive: |who| !crate::system_resources::process_tree::still_present(&[who]).is_empty(),
             profile_images: parking_lot::Mutex::new(Vec::new()),
