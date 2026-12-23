@@ -430,6 +430,26 @@ mod tests {
         assert_eq!(times(reordered), vec![now, now - 3 * hour], "a generation is judged by its newest record, wherever it sits in the index");
     }
 
+    // what this catches (Codex on #6521): a protected owner whose generations did not list read as holding nothing, so
+    // its frozen files were offered; and that fail-closed widening to an owner whose history did list and is eligible.
+    #[test]
+    fn an_unlisted_owner_is_protected_whole_and_an_eligible_owner_is_not() {
+        let dir = tempfile::tempdir().expect("test: dir");
+        let class = TrackedDir::new("protection-test", dir.path().to_path_buf()).writer();
+        let (unlisted, eligible) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let gen = |owner, number: u64| Generation {
+            owner,
+            index: dir.path().join(format!("{owner}/{number:016}.index")),
+            frames: dir.path().join(format!("{owner}/{number:016}.frames")),
+            newest: false,
+            scoped: class.owned_by(owner),
+            number,
+        };
+        let protection = Protection { files: std::collections::HashSet::new(), unlisted: std::iter::once(unlisted).collect() };
+        assert!(protection.covers(&gen(unlisted, 0)) && protection.covers(&gen(unlisted, 7)), "every generation of an owner that did not list is kept");
+        assert!(!protection.covers(&gen(eligible, 0)), "an owner that listed and holds nothing kept stays reclaimable");
+    }
+
     // what this catches: retention that deletes the generation a live log is still appending to (its
     // frames would vanish beneath the sink), that frees the newest history before the oldest, or that
     // reports bytes it did not free.
