@@ -56,23 +56,35 @@ impl MediaPerceptionSource {
         let has_ok_thumbnail = matches!(p.thumbnail.as_deref(), Some(Ok(_)));
         let content = match p.description.as_deref() {
             Some(Ok(desc)) if !desc.trim().is_empty() => {
-                format!("[seeing {}] {desc}", short(&p.participant))
+                format!("[seeing {}] {desc}", short(&p.source.participant))
             }
             _ if has_ok_thumbnail => format!(
                 "[seeing {}] visible on the call — description still resolving",
-                short(&p.participant)
+                short(&p.source.participant)
             ),
             _ => return None,
         };
         let metadata = serde_json::json!({
-            "participant": p.participant,
+            "participant": p.source.participant.as_ref(),
+            "track": p.source.track.as_ref(),
+            "call": p.source.call,
             "content_hash": p.content_hash,
         });
         // Coarser level: who is on the call, without the description. Pointer: how to look again.
         Some(
-            RagItem::whole(p.participant.clone(), content, metadata)
-                .with_summary(format!("[seeing {}] visible on the call", short(&p.participant)))
-                .with_pointer(format!("[{} on the call — {LOOK_COMMAND}]", short(&p.participant))),
+            RagItem::whole(
+                format!("{}/{}", p.source.call, p.source.track),
+                content,
+                metadata,
+            )
+            .with_summary(format!(
+                "[seeing {}] visible on the call",
+                short(&p.source.participant)
+            ))
+            .with_pointer(format!(
+                "[{} on the call — {LOOK_COMMAND}]",
+                short(&p.source.participant)
+            )),
         )
     }
 }
@@ -101,9 +113,12 @@ impl RagSource for MediaPerceptionSource {
         }
 
         // NON-BLOCKING read of the room as it is NOW — only cells resolved this tick.
+        let Some(room) = ctx.airc_room.as_ref() else {
+            return RagDelivery::empty(MEDIA_PERCEPTION);
+        };
         let items = self
             .buffer
-            .current_percepts(&self.compute)
+            .current_percepts(room.as_uuid(), &self.compute)
             .iter()
             .filter_map(Self::make_item)
             .collect();
@@ -162,10 +177,15 @@ mod tests {
             .description(&compute, &StubDescriber, "image/png")
             .await;
         buffer.observe(
-            "alice-peer".into(),
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "alice-peer".into(),
+                track: "camera".into(),
+            },
             frame,
             compute.clone(),
-            describer,
+            Some(describer),
             "image/png",
             0,
         );
@@ -182,7 +202,7 @@ mod tests {
     async fn delivers_resolved_percepts_as_levelled_grounding() {
         let pid = Uuid::new_v4();
         let (src, _compute) = source_with_resolved_alice(pid).await;
-        let ctx = RagContext::for_persona(pid, 0);
+        let ctx = RagContext::for_persona_in_room(pid, 0, Uuid::from_u128(11));
 
         let d = src.deliver(&ctx).await;
         assert_eq!(d.items.len(), 1, "one resolved participant → one item");
@@ -191,14 +211,30 @@ mod tests {
             "grounds who is seen: {}",
             d.items[0].content
         );
-        assert_eq!(d.items[0].key, "alice-peer");
-        assert!(d.items[0].summary.as_deref().is_some_and(|s| s.contains("visible on the call")));
-        assert!(d.items[0].pointer.as_deref().is_some_and(|p| p.contains("perception/look")));
+        assert_eq!(d.items[0].key, format!("{}/camera", Uuid::from_u128(12)));
+        assert!(src
+            .deliver(&RagContext::for_persona(pid, 0))
+            .await
+            .items
+            .is_empty());
+        assert!(src
+            .deliver(&RagContext::for_persona_in_room(pid, 0, Uuid::new_v4()))
+            .await
+            .items
+            .is_empty());
+        assert!(d.items[0]
+            .summary
+            .as_deref()
+            .is_some_and(|s| s.contains("visible on the call")));
+        assert!(d.items[0]
+            .pointer
+            .as_deref()
+            .is_some_and(|p| p.contains("perception/look")));
         assert!(d.tokens_used > 0);
         assert!(!d.truncated, "room-as-now, never paginated");
 
         // Cross-persona → empty (defense in depth).
-        let other = RagContext::for_persona(Uuid::new_v4(), 0);
+        let other = RagContext::for_persona_in_room(Uuid::new_v4(), 0, Uuid::from_u128(11));
         assert!(src.deliver(&other).await.items.is_empty());
     }
 
@@ -212,16 +248,21 @@ mod tests {
         // Store a frame WITHOUT warming its cells → nothing resolved.
         let frame = MediaFrame::from_bytes(png(20, 20));
         buffer.observe(
-            "bob-peer".into(),
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "bob-peer".into(),
+                track: "camera".into(),
+            },
             frame,
             compute.clone(),
-            Arc::new(StubDescriber),
+            Some(Arc::new(StubDescriber)),
             "image/png",
             0,
         );
         // (observe spawns a warm task, but we don't await it — read immediately.)
         let src = MediaPerceptionSource::new(pid, buffer, compute);
-        let ctx = RagContext::for_persona(pid, 0);
+        let ctx = RagContext::for_persona_in_room(pid, 0, Uuid::from_u128(11));
         let d = src.deliver(&ctx).await;
         assert!(
             d.items.is_empty(),

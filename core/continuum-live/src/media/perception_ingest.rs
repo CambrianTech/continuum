@@ -34,22 +34,23 @@
 
 use std::sync::{Arc, OnceLock};
 
+use super::VideoSource;
 use uuid::Uuid;
 
 use super::frame::{FrameDescriber, MediaFrame};
 
 /// The stateless fan-out. Holds ONLY the shared describer (one per call — the
 /// sensory-bridge inference that N viewers share), never any call/roster state.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct FrameIngest {
     /// The one describer the whole call shares — `observe` hands it to each viewer's
     /// warm, but compute-once on the content hash means it runs at most once per frame.
-    describer: Arc<dyn FrameDescriber>,
+    describer: Option<Arc<dyn FrameDescriber>>,
 }
 
 impl FrameIngest {
     pub fn new(describer: Arc<dyn FrameDescriber>) -> Self {
-        Self { describer }
+        Self { describer: Some(describer) }
     }
 
     /// Ingest one decoded frame from `speaker` into every `viewer` persona's
@@ -62,21 +63,29 @@ impl FrameIngest {
     /// Builds the [`MediaFrame`] ONCE and clones the cheap `Arc`-backed handle per
     /// viewer, so the content hash — and therefore every shared derivative — is
     /// identical across viewers (the compute-once seam).
-    pub fn fan_out(&self, speaker: &str, viewers: &[Uuid], jpeg: Vec<u8>, mime: &str, now_ms: u64) {
+    pub fn fan_out(
+        &self,
+        source: VideoSource,
+        viewers: &[Uuid],
+        jpeg: Vec<u8>,
+        mime: &str,
+        now_ms: u64,
+    ) {
         if viewers.is_empty() {
             return;
         }
         let frame = MediaFrame::from_bytes(jpeg);
         let compute = crate::runtime::shared_compute::global();
+        let speaker = Uuid::parse_str(&source.participant).ok();
         for &viewer in viewers {
             // A persona never observes its OWN outbound avatar frame. The persona's
             // LiveKit identity is its uuid string, so equality on that is the self-skip.
-            if viewer.to_string() == speaker {
+            if Some(viewer) == speaker {
                 continue;
             }
             let buffer = crate::media::perception_registry().handle(viewer);
             buffer.observe(
-                speaker.to_string(),
+                source.clone(),
                 frame.clone(),
                 compute.clone(),
                 self.describer.clone(),
@@ -97,12 +106,15 @@ pub struct IngestFrame {
     /// Local bridge receipt time; NOT the remote camera capture time.
     /// Preserve this across queueing so stale frames are not stamped as fresh.
     pub received_at_ms: u64,
-    pub call_id: String,
-    pub speaker_id: String,
-    /// The encoded frame bytes (the bridge encodes I420 → JPEG upstream at ~1 fps).
-    pub jpeg: Vec<u8>,
-    /// The encoding of `jpeg` (`image/jpeg`).
-    pub mime: String,
+    pub call_id: Arc<str>,
+    pub track_sid: Arc<str>,
+    pub speaker_id: Arc<str>,
+    pub update: VideoUpdate,
+}
+
+pub enum VideoUpdate {
+    Jpeg(Vec<u8>),
+    Closed,
 }
 
 /// Installed by the voice module. The transport submits the original bytes without
@@ -118,8 +130,12 @@ pub enum InstallError {
     SinkTaken,
 }
 
-pub fn install_sink(sink: impl Fn(IngestFrame) + Send + Sync + 'static) -> Result<(), InstallError> {
-    INGEST_SINK.set(Box::new(sink)).map_err(|_| InstallError::SinkTaken)
+pub fn install_sink(
+    sink: impl Fn(IngestFrame) + Send + Sync + 'static,
+) -> Result<(), InstallError> {
+    INGEST_SINK
+        .set(Box::new(sink))
+        .map_err(|_| InstallError::SinkTaken)
 }
 
 pub fn try_enqueue(frame: IngestFrame) {
@@ -131,6 +147,16 @@ pub fn try_enqueue(frame: IngestFrame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source(name: &str) -> VideoSource {
+        VideoSource {
+            room: uuid::Uuid::from_u128(11),
+            call: uuid::Uuid::from_u128(12),
+            participant: name.into(),
+            track: "camera".into(),
+        }
+    }
+
     use crate::media::perception_registry;
     use async_trait::async_trait;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
@@ -165,6 +191,19 @@ mod tests {
         FrameIngest::new(Arc::new(StubDescriber))
     }
 
+    #[tokio::test]
+    async fn camera_delivery_is_independent_of_description_inference() {
+        let viewer = Uuid::new_v4();
+        let pixels = jpeg(80, 60);
+        let expected = MediaFrame::from_bytes(pixels.clone());
+        FrameIngest::default().fan_out(source("camera"), &[viewer], pixels, "image/jpeg", 0);
+        let buffer = perception_registry().get(&viewer).expect("camera delivered");
+        let views = buffer.current_percepts(Uuid::from_u128(11), &crate::runtime::shared_compute::global());
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].content_hash, expected.content_hash());
+        perception_registry().remove(&viewer);
+    }
+
     // what this catches: THE fan-out — a human speaker's frame lands in EVERY viewer
     // persona's buffer, each keyed by the speaker's identity, with the SAME content
     // hash (compute-once seam: one MediaFrame cloned across viewers). The ring push is
@@ -175,7 +214,7 @@ mod tests {
         let b = Uuid::new_v4();
         let human = "human-speaker-not-a-persona";
 
-        ingest().fan_out(human, &[a, b], jpeg(80, 60), "image/jpeg", 0);
+        ingest().fan_out(source(human), &[a, b], jpeg(80, 60), "image/jpeg", 0);
 
         let compute = crate::runtime::shared_compute::global();
         let mut hashes = Vec::new();
@@ -183,10 +222,11 @@ mod tests {
             let buf = perception_registry()
                 .get(&viewer)
                 .expect("viewer got a buffer");
-            let percepts = buf.current_percepts(&compute);
+            let percepts = buf.current_percepts(Uuid::from_u128(11), &compute);
             assert_eq!(percepts.len(), 1, "each viewer sees the one speaker");
             assert_eq!(
-                percepts[0].participant, human,
+                percepts[0].source.participant.as_ref(),
+                human,
                 "keyed by the speaker identity"
             );
             hashes.push(percepts[0].content_hash.clone());
@@ -208,7 +248,7 @@ mod tests {
 
         // The speaker is one of the viewers (it's a persona in the call).
         ingest().fan_out(
-            &speaker.to_string(),
+            source(&speaker.to_string()),
             &[speaker, other],
             jpeg(50, 40),
             "image/jpeg",
@@ -224,12 +264,17 @@ mod tests {
             .get(&other)
             .expect("the other viewer saw it");
         assert_eq!(
-            other_buf.current_percepts(&compute).len(),
+            other_buf
+                .current_percepts(Uuid::from_u128(11), &compute)
+                .len(),
             1,
             "the other viewer sees the speaker"
         );
         assert_eq!(
-            other_buf.current_percepts(&compute)[0].participant,
+            other_buf.current_percepts(Uuid::from_u128(11), &compute)[0]
+                .source
+                .participant
+                .as_ref(),
             speaker.to_string(),
             "keyed by the speaker persona id"
         );
@@ -240,7 +285,7 @@ mod tests {
     // panic) — a frame arriving before any persona has joined simply goes nowhere.
     #[tokio::test]
     async fn fan_out_to_no_viewers_is_a_noop() {
-        ingest().fan_out("someone", &[], jpeg(20, 20), "image/jpeg", 0);
+        ingest().fan_out(source("someone"), &[], jpeg(20, 20), "image/jpeg", 0);
         // Nothing to assert beyond "did not panic / created nothing" — a fresh id has no buffer.
         assert!(perception_registry().get(&Uuid::new_v4()).is_none());
     }

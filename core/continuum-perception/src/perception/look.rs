@@ -101,6 +101,8 @@ pub struct LookParams {
 pub struct LookView {
     /// The participant this frame belongs to (the airc roster id).
     pub participant: String,
+    pub call: String,
+    pub track: String,
     /// Content address of the frame (sha256-hex) — a stable id for this exact image.
     pub content_hash: String,
     /// The rendered frame (the pixels to SEE), when it resolved.
@@ -166,7 +168,9 @@ impl LookView {
             Ok(bytes) => {
                 let (width, height, mime) = image_meta(bytes);
                 LookView {
-                    participant: img.participant,
+                    participant: img.source.participant.to_string(),
+                    call: img.source.call.to_string(),
+                    track: img.source.track.to_string(),
                     content_hash: img.content_hash,
                     image: Some(ObservedImage {
                         data_url: Some(to_data_url(&mime, bytes)),
@@ -178,7 +182,9 @@ impl LookView {
                 }
             }
             Err(e) => LookView {
-                participant: img.participant,
+                participant: img.source.participant.to_string(),
+                call: img.source.call.to_string(),
+                track: img.source.track.to_string(),
                 content_hash: img.content_hash,
                 image: None,
                 error: Some(e.clone()),
@@ -219,7 +225,8 @@ pub struct LookCommand;
 impl ActionCommand for LookCommand {
     const NAME: &'static str = "perception/look";
     const NATIVE: bool = true; // live-call eyes — offered natively beside perception/observe
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Look at the live video call you are in — get a current image of the people on \
          the call. Pass `participant` (an id) to see one person, or omit it to see \
@@ -272,16 +279,19 @@ impl ActionCommand for LookCommand {
             None => LookScope::Everyone,
         };
 
-        let images = buffer.look(scope, fidelity, &compute).await;
+        let Some(room) = ctx.context_id else {
+            return Ok(LookResult::cannot("A live look needs the current room."));
+        };
+        let images = buffer.look(room, scope, fidelity, &compute).await;
 
         // A NAMED participant that yields nothing is an honest miss — teach who is
         // actually present (fail loud, never a fabricated look).
         if let Some(who) = p.participant.as_deref() {
             if images.is_empty() {
                 let present: Vec<String> = buffer
-                    .current_percepts(&compute)
+                    .current_percepts(room, &compute)
                     .into_iter()
-                    .map(|pc| pc.participant)
+                    .map(|pc| pc.source.participant.to_string())
                     .collect();
                 let hint = if present.is_empty() {
                     "No video is flowing in this call yet.".to_string()
@@ -332,6 +342,7 @@ mod tests {
     fn persona_ctx(persona_id: Uuid) -> Ctx {
         Ctx {
             caller: Some(CallerIdentity::local_persona(PeerId::from_uuid(persona_id))),
+            context_id: Some(Uuid::from_u128(11)),
             ..Default::default()
         }
     }
@@ -361,7 +372,10 @@ mod tests {
             WireShape::Bare,
             "look is substrate-served off the in-process buffer, never a Provided eye-node"
         );
-        assert!(descriptor.native, "look must be offered natively beside perception/observe");
+        assert!(
+            descriptor.native,
+            "look must be offered natively beside perception/observe"
+        );
     }
 
     // what this catches: self-scope + fail-loud — a dispatch with NO caller identity
@@ -409,8 +423,24 @@ mod tests {
     async fn look_reads_the_callers_own_buffer_and_returns_current_frames() {
         let pid = Uuid::new_v4();
         let buffer = perception_registry().handle(pid);
-        buffer.seed_frame_for_test("alice", MediaFrame::from_bytes(png(120, 90)));
-        buffer.seed_frame_for_test("bob", MediaFrame::from_bytes(png(64, 48)));
+        buffer.seed_frame_for_test(
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "alice".into(),
+                track: "camera".into(),
+            },
+            MediaFrame::from_bytes(png(120, 90)),
+        );
+        buffer.seed_frame_for_test(
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "bob".into(),
+                track: "camera".into(),
+            },
+            MediaFrame::from_bytes(png(64, 48)),
+        );
 
         // Everyone-look: the gallery — one view per participant, each with an image.
         let r = LookCommand
@@ -470,7 +500,15 @@ mod tests {
     async fn look_at_an_absent_participant_lists_who_is_present() {
         let pid = Uuid::new_v4();
         let buffer = perception_registry().handle(pid);
-        buffer.seed_frame_for_test("alice", MediaFrame::from_bytes(png(50, 40)));
+        buffer.seed_frame_for_test(
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "alice".into(),
+                track: "camera".into(),
+            },
+            MediaFrame::from_bytes(png(50, 40)),
+        );
 
         let r = LookCommand
             .run(

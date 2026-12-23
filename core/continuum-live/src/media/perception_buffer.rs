@@ -6,10 +6,7 @@
 //! `MediaFrame::*_if_ready` twins — the persona NEVER waits, a pending cell is simply absent
 //! this tick and bridges in the next ([[command-async-shape-prefer-stream-never-block]]).
 //!
-//! Keyed by the **airc participant identity** (the room roster), NOT a parallel call-scoped
-//! id: the call IS an airc room, LiveKit is only the media plane
-//! ([[all-rooms-are-airc-rooms-no-mirrors]], [[livekit-media-plane-rides-airc-not-parallel]],
-//! [[placement-first-four-repos-then-adapters-boy-scout]]).
+//! Each publication has its own history in the receiving mind. Content-addressed derivatives remain shared.
 //!
 //! This is the buffer under the (next) `MediaPerceptionSource: RagSource`, which delivers
 //! these percepts under the flexbox RAG budget so perception never dominates context
@@ -26,6 +23,15 @@ use crate::runtime::SharedCompute;
 /// The airc participant identity (peer id) a frame belongs to. Never a parallel
 /// call/session id — the room roster is the truth.
 pub type ParticipantId = String;
+
+/// A room can host multiple calls. A participant can publish several tracks in each.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct VideoSource {
+    pub room: uuid::Uuid,
+    pub call: uuid::Uuid,
+    pub participant: Arc<str>,
+    pub track: Arc<str>,
+}
 
 /// The MINIMUM spacing between expensive cell-warms (scale + LLM describe) per
 /// participant — the perception plane's sample rate, DECOUPLED from the media frame
@@ -68,6 +74,7 @@ pub const AMBIENT_RING_CAPACITY: usize = 8;
 /// a derivative across viewers. The window is what change-detection (compare consecutive
 /// heads) and "what did I miss" read; the head is the room-as-now view.
 struct FrameRing {
+    gate: WarmGate,
     /// front = newest, back = oldest.
     frames: VecDeque<MediaFrame>,
     capacity: usize,
@@ -77,6 +84,7 @@ impl FrameRing {
     fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
+            gate: WarmGate::default(),
             frames: VecDeque::with_capacity(capacity),
             capacity,
         }
@@ -139,13 +147,22 @@ struct WarmGate {
     in_flight: Arc<AtomicBool>,
 }
 
+/// A cancelled or unwinding warm releases only its own publication.
+struct WarmLease(Arc<AtomicBool>);
+
+impl Drop for WarmLease {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// What a persona perceives of ONE participant RIGHT NOW — only the cells that have
 /// RESOLVED. Each field holds the cache's `Arc` (zero-copy); `None` = not-ready-this-tick
 /// (present the next); `Some(Err(..))` = the cell resolved to a surfaced failure, never a
 /// silent placeholder ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone, Debug)]
 pub struct Percept {
-    pub participant: ParticipantId,
+    pub source: VideoSource,
     pub content_hash: String,
     /// The ambient thumbnail cell (PNG bytes), if resolved.
     pub thumbnail: Option<Arc<Result<Vec<u8>, String>>>,
@@ -190,7 +207,7 @@ pub enum LookFidelity {
 /// fabricated image ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone)]
 pub struct LookImage {
-    pub participant: ParticipantId,
+    pub source: VideoSource,
     pub content_hash: String,
     pub fidelity: LookFidelity,
     pub image: Arc<Result<Vec<u8>, String>>,
@@ -201,16 +218,13 @@ pub struct LookImage {
 pub struct PerceptionBuffer {
     /// One bounded sliding-window ring per participant — the shared pre-warmed store.
     /// The head is the room-as-now frame; the window is the recent history.
-    rings: Mutex<HashMap<ParticipantId, FrameRing>>,
+    rings: Mutex<HashMap<VideoSource, FrameRing>>,
     /// The ambient forced-look size (~480w default) — the cheap thumbnail cell every tick
     /// warms + reads. Full-res / bigger is the drill-in tool, not the ambient path.
     ambient: DestSize,
     /// Depth of each participant's ring (defaulted from [`AMBIENT_RING_CAPACITY`]) — a field
     /// so the governor can deepen a source's window under scrutiny (#173).
     ring_capacity: usize,
-    /// Per-participant warm-cadence gates — the seam that keeps the expensive cells off
-    /// the media frame rate. See [`WarmGate`] and [`AMBIENT_WARM_MIN_INTERVAL_MS`].
-    warm_gates: Mutex<HashMap<ParticipantId, WarmGate>>,
     /// The warm cadence BAND, per participant — fields (not call-site constants) so the
     /// governor retunes them per persona as an attention-priced resolution field (#173):
     /// `min` = the ceiling (fastest, under change), `baseline` = the floor / max-staleness
@@ -226,7 +240,6 @@ impl PerceptionBuffer {
             rings: Mutex::new(HashMap::new()),
             ambient,
             ring_capacity: AMBIENT_RING_CAPACITY,
-            warm_gates: Mutex::new(HashMap::new()),
             min_warm_interval_ms: AMBIENT_WARM_MIN_INTERVAL_MS,
             baseline_warm_interval_ms: AMBIENT_WARM_BASELINE_INTERVAL_MS,
         }
@@ -239,11 +252,16 @@ impl PerceptionBuffer {
     /// than two ready signatures (cold start, or signatures still warming) → `true`: assume
     /// changed and ride the MIN ceiling until we can actually tell — safe, never starves.
     /// Cheap: a bounded ring scan + a ~192-byte diff, fine to call per ingest.
-    fn scene_recently_changed(&self, source: &str, compute: &SharedCompute) -> bool {
-        let rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(ring) = rings.get(source) else {
-            return true;
-        };
+    #[cfg(test)]
+    fn scene_recently_changed(&self, source: &VideoSource, compute: &SharedCompute) -> bool {
+        self.rings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(source)
+            .is_none_or(|ring| Self::changed(ring, compute))
+    }
+
+    fn changed(ring: &FrameRing, compute: &SharedCompute) -> bool {
         // Newest-first: collect the two most recent READY, OK signatures.
         let mut ready = ring.window(usize::MAX).filter_map(|f| {
             f.signature_if_ready(compute).and_then(|sig| match &*sig {
@@ -273,14 +291,7 @@ impl PerceptionBuffer {
     ///
     /// The 30fps-safety guarantee lives here, separated from the spawn so both branches
     /// (changed→fast, static→slow-floor) are asserted without timing or a runtime.
-    fn should_warm(
-        &self,
-        participant: &str,
-        now_ms: u64,
-        changed: bool,
-    ) -> Option<Arc<AtomicBool>> {
-        let mut gates = self.warm_gates.lock().unwrap_or_else(|e| e.into_inner());
-        let g = gates.entry(participant.to_string()).or_default();
+    fn should_warm(&self, g: &mut WarmGate, now_ms: u64, changed: bool) -> Option<WarmLease> {
         if g.in_flight.load(Ordering::Acquire) {
             return None;
         }
@@ -296,7 +307,7 @@ impl PerceptionBuffer {
         g.warmed_once = true;
         g.last_warm_ms = now_ms;
         g.in_flight.store(true, Ordering::Release);
-        Some(g.in_flight.clone())
+        Some(WarmLease(g.in_flight.clone()))
     }
 
     /// Ingest a frame for `participant`: COALESCE to the latest (room-as-now — a newer frame
@@ -308,35 +319,26 @@ impl PerceptionBuffer {
     /// core). Must be called within a tokio runtime (the live LiveKit ingest path always is).
     pub fn observe(
         &self,
-        participant: ParticipantId,
+        source: VideoSource,
         frame: MediaFrame,
         compute: Arc<SharedCompute>,
-        describer: Arc<dyn FrameDescriber>,
+        describer: Option<Arc<dyn FrameDescriber>>,
         mime: &str,
         now_ms: u64,
     ) {
-        // Push onto the participant's ring ALWAYS — cheap (an Arc handle + a bounded pop),
-        // safe at the 30fps media plane. The head becomes the room-as-now frame; the ring
-        // retains the recent window (coalescing an identical re-send). Perception samples
-        // this store; it doesn't mirror the frame rate.
-        self.rings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(participant.clone())
-            .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity))
-            .push(frame.clone());
-
-        // Gate the EXPENSIVE warm. A gated tick simply returns — its frame is already the
-        // coalesced latest and will warm on the next open tick (room-as-now). compute-once
-        // per content-hash still applies on top: re-warming identical bytes is a cache hit.
-        //
-        // The change monitor (cheap luma-signature diff of the two most recent warmed
-        // frames) drives the band: a static scene decays to the BASELINE floor, a real
-        // change escalates to the MIN ceiling. Cold start / signatures still warming →
-        // `true` (ride the ceiling until we can tell).
-        let changed = self.scene_recently_changed(&participant, &compute);
-        let Some(in_flight) = self.should_warm(&participant, now_ms, changed) else {
-            return;
+        // The frame and its cadence share a lifetime. Never consult a detached
+        // gate after removal or schedule work while holding the map.
+        let lease = {
+            let mut rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+            let ring = rings
+                .entry(source)
+                .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity));
+            ring.push(frame.clone());
+            let changed = Self::changed(ring, &compute);
+            let Some(lease) = self.should_warm(&mut ring.gate, now_ms, changed) else {
+                return;
+            };
+            lease
         };
 
         let ambient = self.ambient;
@@ -346,9 +348,10 @@ impl PerceptionBuffer {
             // gates future describes; then the thumbnail; then the expensive describe.
             let _ = frame.signature(&compute).await;
             let _ = frame.scaled(&compute, None, ambient).await; // warm ~480w thumbnail
-            let _ = frame.description(&compute, describer.as_ref(), &mime).await; // warm describe
-                                                                                  // Release the gate so the next due tick can warm the then-latest frame.
-            in_flight.store(false, Ordering::Release);
+            if let Some(describer) = describer {
+                let _ = frame.description(&compute, describer.as_ref(), &mime).await;
+            }
+            drop(lease);
         });
     }
 
@@ -358,12 +361,12 @@ impl PerceptionBuffer {
     /// windowed read (compression: one projection).
     fn percept_of(
         &self,
-        participant: &str,
+        source: &VideoSource,
         frame: &MediaFrame,
         compute: &SharedCompute,
     ) -> Percept {
         Percept {
-            participant: participant.to_string(),
+            source: source.clone(),
             content_hash: frame.content_hash().to_string(),
             thumbnail: frame.scaled_if_ready(compute, None, self.ambient),
             description: frame.description_if_ready(compute),
@@ -374,11 +377,12 @@ impl PerceptionBuffer {
     /// ring's HEAD, carrying only cells RESOLVED so far. NEVER awaits; a still-warming cell
     /// is simply `None` this tick. This is the GROUPED "everyone at a glance" read (the
     /// human-widget gallery): every source's most-current warm look, shared, zero-copy.
-    pub fn current_percepts(&self, compute: &SharedCompute) -> Vec<Percept> {
+    pub fn current_percepts(&self, room: uuid::Uuid, compute: &SharedCompute) -> Vec<Percept> {
         self.rings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|(id, _)| id.room == room)
             .filter_map(|(pid, ring)| ring.head().map(|f| self.percept_of(pid, f, compute)))
             .collect()
     }
@@ -388,17 +392,17 @@ impl PerceptionBuffer {
     /// recent history, off the same shared warm store. Empty if the participant is unknown.
     pub fn window_percepts(
         &self,
-        participant: &str,
+        source: &VideoSource,
         k: usize,
         compute: &SharedCompute,
     ) -> Vec<Percept> {
         self.rings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(participant)
+            .get(source)
             .map(|ring| {
                 ring.window(k)
-                    .map(|f| self.percept_of(participant, f, compute))
+                    .map(|f| self.percept_of(source, f, compute))
                     .collect()
             })
             .unwrap_or_default()
@@ -413,30 +417,30 @@ impl PerceptionBuffer {
     /// → empty (never a fabricated look).
     pub async fn look(
         &self,
+        room: uuid::Uuid,
         scope: LookScope,
         fidelity: LookFidelity,
         compute: &SharedCompute,
     ) -> Vec<LookImage> {
         // Snapshot the target heads UNDER the lock (cheap Arc-backed clones), then await
         // compute OUTSIDE it — never hold a Mutex across an await.
-        let targets: Vec<(ParticipantId, MediaFrame)> = {
+        let targets: Vec<(VideoSource, MediaFrame)> = {
             let rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
-            match scope {
-                LookScope::Source(id) => rings
-                    .get(&id)
-                    .and_then(|r| r.head().cloned())
-                    .map(|f| (id, f))
-                    .into_iter()
-                    .collect(),
-                LookScope::Everyone => rings
-                    .iter()
-                    .filter_map(|(id, r)| r.head().cloned().map(|f| (id.clone(), f)))
-                    .collect(),
-            }
+            rings
+                .iter()
+                .filter(|(source, _)| {
+                    source.room == room
+                        && match &scope {
+                            LookScope::Source(id) => source.participant.as_ref() == id.as_str(),
+                            LookScope::Everyone => true,
+                        }
+                })
+                .filter_map(|(id, r)| r.head().cloned().map(|f| (id.clone(), f)))
+                .collect()
         };
 
         let mut out = Vec::with_capacity(targets.len());
-        for (participant, frame) in targets {
+        for (source, frame) in targets {
             let image = match fidelity {
                 LookFidelity::Thumbnail => frame.scaled(compute, None, self.ambient).await,
                 LookFidelity::Res(dest) => frame.scaled(compute, None, dest).await,
@@ -445,7 +449,7 @@ impl PerceptionBuffer {
                 LookFidelity::Full => Arc::new(Ok(frame.source().to_vec())),
             };
             out.push(LookImage {
-                participant,
+                source,
                 content_hash: frame.content_hash().to_string(),
                 fidelity,
                 image,
@@ -483,21 +487,28 @@ impl PerceptionBuffer {
     /// Test-only: push a frame directly onto a source's ring without spawning warms — lets
     /// sibling-module tests (e.g. `modules::perception_consumer`) seed known residency.
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn seed_frame_for_test(&self, source: &str, frame: MediaFrame) {
+    pub fn seed_frame_for_test(&self, source: VideoSource, frame: MediaFrame) {
         self.rings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entry(source.to_string())
+            .entry(source)
             .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity))
             .push(frame);
     }
 
-    /// Drop a participant that left the call.
-    pub fn remove(&self, participant: &str) {
+    pub(super) fn close_track(&self, call: uuid::Uuid, track: &str) {
         self.rings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(participant);
+            .retain(|id, _| id.call != call || id.track.as_ref() != track);
+    }
+
+    /// Release one publication and its warm state.
+    pub fn remove(&self, source: &VideoSource) {
+        self.rings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(source);
     }
 
     /// Number of participants currently held (for probes/tests).

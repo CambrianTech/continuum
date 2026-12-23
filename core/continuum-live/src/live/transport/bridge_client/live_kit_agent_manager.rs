@@ -680,6 +680,7 @@ pub(super) fn media_pump_loop(
 /// One bound INBOUND media channel: identity strings held once as `Arc<str>`
 /// so the per-frame path clones two pointers, never bytes.
 pub(super) struct InMediaBinding {
+    pub(super) track_sid: std::sync::Arc<str>,
     pub(super) kind: continuum_bridge_protocol::MediaKind,
     pub(super) call_id: std::sync::Arc<str>,
     pub(super) speaker_id: std::sync::Arc<str>,

@@ -1,5 +1,11 @@
 #![cfg(test)]
     use super::*;
+
+    fn source(name: &str) -> VideoSource {
+        VideoSource { room: uuid::Uuid::from_u128(11), call: uuid::Uuid::from_u128(12),
+            participant: name.into(), track: "camera".into() }
+    }
+
     use async_trait::async_trait;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use std::io::Cursor;
@@ -44,26 +50,26 @@
         let old = MediaFrame::from_bytes(png(40, 40));
         let new = MediaFrame::from_bytes(png(60, 40)); // different bytes → different hash
         buffer.observe(
-            "alice".into(),
+            source("alice"),
             old.clone(),
             compute.clone(),
-            describer.clone(),
+            Some(describer.clone()),
             "image/png",
             0,
         );
         buffer.observe(
-            "alice".into(),
+            source("alice"),
             new.clone(),
             compute.clone(),
-            describer.clone(),
+            Some(describer.clone()),
             "image/png",
             1,
         );
         buffer.observe(
-            "bob".into(),
+            source("bob"),
             MediaFrame::from_bytes(png(20, 20)),
             compute.clone(),
-            describer.clone(),
+            Some(describer.clone()),
             "image/png",
             2,
         );
@@ -73,8 +79,8 @@
             2,
             "alice coalesced, bob separate → 2 participants"
         );
-        let percepts = buffer.current_percepts(&compute);
-        let alice = percepts.iter().find(|p| p.participant == "alice").unwrap();
+        let percepts = buffer.current_percepts(uuid::Uuid::from_u128(11), &compute);
+        let alice = percepts.iter().find(|p| p.source.participant.as_ref() == "alice").unwrap();
         assert_eq!(
             alice.content_hash,
             new.content_hash(),
@@ -98,10 +104,10 @@
             .rings
             .lock()
             .unwrap()
-            .entry("alice".into())
+            .entry(source("alice"))
             .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY))
             .push(frame.clone());
-        let before = &buffer.current_percepts(&compute)[0];
+        let before = &buffer.current_percepts(uuid::Uuid::from_u128(11), &compute)[0];
         assert!(
             before.thumbnail.is_none() && before.description.is_none(),
             "cold → nothing rendered"
@@ -114,7 +120,7 @@
         frame
             .description(&compute, &StubDescriber, "image/png")
             .await;
-        let after = &buffer.current_percepts(&compute)[0];
+        let after = &buffer.current_percepts(uuid::Uuid::from_u128(11), &compute)[0];
         assert!(after.thumbnail.is_some(), "thumbnail now ready");
         assert!(after.description.is_some(), "description now ready");
         assert_eq!(
@@ -185,31 +191,31 @@
         {
             let mut rings = buffer.rings.lock().unwrap();
             let alice = rings
-                .entry("alice".into())
+                .entry(source("alice"))
                 .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY));
             for (w, h) in [(11, 11), (12, 12), (13, 13)] {
                 alice.push(MediaFrame::from_bytes(png(w, h)));
             }
             rings
-                .entry("bob".into())
+                .entry(source("bob"))
                 .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY))
                 .push(MediaFrame::from_bytes(png(20, 20)));
         }
 
         // GROUPED: one head per source — the gallery of everyone at a glance.
-        let grouped = buffer.current_percepts(&compute);
+        let grouped = buffer.current_percepts(uuid::Uuid::from_u128(11), &compute);
         assert_eq!(grouped.len(), 2, "gallery = one head per participant");
 
         // WINDOWED: the last k of ONE source, newest-first.
-        let win = buffer.window_percepts("alice", 2, &compute);
+        let win = buffer.window_percepts(&source("alice"), 2, &compute);
         assert_eq!(win.len(), 2, "windowed read = last k of one source");
         assert!(
-            win.iter().all(|p| p.participant == "alice"),
+            win.iter().all(|p| p.source.participant.as_ref() == "alice"),
             "windowed read is source-scoped"
         );
 
         // Unknown participant → empty (never a fabricated look).
-        assert!(buffer.window_percepts("nobody", 5, &compute).is_empty());
+        assert!(buffer.window_percepts(&source("nobody"), 5, &compute).is_empty());
     }
 
     // what this catches: the à la carte PULL — a persona requests images of a SOURCE or the
@@ -224,32 +230,32 @@
 
         // Two sources present (via the ingest path — the head is what a look reads).
         buffer.observe(
-            "alice".into(),
+            source("alice"),
             MediaFrame::from_bytes(png(120, 90)),
             compute.clone(),
-            describer.clone(),
+            Some(describer.clone()),
             "image/png",
             0,
         );
         buffer.observe(
-            "bob".into(),
+            source("bob"),
             MediaFrame::from_bytes(png(64, 64)),
             compute.clone(),
-            describer.clone(),
+            Some(describer.clone()),
             "image/png",
             0,
         );
 
         // SOURCE + THUMBNAIL: one image, at the ambient size, satisfied ASAP (awaited).
         let a = buffer
-            .look(
+            .look(uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Thumbnail,
                 &compute,
             )
             .await;
         assert_eq!(a.len(), 1, "source scope → just that source");
-        assert_eq!(a[0].participant, "alice");
+        assert_eq!(a[0].source.participant.as_ref(), "alice");
         let bytes = a[0].image.as_ref().as_ref().expect("thumbnail resolved");
         assert_eq!(
             image::load_from_memory(bytes).unwrap().width(),
@@ -259,7 +265,7 @@
 
         // PREFER-WARM / compute-once: a second identical pull returns the SAME shared Arc.
         let a2 = buffer
-            .look(
+            .look(uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Thumbnail,
                 &compute,
@@ -276,7 +282,7 @@
             height: 72,
         };
         let r = buffer
-            .look(
+            .look(uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Res(hi),
                 &compute,
@@ -296,7 +302,7 @@
 
         // FULL: the raw source bytes (original 120×90).
         let f = buffer
-            .look(
+            .look(uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Full,
                 &compute,
@@ -312,7 +318,7 @@
 
         // GROUP (Everyone) + THUMBNAIL: the contact-sheet — one image per source.
         let group = buffer
-            .look(LookScope::Everyone, LookFidelity::Thumbnail, &compute)
+            .look(uuid::Uuid::from_u128(11), LookScope::Everyone, LookFidelity::Thumbnail, &compute)
             .await;
         assert_eq!(
             group.len(),
@@ -322,7 +328,7 @@
 
         // Unknown source → empty (never a fabricated look).
         assert!(buffer
-            .look(
+            .look(uuid::Uuid::from_u128(11),
                 LookScope::Source("nobody".into()),
                 LookFidelity::Thumbnail,
                 &compute
@@ -348,7 +354,7 @@
 
         let buffer = PerceptionBuffer::new(AMBIENT);
         let compute = Arc::new(SharedCompute::new());
-        let src = "alice";
+        let src = &source("alice");
 
         // Unknown source → assume changed.
         assert!(buffer.scene_recently_changed(src, &compute));
@@ -362,7 +368,7 @@
         {
             let mut rings = buffer.rings.lock().unwrap();
             let r = rings
-                .entry(src.into())
+                .entry(src.clone())
                 .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY));
             r.push(f1.clone());
             r.push(f2.clone());
@@ -388,6 +394,46 @@
         );
     }
 
+    #[test]
+    fn cancelled_warm_cannot_strand_or_release_another_publication() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let mut old = FrameRing::with_capacity(1);
+        let first = buffer.should_warm(&mut old.gate, 0, true).unwrap();
+        let pending = async move {
+            let _lease = first;
+            std::future::pending::<()>().await;
+        };
+        let mut new = FrameRing::with_capacity(1);
+        let active = buffer.should_warm(&mut new.gate, 1, true).unwrap();
+        drop(pending);
+        let later = AMBIENT_WARM_BASELINE_INTERVAL_MS * 2;
+        assert!(buffer.should_warm(&mut old.gate, later, true).is_some());
+        assert!(buffer.should_warm(&mut new.gate, later, true).is_none());
+        drop(active);
+        assert!(buffer.should_warm(&mut new.gate, later, true).is_some());
+    }
+
+    #[tokio::test]
+    async fn independent_tracks_and_rooms_for_the_same_viewer() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let compute = Arc::new(SharedCompute::new());
+        let camera = source("alice");
+        let screen = VideoSource { track: "share".into(), ..camera.clone() };
+        let other = VideoSource { room: uuid::Uuid::from_u128(13), call: uuid::Uuid::from_u128(14), ..camera.clone() };
+        for (i, id) in [&camera, &screen, &other].into_iter().enumerate() {
+            buffer.observe(id.clone(), MediaFrame::from_bytes(png(10 + i as u32, 10)),
+                compute.clone(), Some(Arc::new(StubDescriber)), "image/png", 0);
+        }
+        assert_eq!(buffer.current_percepts(camera.room, &compute).len(), 2);
+        assert_eq!(buffer.current_percepts(other.room, &compute).len(), 1);
+        let views = buffer.look(camera.room, LookScope::Source("alice".into()), LookFidelity::Full, &compute).await;
+        assert_eq!(views.len(), 2);
+        assert!(views.iter().all(|v| v.source == screen || v.source == camera));
+        buffer.close_track(screen.call, &screen.track);
+        assert_eq!(buffer.current_percepts(camera.room, &compute)[0].source, camera);
+        assert_eq!(buffer.current_percepts(other.room, &compute)[0].source, other);
+    }
+
     // what this catches: remove drops a participant who left the call.
     #[tokio::test]
     async fn remove_drops_a_participant() {
@@ -395,15 +441,15 @@
         let compute = Arc::new(SharedCompute::new());
         let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
         buffer.observe(
-            "alice".into(),
+            source("alice"),
             MediaFrame::from_bytes(png(10, 10)),
             compute,
-            describer,
+            Some(describer),
             "image/png",
             0,
         );
         assert_eq!(buffer.len(), 1);
-        buffer.remove("alice");
+        buffer.remove(&source("alice"));
         assert!(buffer.is_empty());
     }
 
@@ -415,30 +461,30 @@
     #[test]
     fn warm_cadence_gates_within_the_interval_and_reopens_after() {
         let buffer = PerceptionBuffer::new(AMBIENT);
-        let p = "alice";
+        let mut gate = WarmGate::default();
 
         // First ever frame → warms immediately; holds the in-flight flag.
-        let flag = buffer.should_warm(p, 0, true).expect("first frame warms");
+        let flag = buffer.should_warm(&mut gate, 0, true).expect("first frame warms");
         // Simulate the warm completing so the in-flight guard is not what's under test.
-        flag.store(false, Ordering::Release);
+        drop(flag);
 
         // A CHANGED frame 10ms later (30fps ≈ 33ms apart) → GATED by the MIN ceiling.
         assert!(
-            buffer.should_warm(p, 10, true).is_none(),
+            buffer.should_warm(&mut gate, 10, true).is_none(),
             "a changed frame within the min ceiling is gated — perception samples, not mirrors, 30fps"
         );
         assert!(
             buffer
-                .should_warm(p, AMBIENT_WARM_MIN_INTERVAL_MS - 1, true)
+                .should_warm(&mut gate, AMBIENT_WARM_MIN_INTERVAL_MS - 1, true)
                 .is_none(),
             "still within the min ceiling → still gated"
         );
 
         // Once the min ceiling elapses, a changed frame warms again.
         let flag2 = buffer
-            .should_warm(p, AMBIENT_WARM_MIN_INTERVAL_MS, true)
+            .should_warm(&mut gate, AMBIENT_WARM_MIN_INTERVAL_MS, true)
             .expect("min ceiling elapsed + changed → warm is due");
-        flag2.store(false, Ordering::Release);
+        drop(flag2);
     }
 
     // what this catches: the BAND — "slow cadence, not NO cadence". Absent a change signal a
@@ -447,39 +493,36 @@
     #[test]
     fn warm_cadence_is_a_band_change_escalates_static_decays_to_floor() {
         let buffer = PerceptionBuffer::new(AMBIENT);
-        let p = "carol";
+        let mut gate = WarmGate::default();
 
         // First look happens regardless.
         buffer
-            .should_warm(p, 0, false)
-            .expect("first look")
-            .store(false, Ordering::Release);
+            .should_warm(&mut gate, 0, false)
+            .expect("first look");
 
         // STATIC (changed=false): gated until the SLOW baseline floor — but NOT forever.
         assert!(
             buffer
-                .should_warm(p, AMBIENT_WARM_MIN_INTERVAL_MS, false)
+                .should_warm(&mut gate, AMBIENT_WARM_MIN_INTERVAL_MS, false)
                 .is_none(),
             "static past the min ceiling is still gated — no change, don't spend a describe"
         );
         assert!(
             buffer
-                .should_warm(p, AMBIENT_WARM_BASELINE_INTERVAL_MS - 1, false)
+                .should_warm(&mut gate, AMBIENT_WARM_BASELINE_INTERVAL_MS - 1, false)
                 .is_none(),
             "static within the baseline floor → still gated"
         );
         buffer
-            .should_warm(p, AMBIENT_WARM_BASELINE_INTERVAL_MS, false)
-            .expect("static past the baseline floor → STILL warms (slow cadence, not none)")
-            .store(false, Ordering::Release);
+            .should_warm(&mut gate, AMBIENT_WARM_BASELINE_INTERVAL_MS, false)
+            .expect("static past the baseline floor → STILL warms (slow cadence, not none)");
 
         // CHANGE escalates: a relevant change warms as soon as the MIN ceiling allows,
         // long before the baseline floor.
         let t = AMBIENT_WARM_BASELINE_INTERVAL_MS + AMBIENT_WARM_MIN_INTERVAL_MS;
         buffer
-            .should_warm(p, t, true)
-            .expect("change past the min ceiling → escalates, no need to wait for the floor")
-            .store(false, Ordering::Release);
+            .should_warm(&mut gate, t, true)
+            .expect("change past the min ceiling → escalates, no need to wait for the floor");
     }
 
     // what this catches: never STACK a warm — while one is in flight, later observes are
@@ -488,24 +531,24 @@
     #[test]
     fn warm_gate_never_stacks_an_in_flight_warm() {
         let buffer = PerceptionBuffer::new(AMBIENT);
-        let p = "bob";
+        let mut gate = WarmGate::default();
 
         // Launch a warm and DON'T release it (simulates a describe still running).
-        let _held = buffer.should_warm(p, 0, true).expect("first warms");
+        let _held = buffer.should_warm(&mut gate, 0, true).expect("first warms");
 
         // Even far past the interval, a second warm is refused while one is in flight.
         assert!(
             buffer
-                .should_warm(p, AMBIENT_WARM_BASELINE_INTERVAL_MS * 100, true)
+                .should_warm(&mut gate, AMBIENT_WARM_BASELINE_INTERVAL_MS * 100, true)
                 .is_none(),
             "in-flight guard blocks stacking regardless of elapsed time"
         );
 
         // Once it completes, the next due tick warms again.
-        _held.store(false, Ordering::Release);
+        drop(_held);
         assert!(
             buffer
-                .should_warm(p, AMBIENT_WARM_BASELINE_INTERVAL_MS * 100, true)
+                .should_warm(&mut gate, AMBIENT_WARM_BASELINE_INTERVAL_MS * 100, true)
                 .is_some(),
             "warm reopens after the in-flight one finishes"
         );

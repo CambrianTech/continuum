@@ -15,6 +15,13 @@ impl Default for VoiceOrchestrator {
     }
 }
 
+/// Both the room and viewers come from the registered session.
+pub struct VideoAudience {
+    pub call: Uuid,
+    pub room: Uuid,
+    pub viewers: Vec<Uuid>,
+}
+
 impl VoiceOrchestrator {
     pub fn new() -> Self {
         Self {
@@ -209,8 +216,15 @@ impl VoiceOrchestrator {
     /// ingest fan-out, keyed on identity — here we return the full AI roster. Humans are
     /// excluded (they see through their own client, not a PerceptionBuffer). Empty for an
     /// unknown session.
-    pub fn video_viewers(&self, session_id: Uuid) -> Vec<Uuid> {
-        self.session_participants
+    pub fn video_audience(&self, session_id: Uuid) -> Option<VideoAudience> {
+        let room = self
+            .session_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session_id)?
+            .room_id;
+        let viewers = self
+            .session_participants
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&session_id)
@@ -224,8 +238,12 @@ impl VoiceOrchestrator {
                     })
                     .map(|p| p.user_id)
                     .collect()
-            })
-            .unwrap_or_default()
+            })?;
+        Some(VideoAudience {
+            call: session_id,
+            room,
+            viewers,
+        })
     }
 }
 
@@ -318,9 +336,10 @@ mod old_tests {
         let audio_native_ai = Uuid::new_v4();
         let human = Uuid::new_v4();
 
+        let room = Uuid::new_v4();
         orchestrator.register_session(
             session_id,
-            Uuid::new_v4(),
+            room,
             vec![
                 VoiceParticipant {
                     user_id: text_ai,
@@ -346,7 +365,12 @@ mod old_tests {
             ],
         );
 
-        let viewers = orchestrator.video_viewers(session_id);
+        let audience = orchestrator
+            .video_audience(session_id)
+            .expect("registered call");
+        assert_eq!(audience.room, room);
+        assert_eq!(audience.call, session_id);
+        let viewers = audience.viewers;
         assert_eq!(viewers.len(), 2, "both AIs see; the human does not");
         assert!(viewers.contains(&text_ai));
         assert!(
@@ -359,7 +383,7 @@ mod old_tests {
         );
 
         // Unknown session → empty (a frame for a call we don't track goes nowhere).
-        assert!(orchestrator.video_viewers(Uuid::new_v4()).is_empty());
+        assert!(orchestrator.video_audience(Uuid::new_v4()).is_none());
     }
 
     #[test]
