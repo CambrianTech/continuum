@@ -148,7 +148,7 @@ fn main() {
     // GCC-world `stdc++`/`gomp`.
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let portable_cpu = env::var(cpu_target::PORTABLE_ENV).as_deref() == Ok("1");
-    for (name, value) in cpu_target::definitions(&target_arch, portable_cpu) {
+    for (name, value) in cpu_target::definitions(&target_os, &target_arch, portable_cpu) {
         cfg.define(name, value);
     }
 
