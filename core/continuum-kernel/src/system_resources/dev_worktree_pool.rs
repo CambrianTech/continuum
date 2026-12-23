@@ -135,6 +135,11 @@ impl ResourcePool for DevWorktreePool {
         self.tracked.bytes()
     }
 
+    /// It removes only a clean, pushed worktree git can recreate, and build output its project declares.
+    fn recovery(&self) -> crate::paging::pool::Recovery {
+        crate::paging::pool::Recovery::Remade
+    }
+
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
         let now = SystemTime::now();
         let found = checkouts_by_touch(self.tracked.path());

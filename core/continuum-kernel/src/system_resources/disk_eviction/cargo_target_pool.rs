@@ -17,6 +17,11 @@ impl ResourcePool for CargoTargetPool {
         self.tracked.bytes()
     }
 
+    /// Build output: cargo makes it again.
+    fn recovery(&self) -> crate::paging::pool::Recovery {
+        crate::paging::pool::Recovery::Remade
+    }
+
     /// A CACHE ON A CRITICAL VOLUME IS A CRITICAL POOL. The broker relieves a pool
     /// only when ITS pressure crosses `act_above`; this pool's own pressure is
     /// usage over a budget derived from the volume's TOTAL, so it cannot see a
