@@ -402,6 +402,90 @@ mod tests {
         }
     }
 
+    /// One reading of the M5's `resources/board` while embeds were refused, with what the learning seat
+    /// held then. Replayed on the scripted unified host by [`M5Reading::replay`].
+    struct M5Reading {
+        /// `physicalUsedBytes`, both kinds (one pool).
+        used: u64,
+        /// The core's attribution per kind: (resident, fixed).
+        core_vram: (u64, u64),
+        core_ram: (u64, u64),
+        /// The seat's weights and optimizer on the device, and its whole host part (its workspaces' host
+        /// portions included): charged in every arm, the arms differ only in the device workspace.
+        seat_optimizer_vram: u64,
+        seat_ram: u64,
+        /// The refused embed request.
+        ask: u64,
+    }
+
+    const TOTAL: u64 = 68_719_476_736;
+    const AT_BOOT_USED: u64 = 40_000_000_000; // before the core's KV and the seat's restore landed
+    const SEAT: &str = "learning:75ece751:code/owner";
+
+    /// The board of one reading with the seat booking a given device workspace: the authority, the
+    /// embedder's floor claimed after the seat (lazily, on its first embed, as on the node), and the host.
+    struct Replayed {
+        daemon: Arc<ResourceDaemon>,
+        residency: EmbedResidency,
+        free: Arc<std::sync::atomic::AtomicU64>,
+        tick: std::time::Duration,
+        ask: u64,
+        _held: (crate::resources::ResidencyGuard<2>, Vec<LeaseGuard>),
+    }
+
+    impl M5Reading {
+        fn seat(kind: ResourceKind, bytes: u64) -> LeaseRequest {
+            LeaseRequest { consumer_id: SEAT.into(), kind, bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }
+        }
+
+        /// Boot with the seat booking `workspace` device bytes (0: none), then the host as the reading has it.
+        async fn replay(&self, workspace: u64) -> Replayed {
+            use crate::resources::ResidentFloor;
+            let need = EmbedNeed {
+                weights: ContextBytes { device: 633_205_056, host: 165_015_872 },
+                context: ContextBytes { device: 352_387_328, host: 33_640_704 },
+            };
+            let free = Arc::new(std::sync::atomic::AtomicU64::new(TOTAL - AT_BOOT_USED));
+            let host = Arc::new(crate::resources::capacity::UnifiedMemoryPool::new(M5Host(Arc::clone(&free)), DEVICE));
+            let config = DaemonConfig { tick_interval: std::time::Duration::from_secs(24 * 3600), ..DaemonConfig::default() };
+            let daemon = ResourceDaemon::start(host.views(), vec![], config);
+            let core = daemon.hold_residency("core", [
+                ResidentFloor { kind: ResourceKind::Vram, resident: self.core_vram.0, headroom: 0, fixed: self.core_vram.1 },
+                ResidentFloor { kind: ResourceKind::Ram, resident: self.core_ram.0, headroom: 0, fixed: self.core_ram.1 },
+            ]);
+            let mut seat = vec![
+                daemon.acquire_guarded(&Self::seat(ResourceKind::Vram, self.seat_optimizer_vram)).expect("test: the seat's optimizer at boot"),
+                daemon.acquire_guarded(&Self::seat(ResourceKind::Ram, self.seat_ram)).expect("test: the seat's host part at boot"),
+            ];
+            if workspace > 0 {
+                seat.push(daemon.acquire_guarded(&Self::seat(ResourceKind::Vram, workspace)).expect("test: the booked workspace at boot"));
+            }
+            let residency = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), need);
+            let replayed = Replayed { daemon, residency, free, tick: config.tick_interval, ask: self.ask, _held: (core, seat) };
+            replayed.host_at(self.used).await;
+            replayed
+        }
+    }
+
+    impl Replayed {
+        /// Move the host to `used` bytes and let the authority's next tick publish it.
+        async fn host_at(&self, used: u64) {
+            self.free.store(TOTAL - used, std::sync::atomic::Ordering::SeqCst);
+            let mut board = self.daemon.subscribe();
+            drop(board.borrow_and_update());
+            tokio::time::advance(self.tick).await;
+            board.changed().await.expect("test: the authority's tick publishes the new host reading");
+        }
+
+        fn ceiling(&self) -> Option<u64> {
+            self.daemon.board().kinds.iter().find(|k| k.kind == ResourceKind::Ram).map(|k| k.ceiling_bytes)
+        }
+
+        async fn embed(&self) -> Result<EmbedLease, EmbedLeaseError> {
+            self.residency.lease(ContextBytes { device: self.ask, host: 0 }, 1).await
+        }
+    }
+
     // what this catches (the M5, trial 949867bc44, 2026-12-22 14:22-16:12Z): 2,205 of 3,568 recall embeds
     // refused at 0 available, each a recall with no relevance. Aiko's learning seat restored at boot
     // (14:22:06.7Z) and leased its optimizer plus a 10,148,517,624 B `:workspace` pinned for the seat's
@@ -412,77 +496,66 @@ mod tests {
     // its room on the same physical reading; physical exhaustion still refuses it.
     #[tokio::test(start_paused = true)]
     async fn a_seats_booked_workspace_starves_the_embedder_on_one_unified_pool() {
-        use std::sync::atomic::Ordering;
-        const TOTAL: u64 = 68_719_476_736;
-        const AT_BOOT_USED: u64 = 40_000_000_000; // before the core's KV and the seat's restore landed
-        const AT_REFUSALS_USED: u64 = 60_348_989_440; // `physicalUsedBytes`, both kinds (one pool)
-        const SEAT_OPTIMIZER_VRAM: u64 = 2 * (4_096_000 + 12_288_032); // two genes' weights and optimizer
-        const SEAT_WORKSPACE_VRAM: u64 = 10_148_517_624; // `learning:75ece751:code/owner:workspace`
-        // The seat's host part, its two workspaces' host portions (889,925,056 and 132,521,984 B) included,
-        // stays charged in BOTH arms: the arms differ only in the device workspace.
-        const SEAT_RAM: u64 = 32 + 889_925_056 + 32 + 132_521_984;
-        const EMBED_REQUEST: u64 = 44_458_720; // the most frequent refused request
-        let need = EmbedNeed {
-            weights: ContextBytes { device: 633_205_056, host: 165_015_872 },
-            context: ContextBytes { device: 352_387_328, host: 33_640_704 },
+        let reading = M5Reading {
+            used: 60_348_989_440,
+            core_vram: (22_130_086_560, 20_826_231_296),
+            core_ram: (12_184_864_512, 12_060_602_368),
+            seat_optimizer_vram: 2 * (4_096_000 + 12_288_032), // two genes' weights and optimizer
+            seat_ram: 32 + 889_925_056 + 32 + 132_521_984,
+            ask: 44_458_720, // the most frequent refused request
         };
-        let free = Arc::new(std::sync::atomic::AtomicU64::new(TOTAL - AT_BOOT_USED));
-        let host = Arc::new(crate::resources::capacity::UnifiedMemoryPool::new(M5Host(Arc::clone(&free)), DEVICE));
-        let config = DaemonConfig { tick_interval: std::time::Duration::from_secs(24 * 3600), ..DaemonConfig::default() };
-        let start = |seat_books_its_workspace: bool| {
-            let daemon = ResourceDaemon::start(Arc::clone(&host).views(), vec![], config);
-            let core = daemon.hold_residency("core", [
-                crate::resources::ResidentFloor { kind: ResourceKind::Vram, resident: 22_130_086_560, headroom: 0, fixed: 20_826_231_296 },
-                crate::resources::ResidentFloor { kind: ResourceKind::Ram, resident: 12_184_864_512, headroom: 0, fixed: 12_060_602_368 },
-            ]);
-            let pinned = |kind, bytes| LeaseRequest { consumer_id: "learning:75ece751:code/owner".into(), kind, bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned };
-            let mut seat = vec![
-                daemon.acquire_guarded(&pinned(ResourceKind::Vram, SEAT_OPTIMIZER_VRAM)).expect("test: the seat's optimizer at boot"),
-                daemon.acquire_guarded(&pinned(ResourceKind::Ram, SEAT_RAM)).expect("test: the seat's host part at boot"),
-            ];
-            if seat_books_its_workspace {
-                seat.push(daemon.acquire_guarded(&pinned(ResourceKind::Vram, SEAT_WORKSPACE_VRAM)).expect("test: the booked workspace at boot"));
-            }
-            (daemon, core, seat)
-        };
-        let at = |used: u64| free.store(TOTAL - used, Ordering::SeqCst);
-        let republish = |daemon: &Arc<ResourceDaemon>| {
-            let daemon = Arc::clone(daemon);
-            async move {
-                let mut board = daemon.subscribe();
-                drop(board.borrow_and_update());
-                tokio::time::advance(config.tick_interval).await;
-                board.changed().await.expect("test: the authority's tick publishes the new host reading");
-            }
-        };
-        let ceiling = |daemon: &ResourceDaemon| daemon.board().kinds.iter().find(|k| k.kind == ResourceKind::Ram).map(|k| k.ceiling_bytes);
-
-        // as the M5 ran: the workspace booked for the seat's life, then the embedder's floor, then the host at 16:12Z
-        at(AT_BOOT_USED);
-        let (daemon, _core, _seat) = start(true);
-        let residency = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), need);
-        at(AT_REFUSALS_USED);
-        republish(&daemon).await;
-        assert_eq!(ceiling(&daemon), Some(9_798_604_704), "the fixture reproduces the M5 board's ceiling");
-        let booked = residency.lease(ContextBytes { device: EMBED_REQUEST, host: 0 }, 1).await;
-        assert!(matches!(booked, Err(EmbedLeaseError::Refused { .. })), "a booked workspace spends the pool: {:?}", booked.err());
-        drop((residency, daemon));
+        // as the M5 ran: the workspace booked for the seat's life
+        let booked = reading.replay(10_148_517_624).await;
+        assert_eq!(booked.ceiling(), Some(9_798_604_704), "the fixture reproduces the M5 board's ceiling");
+        let refused = booked.embed().await;
+        assert!(matches!(refused, Err(EmbedLeaseError::Refused { .. })), "a booked workspace spends the pool: {:?}", refused.err());
+        drop(booked);
 
         // the same host, the seat booking only what it holds: the embed is granted inside its floor
-        at(AT_BOOT_USED);
-        let (daemon, _core, _seat) = start(false);
-        let residency = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), need);
-        at(AT_REFUSALS_USED);
-        republish(&daemon).await;
-        let held = residency.lease(ContextBytes { device: EMBED_REQUEST, host: 0 }, 1).await;
+        let holding = reading.replay(0).await;
+        let held = holding.embed().await;
         assert!(held.is_ok(), "the seat books what it holds, the embed fits: {:?}", held.err());
         drop(held);
 
         // physical exhaustion still refuses: the host itself left with less than the request
-        at(TOTAL - EMBED_REQUEST / 2);
-        republish(&daemon).await;
-        let exhausted = residency.lease(ContextBytes { device: EMBED_REQUEST, host: 0 }, 1).await;
+        holding.host_at(TOTAL - reading.ask / 2).await;
+        let exhausted = holding.embed().await;
         assert!(matches!(exhausted, Err(EmbedLeaseError::Refused { .. })), "no physical room is no room: {:?}", exhausted.err());
+    }
+
+    // what this catches (the M5 a boot later, build 3ab7ea5a14, 2026-12-23 12:54-16:42Z, card 713c22af): the
+    // same seat, 1,415 embed leases refused against 148 granted. At boot+8,096 s one reply's graph QUOTED
+    // 82,447,112,480 B of shared compute in a buffer that HELD 4,379,074,848 B, while the seat's lease was
+    // the 10,148,517,624 B booked at boot (`learning.workspace.grew`); from that minute every embed was
+    // refused (0 granted, 348 refused), the board reading physical 60,464,988,160 B, ceiling
+    // 13,236,992,384 B, 10,164,901,656 B granted on the device. Three numbers, three different things: the
+    // quote is a graph's ask and can never be a lease on this host; the booking refuses a 45,601,888 B
+    // embed; charging what the buffer holds leaves the embed its room on the same physical reading.
+    #[tokio::test(start_paused = true)]
+    async fn a_workspace_quote_a_booking_and_what_the_buffer_holds_are_three_charges() {
+        const QUOTED: u64 = 82_447_112_480;
+        const BOOKED: u64 = 10_148_517_624;
+        const HELD: u64 = 4_379_074_848;
+        let reading = M5Reading {
+            used: 60_464_988_160,
+            core_vram: (25_622_969_536, 20_826_231_296),
+            core_ram: (12_246_367_936, 12_060_602_368),
+            seat_optimizer_vram: 4_096_000 + 12_288_032, // one gene's weights and optimizer
+            seat_ram: 32 + 889_925_056,
+            ask: 45_601_888,
+        };
+        let booked = reading.replay(BOOKED).await;
+        assert_eq!(booked.ceiling(), Some(13_236_992_384), "the fixture reproduces the M5 board's ceiling");
+        let refused = booked.embed().await;
+        assert!(matches!(refused, Err(EmbedLeaseError::Refused { available: 0, .. })), "the booking spends the pool: {:?}", refused.err());
+        let quote = booked.daemon.acquire_guarded(&M5Reading::seat(ResourceKind::Vram, QUOTED));
+        assert!(matches!(quote, Err(LeaseError::InsufficientCapacity { .. })), "a graph's quote is never a lease on a 64 GiB host");
+        drop(booked);
+
+        let holding = reading.replay(HELD).await;
+        assert_eq!(holding.ceiling(), Some(13_236_992_384), "the same physical reading");
+        let granted = holding.embed().await;
+        assert!(granted.is_ok(), "charged what the buffer holds, the embed fits: {:?}", granted.err());
     }
 
     // what this catches: a claim held past the embedder's life (nothing holds what it isn't using).
