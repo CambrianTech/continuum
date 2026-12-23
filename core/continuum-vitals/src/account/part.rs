@@ -75,18 +75,19 @@ impl Store {
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
     fn said(&mut self, record: Record<RequestId>) {
-        for held in std::mem::take(&mut self.unsaid) {
-            if let Err(log::Unrecorded) = log::say(&held) {
-                self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded });
+        let at = record.at();
+        let mut still = Vec::new();
+        for held in std::mem::take(&mut self.unsaid).into_iter().chain(std::iter::once(record.clone())) {
+            match log::say(&held) {
+                Ok(()) => {}
+                // no writer yet (boot): held and said with the next record, unless it is already past what any reload reads
+                Err(log::Unrecorded::NoWriterYet) if held.at().saturating_add(HORIZON_MS) >= at => still.push(held),
+                // a record the log never took is kept here, so a window over it in this process is whole but a later one is not
+                Err(log::Unrecorded::NoWriterYet | log::Unrecorded::WriterGone) => self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded }),
             }
         }
-        let at = record.at();
-        let unrecorded = log::say(&record);
+        self.unsaid = still;
         self.keep(record);
-        // a record the log never took is held here, so a window over it in this process is whole but a later one is not
-        if let Err(log::Unrecorded) = unrecorded {
-            self.keep(Record::Lost { since: at, at, loss: Loss::Unrecorded });
-        }
     }
 
 
@@ -438,6 +439,22 @@ mod tests {
             }
             telemetry.changed().await.expect("test: the bus outlives the account"); // expect: the test holds the bus
         }
+    }
+
+    // what this catches (the M5, 2026-12-23 01:16:05Z: two vitals.account.unrecorded at boot): records said before
+    // boot starts the node capture writer counted lost instead of held, so a later process reading the log misses the
+    // segment that names the build. Held while no writer runs, and let go (as lost) only past what any reload reads.
+    #[test]
+    fn records_said_before_the_writer_starts_are_held_never_lost() {
+        let mut store = Store::new();
+        let now = EpochMs::now().millis();
+        store.begin(now, Segment { build: "held".into(), pid: 1 });
+        store.said(Record::Memory { at: now, free: 1, ours: None });
+        assert_eq!(store.unsaid.len(), 2, "the segment and the record wait for the writer");
+        assert!(!store.all().iter().any(|r| matches!(r, Record::Lost { .. })), "nothing is counted lost while no writer runs yet");
+        store.said(Record::Memory { at: now + HORIZON_MS + 1, free: 1, ours: None });
+        assert_eq!(store.unsaid.len(), 1, "only the newest is still held: the two past any reload's horizon are let go");
+        assert_eq!(store.all().iter().filter(|r| matches!(r, Record::Lost { .. })).count(), 2, "each one let go is counted lost");
     }
 
     // what this catches (slice 1's topic, proven end to end): a finished turn said by the engine on `engine/turn` that

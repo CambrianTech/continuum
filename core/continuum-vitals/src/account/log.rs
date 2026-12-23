@@ -367,9 +367,15 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Record<RequestId>, Malformed> {
     })
 }
 
-/// The capture writer had no room for a record: a later process reading the log will not see it.
+/// Why the capture writer did not take a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Unrecorded;
+pub(super) enum Unrecorded {
+    /// No node writer runs yet (the account starts before boot starts the writer): the record is held and said with a
+    /// later one.
+    NoWriterYet,
+    /// The writer's worker ended: a later process reading the log will not see the record.
+    WriterGone,
+}
 
 /// Say `record` to the node's capture writer: it never waits on the disk. A record kind the log does not keep is said
 /// as nothing.
@@ -384,9 +390,10 @@ pub(super) fn say(record: &Record<RequestId>) -> Result<(), Unrecorded> {
             delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot);
             Ok(())
         }
-        Err(_) => {
-            continuum_base::probe!(class = "vitals.account.unrecorded", "an account record had no room in the capture writer: a later window misses it");
-            Err(Unrecorded)
+        Err(continuum_capture::capture_room::Unreserved::NoWriter) => Err(Unrecorded::NoWriterYet),
+        Err(continuum_capture::capture_room::Unreserved::WriterGone) => {
+            continuum_base::probe!(class = "vitals.account.unrecorded", "the capture writer's worker ended: this account record is not in the log, and a later window misses it");
+            Err(Unrecorded::WriterGone)
         }
     }
 }
