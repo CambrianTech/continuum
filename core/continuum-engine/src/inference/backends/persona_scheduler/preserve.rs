@@ -266,8 +266,14 @@ pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], writ
 
 /// The files in `dir` that `manifest` does not name: removable once it is published. Records, KV files
 /// and token histories (and a record's own staging), never a custody lock or the live directory.
-fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<PathBuf>> {
+///
+/// A sealed slab (`SealedName`, her kept points' rows as a stop left them) is named by no entry: which slabs a stop
+/// sealed is in each point's companion record, not the manifest. So it stands or goes with its stop: every sealed
+/// slab of a (mind, epoch, generation) that `manifest` or `held` carries is kept, whether or not a record of it can
+/// be read, and one of any other stop is removable. A working slab's file is not a sealed one and is never listed.
+fn unreferenced(dir: &Path, manifest: &[PreservedMind], held: &[PreservedMind]) -> std::io::Result<Vec<PathBuf>> {
     let named: HashSet<String> = manifest.iter().flat_map(PreservedMind::files).collect(); // cold: a publish sweep builds the named set once per stop
+    let standing: HashSet<(uuid::Uuid, u64, u64)> = manifest.iter().chain(held).map(|mind| (mind.persona, mind.epoch, mind.generation)).collect(); // cold: as above
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
@@ -279,7 +285,8 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
         // replaced by an extent of her slab; no manifest names one and this build writes none, so dead runs' leftovers
         // ride the same channel. What cleanup cannot do rides this function's own channel — named, never fatal.
         let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".kept", ".kept.tmp", ".ckpr"].iter().any(|suffix| name.ends_with(suffix));
-        if ours && !named.contains(name) {
+        let left_by_another_stop = continuum_persona_llama::SealedName::parse(name).is_some_and(|sealed| !standing.contains(&(sealed.persona, sealed.epoch, sealed.generation)));
+        if (ours && !named.contains(name)) || left_by_another_stop {
             out.push(path);
         }
     }
@@ -402,7 +409,7 @@ impl Preserved {
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
-        let unnamed = match unreferenced(&self.dir, &self.last) {
+        let unnamed = match unreferenced(&self.dir, &self.last, &self.held) {
             Ok(unnamed) => unnamed,
             Err(listing) => return Ok(vec![(self.dir.clone(), listing)]), // cold: a store directory that would not list
         };
@@ -463,6 +470,35 @@ mod tests {
         // pairs only with its own generation, which no manifest names, and never with the published one
         last.remember(&[entry(first)]);
         assert_eq!(last.rooms.room(her), Some(a), "an entry answers only for its own generation");
+    }
+
+    // what this catches (the M5, 2026-12-23, card 92c7327e): sealed slabs of stops no manifest names staying on flash
+    // forever (538 files, 255 GB allocated, 42 stops), because the sweep matched a `.kept` suffix a sealed slab's name
+    // does not end with. And the other way: a sweep taking a slab of a standing generation (written, carried
+    // unwritten, or held because its record could not be read), a working slab's file, or a file that is not ours.
+    #[test]
+    fn a_sealed_slab_goes_with_its_stop_and_never_while_its_generation_stands() {
+        let sealed_at = |persona: u128, epoch: u64, generation: u64, slab: u32| format!("{}", continuum_persona_llama::SealedName { persona: uuid::Uuid::from_u128(persona), epoch, generation, slab });
+        let sealed = |persona: u128, generation: u64, slab: u32| sealed_at(persona, 1, generation, slab);
+        let at = |persona: u128, generation: u64| PreservedMind { generation, ..mind(persona, &format!("{persona}.{generation}.cpb")) };
+        let dir = tempfile::tempdir().expect("test: a directory"); // expect: the test's own precondition
+        // written this stop (mind 1 at 9), carried unwritten from an older stop (mind 2 at 4), held unreadable (mind 3 at 2)
+        let (manifest, held) = ([at(1, 9), at(2, 4)], [at(3, 2)]);
+        let stay = [sealed(1, 9, 0), sealed(1, 9, 1), sealed(2, 4, 0), sealed(3, 2, 7), format!("{}.1.kept.0", uuid::Uuid::from_u128(1)), format!("{}.1.kept.8.0.tmp", uuid::Uuid::from_u128(1))];
+        // an older stop of a written mind, an interrupted stop newer than the manifest, another epoch, a mind in no manifest
+        let go = [sealed(1, 8, 0), sealed(2, 5, 0), sealed_at(1, 2, 9, 0), sealed(4, 9, 0)];
+        for name in stay.iter().chain(&go).map(String::as_str).chain(["notes.txt"]) {
+            std::fs::write(dir.path().join(name), b"rows").expect("test: write"); // expect: the test's own precondition
+        }
+        let listed = unreferenced(dir.path(), &manifest, &held).expect("test: the store lists"); // expect: the test's own precondition
+        let is_listed = |name: &str| listed.iter().any(|path| path.file_name().and_then(|file| file.to_str()) == Some(name));
+        for name in &go {
+            assert!(is_listed(name), "a slab of a stop no standing entry carries goes: {name}");
+        }
+        for name in stay.iter().map(String::as_str).chain(["notes.txt"]) {
+            assert!(!is_listed(name), "this one stays: {name}");
+        }
+        assert_eq!(listed.len(), go.len(), "and nothing else is listed: {listed:?}");
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
