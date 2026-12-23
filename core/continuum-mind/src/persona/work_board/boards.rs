@@ -206,6 +206,7 @@ impl Component for Boards {
             BoardsIn::Heard(event) => {
                 if let Some(overrun) = self.slack.heard(event.revision.through) {
                     ctx.resize(WORK, overrun.holds);
+                    continuum_base::probe!(class = "boards.gap", missed = overrun.missed, holds = overrun.holds.get() as u64, rooms = self.rooms.len() as u64, "the work feed overran this part's window: it grows by what it missed, and every followed room is read again");
                     for followed in self.rooms.values_mut() {
                         followed.read_again(Why::Gap, ctx);
                     }
