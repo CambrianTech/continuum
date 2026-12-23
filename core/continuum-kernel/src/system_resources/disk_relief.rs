@@ -350,8 +350,8 @@ mod tests {
         let reliefs = relieve(&drives, &[], &pools, 0);
         assert_eq!(reliefs.len(), 1, "only the pressured volume");
         let relief = &reliefs[0];
-        assert_eq!(relief.room, Room { level: DiskPressureLevel::High, need: 20, wish: 120 }, "920 used: 20 over High at 900, 120 over Warning at 800");
-        assert_eq!(relief.asked, vec![Ask { pool: "worktrees".to_owned(), held: Held(150), gave: 120 }], "the pool with the most gives first, and is enough");
+        assert_eq!(relief.room, Room { level: DiskPressureLevel::High, need: 21, wish: 121 }, "920 used: 21 back is 899, below High at 900; 121 back is 799, below Warning at 800");
+        assert_eq!(relief.asked, vec![Ask { pool: "worktrees".to_owned(), held: Held(150), gave: 121 }], "the pool with the most gives first, and is enough");
         assert_eq!(relief.reach, Reach::Within);
         assert_eq!(builds.asked.load(Ordering::Relaxed), 0, "no pool is disturbed past the room needed");
         assert_eq!(archive.asked.load(Ordering::Relaxed), 0, "a pool on another volume is never asked");
@@ -359,8 +359,8 @@ mod tests {
         let short = held("worktrees", "/home/.continuum/worktrees", 100);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![short.clone(), builds.clone()];
         let relief = &relieve(&drives, &[], &pools, 0)[0];
-        assert_eq!(relief.asked, vec![Ask { pool: "worktrees".to_owned(), held: Held(100), gave: 100 }, Ask { pool: "build-output".to_owned(), held: Held(50), gave: 20 }], "the next pool gives the rest");
-        assert_eq!(relief.freed, 120);
+        assert_eq!(relief.asked, vec![Ask { pool: "worktrees".to_owned(), held: Held(100), gave: 100 }, Ask { pool: "build-output".to_owned(), held: Held(50), gave: 21 }], "the next pool gives the rest");
+        assert_eq!(relief.freed, 121);
 
         assert!(relieve(&[drive("/", 1_000, 300)], &[], &pools, 0).is_empty(), "70% used asks nothing");
     }
@@ -374,7 +374,7 @@ mod tests {
         let builds = held("build-output", "/home/.continuum/cache/cargo-target", 50);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![drain.clone(), builds];
         let relief = &relieve(&drives, &[], &pools, 0)[0];
-        assert_eq!((relief.asked.as_slice(), relief.room.wish, relief.freed), ([Ask { pool: "build-output".to_owned(), held: Held(50), gave: 50 }].as_slice(), 120, 50));
+        assert_eq!((relief.asked.as_slice(), relief.room.wish, relief.freed), ([Ask { pool: "build-output".to_owned(), held: Held(50), gave: 50 }].as_slice(), 121, 50));
         assert_eq!(drain.asked.load(Ordering::Relaxed), 0);
     }
 
@@ -404,17 +404,17 @@ mod tests {
         let (captures, logs, builds) = (kept("captures", 300, Recovery::Record), kept("logs", 200, Recovery::Unknown), kept("builds", 5, Recovery::Remade));
         let pools: Vec<Arc<dyn ResourcePool>> = vec![captures.clone(), logs.clone(), builds.clone()];
 
-        // High (920 used): only the build output is asked; 5 kept against a need of 20 is beyond reach.
+        // High (920 used): only the build output is asked; 5 kept against a need of 21 is beyond reach.
         let high = relieve(&drive(80), &[], &pools, 0).remove(0);
         assert_eq!((high.asked.as_slice(), high.freed), ([Ask { pool: "builds".to_owned(), held: Held(5), gave: 5 }].as_slice(), 5));
         assert_eq!(high.spared, vec!["captures".to_owned(), "logs".to_owned()], "a record and an unsaid pool are both left alone, and named");
         assert_eq!(high.reach, Reach::Beyond { held: Held(5) }, "an unreachable target is said, apart from the level");
         assert_eq!((captures.bytes.load(Ordering::Relaxed), logs.bytes.load(Ordering::Relaxed)), (300, 200));
 
-        // Critical (960 used, need 60, wish 160): records are asked after remakeable bytes, and for the need only.
+        // Critical (960 used, need 61, wish 161): records are asked after remakeable bytes, and for the need only.
         let critical = relieve(&drive(40), &[], &pools, 0).remove(0);
-        assert_eq!(critical.room, Room { level: DiskPressureLevel::Critical, need: 60, wish: 160 });
-        assert_eq!(critical.asked, vec![Ask { pool: "builds".to_owned(), held: Held(0), gave: 0 }, Ask { pool: "captures".to_owned(), held: Held(300), gave: 60 }], "the largest record gives what leaves High, not the 160 wished");
+        assert_eq!(critical.room, Room { level: DiskPressureLevel::Critical, need: 61, wish: 161 });
+        assert_eq!(critical.asked, vec![Ask { pool: "builds".to_owned(), held: Held(0), gave: 0 }, Ask { pool: "captures".to_owned(), held: Held(300), gave: 61 }], "the largest record gives what leaves High, not the 161 wished");
         assert_eq!((critical.reach, critical.spared.is_empty(), logs.asked.load(Ordering::Relaxed)), (Reach::Within, true, 0), "and no further record is disturbed");
     }
 }
