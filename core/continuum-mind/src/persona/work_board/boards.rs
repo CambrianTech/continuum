@@ -170,7 +170,9 @@ impl Followed {
             Fold::Failed => self.read(Why::MovedSince, ctx),
             Fold::Current { through: Some(through), .. } if lamport < *through => self.read(Why::OutOfOrder, ctx),
             Fold::Current { board, through } => match board.apply_windowed(&worked.event) {
-                Ok(()) => {
+                // A copy of what the board held is not news to anyone reading it; a refusal is recorded on the board.
+                Ok(airc_work::Fold::Unchanged) => *through = Some(lamport),
+                Ok(airc_work::Fold::Changed | airc_work::Fold::Unapplied(_)) => {
                     *through = Some(lamport);
                     let said = RoomBoard::Read(Arc::new(board.snapshot()));
                     ctx.publish(&mut self.said, said);
