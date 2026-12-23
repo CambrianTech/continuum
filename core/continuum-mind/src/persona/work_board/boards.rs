@@ -156,17 +156,14 @@ impl Followed {
     }
 
     fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) {
-        let board = match ended {
-            Ok(Ok(board)) => Some(board),
-            Ok(Err(error)) => {
-                continuum_base::probe!(class = "boards.unread", room = %self.room.channel, error = %error, "a room's board did not read: the last one stands until its next event");
-                None
-            }
-            Err(Panicked) => {
-                continuum_base::probe!(class = "boards.unread", room = %self.room.channel, "a room's board read panicked: the last one stands until its next event");
-                None
-            }
+        let (board, unread) = match ended {
+            Ok(Ok(board)) => (Some(board), None),
+            Ok(Err(error)) => (None, Some(error.to_string())),
+            Err(Panicked) => (None, Some(String::from("the read panicked"))),
         };
+        if let Some(error) = &unread {
+            continuum_base::probe!(class = "boards.unread", room = %self.room.channel, error = %error, "a room's board did not read: the last one stands until its next event");
+        }
         let read = board.is_some();
         let Landed { says, again } = self.standing.landed(board);
         if let Some(says) = says {
