@@ -56,8 +56,13 @@ impl Store {
 
     /// A record as it happened: offered to the account's log so a later process reads it back, and kept.
     fn said(&mut self, record: Record<RequestId>) {
+        self.said_through(record, log::say);
+    }
+
+    /// [`Self::said`] through `say`: the log's writer, or a test's.
+    fn said_through(&mut self, record: Record<RequestId>, say: impl FnMut(&Record<RequestId>) -> Result<(), log::Unrecorded>) {
         let Self { kept, held, .. } = self;
-        held.offer(record, log::say, |settled| kept.settle(settled));
+        held.offer(record, say, |settled| kept.settle(settled));
     }
 
     /// Read back the log's records over the horizon before `now`: what earlier processes on this node said. Returns
@@ -489,6 +494,31 @@ mod tests {
         assert_eq!(read(&mut store, 0, 15 * MIN), vec![Gap::Lost(Loss::Dropped(2))], "the window it began in");
         assert_eq!(read(&mut store, 15 * MIN, 30 * MIN), vec![Gap::Lost(Loss::Dropped(2))], "the window it ended in");
         assert!(read(&mut store, 30 * MIN, 45 * MIN).is_empty(), "a window after it is whole");
+    }
+
+    // what this catches (Codex on #6524): a loss held for the log's writer (found reading the log at boot) missing from
+    // a window read before the writer starts, counted twice once it is handed to the kept records, or leaking into a
+    // window it does not overlap.
+    #[test]
+    fn a_held_loss_is_a_gap_before_the_writer_starts_and_exactly_once_after() {
+        const MIN: Ms = 60_000;
+        let mut store = Store::new_for_test();
+        store.kept.keep(Record::Memory { at: 0, free: 1, ours: None });
+        store.held.hold(Record::Lost { since: 14 * MIN, at: 16 * MIN, loss: Loss::Unread(2) });
+        let read = |store: &mut Store, from, to| match Window::new(from, to) {
+            Some(window) => store.read(window, HOUR).coverage.gaps,
+            None => panic!("a window"),
+        };
+        let short = vec![Gap::Lost(Loss::Unread(2))];
+        for held in [true, false] {
+            assert_eq!(read(&mut store, 0, 15 * MIN), short, "the window it began in (held: {held})");
+            assert_eq!(read(&mut store, 15 * MIN, 30 * MIN), short, "the window it ended in (held: {held})");
+            assert!(read(&mut store, 30 * MIN, 45 * MIN).is_empty(), "a window it does not overlap is whole (held: {held})");
+            if held {
+                store.said_through(Record::Memory { at: 17 * MIN, free: 1, ours: None }, |_| Ok(()));
+                assert_eq!(store.held.iter().count(), 0, "the writer took it");
+            }
+        }
     }
 
     // what this catches (Codex's review: Sahar had been running past the two-hour horizon, and pruning her admission made

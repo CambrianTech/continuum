@@ -54,15 +54,13 @@ impl Held {
             settled(Settled::Lost(held));
         }
         while let Some(held) = self.waiting.front() {
-            let said = say(held);
-            if let Err(Unrecorded::NoWriterYet) = said {
-                break;
-            }
+            let leaves: fn(Record<RequestId>) -> Settled = match say(held) {
+                Ok(()) => Settled::Said,
+                Err(Unrecorded::WriterGone) => Settled::Lost,
+                Err(Unrecorded::NoWriterYet) => break,
+            };
             let Some(held) = self.waiting.pop_front() else { break };
-            settled(match said {
-                Ok(()) | Err(Unrecorded::NoWriterYet) => Settled::Said(held),
-                Err(Unrecorded::WriterGone) => Settled::Lost(held),
-            });
+            settled(leaves(held));
         }
         if !self.waiting.is_empty() {
             self.waiting.push_back(record); // still no writer: behind the older ones
