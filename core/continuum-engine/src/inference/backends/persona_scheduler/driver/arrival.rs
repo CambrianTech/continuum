@@ -88,6 +88,31 @@ fn leaver<B: Iterator<Item = PersonaId>>(hint: &[PersonaId], beside: impl Fn() -
         .or(active.map(Leaves::Active))
 }
 
+/// A full pool can still have idle streams. Keep an active turn on the device
+/// if a neighbour has no queued work. Under byte pressure the pager's choice
+/// takes precedence. With no idle neighbour the ordinary handoff still runs.
+fn quiet_neighbour(active: PersonaId, mut beside: impl Iterator<Item = PersonaId>, queued: impl Fn(PersonaId) -> bool) -> Option<PersonaId> {
+    if !queued(active) {
+        return None;
+    }
+    beside.find(|&mind| !queued(mind))
+}
+
+impl Driver<'_, '_> {
+    pub(super) fn quiet_for(&self, incoming: PersonaId, turns: &[Turn]) -> Option<PersonaId> {
+        if self.streams <= 1 || self.is_bound(incoming) || self.bound() < self.streams {
+            return None;
+        }
+        quiet_neighbour(self.engine.active()?, self.engine.beside(), |id| turns.iter().any(|turn| turn.id == id))
+    }
+
+    pub(super) fn retire_beside(&mut self, mind: PersonaId) -> Result<(), TurnError> {
+        self.engine.settle()?;
+        self.engine.unbind_beside(mind)?;
+        Ok(())
+    }
+}
+
 /// What the driver does with a turn whose mind is not bound.
 pub(super) enum Admit {
     /// Bind her.
@@ -183,8 +208,7 @@ impl Driver<'_, '_> {
         let leaves = leaver(&answer.leave, || self.engine.beside(), active, between_turns);
         let left = match leaves {
             Some(Leaves::Beside(mind)) => {
-                self.engine.settle()?; // her stream is given up only with no step on the device
-                self.engine.unbind_beside(mind)?;
+                self.retire_beside(mind)?;
                 mind
             }
             Some(Leaves::Active(mind)) => {
@@ -223,6 +247,16 @@ impl Driver<'_, '_> {
 mod tests {
     use super::*;
     use continuum_persona_llama::kv_pager::Reached;
+
+    #[test]
+    fn two_busy_streams_stop_displacing_each_other_when_a_neighbour_is_idle() {
+        let [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6].map(|i| PersonaId(uuid::Uuid::from_u128(i)));
+        let beside = [b, c, d, e];
+        assert_eq!(quiet_neighbour(a, beside.into_iter(), |id| [a, b, f].contains(&id)), Some(c));
+        assert_eq!(quiet_neighbour(a, beside.into_iter(), |_| true), None);
+        assert_eq!(quiet_neighbour(a, beside.into_iter(), |id| id == f), None);
+        assert_eq!(quiet_neighbour(a, std::iter::empty(), |_| true), None);
+    }
 
     fn arrivals(bus: &continuum_sage::component::Bus, said: Option<(Coming, Held)>) -> Arrivals {
         let waker = start(Waker { wake: Box::new(|| true) }, bus, OwnerId(uuid::Uuid::nil()), 0);

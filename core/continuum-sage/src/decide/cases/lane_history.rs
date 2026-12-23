@@ -20,6 +20,8 @@ pub enum Observation<K> {
     /// (the engine's reusable graph, rebuilt for her), beyond the bind `SwitchedIn` measured.
     /// `at`: the position her step began at (a prefill chunk's first token, or the decoded one), read when it moved tokens.
     Stepped { mind: K, took: Duration, tokens: u64, at: u64, prefill: bool, switched: bool },
+    /// The batch included a learning pass. Count service without fitting its cost as ordinary inference.
+    WithLearning { mind: K, tokens: u64, prefill: bool },
     /// She was brought onto the Core: how long the bind took.
     SwitchedIn { mind: K, took: Duration },
     /// Her turn ended after decoding this many tokens.
@@ -123,6 +125,8 @@ pub struct LaneHistory<K> {
     /// this Core measured, never by a whole batch (the M5, 2026-11-25 20:39 to 20:49Z: minds whose rate
     /// went unmeasured were stepped a whole batch at a time, 7.9 s waits under a 1 s bound).
     core: [Ewma; 2],
+    // A new stream has no bind history. Its first price comes from this device.
+    binds: Ewma,
     /// The background class: its backlog at the last decision, and its arrival and served rates (Core
     /// seconds a decision), so its guarantee (its queue in check) is a measured comparison.
     background: Background,
@@ -147,12 +151,15 @@ pub struct LaneHistory<K> {
 
 /// The name the history's saved state is refused under.
 const SAVED: &str = "lane-history";
+/// Unmarked fits included backward passes. Refuse only this history, preserving the lane's separate decider.
+const INFERENCE_HISTORY: &[u8] = b"LANE\x01";
 
 impl<K: Copy + PartialEq> LaneHistory<K> {
     /// What this Core measured, as learned state: its rate a token by phase, its prefill chunk line, the bytes a move
     /// out copies and its switch-cost fit (with its forgetting span). The minds' own tracks are not kept: each is
     /// measured again by her first step, and a mind may not return.
     pub fn save(&self, into: &mut Vec<u8>) {
+        into.extend_from_slice(INFERENCE_HISTORY);
         for rate in &self.core {
             rate.save(into);
         }
@@ -173,7 +180,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         }
         let refused = Refused::State { algorithm: SAVED, bytes: from.len() };
         let mut loaded = self.clone(); // cold: once, at start
-        let mut rest = from;
+        let mut rest = from.strip_prefix(INFERENCE_HISTORY).ok_or(refused)?;
         for rate in &mut loaded.core {
             rest = rate.load(rest).ok_or(refused)?;
         }
@@ -192,7 +199,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], binds: Ewma::new(views.smoothing), background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
     }
 
     /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
@@ -237,8 +244,23 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         matches!((account.served.mean(), account.arrived.mean()), (Measured::Value(served), Measured::Value(arrived)) if served < arrived)
     }
 
+    fn served(&mut self, mind: K, tokens: u64, prefill: bool) -> &mut Track<K> {
+        self.frame += 1;
+        let frame = self.frame;
+        let track = self.track(mind);
+        track.stepped_at = Measured::Value(frame);
+        if !prefill {
+            track.decoded += tokens;
+        }
+        track
+    }
+
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
+            Observation::WithLearning { mind, tokens, prefill } => {
+                self.moved = 0;
+                self.served(mind, tokens, prefill);
+            }
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
                 let phase = usize::from(!prefill);
                 let copied = std::mem::take(&mut self.moved);
@@ -248,13 +270,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                         self.chunks.observe(Chunk { tokens, at, took });
                     }
                 }
-                self.frame += 1;
-                let frame = self.frame;
-                let track = self.track(mind);
-                track.stepped_at = Measured::Value(frame);
-                if !prefill {
-                    track.decoded += tokens;
-                }
+                let track = self.served(mind, tokens, prefill);
                 if tokens == 0 {
                     return;
                 }
@@ -279,6 +295,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 }
             }
             Observation::SwitchedIn { mind, took } => {
+                self.binds.observe(took.as_secs_f64());
                 self.track(mind).switch_in.observe(took.as_secs_f64());
             }
             Observation::Moved { mind, out, kv, rs } => {
@@ -338,7 +355,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             cold_bytes,
             remaining: self.remaining(track, seen.phase, typical),
             step,
-            switch_in: self.switch_in(track),
+            switch_in: self.switch_in(track, seen.deadline.is_none() && matches!(seen.phase, Phase::Prefill { .. })),
             // her tenure in whole milliseconds, the resolution a switch's cost is said in (`SWITCH_UNIT`), so a
             // decision record keeps it exactly
             on_core: Known::new(seen.held.saturating_sub(Duration::from_nanos(u64::from(seen.held.subsec_nanos() % 1_000_000))), Basis::Hers),
@@ -414,7 +431,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     /// typical mind does here, at the bytes a move out copies on this Core (twice: hers in, the other's out). Hers
     /// when any part is hers, this Core's when only its fit prices her, the initial only on a Core that has measured
     /// no switch.
-    fn switch_in(&self, track: Option<&Track<K>>) -> Known<Duration> {
+    fn switch_in(&self, track: Option<&Track<K>>, background_prefill: bool) -> Known<Duration> {
         let fit = |bytes: f64| self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0);
         let (holds, own_rebuild, bind) = match track {
             Some(track) => (track.holds, track.rebuild.mean(), track.switch_in.mean()),
@@ -430,8 +447,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         let seconds = match (bind.value(), rebuild) {
             (Some(bind), Some((rebuild, _))) => Some((bind + rebuild, Basis::Hers)),
             (Some(bind), None) => Some((bind, Basis::Hers)),
-            (None, Some(rebuild)) => Some(rebuild),
-            (None, None) => None,
+            // Only background prefill can use observed bind time to price
+            // admission. It does not predict a resident's restore cost.
+            (None, rebuild) if !background_prefill => rebuild,
+            (None, rebuild) => match (self.binds.mean().value(), rebuild) {
+                (Some(cost), Some((extra, _))) => Some((cost + extra, Basis::Core)),
+                (Some(cost), None) => Some((cost, Basis::Core)),
+                (None, estimate) => estimate,
+            },
         };
         match seconds.and_then(|(secs, basis)| secs.seconds().map(|took| (took, basis))) {
             Some((took, basis)) => Known::new(took, basis),

@@ -522,6 +522,14 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 driver.acknowledge(stop, &stages_on);
             }
         }
+        // A waiting caller who has already gone needs no frame or device room.
+        // Use the ordinary terminal path, then flush before producing more.
+        if let Some(at) = intake::released_waiter(&turns, |turn| turn.id, |turn| {
+            matches!(turn.phase, Phase::Waiting) && turn.req.response_tx.is_closed()
+        }) {
+            driver.end(turns.remove(at), Ending::Refused(TurnError::CallerReleased));
+            continue;
+        }
         let Some(index) = driver.pick(&turns) else {
             driver.arrival.asleep = driver.arrival.waits(); // only a turn waits, for room: the room's change wakes the queue
             continue;
@@ -588,7 +596,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
         // making room is part of her step: what it refuses, a failed device included, is answered where a step's is
         let advanced = match driver.make_room(&turns[index], &turns) {
-            Ok(arrival::Admit::Go) => driver.step(&mut turns[index]),
+            Ok(arrival::Admit::Go) => {
+                let quiet = driver.quiet_for(turns[index].id, &turns);
+                driver.step(&mut turns[index], quiet)
+            }
             Ok(arrival::Admit::Waits) => continue,
             Err(refused) => Err(refused),
         };

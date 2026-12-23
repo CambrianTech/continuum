@@ -75,6 +75,7 @@ fn among_minds_past_their_bound_the_longest_wait_goes_next() {
 
 /// One mind of a round: prompt tokens still to prefill, then tokens to decode.
 struct Working {
+    urgency: Urgency,
     prefill: u64,
     at: u64,
     decode: u64,
@@ -85,7 +86,7 @@ struct Working {
 
 impl Working {
     fn new(prefill: u64, decode: u64) -> Self {
-        Self { prefill, at: 0, decode, ready_since: Duration::ZERO, worst: Duration::ZERO, done: None }
+        Self { urgency: Urgency::Want, prefill, at: 0, decode, ready_since: Duration::ZERO, worst: Duration::ZERO, done: None }
     }
 }
 
@@ -104,7 +105,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
         for (index, mind) in minds.iter().enumerate().filter(|(_, mind)| mind.done.is_none()) {
             let phase = if mind.prefill > 0 { Phase::Prefill { remaining: mind.prefill, at: mind.at } } else { Phase::Decode };
             let running = active == Some(index);
-            core.offer(lane::Seen { phase, waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running);
+            core.offer(lane::Seen { phase, urgency: mind.urgency, deadline: mind.urgency.wait_bound(), waited: now - mind.ready_since, held: if running { held } else { Duration::ZERO }, ..seen(index as u8) }, running);
             if !running { slots.push(index); }
         }
         let next = match core.decide(now, 0) {
@@ -115,6 +116,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
             },
             Closed::Undecided => panic!("undecided"),
         };
+        let cap = lane::prefill_limit(core.situation(), &(next as u8)).map(u64::from).unwrap_or(BATCH);
         let switched = active != Some(next);
         if switched {
             (active, held) = (Some(next), Duration::ZERO);
@@ -125,7 +127,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
         let mind = &mut minds[next];
         mind.worst = mind.worst.max(now - mind.ready_since);
         let prefilling = mind.prefill > 0;
-        let (tokens, took) = if prefilling { (mind.prefill.min(BATCH), prefill) } else { (1, decode) };
+        let (tokens, took) = if prefilling { (mind.prefill.min(cap), prefill.mul_f64(cap as f64 / BATCH as f64)) } else { (1, decode) };
         core.observe(Observation::Stepped { mind: next as u8, took, tokens, at: mind.at, prefill: prefilling, switched });
         (now, held, mind.at) = (now + took, held + took, mind.at + tokens);
         if prefilling { mind.prefill -= tokens } else { mind.decode -= 1 }
@@ -169,4 +171,94 @@ fn an_overdue_mind_after_a_full_mask_still_goes_first() {
     core.offer(lane::Seen { urgency: Urgency::Urgent, waited: Duration::from_secs(2), ..seen(64) }, false);
     let Closed::Decided(step) = core.decide(Duration::from_secs(2), 0) else { panic!("work waiting") };
     assert_eq!(step.action, lane::Action::Switch(64), "offered {} of 65", core.situation().ready.len());
+}
+
+// Warm prefill and decode prices on real lane observations, then keep a live
+// decoder runnable throughout. The idle class must reach its first chunk.
+#[test]
+fn continuous_decode_leaves_measured_room_for_a_new_background_prompt() {
+    let ms = Duration::from_millis;
+    let mut work = [Working::new(4096, 6000), Working::new(4096, 20)];
+    work[1].urgency = Urgency::Content;
+    round(&mut work, ms(180), ms(30), ms(30000));
+    assert!(work[0].decode > 0 && work[0].decode < 6000);
+    assert!(work[0].worst < Urgency::act_bound(), "live gap {:?}", work[0].worst);
+    assert!(work[1].at > 0, "prefill never started");
+}
+#[test]
+fn expensive_background_prefill_shares_a_busy_lane() {
+    let ms = Duration::from_millis;
+    let mut work = [Working::new(4096, 6000), Working::new(4096, 20)];
+    work[1].urgency = Urgency::Content;
+    round(&mut work, ms(8428), ms(30), ms(90000));
+    assert!(work[0].decode > 0 && work[0].decode < 6000);
+    assert!(work[0].worst < Urgency::act_bound(), "live gap {:?}", work[0].worst);
+    assert!(work[1].at > 0, "prefill never started");
+}
+
+
+#[test]
+fn four_competing_decoders_leave_room_for_slow_background_prefill() {
+    let ms = Duration::from_millis;
+    let mut work = [Working::new(4096, 6000), Working::new(0,6000), Working::new(0,6000), Working::new(0,6000), Working::new(4096, 20)];
+    work[4].urgency = Urgency::Content;
+    round(&mut work, ms(8428), ms(30), ms(90000));
+    for live in &work[..4] { assert!(live.decode > 0 && live.decode < 6000); }
+    assert_eq!(work[4].prefill, 0);
+}
+
+// what this catches: finishing the prompt but never producing a single token
+// with live residents on a single stream. Prompt sizes from the M5 02:03Z
+// cohort. Simultaneous arrivals and continuous decode are synthetic stress.
+#[test]
+fn one_offs_decode_alongside_continuous_resident_work() {
+    let mut work = vec![Working::new(4096, 40000), Working::new(0, 40000), Working::new(0, 40000), Working::new(0, 40000)];
+    for rows in [862, 1137, 5980, 23] {
+        let mut job = Working::new(rows, 10);
+        job.urgency = Urgency::Content;
+        work.push(job);
+    }
+    round(&mut work, Duration::from_millis(6282), Duration::from_millis(30), Duration::from_secs(300));
+    assert!(work[..4].iter().all(|m| m.decode < 40000 && m.decode > 0));
+    for m in &work[4..] {
+        assert!(m.decode == 0, "remaining prompt {} decode {}", m.prefill, m.decode);
+    }
+}
+
+
+// what this catches: a long background reply monopolizing a free lane
+// while another background request still needs to read its prompt.
+#[test]
+fn background_peers_both_move_before_the_long_reply_ends() {
+    let mut work = [Working::new(0, 40000), Working::new(862, 10)];
+    for mind in &mut work { mind.urgency = Urgency::Content; }
+    round(&mut work, Duration::from_millis(6282), Duration::from_millis(30), Duration::from_secs(90));
+    assert!(work[0].decode > 0 && work[0].decode < 40000);
+    assert_eq!(work[1].decode, 0);
+}
+
+// what this catches: M5 window 1391 paid a bind and a fixed prefill for a few rows
+// even with room for a useful chunk. A short bound or a short tail still wins.
+#[test]
+fn a_prefill_visit_can_repay_its_fixed_cost_only_inside_live_room() {
+    let ms = Duration::from_millis;
+    let rows = |held, waited, remaining| {
+        let live = lane::Mind { on_core: hers(ms(held)), ..mind(1, waited) };
+        let prompt = lane::Mind {
+            deadline: None, urgency: Urgency::Content,
+            phase: lane::Phase::Prefill { remaining, at: 0 },
+            switch_in: hers(ms(12)), overhead: hers(ms(18)), step: hers(ms(4)),
+            ..mind(2, 2000)
+        };
+        lane::prefill_limit(&lane::Situation {
+            running: Some(live), ready: vec![prompt],
+            batch_width: 1, batch_tokens: 2048, background_owed: true,
+        }, &2)
+    };
+    assert_eq!(rows(43, 0, 800), Some(7));
+    assert_eq!(rows(43, 954, 800), Some(3));
+    assert_eq!(rows(43, 966, 800), None);
+    assert_eq!(rows(34, 0, 800), None);
+    assert_eq!(rows(43, 0, 2), Some(2));
+    assert_eq!(rows(95, 0, 800), Some(16));
 }

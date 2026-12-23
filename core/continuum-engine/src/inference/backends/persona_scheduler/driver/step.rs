@@ -9,7 +9,7 @@ use std::time::Duration;
 impl Driver<'_, '_> {
     /// One frame for `turn`: bind her if another mind is bound, then one step (a prefill chunk, or
     /// one token).
-    pub(super) fn step(&mut self, turn: &mut Turn) -> Result<Advanced, TurnError> {
+    pub(super) fn step(&mut self, turn: &mut Turn, quiet: Option<PersonaId>) -> Result<Advanced, TurnError> {
         if turn.req.response_tx.is_closed() {
             return Err(TurnError::CallerReleased);
         }
@@ -21,7 +21,7 @@ impl Driver<'_, '_> {
         let switched = self.engine.active() != Some(turn.id);
         if switched {
             let switching = Instant::now();
-            self.switch_to(turn.id, turn.one_off)?;
+            self.switch_to(turn.id, turn.one_off, quiet)?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch, tokens: 0, frame: self.lane.frame() });
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
@@ -47,28 +47,29 @@ impl Driver<'_, '_> {
         }
         let stepping = Instant::now();
         let before = turn.phase;
-        let (advanced, decoding, prefill_from, at) = match std::mem::replace(&mut turn.phase, Phase::Waiting) { // at: where the step begins
-            Phase::Waiting => (Err(TurnError::NothingDecoded), false, None, 0), // moves nothing, so its position is never read
-            Phase::Prefilling { pos } => (self.prefill_chunk(turn, pos).map(|()| Advanced::Continues), false, Some(pos), pos),
-            Phase::Decoding { token, pos, generated } => (self.decode_token(turn, token, pos, generated), true, None, usize::from(pos)),
+        let (advanced, moved, at, learning) = match std::mem::replace(&mut turn.phase, Phase::Waiting) {
+            Phase::Waiting => (Err(TurnError::NothingDecoded), Moved::Nothing, 0, false),
+            Phase::Prefilling { pos } => match self.plan_chunk(turn, pos, 0) {
+                Ok(chunk) => {
+                    let learning = chunk.labelled.is_some();
+                    (self.run_chunk(turn, chunk).map(|()| Advanced::Continues), Moved::Prefill { from: pos }, pos, learning)
+                }
+                Err(error) => (Err(error), Moved::Nothing, pos, false),
+            },
+            Phase::Decoding { token, pos, generated } => (self.decode_token(turn, token, pos, generated), Moved::Decode, usize::from(pos), false),
         };
         // a step the device failed leaves her where it began: her recovery rewinds from there (driver/recover.rs)
         if advanced.as_ref().is_err_and(TurnError::device_failed) {
             turn.phase = before;
         }
-        let moved = match (decoding, prefill_from) {
-            (true, _) => Moved::Decode,
-            (false, Some(from)) => Moved::Prefill { from },
-            (false, None) => Moved::Nothing,
-        };
-        self.account(turn, &advanced, Kind { moved, at, switched }, stepping);
+        self.account(turn, &advanced, Kind { moved, at, switched, learning }, stepping);
         advanced
     }
 
     /// What every step does once it ran: her wait restarts, the lane hears what she moved, her time is booked by
     /// phase, and her first progress and her end are recorded.
     pub(super) fn account(&mut self, turn: &mut Turn, advanced: &Result<Advanced, TurnError>, kind: Kind, stepping: Instant) {
-        let Kind { moved, at, switched } = kind;
+        let Kind { moved, at, switched, learning } = kind;
         let (decoding, prefill_from) = match moved {
             Moved::Decode => (true, None),
             Moved::Prefill { from } => (false, Some(from)),
@@ -84,7 +85,11 @@ impl Driver<'_, '_> {
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
         self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
-        self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched });
+        self.lane.observe(if learning {
+            Observation::WithLearning { mind: turn.id, tokens: tokens as u64, prefill: !decoding }
+        } else {
+            Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched }
+        });
         self.watch_compute(&super::compute_watch::Landed { mind: turn.id, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, at: at as u64, switched });
         if let Ok(Advanced::Done { tokens_generated, .. }) = advanced {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
@@ -212,20 +217,13 @@ impl Driver<'_, '_> {
             && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs.refused()))
     }
 
-    /// One chunk of her prompt from `pos`, alone on the Core. The last chunk asks for logits and samples her first
-    /// token; only it is sampled, since the sampler accepts what it samples (Codex on #6140).
-    pub(super) fn prefill_chunk(&mut self, turn: &mut Turn, pos: usize) -> Result<(), TurnError> {
-        let chunk = self.plan_chunk(turn, pos, 0)?;
-        self.run_chunk(turn, chunk)
-    }
-
     /// Her next chunk from `pos`, leaving `room` of the engine's batch to other minds' rows in the same step.
     pub(super) fn plan_chunk(&mut self, turn: &Turn, pos: usize, room: usize) -> Result<Chunk, TurnError> {
         // A chunk never runs past her view's end, so she can be checkpointed exactly there.
         let limit = turn.boundaries.next_end(pos, turn.prompt.len());
-        // The whole batch less the rows riding with her: a waiter's bound never shrinks her chunk (the M5, 2026-12-16:
-        // chunks sized to the waiters' slack ran 64 tokens, half of each step off the GPU, prefill at 75 tok/s)
-        let most = self.batch_tokens().saturating_sub(room).max(1);
+        // Only the background prefill admitted into a live decode gap has a smaller offer.
+        let available = self.batch_tokens().saturating_sub(room).max(1);
+        let most = self.lane.prefill_rows(turn.id, available);
         let end = pos.saturating_add(most).min(limit);
         // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
         // only row is the one she samples from has nothing to learn.
@@ -266,13 +264,14 @@ impl Driver<'_, '_> {
         turn.spent.longest_gap = turn.spent.longest_gap.max(turn.ready_since.elapsed());
         let stepping = Instant::now();
         let at = chunk.pos;
+        let learning = chunk.labelled.is_some();
         let before = turn.phase;
         turn.phase = Phase::Waiting; // as `step` holds it while she steps: a refused chunk leaves her nothing to resume
         let advanced = self.run_chunk(turn, chunk).map(|()| Advanced::Continues);
         if advanced.as_ref().is_err_and(TurnError::device_failed) {
             turn.phase = before; // her recovery rewinds from where the failed chunk began
         }
-        self.account(turn, &advanced, Kind { moved: Moved::Prefill { from: at }, at, switched: false }, stepping);
+        self.account(turn, &advanced, Kind { moved: Moved::Prefill { from: at }, at, switched: false, learning }, stepping);
         advanced
     }
 
@@ -390,6 +389,8 @@ pub(super) struct Kind {
     /// Where the step began.
     pub(super) at: usize,
     pub(super) switched: bool,
+    /// Includes the backward pass even for a decode sharing a labelled batch.
+    pub(super) learning: bool,
 }
 
 /// What kind of work a step did.

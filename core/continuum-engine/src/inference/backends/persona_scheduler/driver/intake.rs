@@ -2,6 +2,43 @@
 
 use super::*;
 
+/// A caller can release a queued request long before the lane would choose it.
+/// Only the oldest turn owns a stream's pending arrival. Ending a later one
+/// first would withdraw its predecessor's pager request.
+pub(super) fn released_waiter<T>(queue: &[T], stream: impl Fn(&T) -> PersonaId, released: impl Fn(&T) -> bool) -> Option<usize> {
+    queue.iter().enumerate().find_map(|(at, turn)| {
+        if !released(turn) {
+            return None;
+        }
+        let id = stream(turn);
+        (!queue[..at].iter().any(|older| stream(older) == id)).then_some(at)
+    })
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn release_skips_live_callers_and_preserves_a_predecessors_arrival() {
+        let [a, b] = [1, 2].map(|n| PersonaId(Uuid::from_u128(n)));
+        let (live, receiver) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
+        let (gone, closed) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
+        drop(closed);
+        let mut queue = vec![(a, live), (a, gone.clone()), (b, gone)];
+        let next = |queue: &[(PersonaId, tokio::sync::mpsc::UnboundedSender<TokenEvent>)]| {
+            released_waiter(queue, |t| t.0, |t| t.1.is_closed())
+        };
+        assert_eq!(next(&queue), Some(2));
+        queue.remove(2);
+        assert_eq!(next(&queue), None);
+        drop(receiver);
+        assert_eq!(next(&queue), Some(0));
+        queue.remove(0);
+        assert_eq!(next(&queue), Some(0));
+    }
+}
+
 impl Driver<'_, '_> {
     /// Hand each stage what waited while it was full, before anything newer.
     pub(super) fn flush(&mut self) {
@@ -145,7 +182,7 @@ impl Driver<'_, '_> {
         // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
         // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
         if !self.parked.contains_key(&id) {
-            self.switch_to(id, false)?;
+            self.switch_to(id, false, None)?;
             if self.engine.retire_active()?.is_some() {
                 self.retire_previous()?;
             }

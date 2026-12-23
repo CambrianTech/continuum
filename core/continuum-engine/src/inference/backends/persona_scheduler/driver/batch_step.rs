@@ -119,17 +119,18 @@ impl<'d, 'e> Driver<'d, 'e> {
             }
         }
         let took = stepping.elapsed();
+        let learning = lead.as_ref().is_some_and(|(_, chunk)| chunk.labelled.is_some());
         for (index, outcome) in &outcomes {
             let turn = &mut turns[*index];
             let kind = match &lead {
-                Some((at, chunk)) if at == index => Kind { moved: Moved::Prefill { from: chunk.pos }, at: chunk.pos, switched: false },
+                Some((at, chunk)) if at == index => Kind { moved: Moved::Prefill { from: chunk.pos }, at: chunk.pos, switched: false, learning },
                 _ => {
                     turn.spent.gpu += took;
                     let at = match turn.phase {
                         Phase::Decoding { pos, .. } => usize::from(pos),
                         Phase::Waiting | Phase::Prefilling { .. } => 0,
                     };
-                    Kind { moved: Moved::Decode, at, switched: false }
+                    Kind { moved: Moved::Decode, at, switched: false, learning }
                 }
             };
             self.account(turn, outcome, kind, stepping);

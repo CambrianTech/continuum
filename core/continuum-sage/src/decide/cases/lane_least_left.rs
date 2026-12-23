@@ -87,6 +87,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn owed_prefill_must_fit_the_whole_round_and_pay_for_its_switch() {
+        use crate::decide::{Gate, UseCase, cases::lane::Lane};
+        let mut live = mind(1, 90, ms(30), ms(20));
+        live.on_core = Known::new(ms(600), Basis::Hers);
+        let mut dream = mind(2, 5000, ms(1), ms(40));
+        dream.urgency = Urgency::Content;
+        dream.deadline = None;
+        dream.phase = Phase::Prefill { remaining: 5000, at: 0 };
+        // A fresh stream has no plain step of its own yet.
+        dream.switch_unpriced = true;
+        dream.switch_in = Known::new(ms(40), Basis::Core);
+        dream.step = Known::new(ms(1), Basis::Core);
+        dream.waited = ms(60000);
+        let mut s = situation(live, vec![dream]);
+        s.batch_tokens = 512;
+        s.batch_width = 5;
+        s.background_owed = true;
+        let takes = |s: &Situation<u8>| matches!(Lane::envelope(s, &mut Vec::new()), Gate::Forced(Action::Switch(0)));
+        assert!(takes(&s));
+        s.ready.push(mind(3, 90, ms(30), ms(20)));
+        s.ready[1].waited = ms(500);
+        assert!(takes(&s));
+        let limit = crate::decide::cases::lane::prefill_limit(&s, &2).unwrap();
+        assert!(limit > 0 && limit < 512);
+        assert_eq!(crate::decide::cases::lane::prefill_limit(&s, &1), None);
+        s.ready[1].waited = ms(999);
+        assert!(!takes(&s));
+        s.ready.pop();
+        s.ready[0].switch_in = Known::new(ms(0), Basis::Initial);
+        assert!(!takes(&s));
+        s.ready[0].switch_in = Known::new(ms(40), Basis::Core);
+        s.batch_tokens = 2048;
+        assert!(takes(&s));
+        assert!(crate::decide::cases::lane::prefill_limit(&s, &2).unwrap() <= 560);
+        s.batch_tokens = 512;
+        s.running.as_mut().unwrap().on_core = Known::new(ms(1), Basis::Hers);
+        assert!(!takes(&s));
+    }
+
     fn situation(running: Mind<u8>, ready: Vec<Mind<u8>>) -> Situation<u8> {
         Situation { running: Some(running), ready, batch_width: 1, batch_tokens: 2_048, background_owed: false }
     }

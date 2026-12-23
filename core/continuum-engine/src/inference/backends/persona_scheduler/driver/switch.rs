@@ -4,16 +4,14 @@ use super::*;
 use continuum_persona_llama::kv_pager::KvAct;
 
 impl Driver<'_, '_> {
-    /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
-    /// forgotten if she was a one-off), then her parked state comes back (or a new mind starts) into
-    /// the sequence the occupant emptied. The Core's context is one sequence, whole to whoever is in it,
-    /// so nobody moves in until the occupant is out: a switch is the active mind out, the next in.
+    /// Switch a bound stream in place. When full, release a quiet neighbour if
+    /// the turn queue identified one. Otherwise hand off the active sequence.
     ///
     /// A retirement a refused copy-out left behind is finished first, so it is retried rather than
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
     /// refused copy-out keeps the occupant's stream bound: the next mind waits, and the copy-out is
     /// retried at the start of the next turn.
-    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
+    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool, quiet: Option<PersonaId>) -> Result<(), TurnError> {
         self.retire_previous()?;
         self.release_finished_one_off()?;
         if self.engine.active() == Some(id) {
@@ -24,6 +22,22 @@ impl Driver<'_, '_> {
             self.engine.swap_active(id)?;
             return Ok(());
         }
+        // A finished one-off may already have made space. Complete any copy-out
+        // before removing the incoming state so refusal leaves it in custody.
+        let full = self.streams > 1 && self.bound() >= self.streams;
+        if let Some(leaving) = quiet.filter(|_| full) {
+            self.retire_beside(leaving)?;
+            self.retire_previous()?;
+        }
+        // Report the full pool's choice once. Single-stream handoffs are routine.
+        if full && self.engine.active().is_some() {
+            let (class, persona) = match quiet {
+                Some(leaving) => ("persona.engine.quiet_left", leaving),
+                None => ("persona.engine.beside_full", id),
+            };
+            continuum_base::probe!(class = class, persona = %persona.0, coming = %id.0, bound = self.bound() as u64, streams = self.streams as u64,
+                "stream occupancy after choosing who makes room for a runnable mind");
+        }
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
@@ -33,15 +47,6 @@ impl Driver<'_, '_> {
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: (), decode: tenure })
             }
         };
-        // a stream free: she binds beside the active mind into it (her storage paged in: a table entry, no byte moved),
-        // and nobody moves out; every stream taken, the active mind goes out and she comes in by the handoff below
-        // a pool of streams filled (one-offs holding sequences, 2026-12-11); one stream is the handoff by design, and
-        // probing each of its switches filled the probe file in minutes (13,450 rows on the M5 2026-12-12, so each
-        // file rotated before a fault could be read back)
-        if self.engine.active().is_some() && self.streams > 1 && self.bound() >= self.streams {
-            continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, streams = self.streams as u64,
-                "every stream is bound: the active mind goes out and she comes in");
-        }
         if self.engine.active().is_some() && self.bound() < self.streams {
             match self.engine.bind_beside(mind) {
                 Ok(()) => {
