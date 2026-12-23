@@ -113,6 +113,26 @@ fn a_later_board_answer_replaces_or_withdraws_the_claim_notice() {
     wm.end_of_turn();
     assert!(!facts(&wm).contains("[claim]"));
 
+    // Unseen is said once: a second unseen read neither re-pins nor extends it, the notice ends after its
+    // two turns, and the question stays open and in the checkpoint (Codex on #6528 b7cc8a59: it was re-pinned
+    // every turn and stood indefinitely).
+    let wm = woken();
+    assert_eq!(wm.board_answered(believed, BoardSays::Unseen), ClaimSaid::Told(ClaimGone::Unknown));
+    wm.end_of_turn();
+    assert_eq!(wm.board_answered(believed, BoardSays::Unseen), ClaimSaid::Nothing);
+    wm.end_of_turn();
+    assert!(!facts(&wm).contains("[claim]"), "said once, for two turns");
+    assert_eq!((wm.claim_to_ask(), wm.unanswered_claim()), (Some(believed), Some(believed)), "the question outlives its notice");
+    assert_eq!(wm.board_answered(believed, BoardSays::Hers), ClaimSaid::Nothing, "nothing stands, so nothing is withdrawn");
+    assert_eq!((wm.claim_to_ask(), wm.unanswered_claim()), (None, None));
+
+    // Unseen, then the board shows it hers while the unknown notice still stands: the notice comes down
+    // (same finding: the belief settled and left "[claim] ... nothing can be said" in her window).
+    let wm = woken();
+    wm.board_answered(believed, BoardSays::Unseen);
+    assert_eq!(wm.board_answered(believed, BoardSays::Hers), ClaimSaid::Withdrawn);
+    assert_eq!((facts(&wm).contains("[claim]"), wm.claim_to_ask(), wm.unanswered_claim()), (false, None, None));
+
     // The board agreeing at the wake says nothing at all.
     let wm = woken();
     assert_eq!(wm.board_answered(believed, BoardSays::Hers), ClaimSaid::Nothing);

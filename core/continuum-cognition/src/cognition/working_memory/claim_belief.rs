@@ -21,8 +21,11 @@ pub(super) enum ClaimBelief {
     /// Nothing to compare: she woke rooted nowhere, or the board agreed, or the notice ended.
     #[default]
     Settled,
-    /// Restored from the checkpoint; no board she stands in has shown the card yet.
+    /// Restored from the checkpoint; no board has been asked yet.
     Unanswered { card: uuid::Uuid },
+    /// Asked, and no board she stands in showed the card: she was told that once, and the
+    /// question stays open (and in the checkpoint) whether or not that notice still stands.
+    Unseen { card: uuid::Uuid },
     /// The board answered and she was told; asked again while the notice stands.
     Told { card: uuid::Uuid, verdict: ClaimGone },
 }
@@ -55,14 +58,15 @@ impl WorkingMemory {
         *self.claim_belief.lock() = card.map_or(ClaimBelief::Settled, |card| ClaimBelief::Unanswered { card });
     }
 
-    /// The card the board should be asked about this turn, if any: a belief not yet answered, or
-    /// one whose notice still stands in her window. A notice that has ended ends the question.
+    /// The card the board should be asked about this turn, if any: a belief no board has answered,
+    /// or an answered one whose notice still stands in her window. An answered notice that has
+    /// ended ends the question.
     pub fn claim_to_ask(&self) -> Option<uuid::Uuid> {
         let mut belief = self.claim_belief.lock();
         match *belief {
             ClaimBelief::Settled => None,
-            ClaimBelief::Unanswered { card } => Some(card),
-            ClaimBelief::Told { card, .. } if self.pinned.lock().iter().any(|fact| fact.key == PIN) => Some(card),
+            ClaimBelief::Unanswered { card } | ClaimBelief::Unseen { card } => Some(card),
+            ClaimBelief::Told { card, .. } if self.claim_notice_stands() => Some(card),
             ClaimBelief::Told { .. } => {
                 *belief = ClaimBelief::Settled;
                 None
@@ -74,51 +78,56 @@ impl WorkingMemory {
     /// has answered for yet. An answered belief is on the board and is not written.
     pub fn unanswered_claim(&self) -> Option<uuid::Uuid> {
         match *self.claim_belief.lock() {
-            ClaimBelief::Unanswered { card } => Some(card),
+            ClaimBelief::Unanswered { card } | ClaimBelief::Unseen { card } => Some(card),
             ClaimBelief::Settled | ClaimBelief::Told { .. } => None,
         }
     }
 
     /// The board's answer about `card`. The verdict is the board's (see [`ClaimGone`]), never
     /// inferred from an owner field. An answer about a card that is no longer the question
-    /// changes nothing.
+    /// changes nothing. The belief stays locked until the notice matches it, so two answers
+    /// arriving together cannot leave a notice the belief does not account for (nothing takes
+    /// these locks in the other order).
     pub fn board_answered(&self, card: uuid::Uuid, says: BoardSays) -> ClaimSaid {
         let mut belief = self.claim_belief.lock();
-        let (asked, told) = match *belief {
+        let asked = match *belief {
             ClaimBelief::Settled => return ClaimSaid::Nothing,
-            ClaimBelief::Unanswered { card } => (card, None),
-            ClaimBelief::Told { card, verdict } => (card, Some(verdict)),
+            ClaimBelief::Unanswered { card } | ClaimBelief::Unseen { card } | ClaimBelief::Told { card, .. } => card,
         };
         if asked != card {
             return ClaimSaid::Nothing;
         }
-        match (says, told) {
-            (BoardSays::Hers, None) => {
+        match (says, *belief) {
+            // She holds it: whatever was said of it comes down, and a wake the board agrees with says nothing.
+            (BoardSays::Hers, _) => {
                 *belief = ClaimBelief::Settled;
-                ClaimSaid::Nothing
+                if self.claim_notice_stands() {
+                    self.unpin_fact(PIN);
+                    ClaimSaid::Withdrawn
+                } else {
+                    ClaimSaid::Nothing
+                }
             }
-            (BoardSays::Hers, Some(_)) => {
-                *belief = ClaimBelief::Settled;
-                drop(belief);
-                self.unpin_fact(PIN);
-                ClaimSaid::Withdrawn
-            }
-            (BoardSays::Gone(verdict), Some(standing)) if verdict == standing => ClaimSaid::Nothing,
+            // The same answer again is not news: it neither re-pins nor extends.
+            (BoardSays::Gone(verdict), ClaimBelief::Told { verdict: standing, .. }) if verdict == standing => ClaimSaid::Nothing,
             (BoardSays::Gone(verdict), _) => {
                 *belief = ClaimBelief::Told { card, verdict };
-                drop(belief);
                 self.pin_fact_for_turns(PIN, &notice(card, verdict), TURNS);
                 ClaimSaid::Told(verdict)
             }
-            // Unseen before any answer: said as unknown, and the question stays open (and is
-            // carried by the next checkpoint). Unseen after an answer: the last answer stands.
-            (BoardSays::Unseen, None) => {
-                drop(belief);
+            // Unseen before any answer is said once, as unknown; the question outlives that notice.
+            (BoardSays::Unseen, ClaimBelief::Unanswered { .. }) => {
+                *belief = ClaimBelief::Unseen { card };
                 self.pin_fact_for_turns(PIN, &notice(card, ClaimGone::Unknown), TURNS);
                 ClaimSaid::Told(ClaimGone::Unknown)
             }
-            (BoardSays::Unseen, Some(_)) => ClaimSaid::Nothing,
+            // Unseen again, or after an answer: what she was last told stands as it is.
+            (BoardSays::Unseen, _) => ClaimSaid::Nothing,
         }
+    }
+
+    fn claim_notice_stands(&self) -> bool {
+        self.pinned.lock().iter().any(|fact| fact.key == PIN)
     }
 }
 
