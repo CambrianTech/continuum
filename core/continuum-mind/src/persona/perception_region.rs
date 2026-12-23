@@ -34,7 +34,7 @@ use super::awareness::{self, ActivityLine, AwarenessSnapshot};
 use super::mind_state::{ActivityCursor, MindState, MindStateError};
 use crate::cognition::conversation::salience::{self, ActivityDelta, BoardChange, ExpectedVerdict, Me, ObservedVerdict, Salience, SalienceLevel, SpeechLine};
 use crate::cognition::channel_digest::ChannelDigest;
-use crate::cognition::conversation::Wake;
+use crate::cognition::conversation::{DeadlineId, Wake};
 
 /// One activity as she perceives it (EVENT-MIND §6 `ActivityView`), borrowing the
 /// truth; nothing copied.
@@ -134,7 +134,7 @@ pub struct PerceptionRegion {
     turn_budget_tokens: u32,
     resumed: bool,
     /// A deadline calls once. Taking it leaves the plan intact and other wakes eligible.
-    pending_deadline: Option<Uuid>,
+    pending_deadline: Option<DeadlineId>,
     /// What has reached her and whether a turn of hers runs (`Attention`).
     attention: Attention,
 }
@@ -192,18 +192,19 @@ impl Attention {
 }
 
 impl PerceptionRegion {
+    /// Private resumes carry no activity identity.
+    fn record_resume(me: PeerId, activity: Option<Uuid>) {
+        continuum_base::probe!(class = "mind.resume", persona = %me, private = activity.is_none(),
+            activity = ?activity, "her first wake continues a saved activity");
+    }
+
     /// Boot: load her durable state from `peer_dir`. If a continuation was saved,
     /// the first [`wake_for`](Self::wake_for) is `Wake::Resume`.
     pub fn boot(me: PeerId, peer_dir: &Path, turn_budget_tokens: u32) -> Self {
         let state = MindState::load(peer_dir);
         let resumed = state.continuation.is_none();
         if !resumed {
-            continuum_base::probe!(
-                class = "mind.resume",
-                persona = %me,
-                activity = ?state.continuation.as_ref().map(|c| c.activity),
-                "a saved continuation: her first wake continues it"
-            );
+            Self::record_resume(me, state.continuation.as_ref().map(|c| c.activity));
         }
         let pending_deadline = Self::deadline_for(state.continuation.as_ref());
         Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
@@ -492,12 +493,15 @@ impl PerceptionRegion {
             .is_some_and(|v| v.unread() > 0 && v.salience.level > SalienceLevel::Quiet)
     }
     // A replacement can have exactly the same deadline. Identify each installation independently.
-    fn deadline_for(plan: Option<&Continuation>) -> Option<Uuid> {
-        plan.and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms).map(|_| Uuid::new_v4())
+    fn deadline_for(plan: Option<&Continuation>) -> Option<DeadlineId> {
+        plan.and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms).map(|_| DeadlineId::installed())
     }
 
-    pub(super) fn take_deadline(&mut self, plan: Uuid) {
-        if self.pending_deadline == Some(plan) {
+    pub(super) fn take_deadline(&mut self, plan: DeadlineId) {
+        let accepted = self.pending_deadline == Some(plan);
+        continuum_base::probe!(class = "mind.deadline.taken", persona = %self.me, plan = ?plan, accepted,
+            "acknowledgment compared with the installed continuation");
+        if accepted {
             self.pending_deadline = None;
         }
     }
@@ -527,7 +531,7 @@ impl PerceptionRegion {
     /// (`mind_room::sealed_continuation`). Restored exactly like a saved open one: her
     /// first wake is `Wake::Resume`, so her private thread continues after a restart.
     pub fn restore_private_continuation(&mut self, continuation: Continuation) {
-        continuum_base::probe!(class = "mind.resume", persona = %self.me, private = true, "a sealed private continuation: her first wake continues it");
+        Self::record_resume(self.me, None);
         self.set_continuation(Some(continuation));
         self.resumed = false;
     }
