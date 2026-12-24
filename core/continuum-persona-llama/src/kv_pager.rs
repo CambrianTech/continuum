@@ -17,7 +17,10 @@
 //! pages held once, the next activity's subtree) refine it, and a discrete device's leaf moves the same decisions by DMA.
 
 mod arrival;
+mod limit;
 mod relief;
+#[cfg(feature = "test-fixtures")]
+pub use limit::Relieved;
 pub(crate) use arrival::{pages_reached, resident_of};
 pub use arrival::{Answer, Coming, KvRoom, Price, Reached, KV_ROOM};
 use relief::{Seen, Slot, Stamp};
@@ -59,6 +62,18 @@ pub enum KvAct {
     Withdrawn { mind: PersonaId, attempt: u64 },
     /// She left the engine with nothing parked (a one-off dropped): she is bound no longer.
     Left(PersonaId),
+    /// A test caps the room relief plans the parked minds into, and hears what each capped pass gave back (limit.rs);
+    /// `None` removes the cap.
+    #[cfg(feature = "test-fixtures")]
+    LimitParkedRoom(Option<(u64, tokio::sync::mpsc::UnboundedSender<Relieved>)>),
+}
+
+impl KvAct {
+    /// Whether this fact only asks for the room to be read again, so it need not be said while another fact still waits
+    /// to be heard. The pager owns the answer: its teller never lists the variants.
+    pub fn only_reads_the_room(&self) -> bool {
+        matches!(self, Self::Grew)
+    }
 }
 
 /// The KV pager never refuses a mind: one it cannot bring back now waits for room, and her bind brings her back. A unit
@@ -112,6 +127,8 @@ pub struct KvPager {
     gone: u64,
     /// Its own state as last decided: the answer to that arrival.
     room: Arc<KvRoom>,
+    /// A test's cap on the parked minds' room (limit.rs); nothing without the feature.
+    limit: limit::Limit,
 }
 
 impl KvPager {
@@ -186,6 +203,7 @@ impl KvPager {
         let host = continuum_host::host_memory::read();
         let asked = host.map(|reading| (reading, self.displaced.unanswered(reading)));
         let room = relief::plannable(ParkedPages { resident, slots: &slots }.room_left(room(device, parked), asked, arriving), unread_reach);
+        let room = self.limit.cap(room);
         let plan = relief::plan(&slots, room);
         let (mut ended, mut given, mut refusals) = (0u32, 0u64, Vec::new());
         for (mind, runs) in &plan.let_go {
@@ -201,11 +219,16 @@ impl KvPager {
             // what was given is read back, never planned: a refused or partial release opened less room. It is residency the
             // device no longer requests, never a proof the memory was physically released: the host's next reading says that
             match held.residency.pages() {
-                Ok(after) => given += relief::changed_bytes(before, &after, runs, false),
+                Ok(after) => {
+                    let gave = relief::changed_bytes(before, &after, runs, false);
+                    given += gave;
+                    self.limit.gave(*mind, gave);
+                }
                 Err(ResidencyRefused::Gone) => {}
                 Err(refused) => refusals.push((*mind, refused)), // unknown: counted as nothing given
             }
         }
+        self.limit.passed();
         self.pass += 1;
         let pass = self.pass;
         // an unchanged return keeps its stamp, so a unit already preparing it is still this plan's
@@ -387,6 +410,8 @@ impl Readies for KvPager {
                 self.bound.remove(&mind);
                 self.gone += 1;
             }
+            #[cfg(feature = "test-fixtures")]
+            KvAct::LimitParkedRoom(set) => self.limit.set(set),
         }
         self.relieve();
         None // nothing of its is ever in flight: a residency change returns when it is done

@@ -39,6 +39,19 @@ pub(super) fn sayer(stages_on: &tokio::runtime::Handle) -> Option<PagerSayer> {
     pager(stages_on).map(Teller::sayer)
 }
 
+/// A test caps the room the node's pager plans parked minds into and hears each capped pass (kv_pager/limit.rs).
+/// `false`: no pager runs here, so nothing was capped.
+#[cfg(test)]
+pub(in crate::inference::backends) fn limit_parked_room(stages_on: &tokio::runtime::Handle, set: Option<(u64, tokio::sync::mpsc::UnboundedSender<continuum_persona_llama::kv_pager::Relieved>)>) -> bool {
+    match sayer(stages_on) {
+        Some(mut pager) => {
+            pager.say(ReadinessIn::Act(KvAct::LimitParkedRoom(set)));
+            true
+        }
+        None => false,
+    }
+}
+
 impl Driver<'_, '_> {
     /// Say a fact to the KV pager and go on: the engine's thread never waits for its room (every mind's step waited
     /// with it, 2026-12-17).
@@ -47,9 +60,10 @@ impl Driver<'_, '_> {
             self.arrived(mind);
         }
         let Some(pager) = self.pager.as_mut() else { return };
-        match act {
-            KvAct::Grew => pager.say_if_heard(ReadinessIn::Act(act)), // any fact still waiting reads the room again too
-            KvAct::Parked { .. } | KvAct::Bound(_) | KvAct::Coming { .. } | KvAct::Withdrawn { .. } | KvAct::Left(_) => pager.say(ReadinessIn::Act(act)),
+        if act.only_reads_the_room() {
+            pager.say_if_heard(ReadinessIn::Act(act)); // any fact still waiting reads the room again too
+        } else {
+            pager.say(ReadinessIn::Act(act));
         }
     }
 

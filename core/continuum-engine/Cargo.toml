@@ -71,6 +71,7 @@ continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every t
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }                   # Temp directories for code module tests
 continuum-saved-state = { workspace = true, features = ["test-fixtures"] } # every kind runs the one round trip
+continuum-persona-llama = { workspace = true, features = ["test-fixtures"] } # the pager's room cap: an engine test sees relief let pages go
 airc-protocol = { workspace = true }
 futures = { workspace = true }
 

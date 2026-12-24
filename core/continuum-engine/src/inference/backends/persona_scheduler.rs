@@ -388,6 +388,9 @@ fn engine_started(engine: tokio::sync::mpsc::WeakUnboundedSender<Submission>) {
     ENGINES.started(engine);
 }
 
+#[cfg(test)]
+pub(in crate::inference::backends) use driver::limit_parked_room;
+
 /// Returns once every engine this process spawned and has since let go of has left: its contexts are freed and its
 /// store is released. A test that loaded a model waits here before it returns, because a process that exits while an
 /// engine thread is still freeing its context ends on a bus error in the backend's own shutdown.

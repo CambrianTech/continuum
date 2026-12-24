@@ -168,6 +168,8 @@ mod switch;
 mod turn;
 mod residents;
 mod residency;
+#[cfg(test)]
+pub(in crate::inference::backends) use residency::limit_parked_room;
 mod recover;
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};

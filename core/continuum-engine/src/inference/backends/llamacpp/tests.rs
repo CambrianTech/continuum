@@ -218,6 +218,24 @@
         answered(call(session, NEXT, 8), "the call beside the abandoned one").await;
         let resumed = answered(call(session, NEXT, 8), "the call after the abandoned one").await;
         assert!(resumed.facts.reused_tokens >= second.facts.reused_tokens, "an abandoned call leaves the session resumable: {} reused", resumed.facts.reused_tokens);
+
+        // memory pressure: with the room the pager plans parked minds into capped to nothing, the idle session's pages
+        // are let go by the pager's own relief (read back from the fork, never the plan). Nothing of hers is deleted,
+        // so with the cap lifted her next call still resumes, and a principal never seen starts cold.
+        // the mind last on the Core stays bound, and a bound mind is never let go: another session's call parks ours
+        answered(call(same_label_elsewhere, NEXT, 8), "the call that takes the Core").await;
+        let hers = continuum_persona_engine::persona::PersonaId(ExternalKey::of(&issuer, &label).id());
+        let (said, mut relieved) = tokio::sync::mpsc::unbounded_channel();
+        assert!(crate::inference::backends::persona_scheduler::limit_parked_room(&tokio::runtime::Handle::current(), Some((0, said))), "the node's pager runs here");
+        let pass = relieved.recv().await.expect("test: the pager says its capped pass"); // expect: the test's own precondition
+        let gave = pass.let_go.iter().find(|(mind, _)| *mind == hers).map(|(_, bytes)| *bytes);
+        eprintln!("capped pass let go: {:?}", pass.let_go);
+        assert!(gave.is_some_and(|bytes| bytes > 0), "the idle session's pages were actually let go: {:?}", pass.let_go);
+        assert!(crate::inference::backends::persona_scheduler::limit_parked_room(&tokio::runtime::Handle::current(), None));
+        let evicted = answered(call(session, NEXT, 8), "the call after eviction").await;
+        assert!(evicted.facts.reused_tokens >= second.facts.reused_tokens, "an evicted session still resumes from what it holds: {} reused", evicted.facts.reused_tokens);
+        let unseen = TurnStream::External(ExternalKey::of(&Principal::from_digest([3; 32]), &label));
+        assert_eq!(answered(call(unseen, NEXT, 8), "a principal never seen").await.facts.reused_tokens, 0, "eviction and return leave callers apart");
         drop(started);
         drop(backend);
         crate::inference::backends::persona_scheduler::engines_left().expect("test: the engine left cleanly"); // expect: the test's own precondition
