@@ -27,6 +27,31 @@ pub(crate) fn settle(native: Option<Vec<ToolCall>>, text: &str, request: &TextGe
     }
 }
 
+/// A turn whose caller was owed a tool call and that ended without the one it asked for. Never answered as a
+/// finished turn, and never repaired by writing a call for her.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CallOwed {
+    #[error("tool_choice required a tool call and the turn ended ({end:?}) with none; a larger max_tokens leaves room for one after her reasoning")]
+    NoCall { end: GenerationEnd },
+    #[error("tool_choice named one function and the turn called another ({other} of its {calls} calls)")]
+    OtherTool { other: usize, calls: usize },
+}
+
+/// Whether her settled turn gave the caller the call its `tool_choice` demanded: any call under a required
+/// choice, calls of the named function only under a named one. A choice that demands none is always paid.
+pub(crate) fn paid(calls: Option<&[ToolCall]>, end: GenerationEnd, request: &TextGenerationRequest) -> Result<(), CallOwed> {
+    use crate::ai::types::ToolChoice;
+    match (&request.tool_choice, calls) {
+        (Some(ToolChoice::Mode(mode)), None | Some([])) if mode == "any" => Err(CallOwed::NoCall { end }),
+        (Some(ToolChoice::Specific { .. }), None | Some([])) => Err(CallOwed::NoCall { end }),
+        (Some(ToolChoice::Specific { name }), Some(calls)) => match calls.iter().filter(|call| call.name != *name).count() {
+            0 => Ok(()),
+            other => Err(CallOwed::OtherTool { other, calls: calls.len() }),
+        },
+        (Some(ToolChoice::Mode(_)) | None, _) => Ok(()),
+    }
+}
+
 /// A response's content blocks: her visible text, then each call as a `ToolUse` part. `None` when
 /// she wrote nothing and called nothing.
 pub(crate) fn content_blocks(text: &str, calls: Option<&[ToolCall]>) -> Option<Vec<ContentPart>> {
@@ -88,6 +113,29 @@ mod tests {
         assert!(settle(None, text, &request).is_none());
         let native = vec![ToolCall { id: "n".into(), name: "code/read".into(), input: serde_json::json!({}) }];
         assert!(settle(Some(native), text, &request).is_none());
+    }
+
+    // what this catches (the M5, 2026-12-24): a caller that required a call answered 200 with prose and no call
+    // (2 of 4 `required` requests, one after 1,500 tokens), a named choice satisfied by another tool, or an
+    // ordinary turn (auto, none, no choice) refused for calling nothing.
+    #[test]
+    fn a_demanded_call_that_never_came_is_a_failure_and_an_undemanded_one_is_not() {
+        use crate::ai::types::ToolChoice;
+        let call = |name: &str| ToolCall { id: "c".into(), name: name.into(), input: serde_json::json!({}) };
+        let mut request = TextGenerationRequest::mint(Vec::new());
+        for free in [None, Some(ToolChoice::Mode("auto".into())), Some(ToolChoice::Mode("none".into()))] {
+            request.tool_choice = free;
+            assert_eq!(paid(None, GenerationEnd::Finished, &request), Ok(()));
+        }
+        request.tool_choice = Some(ToolChoice::Mode("any".into()));
+        for end in [GenerationEnd::OutputLimit, GenerationEnd::Finished] {
+            assert_eq!(paid(None, end, &request), Err(CallOwed::NoCall { end }));
+        }
+        assert_eq!(paid(Some(&[call("get_weather")]), GenerationEnd::Finished, &request), Ok(()));
+        request.tool_choice = Some(ToolChoice::Specific { name: "record_mass".into() });
+        assert_eq!(paid(None, GenerationEnd::OutputLimit, &request), Err(CallOwed::NoCall { end: GenerationEnd::OutputLimit }));
+        assert_eq!(paid(Some(&[call("record_mass")]), GenerationEnd::Finished, &request), Ok(()));
+        assert_eq!(paid(Some(&[call("get_weather")]), GenerationEnd::Finished, &request), Err(CallOwed::OtherTool { other: 1, calls: 1 }));
     }
 
     // what this catches: #293 starvation — a lane declared native while the model wrote its call as
