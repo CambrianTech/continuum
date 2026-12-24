@@ -23,6 +23,8 @@ mod held_open;
 pub use held_open::keep_newest_beside;
 mod staging;
 pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
+mod partial;
+pub use partial::{is_partial_name, sweep as sweep_partials, Extents, Identity as PartialIdentity, Partial, PartialError};
 
 #[cfg(test)]
 mod tests;
