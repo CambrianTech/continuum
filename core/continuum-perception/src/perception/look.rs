@@ -164,13 +164,12 @@ impl LookView {
     /// mime + dimensions from the SAME bytes so the view never claims a size or type
     /// the pixels don't have. An `Err` look becomes a surfaced `error`, never an image.
     fn from_look_image(img: LookImage) -> Self {
-        let result = match &*img.image {
-            Ok(bytes) => observed_image(bytes),
-            Err(error) => Err(error.clone()),
-        };
-        let (image, error) = match result {
-            Ok(view) => (Some(view), None),
-            Err(why) => (None, Some(why)),
+        let (image, error) = match &*img.image {
+            Ok(bytes) => match observed_image(bytes) {
+                Ok(view) => (Some(view), None),
+                Err(why) => (None, Some(why.to_string())),
+            },
+            Err(why) => (None, Some(why.clone())),
         };
         LookView {
             participant: img.source.participant.to_string(),
@@ -185,11 +184,10 @@ impl LookView {
 
 /// Only read the encoded header for dimensions. Decoding the complete raster
 /// here would duplicate the native perception worker for every viewer.
-fn observed_image(bytes: &[u8]) -> Result<ObservedImage, String> {
-    let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
-    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-        .into_dimensions()
-        .map_err(|e| e.to_string())?;
+fn observed_image(bytes: &[u8]) -> image::ImageResult<ObservedImage> {
+    let format = image::guess_format(bytes)?;
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), format).into_dimensions()?;
     Ok(ObservedImage {
         data_url: Some(to_data_url(format.to_mime_type(), bytes)),
         filepath: None,
@@ -317,7 +315,10 @@ mod tests {
 
     #[test]
     fn the_wire_view_rejects_unmeasured_dimensions() {
-        assert!(observed_image(b"invalid").is_err());
+        assert!(matches!(
+            observed_image(b"invalid"),
+            Err(image::ImageError::Unsupported(_))
+        ));
         assert!(observed_image(b"\x89PNG\r\n\x1a\n").is_err());
         let view = observed_image(&png(23, 17)).expect("valid PNG");
         assert_eq!((view.width, view.height), (23, 17));

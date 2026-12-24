@@ -51,7 +51,11 @@ pub(super) fn reader_loop(
                             channel
                         );
                     }
-                    Some(PublishedTrack { binding, track_sid }) => match kind {
+                    Some(PublishedTrack {
+                        binding,
+                        track_sid,
+                        call,
+                    }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
                             let samples: Vec<i16> = payload
@@ -86,7 +90,8 @@ pub(super) fn reader_loop(
                                 crate::media::perception_ingest::try_enqueue(
                                     crate::media::perception_ingest::IngestFrame {
                                         received_at_ms: EpochMs::now().millis(),
-                                        call_id: binding.call_id.clone(),
+                                        received: std::time::Instant::now(),
+                                        call_id: *call,
                                         track_sid: track_sid.clone(),
                                         speaker_id: binding.speaker_id.clone(),
                                         update: crate::media::perception_ingest::VideoUpdate::Jpeg(
@@ -150,6 +155,7 @@ pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<
 
 // Loss of the transport tears down every binding through this same path.
 struct PublishedTrack {
+    call: uuid::Uuid,
     track_sid: std::sync::Arc<str>,
     binding: InMediaBinding,
 }
@@ -162,7 +168,8 @@ impl Drop for PublishedTrack {
         ) {
             use crate::media::perception_ingest::{try_enqueue, IngestFrame, VideoUpdate};
             try_enqueue(IngestFrame {
-                call_id: self.binding.call_id.clone(),
+                received: std::time::Instant::now(),
+                call_id: self.call,
                 track_sid: self.track_sid.clone(),
                 speaker_id: self.binding.speaker_id.clone(),
                 received_at_ms: EpochMs::now().millis(),
@@ -219,6 +226,12 @@ fn handle_bridge_event(
             speaker_name,
             track_sid,
         } => {
+            let Ok(call) = uuid::Uuid::parse_str(&call_id) else {
+                // A malformed rebind must not route bytes through the previous channel.
+                in_channels.remove(&channel);
+                clog_warn!("Rejected media channel {} with invalid call UUID", channel);
+                return;
+            };
             // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
             // here are the LAST per-speaker identity allocations on this path.
@@ -232,6 +245,7 @@ fn handle_bridge_event(
             in_channels.insert(
                 channel,
                 PublishedTrack {
+                    call,
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,

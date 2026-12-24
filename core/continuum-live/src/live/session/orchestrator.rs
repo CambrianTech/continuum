@@ -7,6 +7,7 @@ use uuid::Uuid;
 /// A registration changes the room and its roster together. Readers take a
 /// snapshot before leaving the session owner, including during reconnect.
 struct Session {
+    changed: std::time::Instant,
     context: ConversationContext,
     participants: Vec<VoiceParticipant>,
 }
@@ -28,6 +29,20 @@ pub struct VideoAudience {
     pub viewers: Vec<Uuid>,
 }
 
+impl Session {
+    fn release(call: Uuid, viewer: Uuid) {
+        if let Some(buffer) = crate::media::perception_registry().get(&viewer) {
+            buffer.close_call(call);
+        }
+    }
+
+    fn release_all(&self, call: Uuid) {
+        for participant in &self.participants {
+            Self::release(call, participant.user_id);
+        }
+    }
+}
+
 impl VoiceOrchestrator {
     pub fn new() -> Self {
         Self {
@@ -47,13 +62,19 @@ impl VoiceOrchestrator {
             .iter()
             .filter(|p| matches!(p.participant_type, SpeakerType::Persona) && !p.is_audio_native)
             .count();
-        self.sessions.write().insert(
+        let mut sessions = self.sessions.write();
+        if let Some(old) = sessions.get(&session_id) {
+            old.release_all(session_id);
+        }
+        sessions.insert(
             session_id,
             Session {
+                changed: std::time::Instant::now(),
                 context: ConversationContext::new(session_id, room_id),
                 participants,
             },
         );
+        drop(sessions);
         clog_info!(
             "Registered session {} with {} participants ({} text-based AI, {} audio-native)",
             session_id,
@@ -79,6 +100,7 @@ impl VoiceOrchestrator {
         {
             let mut sessions = self.sessions.write();
             let session = sessions.entry(session_id).or_insert_with(|| Session {
+                changed: std::time::Instant::now(),
                 context: ConversationContext::new(session_id, room_id),
                 participants: Vec::new(),
             });
@@ -91,8 +113,19 @@ impl VoiceOrchestrator {
                 .iter_mut()
                 .find(|p| p.user_id == participant.user_id)
             {
-                Some(existing) => *existing = participant.clone(),
-                None => session.participants.push(participant.clone()),
+                Some(existing) => {
+                    if std::mem::discriminant(&existing.participant_type)
+                        != std::mem::discriminant(&participant.participant_type)
+                    {
+                        Session::release(session_id, existing.user_id);
+                        session.changed = std::time::Instant::now();
+                    }
+                    *existing = participant.clone();
+                }
+                None => {
+                    session.changed = std::time::Instant::now();
+                    session.participants.push(participant.clone());
+                }
             }
         }
         clog_info!(
@@ -124,8 +157,21 @@ impl VoiceOrchestrator {
     }
 
     pub fn unregister_session(&self, session_id: Uuid) {
-        self.sessions.write().remove(&session_id);
+        let mut sessions = self.sessions.write();
+        if let Some(old) = sessions.remove(&session_id) {
+            old.release_all(session_id);
+        }
+        drop(sessions);
         clog_info!("Unregistered session {}", session_id);
+    }
+
+    pub fn leave_participant(&self, call: Uuid, viewer: Uuid) {
+        let mut sessions = self.sessions.write();
+        if let Some(session) = sessions.get_mut(&call) {
+            session.participants.retain(|p| p.user_id != viewer);
+            session.changed = std::time::Instant::now();
+            Session::release(call, viewer);
+        }
     }
 
     /// Process utterance and return ALL AI participant IDs (broadcast model)
@@ -160,9 +206,24 @@ impl VoiceOrchestrator {
     }
 
     /// Camera membership is independent of how each viewer hears audio.
-    pub fn video_audience(&self, session_id: Uuid) -> Option<VideoAudience> {
+    #[cfg(test)]
+    fn video_audience(&self, session_id: Uuid) -> Option<VideoAudience> {
+        self.with_video_audience(session_id, std::time::Instant::now(), |a| a)
+    }
+
+    /// Hold the existing roster read through handle publication only. No decoding,
+    /// hashing or awaits here. A leave cannot be overtaken by a detached snapshot.
+    pub fn with_video_audience<T>(
+        &self,
+        session_id: Uuid,
+        received: std::time::Instant,
+        deliver: impl FnOnce(VideoAudience) -> T,
+    ) -> Option<T> {
         let sessions = self.sessions.read();
         let session = sessions.get(&session_id)?;
+        if received < session.changed {
+            return None;
+        }
         let room = session.context.room_id;
         let viewers = session
             .participants
@@ -175,11 +236,11 @@ impl VoiceOrchestrator {
             })
             .map(|p| p.user_id)
             .collect();
-        Some(VideoAudience {
+        Some(deliver(VideoAudience {
             call: session_id,
             room,
             viewers,
-        })
+        }))
     }
 }
 
@@ -190,7 +251,60 @@ mod tests {
     mod suite;
     use super::*;
 
+    // what this catches: an ended or reused call must not leak old frames to a viewer,
+    // while the same viewer keeps her other calls and a peer keeps this call.
     #[test]
+    fn roster_revokes_only_departing_views_and_rejects_pre_change_frames() {
+        use crate::media::{perception_registry, MediaFrame, VideoSource};
+        let voice = VoiceOrchestrator::new();
+        let call = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let viewer = |user_id| VoiceParticipant {
+            user_id,
+            display_name: "viewer".into(),
+            participant_type: SpeakerType::Persona,
+            expertise: vec![],
+            is_audio_native: false,
+        };
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        voice.register_session(call, call, vec![viewer(a), viewer(b)]);
+        voice.register_session(other, other, vec![viewer(a)]);
+        let seed = |user, call| {
+            let buffer = perception_registry().handle(user);
+            buffer.seed_frame_for_test(
+                VideoSource {
+                    room: call,
+                    call,
+                    participant: "speaker".into(),
+                    track: "camera".into(),
+                },
+                MediaFrame::from_bytes(vec![1, 2, 3]),
+            );
+            buffer
+        };
+        let first = seed(a, call);
+        seed(a, other);
+        let second = seed(b, call);
+        assert_eq!(first.len(), 2);
+        let queued = std::time::Instant::now();
+        voice.leave_participant(call, a);
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            voice.video_audience(call).expect("still live").viewers,
+            vec![b]
+        );
+        voice.register_session(call, other, vec![viewer(a)]);
+        assert!(second.is_empty());
+        assert!(voice.with_video_audience(call, queued, |_| ()).is_none());
+        voice.unregister_session(other);
+        assert!(first.is_empty());
+        perception_registry().remove(&a);
+        perception_registry().remove(&b);
+    }
+    #[test]
+    // what this catches: a delayed join cannot enter a recycled call in another room.
     fn test_register_session() {
         let orchestrator = VoiceOrchestrator::new();
         let session_id = Uuid::new_v4();

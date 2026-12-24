@@ -55,26 +55,25 @@ impl FrameIngest {
 
     /// Ingest one decoded frame from `speaker` into every `viewer` persona's
     /// perception buffer — EXCEPT the speaker's own (a persona doesn't watch its own
-    /// avatar). `jpeg` is the already-encoded frame bytes (the bridge encodes I420 →
+    /// avatar). `frame` holds the already-encoded frame bytes (the bridge encodes I420 →
     /// JPEG upstream), `mime` its encoding (`image/jpeg`), `now_ms` the caller's
     /// monotonic clock (the substrate passes time in). Non-blocking: each `observe`
     /// coalesces the frame and fires an async warm, returning immediately.
     ///
-    /// Builds the [`MediaFrame`] ONCE and clones the cheap `Arc`-backed handle per
+    /// Receives the hashed frame once and clones the cheap `Arc`-backed handle per
     /// viewer, so the content hash — and therefore every shared derivative — is
     /// identical across viewers (the compute-once seam).
     pub fn fan_out(
         &self,
         source: VideoSource,
         viewers: &[Uuid],
-        jpeg: Vec<u8>,
+        frame: MediaFrame,
         mime: &str,
         now_ms: u64,
     ) {
         if viewers.is_empty() {
             return;
         }
-        let frame = MediaFrame::from_bytes(jpeg);
         let compute = crate::runtime::shared_compute::global();
         let speaker = Uuid::parse_str(&source.participant).ok();
         for &viewer in viewers {
@@ -100,13 +99,14 @@ impl FrameIngest {
 /// reader thread to SAGE boundary. The bridge (a blocking `std::thread` with no
 /// reactor) can't call [`FrameIngest::fan_out`] directly (`observe` spawns), so it
 /// hands the already-encoded JPEG to the perception component, which runs on the
-/// runtime. `call_id` is the airc session/room id string; `speaker_id` the airc
+/// runtime. `call_id` is the airc session/room UUID; `speaker_id` the airc
 /// identity of whoever the frame is of.
 pub struct IngestFrame {
     /// Local bridge receipt time; NOT the remote camera capture time.
     /// Preserve this across queueing so stale frames are not stamped as fresh.
     pub received_at_ms: u64,
-    pub call_id: Arc<str>,
+    pub received: std::time::Instant,
+    pub call_id: Uuid,
     pub track_sid: Arc<str>,
     pub speaker_id: Arc<str>,
     pub update: VideoUpdate,
@@ -192,11 +192,12 @@ mod tests {
     }
 
     #[tokio::test]
+    // what this catches: a missing caption executor must never disable native frames.
     async fn camera_delivery_is_independent_of_description_inference() {
         let viewer = Uuid::new_v4();
         let pixels = jpeg(80, 60);
         let expected = MediaFrame::from_bytes(pixels.clone());
-        FrameIngest::default().fan_out(source("camera"), &[viewer], pixels, "image/jpeg", 0);
+        FrameIngest::default().fan_out(source("camera"), &[viewer], MediaFrame::from_bytes(pixels), "image/jpeg", 0);
         let buffer = perception_registry().get(&viewer).expect("camera delivered");
         let views = buffer.current_percepts(Uuid::from_u128(11), &crate::runtime::shared_compute::global());
         assert_eq!(views.len(), 1);
@@ -214,7 +215,7 @@ mod tests {
         let b = Uuid::new_v4();
         let human = "human-speaker-not-a-persona";
 
-        ingest().fan_out(source(human), &[a, b], jpeg(80, 60), "image/jpeg", 0);
+        ingest().fan_out(source(human), &[a, b], MediaFrame::from_bytes(jpeg(80, 60)), "image/jpeg", 0);
 
         let compute = crate::runtime::shared_compute::global();
         let mut hashes = Vec::new();
@@ -250,7 +251,7 @@ mod tests {
         ingest().fan_out(
             source(&speaker.to_string()),
             &[speaker, other],
-            jpeg(50, 40),
+            MediaFrame::from_bytes(jpeg(50, 40)),
             "image/jpeg",
             0,
         );
@@ -285,7 +286,7 @@ mod tests {
     // panic) — a frame arriving before any persona has joined simply goes nowhere.
     #[tokio::test]
     async fn fan_out_to_no_viewers_is_a_noop() {
-        ingest().fan_out(source("someone"), &[], jpeg(20, 20), "image/jpeg", 0);
+        ingest().fan_out(source("someone"), &[], MediaFrame::from_bytes(jpeg(20, 20)), "image/jpeg", 0);
         // Nothing to assert beyond "did not panic / created nothing" — a fresh id has no buffer.
         assert!(perception_registry().get(&Uuid::new_v4()).is_none());
     }

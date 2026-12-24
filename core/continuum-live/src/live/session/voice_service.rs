@@ -77,9 +77,22 @@ impl VoiceService {
     /// Parses the `call_id` string (the airc session id) and returns the session's AI
     /// roster; empty for a malformed id or unknown session (a frame
     /// for a call we don't track simply goes nowhere — never a fabricated viewer).
-    pub fn video_audience(&self, call_id: &str) -> Option<super::orchestrator::VideoAudience> {
+    pub fn with_video_audience<T>(
+        &self,
+        call: Uuid,
+        received: std::time::Instant,
+        deliver: impl FnOnce(super::orchestrator::VideoAudience) -> T,
+    ) -> Option<T> {
         self.orchestrator
-            .video_audience(Uuid::parse_str(call_id).ok()?)
+            .with_video_audience(call, received, deliver)
+    }
+
+    pub fn leave_participant(&self, call: Uuid, viewer: Uuid) {
+        self.orchestrator.leave_participant(call, viewer);
+    }
+
+    pub fn end_session(&self, call: Uuid) {
+        self.orchestrator.unregister_session(call);
     }
 }
 

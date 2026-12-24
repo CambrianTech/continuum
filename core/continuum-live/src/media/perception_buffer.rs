@@ -483,6 +483,10 @@ impl PerceptionBuffer {
             .push(frame);
     }
 
+    pub(crate) fn close_call(&self, call: uuid::Uuid) {
+        self.rings.lock().retain(|id, _| id.call != call);
+    }
+
     pub(super) fn close_track(&self, call: uuid::Uuid, track: &str) {
         self.rings
             .lock()

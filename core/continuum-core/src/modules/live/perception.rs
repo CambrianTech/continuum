@@ -16,15 +16,15 @@ const READY: TopicName = TopicName("live/perception/ready");
 
 #[derive(Default)]
 struct Batch {
-    latest: HashMap<(Arc<str>, Arc<str>), IngestFrame>,
-    closed: std::collections::HashSet<(Arc<str>, Arc<str>)>,
+    latest: HashMap<(uuid::Uuid, Arc<str>), IngestFrame>,
+    closed: std::collections::HashSet<(uuid::Uuid, Arc<str>)>,
     superseded: usize,
 }
 
 impl Batch {
     fn offer(&mut self, frame: IngestFrame) -> bool {
         let wake = self.latest.is_empty() && self.closed.is_empty();
-        let key = (frame.call_id.clone(), frame.track_sid.clone());
+        let key = (frame.call_id, frame.track_sid.clone());
         if matches!(&frame.update, VideoUpdate::Closed) {
             self.latest.remove(&key);
             self.closed.insert(key);
@@ -121,9 +121,7 @@ impl Component for Perception {
         let batch = std::mem::take(&mut *pending.frames.lock());
         // A close invalidates queued frames. A later re-open in the same batch starts fresh.
         for (call, track) in &batch.closed {
-            if let Ok(id) = uuid::Uuid::parse_str(call) {
-                crate::media::perception_registry().close_track(id, track);
-            }
+            crate::media::perception_registry().close_track(*call, track);
         }
         let views = batch.latest.len();
         if views == 0 {
@@ -165,16 +163,15 @@ impl Perception {
             let VideoUpdate::Jpeg(jpeg) = frame.update else {
                 continue;
             };
-            let Some(audience) = state.voice_service.video_audience(&frame.call_id) else {
-                continue;
-            };
+            let image = crate::media::MediaFrame::from_bytes(jpeg);
+            let delivered = state.voice_service.with_video_audience(frame.call_id, frame.received, |audience| {
             let viewers = &audience.viewers;
             if viewers.is_empty() {
-                continue;
+                return false;
             }
             continuum_base::probe!(
                 class = "live.perception.admitted",
-                call_id = frame.call_id.as_ref(),
+                call_id = %frame.call_id,
                 track_sid = frame.track_sid.as_ref(),
                 speaker = frame.speaker_id.as_ref(),
                 received_at_ms = frame.received_at_ms,
@@ -182,7 +179,7 @@ impl Perception {
                 viewers = viewers.len() as u64,
                 "bridge receipt to perception fan-out (not remote capture latency)"
             );
-            views_with_viewers += 1;
+
             ingest.fan_out(
                 crate::media::VideoSource {
                     room: audience.room,
@@ -191,10 +188,15 @@ impl Perception {
                     track: frame.track_sid,
                 },
                 viewers,
-                jpeg,
+                image,
                 "image/jpeg",
                 frame.received_at_ms,
             );
+            true
+            });
+            if delivered == Some(true) {
+                views_with_viewers += 1;
+            }
         }
         Outcome::Offered { views_with_viewers }
     }
@@ -204,10 +206,11 @@ impl Perception {
 mod tests {
     use super::*;
 
-    fn frame(call: &str, speaker: &str, n: u64) -> IngestFrame {
+    fn frame(call: uuid::Uuid, speaker: &str, n: u64) -> IngestFrame {
         IngestFrame {
             received_at_ms: n,
-            call_id: call.into(),
+            received: std::time::Instant::now(),
+            call_id: call,
             speaker_id: speaker.into(),
             track_sid: speaker.into(),
             update: VideoUpdate::Jpeg(n.to_le_bytes().to_vec()),
@@ -217,57 +220,61 @@ mod tests {
     #[test]
     fn a_busy_camera_cannot_queue_history_or_replace_other_views() {
         let mut b = Batch::default();
-        assert!(b.offer(frame("standup", "a", 0)));
-        assert!(!b.offer(frame("standup", "b", 1)));
-        assert!(!b.offer(frame("review", "a", 2)));
+        assert!(b.offer(frame(uuid::Uuid::from_u128(1), "a", 0)));
+        assert!(!b.offer(frame(uuid::Uuid::from_u128(1), "b", 1)));
+        assert!(!b.offer(frame(uuid::Uuid::from_u128(2), "a", 2)));
         for i in 1..1001 {
-            assert!(!b.offer(frame("standup", "a", i)));
+            assert!(!b.offer(frame(uuid::Uuid::from_u128(1), "a", i)));
         }
         let held = std::mem::take(&mut b);
-        assert!(b.offer(frame("standup", "a", 1001)));
+        assert!(b.offer(frame(uuid::Uuid::from_u128(1), "a", 1001)));
         assert_eq!(held.latest.len(), 3);
         assert_eq!(held.superseded, 1000);
-        assert!(matches!(&held.latest[&("standup".into(), "a".into())].update, VideoUpdate::Jpeg(data) if data.as_slice() == 1000u64.to_le_bytes()));
+        assert!(
+            matches!(&held.latest[&(uuid::Uuid::from_u128(1), "a".into())].update, VideoUpdate::Jpeg(data) if data.as_slice() == 1000u64.to_le_bytes())
+        );
         assert_eq!(
-            held.latest[&("standup".into(), "b".into())].received_at_ms,
+            held.latest[&(uuid::Uuid::from_u128(1), "b".into())].received_at_ms,
             1
         );
         assert_eq!(
-            held.latest[&("review".into(), "a".into())].received_at_ms,
+            held.latest[&(uuid::Uuid::from_u128(2), "a".into())].received_at_ms,
             2
         );
     }
 
     #[test]
+    // what this catches: closure wakes the worker and invalidates just that publication.
     fn closing_only_one_track_preserves_other_views_and_wakes_for_an_empty_batch() {
         let mut b = Batch::default();
         let close = || IngestFrame {
             update: VideoUpdate::Closed,
-            ..frame("call", "a", 2)
+            ..frame(uuid::Uuid::from_u128(1), "a", 2)
         };
-        assert!(b.offer(frame("call", "a", 0)));
-        assert!(!b.offer(frame("call", "b", 1)));
+        assert!(b.offer(frame(uuid::Uuid::from_u128(1), "a", 0)));
+        assert!(!b.offer(frame(uuid::Uuid::from_u128(1), "b", 1)));
         assert!(!b.offer(close()));
         assert_eq!(b.latest.len(), 1);
         assert_eq!(b.closed.len(), 1);
         let mut b = Batch::default();
         assert!(b.offer(close()));
-        assert!(!b.offer(frame("call", "a", 3)));
+        assert!(!b.offer(frame(uuid::Uuid::from_u128(1), "a", 3)));
         assert_eq!(b.closed.len(), 1);
         assert_eq!(b.latest.len(), 1);
     }
 
     #[test]
+    // what this catches: two tracks from the same speaker must not coalesce.
     fn screen_and_camera_from_one_speaker_coexist() {
         let mut batch = Batch::default();
-        let mut screen = frame("call", "a", 2);
+        let mut screen = frame(uuid::Uuid::from_u128(1), "a", 2);
         screen.track_sid = "screen".into();
-        assert!(batch.offer(frame("call", "a", 1)));
+        assert!(batch.offer(frame(uuid::Uuid::from_u128(1), "a", 1)));
         assert!(!batch.offer(screen));
-        assert!(!batch.offer(frame("call", "a", 3)));
+        assert!(!batch.offer(frame(uuid::Uuid::from_u128(1), "a", 3)));
         assert_eq!(batch.latest.len(), 2);
         assert_eq!(batch.superseded, 1);
-        let screen = &batch.latest[&("call".into(), "screen".into())];
+        let screen = &batch.latest[&(uuid::Uuid::from_u128(1), "screen".into())];
         assert_eq!(screen.speaker_id.as_ref(), "a");
         assert_eq!(screen.received_at_ms, 2);
     }
@@ -286,8 +293,14 @@ mod tests {
             frames: Mutex::default(),
         });
         for i in 1..=2 {
-            assert!(pending.frames.lock().offer(frame("a", "b", i)));
-            assert!(!pending.frames.lock().offer(frame("a", "b", i + 1)));
+            assert!(pending
+                .frames
+                .lock()
+                .offer(frame(uuid::Uuid::from_u128(1), "b", i)));
+            assert!(!pending
+                .frames
+                .lock()
+                .offer(frame(uuid::Uuid::from_u128(1), "b", i + 1)));
             source.say_shared(Arc::clone(&pending));
             let receipt = seen.changed().await.expect("test: worker still owned");
             assert_eq!(
