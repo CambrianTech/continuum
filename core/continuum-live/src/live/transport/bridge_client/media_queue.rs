@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// How long media may wait for the socket before newer media is dropped instead of queued behind it. The bound
 /// is the staleness itself: the count it replaces (32 frames) was sized as "about a second of mixed PCM chunks
 /// and video frames", and a count is a different wait for an audio chunk than for a video frame.
+// event-exempt: the bridge process, which can stay connected and stop reading its socket; a dead bridge is the pump's write error, watched first, and only a stalled one reaches this bound
 pub(super) const MEDIA_STALE_AFTER: Duration = Duration::from_secs(1);
 
 /// When each waiting media frame was queued, oldest first.
