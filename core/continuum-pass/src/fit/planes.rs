@@ -11,7 +11,7 @@
 use bytemuck::{Pod, Zeroable};
 use continuum_frame::Yuv;
 
-use super::TapsAt;
+use super::{Lies, TapsAt};
 use crate::resample::PRECISION_BITS;
 use crate::{Access, Kernel, Sealed};
 
@@ -44,10 +44,12 @@ pub struct PlaneParams {
     pub matrix: u32,
     /// The 3 x 256 normalized values a sample can take, as float bits.
     pub shades: u32,
+    /// Where a fitted pixel's colours go.
+    pub fitted: Lies,
 }
 
-/// Resample the working rows of each plane down, make colour of them and normalize: `tall` rows of `wide` pixels
-/// of three floats.
+/// Resample the working rows of each plane down, make colour of them and normalize: three floats for each of
+/// `tall` x `wide` pixels, where [`PlaneParams::fitted`] puts them.
 pub struct DownPlanes;
 
 impl Sealed for DownPlanes {}
