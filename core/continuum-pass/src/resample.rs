@@ -14,6 +14,8 @@ pub enum Filter {
     Bilinear,
     /// Catmull-Rom (a = -0.5), as Pillow and the reference image processors.
     Bicubic,
+    /// The mean of the input samples an output sample covers (Pillow's box): at a whole ratio, exactly those.
+    Box,
 }
 
 impl Filter {
@@ -21,18 +23,23 @@ impl Filter {
         match self {
             Self::Bilinear => 1.0,
             Self::Bicubic => 2.0,
+            Self::Box => 0.5,
         }
     }
 
     /// Its weight at distance `x` from the output sample's center, in output samples.
     fn weight(self, x: f64) -> f64 {
+        if self == Self::Box {
+            // half open, as the reference: a sample on the boundary belongs to one output sample, not two
+            return if x > -0.5 && x <= 0.5 { 1.0 } else { 0.0 };
+        }
         let x = x.abs();
         match self {
             Self::Bilinear if x < 1.0 => 1.0 - x,
             Self::Bilinear => 0.0,
             Self::Bicubic if x < 1.0 => ((A + 2.0) * x - (A + 3.0)) * x * x + 1.0,
             Self::Bicubic if x < 2.0 => (((x - 5.0) * x + 8.0) * x - 4.0) * A,
-            Self::Bicubic => 0.0,
+            Self::Bicubic | Self::Box => 0.0,
         }
     }
 }

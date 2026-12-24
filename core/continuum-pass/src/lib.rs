@@ -24,6 +24,7 @@
 
 pub mod cpu;
 pub mod fit;
+pub mod luma;
 pub mod resample;
 
 #[cfg(feature = "metal")]
