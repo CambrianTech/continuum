@@ -146,6 +146,13 @@ impl TryFrom<String> for GitSha {
     }
 }
 
+impl GitSha {
+    /// Its hex digits, borrowed: a URL or a log line names the commit without taking a copy.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl From<GitSha> for String {
     fn from(s: GitSha) -> Self {
         s.0

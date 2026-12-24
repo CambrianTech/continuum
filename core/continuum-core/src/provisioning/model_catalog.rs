@@ -124,6 +124,24 @@ pub fn select_for_mode(
     }
 }
 
+/// A Hugging Face repo as `org/name`, the form [`normalize_repo`] makes: a failure names the repo it
+/// was about as a repo, never as free text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoName(String);
+
+impl RepoName {
+    /// `hint` in any of the forms callers pass, as its `org/name`.
+    pub fn of(hint: &str) -> Self {
+        Self(normalize_repo(hint))
+    }
+}
+
+impl std::fmt::Display for RepoName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     #[error("hf api error for {repo}: {source}")]
@@ -141,11 +159,11 @@ pub enum CatalogError {
     RateLimited { repo: String, wait_ms: u64 },
     /// A GGUF the repo lists without a sha256 (its LFS object id): there is nothing to verify
     /// a download against, so it is never fetched.
-    #[error("{repo} lists {path} without a sha256 to verify it against")]
-    Unverifiable { repo: String, path: String },
+    #[error("{repo} lists {} without a sha256 to verify it against", path.display())]
+    Unverifiable { repo: RepoName, path: std::path::PathBuf },
     /// The repo's head is not a commit sha, so no listing or download can be pinned to it.
     #[error("{repo} reported a head that is not a commit sha")]
-    NoRevision { repo: String },
+    NoRevision { repo: RepoName },
 }
 
 /// The resolved decision of what to download for a model repo on this machine: the exact
@@ -182,7 +200,7 @@ pub fn resolve_file_url(repo: &str, revision: &GitSha, filename: &str) -> String
     format!(
         "https://huggingface.co/{}/resolve/{}/{filename}",
         normalize_repo(repo),
-        String::from(revision.clone())
+        revision.as_str()
     )
 }
 
@@ -233,7 +251,7 @@ fn ggufs_of_tree(repo: &str, entries: Vec<HfTreeEntry>) -> Result<Vec<GgufCandid
             let sha256 = e.lfs.and_then(|lfs| Sha256::try_from(lfs.oid).ok());
             match sha256 {
                 Some(sha256) => Ok(GgufCandidate::new(e.path, e.size, sha256)),
-                None => Err(CatalogError::Unverifiable { repo: repo.to_string(), path: e.path }),
+                None => Err(CatalogError::Unverifiable { repo: RepoName::of(repo), path: e.path.into() }),
             }
         })
         .collect()
@@ -246,8 +264,8 @@ fn ggufs_of_tree(repo: &str, entries: Vec<HfTreeEntry>) -> Result<Vec<GgufCandid
 pub async fn list_repo_ggufs(client: &reqwest::Client, repo: &str) -> Result<RepoSnapshot, CatalogError> {
     let repo = normalize_repo(repo);
     let head: HfRevision = hf_api_json(client, &repo, &format!("https://huggingface.co/api/models/{repo}/revision/main")).await?;
-    let revision = GitSha::try_from(head.sha).map_err(|_| CatalogError::NoRevision { repo: repo.clone() })?;
-    let pinned = String::from(revision.clone());
+    let revision = GitSha::try_from(head.sha).map_err(|_| CatalogError::NoRevision { repo: RepoName::of(&repo) })?;
+    let pinned = revision.as_str();
     let entries: Vec<HfTreeEntry> =
         hf_api_json(client, &repo, &format!("https://huggingface.co/api/models/{repo}/tree/{pinned}?recursive=true")).await?;
     let ggufs = ggufs_of_tree(&repo, entries)?;
@@ -525,7 +543,7 @@ mod tests {
         let entries: Vec<HfTreeEntry> = serde_json::from_str(unpinned).expect("test: HF's tree shape parses");
         assert!(matches!(
             ggufs_of_tree("org/m", entries),
-            Err(CatalogError::Unverifiable { path, .. }) if path == "m-Q4_K_M.gguf"
+            Err(CatalogError::Unverifiable { path, .. }) if path.to_str() == Some("m-Q4_K_M.gguf")
         ));
     }
 
