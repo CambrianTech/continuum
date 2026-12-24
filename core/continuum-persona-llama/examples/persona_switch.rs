@@ -4,7 +4,7 @@
 //! stages the next mind into the emptied stream (her copy-in), hands off, then submits the new mind's
 //! steps. Reports the switch (copy-out + stage + handoff) and the decode rate, separately and together.
 //!
-//! cargo run --release --features metal,test-fixtures --example persona_switch -- <model.gguf> <minds> <prompt_tokens> <decode_tokens> <rounds>
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_switch -- <model.gguf> <minds> <prompt_tokens> <decode_tokens> <rounds>
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

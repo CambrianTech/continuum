@@ -1,12 +1,12 @@
 //! The CPU as a device: a kernel is a function over its bound regions' bytes.
 //!
 //! Every node has this device, and it is what every other adapter is checked against: a kernel's CPU source
-//! is written for clarity, in the integer steps its device sources must reproduce bit for bit. It is the
-//! path of a node with no GPU, not a path a node with one falls back to.
+//! makes, in integer steps, the bits its device sources must reproduce. It is the path of a node with no GPU,
+//! so it is written to be fast there, and not a path a node with one falls back to.
 
 use std::time::Instant;
 
-use crate::{Access, Device, Grid, Ran, Refused, Scope, Step};
+use crate::{Access, Device, Grid, Ran, Refused, Scope, Slot, Step};
 
 pub mod fit;
 
@@ -21,6 +21,12 @@ pub struct Bound<'a> {
     pub grid: Grid,
 }
 
+/// One held region as a step uses it: written, its bytes handed to the kernel once, or only read.
+enum Held<'a> {
+    Written(Option<&'a mut [u8]>),
+    Read(&'a [u8]),
+}
+
 impl Device for Cpu {
     type Source = fn(Bound<'_>) -> Result<(), Refused>;
     type Compiled = Self::Source;
@@ -29,19 +35,34 @@ impl Device for Cpu {
         Ok(source)
     }
 
-    fn run(&self, scope: &Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
+    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
         let began = Instant::now();
         for step in steps {
+            let binds = || step.binds.iter().zip(step.slots).enumerate();
+            let aliased = |bind| Refused::Aliased { kernel: step.kernel, bind };
+            // each held region as this step uses it: its bytes alone where the step writes it, shared where it reads
+            let mut held: Vec<Held<'_>> = (scope.held.iter_mut().enumerate())
+                .map(|(at, region)| match binds().any(|(_, (access, slot))| *access == Access::Write && *slot == Slot::Held(at)) {
+                    true => Held::Written(Some(region.as_mut_slice())),
+                    false => Held::Read(region.as_slice()),
+                })
+                .collect();
             let mut reads = Vec::with_capacity(step.slots.len());
             let mut writes = Vec::with_capacity(step.slots.len());
-            for (access, slot) in step.binds.iter().zip(step.slots) {
-                let region = scope.region(*slot)?;
-                match access {
-                    Access::Read => reads.push(region.as_slice()),
-                    // SAFETY: a step writes only a slot the submission holds alone (`Pass::step` refuses a shared
-                    // one) and binds it once (it refuses a second bind), so this is the only view of these bytes
-                    // while the kernel runs; the region outlives the scope.
-                    Access::Write => writes.push(unsafe { std::slice::from_raw_parts_mut(region.as_ptr().as_ptr(), region.len()) }),
+            // `Pass::step` already refused every shape refused here; these keep the adapter total without trusting it
+            for (bind, (access, slot)) in binds() {
+                let missing = Refused::NoSuchSlot { slot: *slot };
+                match (access, slot) {
+                    (Access::Read, Slot::Shared(at)) => reads.push(scope.shared.get(*at).ok_or(missing)?.as_slice()),
+                    (Access::Read, Slot::Held(at)) => match held.get(*at).ok_or(missing)? {
+                        Held::Read(bytes) => reads.push(*bytes),
+                        Held::Written(_) => return Err(aliased(bind)),
+                    },
+                    (Access::Write, Slot::Held(at)) => match held.get_mut(*at).ok_or(missing)? {
+                        Held::Written(bytes) => writes.push(bytes.take().ok_or(aliased(bind))?),
+                        Held::Read(_) => return Err(aliased(bind)),
+                    },
+                    (Access::Write, Slot::Shared(_)) => return Err(Refused::WritesShared { kernel: step.kernel, bind }),
                 }
             }
             (step.compiled)(Bound { reads: &reads, writes: &mut writes, params: step.params, grid: step.grid })?;

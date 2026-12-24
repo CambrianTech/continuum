@@ -2,9 +2,10 @@
 //! region, which samples of each plane the part to fit covers, and how a turned surface is walked.
 //!
 //! A [`Rotation`] is how the stored surface must be turned to be upright, clockwise: at `R90` the stored left
-//! edge is the upright top. A part is fractions of the upright surface. Neither moves a byte: the part is found
-//! where the turn puts it ([`Framed::covered`]), and the kernels read it in the upright surface's order
-//! ([`Reads::walk`], [`upright`]).
+//! edge is the upright top. A part is fractions of the upright surface. Neither moves a byte, and no kernel
+//! walks backwards: the part is found where the turn stores it ([`Framed::covered`]), a quarter turn swaps
+//! which stored axis each pass runs along ([`Reads::walk`]), and an axis the turn reverses has its taps
+//! reversed once, when the fitting is made ([`upright`]).
 
 use std::num::NonZeroU32;
 
@@ -99,31 +100,26 @@ pub(super) struct Reads {
     pub rows: NonZeroU32,
 }
 
-/// How a kernel walks a plane's part in the upright surface's order: the byte of its first sample, the bytes
-/// from one sample to the next along an upright row and from one upright row to the next, and how many
-/// upright rows there are. A turn is these numbers, so a turned surface costs what an upright one does.
+/// How a kernel walks a plane's part: the byte of its first stored sample, the bytes from one sample to the
+/// next along the axis the across pass resamples and from one of its rows to the next, and how many such rows
+/// there are. Unturned or upside down the pass runs along the stored rows; a quarter turn runs it down the
+/// stored columns. It always walks forwards through the bytes, so a turned surface costs what an upright one does.
 pub(super) struct Walk {
     pub origin: u32,
-    pub along: i32,
-    pub next: i32,
+    pub along: u32,
+    pub next: u32,
     pub rows: NonZeroU32,
 }
 
 impl Reads {
     pub(super) fn walk(&self) -> Result<Walk, FitRefused> {
-        let (pixel, stride) = (i64::from(self.pixel), i64::from(self.plane.stride.get()));
-        let (left, right) = (i64::from(self.left), i64::from(self.left) + i64::from(self.samples.get()) - 1);
-        let (top, bottom) = (i64::from(self.top), i64::from(self.top) + i64::from(self.rows.get()) - 1);
-        let at = |row: i64, column: i64| i64::from(self.plane.offset) + row * stride + column * pixel;
-        // the upright top left is the stored corner the turn brings there; upright rows run from it
-        let (origin, along, next, rows) = match self.turn {
-            Rotation::R0 => (at(top, left), pixel, stride, self.rows),
-            Rotation::R90 => (at(bottom, left), -stride, pixel, self.samples),
-            Rotation::R180 => (at(bottom, right), -pixel, -stride, self.rows),
-            Rotation::R270 => (at(top, right), stride, -pixel, self.samples),
-        };
-        let step = |bytes: i64| i32::try_from(bytes).map_err(|_| FitRefused::TooLarge);
-        Ok(Walk { origin: u32::try_from(origin).map_err(|_| FitRefused::TooLarge)?, along: step(along)?, next: step(next)?, rows })
+        let (pixel, stride) = (self.pixel, self.plane.stride.get());
+        let origin = u64::from(self.plane.offset) + u64::from(self.top) * u64::from(stride) + u64::from(self.left) * u64::from(pixel);
+        let origin = u32::try_from(origin).map_err(|_| FitRefused::TooLarge)?;
+        Ok(match self.turn {
+            Rotation::R0 | Rotation::R180 => Walk { origin, along: pixel, next: stride, rows: self.rows },
+            Rotation::R90 | Rotation::R270 => Walk { origin, along: stride, next: pixel, rows: self.samples },
+        })
     }
 
     /// The bytes of the frame's region it reads up to: its last row ends where its part does, not at the stride.
@@ -134,14 +130,23 @@ impl Reads {
     }
 }
 
-/// A plane's stored axes as the upright surface reads them: along its rows, then down them. A quarter turn
-/// swaps the axes, and an axis the turn reads backwards is its lattice flipped.
-pub(super) fn upright(turn: Rotation, across: Lattice, down: Lattice) -> (Lattice, Lattice) {
+/// One axis of a plane as a pass reads it: the part among its samples as the upright picture sees them, and
+/// whether its bytes lie in the other order (so its taps are made for the picture, then reversed).
+#[derive(Clone, Copy)]
+pub(super) struct Reading {
+    pub lattice: Lattice,
+    pub backwards: bool,
+}
+
+/// A plane's stored axes as the two passes read them: the axis the across pass resamples, then the one the down
+/// pass does. A quarter turn swaps them, and an axis the turn reverses is seen flipped and read backwards.
+pub(super) fn upright(turn: Rotation, across: Lattice, down: Lattice) -> (Reading, Reading) {
+    let (as_stored, reversed) = (|lattice| Reading { lattice, backwards: false }, |lattice: Lattice| Reading { lattice: lattice.flipped(), backwards: true });
     match turn {
-        Rotation::R0 => (across, down),
-        Rotation::R90 => (down.flipped(), across),
-        Rotation::R180 => (across.flipped(), down.flipped()),
-        Rotation::R270 => (down, across.flipped()),
+        Rotation::R0 => (as_stored(across), as_stored(down)),
+        Rotation::R90 => (reversed(down), as_stored(across)),
+        Rotation::R180 => (reversed(across), reversed(down)),
+        Rotation::R270 => (as_stored(down), reversed(across)),
     }
 }
 

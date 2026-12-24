@@ -1,8 +1,12 @@
 //! The fit's kernels on the CPU: the reference its device sources reproduce.
+//!
+//! Every sum is integer, so the order its terms are added in changes no bit. Each loop here adds them in the
+//! order a CPU is fastest at (bytes side by side, by one weight, a whole row at a time), so the compiler takes
+//! many at a step; a device's source takes its own order and makes the same bits.
 
 use super::Bound;
-use crate::fit::planes::{DownPlanes, PlaneParams, FINE_BITS, FINE_HALF, MATRIX_BITS};
-use crate::fit::{Across, Down, TapsAt};
+use crate::fit::planes::{DownPlanes, PlaneParams, FINE_BITS, FINE_HALF, FINE_MAX, MATRIX_BITS};
+use crate::fit::{Across, Down, FitParams, TapsAt};
 use crate::resample::PRECISION_BITS;
 use crate::{Cpu, Kernel, On, Refused};
 
@@ -26,6 +30,21 @@ fn settle(sum: i32, bits: u32) -> u8 {
     (sum >> bits).clamp(0, 255) as u8
 }
 
+/// A resampling sum as a sample with its fraction bits, clamped to `0..=FINE_MAX`: what reaches the matrix is
+/// inside the range its sums were bounded for, whatever a filter's overshoot made of the sum.
+#[inline(always)]
+fn fine(sum: i32) -> i32 {
+    (sum >> (PRECISION_BITS - FINE_BITS)).clamp(0, FINE_MAX)
+}
+
+/// One colour of a pixel from its fine luma and chroma, by that colour's row of the matrix. The row's constant
+/// carries the half that rounds the shift.
+#[inline(always)]
+fn coloured(row: &[i32], [y, u, v]: [i32; 3]) -> u8 {
+    let sum = row[0].wrapping_mul(y).wrapping_add(row[1].wrapping_mul(u)).wrapping_add(row[2].wrapping_mul(v)).wrapping_add(row[3]);
+    settle(sum, MATRIX_BITS + FINE_BITS)
+}
+
 /// One axis's table in the words: per output sample, the first input sample it reads and its weights.
 #[derive(Clone, Copy)]
 struct Axis<'a> {
@@ -45,26 +64,6 @@ impl<'a> Axis<'a> {
     }
 }
 
-/// The pixels at `out` in working rows `wide` pixels wide: one column of them.
-#[derive(Clone, Copy)]
-struct Column<'a> {
-    rows: &'a [u8],
-    wide: usize,
-    out: usize,
-}
-
-impl Column<'_> {
-    /// One fitted sample's sum down the column: byte `channel` of its pixel in each row from `first`, weighed
-    /// by `taps`, starting from `half`.
-    fn sum(self, channel: usize, (first, taps): (usize, &[i32]), half: i32) -> i32 {
-        let weigh = |sum: i32, (tap, weight): (usize, &i32)| {
-            let sample = self.rows[((first + tap) * self.wide + self.out) * 4 + channel];
-            sum.wrapping_add(i32::from(sample).wrapping_mul(*weight))
-        };
-        taps.iter().enumerate().fold(half, weigh)
-    }
-}
-
 /// What a kernel is handed: its parameters and the tables as words.
 fn handed<'a, K: Kernel>(bound: &Bound<'a>) -> Result<(K::Params, &'a [i32]), Refused> {
     let malformed = Refused::Malformed { kernel: K::NAME };
@@ -73,87 +72,94 @@ fn handed<'a, K: Kernel>(bound: &Bound<'a>) -> Result<(K::Params, &'a [i32]), Re
     Ok((params, tables))
 }
 
-/// Each colour's fixed-point sum over a run of samples `step` bytes apart, the first at the start of `run` and
-/// one for each of `weights`: one slice, cut every `step` bytes. The cuts are whole wherever `step` bytes
-/// follow the last sample, which is everywhere but the frame's very end ([`weighed_to_the_end`]).
+/// The fixed-point sum of each byte of an `S`-byte sample over a run of samples `step` bytes apart, the first
+/// at the start of `run` and one for each of `taps`. Samples side by side (a surface upright or upside down)
+/// are cut at a fixed width, which the compiler takes several of at a step; a quarter-turned surface's are a
+/// stride apart, and its last need not have a stride of bytes after it. `None` where the run ends inside a
+/// sample: a sum is never made of fewer samples than its taps.
 #[inline(always)]
-fn weighed<'a>(weights: impl ExactSizeIterator<Item = &'a i32>, run: &[u8], step: usize, order: [usize; 3]) -> [i32; 3] {
-    if run.len() < weights.len() * step {
-        return weighed_to_the_end(weights, run.chunks(step), order);
-    }
-    let mut sums = [HALF; 3];
-    for (weight, sample) in weights.zip(run.chunks_exact(step)) {
-        for (sum, at) in sums.iter_mut().zip(order) {
-            *sum = sum.wrapping_add(i32::from(sample[at]).wrapping_mul(*weight));
+fn weighed<const S: usize>(taps: &[i32], run: &[u8], step: usize) -> Option<[i32; S]> {
+    let mut sums = [HALF; S];
+    let mut weigh = |sample: &[u8; S], weight: i32| {
+        for (sum, byte) in sums.iter_mut().zip(sample) {
+            *sum = sum.wrapping_add(i32::from(*byte).wrapping_mul(weight));
+        }
+    };
+    if step == S {
+        let (samples, _) = run.get(..taps.len() * S)?.as_chunks::<S>();
+        taps.iter().zip(samples).for_each(|(weight, sample)| weigh(sample, *weight));
+    } else {
+        for (tap, weight) in taps.iter().enumerate() {
+            weigh(run.get(tap * step..)?.first_chunk::<S>()?, *weight);
         }
     }
-    sums
-}
-
-/// [`weighed`] where the frame ends inside the last sample's cut, so that cut is short. Out of line because it
-/// is rare: only a pixel whose samples reach the frame's last bytes takes it.
-#[cold]
-#[inline(never)]
-fn weighed_to_the_end<'a>(weights: impl Iterator<Item = &'a i32>, cuts: std::slice::Chunks<'_, u8>, order: [usize; 3]) -> [i32; 3] {
-    let mut sums = [HALF; 3];
-    for (weight, sample) in weights.zip(cuts) {
-        for (sum, at) in sums.iter_mut().zip(order) {
-            *sum = sum.wrapping_add(i32::from(sample[at]).wrapping_mul(*weight));
-        }
-    }
-    sums
-}
-
-/// One upright row after another of the part resampled across. `summed` gives a pixel's sums from the byte its
-/// row starts at, its first tap's sample and its taps: which way the bytes are walked is decided once, by
-/// which `summed` this is, so the loop over a pixel's samples has no direction in it.
-fn rows(p: &crate::fit::FitParams, tables: &[i32], into: &mut [u8], summed: impl Fn(usize, usize, &[i32]) -> [i32; 3]) {
-    let axis = Axis::of(tables, p.across);
-    let (upwards, stride) = (p.next < 0, p.next.unsigned_abs() as usize);
-    for (row, working) in into[p.into as usize * 4..].chunks_exact_mut(p.wide as usize * 4).take(p.rows as usize).enumerate() {
-        let line = if upwards { p.origin as usize - row * stride } else { p.origin as usize + row * stride };
-        for (out, stored) in working.chunks_exact_mut(4).enumerate() {
-            let (first, taps) = axis.taps(out);
-            let sums = summed(line, first, taps);
-            stored.copy_from_slice(&[settle(sums[0], PRECISION_BITS), settle(sums[1], PRECISION_BITS), settle(sums[2], PRECISION_BITS), 255]);
-        }
-    }
+    Some(sums)
 }
 
 fn across(bound: Bound<'_>) -> Result<(), Refused> {
     let (p, tables) = handed::<Across>(&bound)?;
-    let (frame, order) = (bound.reads[0], [p.red as usize, p.green as usize, p.blue as usize]);
-    // A turned surface is walked backwards or sideways: each step is a direction and a 32-bit size, never one
-    // signed 64-bit number. Measured on the M5, 2026-12-24, 1920 samples across to 28: the upright-only loop
-    // this replaced took 2.98 ms with its steps as 32-bit sizes and 3.92 ms with them widened and signed.
-    let step = p.along.unsigned_abs() as usize;
-    if p.along < 0 {
-        // Samples are read in the order their bytes lie: read backwards, the last tap's sample lies first.
-        // The sums are integer, so the order they are added in changes no bit.
-        rows(&p, tables, bound.writes[0], |line, first, taps| match (first + taps.len()).checked_sub(1) {
-            Some(furthest) => weighed(taps.iter().rev(), &frame[line - furthest * step..], step, order),
-            None => [HALF; 3], // a sum of no taps is the half it starts from
-        });
-    } else {
-        rows(&p, tables, bound.writes[0], |line, first, taps| weighed(taps.iter(), &frame[line + first * step..], step, order));
+    match p.pixel() {
+        1 => across_by::<1>(bound, &p, tables),
+        2 => across_by::<2>(bound, &p, tables),
+        4 => across_by::<4>(bound, &p, tables),
+        _ => Err(Refused::Malformed { kernel: Across::NAME }),
+    }
+}
+
+/// [`across`] over samples of `S` bytes: every byte of a sample is summed, and a working pixel takes the three
+/// its order names.
+fn across_by<const S: usize>(bound: Bound<'_>, p: &FitParams, tables: &[i32]) -> Result<(), Refused> {
+    let malformed = || Refused::Malformed { kernel: Across::NAME };
+    let (frame, order) = (bound.reads[0], [p.red, p.green, p.blue].map(|at| at as usize));
+    if p.wide == 0 || order.iter().any(|at| *at >= S) {
+        return Err(malformed());
+    }
+    let axis = Axis::of(tables, p.across);
+    let (step, stride) = (p.along as usize, p.next as usize);
+    let into = &mut bound.writes[0][p.into as usize * 4..];
+    for (row, working) in into.chunks_exact_mut(p.wide as usize * 4).take(p.rows as usize).enumerate() {
+        let line = frame.get(p.origin as usize + row * stride..).ok_or_else(malformed)?;
+        for (out, stored) in working.chunks_exact_mut(4).enumerate() {
+            let (first, taps) = axis.taps(out);
+            let sums: [i32; S] = line.get(first * step..).and_then(|run| weighed(taps, run, step)).ok_or_else(malformed)?;
+            stored.copy_from_slice(&[settle(sums[order[0]], PRECISION_BITS), settle(sums[order[1]], PRECISION_BITS), settle(sums[order[2]], PRECISION_BITS), 255]);
+        }
     }
     Ok(())
 }
 
+/// One fitted row's sums down the working rows: onto `sums`, one for each byte of a working row and each
+/// starting at `half`, the bytes of the row at each of `taps` by its weight. A whole row at a time is bytes side
+/// by side by one weight, which the compiler takes sixteen of at a step; walking each pixel's column takes one.
+/// `None` where the rows end before the last tap's.
+fn summed(sums: &mut [i32], rows: &[u8], (first, taps): (usize, &[i32]), half: i32) -> Option<()> {
+    sums.fill(half);
+    for (tap, weight) in taps.iter().enumerate() {
+        let row = rows.get((first + tap) * sums.len()..)?.get(..sums.len())?;
+        for (sum, sample) in sums.iter_mut().zip(row) {
+            *sum = sum.wrapping_add(i32::from(*sample).wrapping_mul(*weight));
+        }
+    }
+    Some(())
+}
+
 fn down(bound: Bound<'_>) -> Result<(), Refused> {
+    let malformed = || Refused::Malformed { kernel: Down::NAME };
     let (p, tables) = handed::<Down>(&bound)?;
     let working = bound.reads[0];
     let axis = Axis::of(tables, p.down);
     let shades = &tables[p.shades as usize..];
     let wide = p.wide as usize;
-    let fitted: &mut [f32] = bytemuck::try_cast_slice_mut(&mut *bound.writes[0]).map_err(|_| Refused::Malformed { kernel: Down::NAME })?;
+    if wide == 0 {
+        return Err(malformed());
+    }
+    let fitted: &mut [f32] = bytemuck::try_cast_slice_mut(&mut *bound.writes[0]).map_err(|_| malformed())?;
+    let mut sums = vec![0i32; wide * 4];
     for (row, fitted) in fitted.chunks_exact_mut(wide * 3).take(p.tall as usize).enumerate() {
-        let taps = axis.taps(row);
-        for (out, stored) in fitted.chunks_exact_mut(3).enumerate() {
-            let column = Column { rows: working, wide, out };
+        summed(&mut sums, working, axis.taps(row), HALF).ok_or_else(malformed)?;
+        for (stored, sums) in fitted.chunks_exact_mut(3).zip(sums.chunks_exact(4)) {
             for (channel, stored) in stored.iter_mut().enumerate() {
-                let sample = settle(column.sum(channel, taps, HALF), PRECISION_BITS);
-                *stored = f32::from_bits(shades[channel * 256 + usize::from(sample)] as u32);
+                *stored = f32::from_bits(shades[channel * 256 + usize::from(settle(sums[channel], PRECISION_BITS))] as u32);
             }
         }
     }
@@ -161,28 +167,35 @@ fn down(bound: Bound<'_>) -> Result<(), Refused> {
 }
 
 fn down_planes(bound: Bound<'_>) -> Result<(), Refused> {
+    let malformed = || Refused::Malformed { kernel: DownPlanes::NAME };
     let (p, tables): (PlaneParams, _) = handed::<DownPlanes>(&bound)?;
     let working = bound.reads[0];
     let (luma, chroma) = (Axis::of(tables, p.luma), Axis::of(tables, p.chroma));
     // the matrix is a row of four words for each of the three colours a pixel stores
     let (matrix, shades) = (&tables[p.matrix as usize..], &tables[p.shades as usize..]);
-    let wide = p.wide as usize;
-    let (u_rows, v_rows) = (&working[p.u_rows as usize * 4..], &working[p.v_rows as usize * 4..]);
-    // a resampled sample with its fraction bits: 0 to 255, times 2^FINE_BITS
-    let fine = |sum: i32| (sum >> (PRECISION_BITS - FINE_BITS)).clamp(0, 255 << FINE_BITS);
-    let fitted: &mut [f32] = bytemuck::try_cast_slice_mut(&mut *bound.writes[0]).map_err(|_| Refused::Malformed { kernel: DownPlanes::NAME })?;
+    let (wide, v_channel) = (p.wide as usize, p.v_channel as usize);
+    if wide == 0 || v_channel >= 4 {
+        return Err(malformed());
+    }
+    let rows_from = |pixel: u32| working.get(pixel as usize * 4..).ok_or_else(malformed);
+    let (u_rows, v_rows) = (rows_from(p.u_rows)?, rows_from(p.v_rows)?);
+    // where the surface interleaves U and V they share working rows, and one sum serves both
+    let shared = p.v_rows == p.u_rows;
+    let fitted: &mut [f32] = bytemuck::try_cast_slice_mut(&mut *bound.writes[0]).map_err(|_| malformed())?;
+    let mut sums = [(); 3].map(|()| vec![0i32; wide * 4]);
     for (row, fitted) in fitted.chunks_exact_mut(wide * 3).take(p.tall as usize).enumerate() {
         let (luma, chroma) = (luma.taps(row), chroma.taps(row));
+        let [of_y, of_u, of_v] = &mut sums;
+        summed(of_y, working, luma, FINE_HALF).ok_or_else(malformed)?;
+        summed(of_u, u_rows, chroma, FINE_HALF).ok_or_else(malformed)?;
+        if !shared {
+            summed(of_v, v_rows, chroma, FINE_HALF).ok_or_else(malformed)?;
+        }
+        let of_v = if shared { &*of_u } else { &*of_v };
         for (out, stored) in fitted.chunks_exact_mut(3).enumerate() {
-            let column = |rows| Column { rows, wide, out };
-            let y = fine(column(working).sum(0, luma, FINE_HALF));
-            let u = fine(column(u_rows).sum(0, chroma, FINE_HALF));
-            let v = fine(column(v_rows).sum(p.v_channel as usize, chroma, FINE_HALF));
+            let yuv = [fine(of_y[out * 4]), fine(of_u[out * 4]), fine(of_v[out * 4 + v_channel])];
             for ((channel, stored), row) in stored.iter_mut().enumerate().zip(matrix.chunks_exact(4)) {
-                // the constant carries the half that rounds this shift
-                let sum = row[0].wrapping_mul(y).wrapping_add(row[1].wrapping_mul(u)).wrapping_add(row[2].wrapping_mul(v)).wrapping_add(row[3]);
-                let sample = settle(sum, MATRIX_BITS + FINE_BITS);
-                *stored = f32::from_bits(shades[channel * 256 + usize::from(sample)] as u32);
+                *stored = f32::from_bits(shades[channel * 256 + usize::from(coloured(row, yuv))] as u32);
             }
         }
     }
@@ -192,25 +205,60 @@ fn down_planes(bound: Bound<'_>) -> Result<(), Refused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fit::planes::matrix;
+    use continuum_frame::{Matrix, Range, Siting, Stated, Yuv};
 
-    // what this catches: a tap dropped at the frame's end. A turned surface is walked a stride at a time, so
-    // the sample lying last can have fewer than a stride of bytes after it; cut into whole strides, that
-    // sample would vanish from the sum and the picture's edge would darken with no error.
+    fn every_standard() -> impl Iterator<Item = Yuv> {
+        let ranges = |matrix| [Range::Limited, Range::Full].map(|range| Yuv { matrix, range, siting: Siting::Center, stated: Stated::Reported });
+        [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020].into_iter().flat_map(ranges)
+    }
+
+    // what this catches: a resampled sample reaching the matrix outside the range its sums were bounded for
+    // (Cormac's ask on #6556). A bicubic filter overshoots at an edge, so a plane's sum can be below zero or
+    // above 255; the matrix's 32-bit bound holds only for a sample inside 0..=FINE_MAX.
+    #[test]
+    fn a_resampling_sum_reaches_the_matrix_clamped() {
+        let one = 1i32 << PRECISION_BITS; // a sample of 1 in a resampling sum's units
+        for (sum, sample) in [(i32::MIN, 0), (-1, 0), (0, 0), (128 * one, 128 << FINE_BITS), (255 * one, FINE_MAX), (300 * one, FINE_MAX), (i32::MAX, FINE_MAX)] {
+            assert_eq!(fine(sum), sample, "a sum of {sum}");
+        }
+    }
+
+    // what this catches: a fixed-point matrix that is not the surface's own (a wrong constant, a weight rounded
+    // away, a range mixed up in one colour only, which grey cannot show). Over a grid of codes in every
+    // standard and range, the integer colour is the contract's float matrix to within one 8-bit step.
+    #[test]
+    fn the_fixed_point_matrix_is_the_contracts_within_one_step() {
+        let codes = || (0..=255u8).step_by(15);
+        for yuv in every_standard() {
+            let (words, exact): (Vec<i32>, _) = (matrix(yuv).collect(), yuv.to_rgb());
+            for (y, u, v) in codes().flat_map(|y| codes().flat_map(move |u| codes().map(move |v| (y, u, v)))) {
+                for (colour, (row, weights)) in words.chunks_exact(4).zip(exact).enumerate() {
+                    let made = coloured(row, [y, u, v].map(|code| i32::from(code) << FINE_BITS));
+                    let [of_y, of_u, of_v, constant] = weights.map(f64::from);
+                    let exactly = of_y * f64::from(y) + of_u * f64::from(u) + of_v * f64::from(v) + 255.0 * constant;
+                    let wanted = exactly.round().clamp(0.0, 255.0);
+                    assert!((f64::from(made) - wanted).abs() <= 1.0, "{yuv:?} colour {colour} of ({y}, {u}, {v}): made {made}, the contract's is {exactly:.3}");
+                }
+            }
+        }
+    }
+
+    // what this catches: a tap dropped at the frame's end. A quarter-turned surface is walked a stride at a
+    // time, so its last sample can have fewer than a stride of bytes after it; cut into whole strides, that
+    // sample would vanish from the sum and the picture's edge would darken with no error. A run that ends
+    // inside a sample is refused, never summed short, a stride apart or side by side.
     #[test]
     fn a_run_that_ends_with_the_frame_is_summed_to_its_last_sample() {
-        let (weights, order) = ([3, 5, 7], [0, 1, 2]);
+        let taps = [3, 5, 7];
         let run: Vec<u8> = (1..=24).collect();
-        // three samples a stride of ten apart, three bytes each: at 0, 10 and 20
-        let expected = [0usize, 1, 2].map(|colour| HALF + 3 * i32::from(run[colour]) + 5 * i32::from(run[10 + colour]) + 7 * i32::from(run[20 + colour]));
+        // three samples of three bytes each: a stride of ten apart (at 0, 10 and 20), then side by side
+        let sums = |step: usize| [0usize, 1, 2].map(|byte| HALF + 3 * i32::from(run[byte]) + 5 * i32::from(run[step + byte]) + 7 * i32::from(run[2 * step + byte]));
         for ends in [23, 24] {
-            assert!(ends < weights.len() * 10, "the frame ends inside the last sample's stride");
-            assert_eq!(weighed(weights.iter(), &run[..ends], 10, order), expected, "a frame of {ends} bytes");
+            assert_eq!(weighed::<3>(&taps, &run[..ends], 10), Some(sums(10)), "a frame of {ends} bytes");
         }
-        // and with a whole stride after every sample, the same sums by the whole cuts
-        let padded: Vec<u8> = run.iter().copied().chain([0; 6]).collect();
-        assert_eq!(weighed(weights.iter(), &padded, 10, order), expected);
-        // read backwards, the taps pair with the samples in the other order
-        let backwards = [0usize, 1, 2].map(|colour| HALF + 7 * i32::from(run[colour]) + 5 * i32::from(run[10 + colour]) + 3 * i32::from(run[20 + colour]));
-        assert_eq!(weighed(weights.iter().rev(), &run[..23], 10, order), backwards);
+        assert_eq!(weighed::<3>(&taps, &run[..22], 10), None, "the frame ends inside the last sample");
+        assert_eq!(weighed::<3>(&taps, &run, 3), Some(sums(3)));
+        assert_eq!(weighed::<3>(&taps, &run[..8], 3), None, "side by side, the frame ends inside the last sample");
     }
 }

@@ -5,12 +5,11 @@ using namespace metal;
 // Where one axis's taps are in the tables.
 struct TapsAt { uint reach, spans, weights; };
 
-// origin is the byte of the part's first sample in the upright surface's order; along and next are the bytes
-// to the next sample of an upright row and to the next upright row, negative where a turned surface is read
-// backwards.
+// origin is the byte of the part's first stored sample; along and next are the bytes to the next sample along
+// the axis this pass resamples and to the next of its rows (a pixel and a stride, or the other way round for
+// a surface a quarter turn from upright). A reversed axis has reversed taps, so the walk is always forwards.
 struct Fit {
-    uint origin;
-    int along, next;
+    uint origin, along, next;
     uint red, green, blue;
     uint wide, rows, tall;
     TapsAt across, down;
@@ -35,7 +34,7 @@ kernel void fit_across(device const uchar *frame  [[buffer(0)]],
     if (at.x >= p.wide || at.y >= p.rows) return;
     device const int *span = tables + p.across.spans + at.x * 2;
     device const int *taps = tables + p.across.weights + at.x * p.across.reach;
-    device const uchar *sample = frame + (long(p.origin) + long(at.y) * p.next + long(span[0]) * p.along);
+    device const uchar *sample = frame + p.origin + ulong(at.y) * p.next + ulong(uint(span[0])) * p.along;
     int3 sum = int3(1 << 21);
     for (int tap = 0; tap < span[1]; tap++, sample += p.along) {
         sum += int3(sample[p.red], sample[p.green], sample[p.blue]) * taps[tap];

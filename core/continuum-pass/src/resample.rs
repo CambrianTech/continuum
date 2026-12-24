@@ -66,7 +66,8 @@ impl Lattice {
         Self { samples, start: 0.0, length: f64::from(samples.get()), shift: 0.0 }
     }
 
-    /// The same part read from the other end, the last sample first: what an axis of a turned surface is.
+    /// The same part seen from the other end, the last sample first: an axis of a turned surface as the
+    /// upright picture sees it. [`Taps::backwards`] then reads it in the order its bytes lie.
     pub fn flipped(self) -> Self {
         Self { start: f64::from(self.samples.get()) - (self.start + self.length), shift: -self.shift, ..self }
     }
@@ -123,6 +124,18 @@ impl Taps {
         }
         Self { reach: reach as u32, spans, weights } // reach: at most 2 * ceil(2 * 65_536) + 1
     }
+
+    /// The same table for an axis of `samples` whose samples lie in the other order: every output sample reads
+    /// the samples it read, by the weights it read them by, counted from the other end. A kernel given this
+    /// walks a turned surface forwards through its bytes; the sums are integer, so the order changes no bit.
+    pub fn backwards(mut self, samples: std::num::NonZeroU32) -> Self {
+        for (span, weights) in self.spans.iter_mut().zip(self.weights.chunks_exact_mut(self.reach as usize)) {
+            let [first, count] = *span;
+            weights[..count as usize].reverse(); // a count is never negative (`over`)
+            span[0] = samples.get() as i32 - first - count; // as `over`: an axis is at most 65_536 samples in practice
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +173,35 @@ mod tests {
                 assert!(*first >= 0 && *count >= 1 && first + count <= from as i32, "{from}->{to}: span {first}+{count}");
                 assert!(*count as u32 <= taps.reach, "{from}->{to}: {count} taps stored in {}", taps.reach);
             }
+        }
+    }
+
+    // what this catches: a reversed table that is not the same sum over the same samples: a turned frame would
+    // fit to a mirrored or shifted picture with no error. Read over the axis's bytes in the other order, the
+    // reversed table must weigh every sample exactly as the table it came from, at an edge (where a span is
+    // cut short and its weights are fewer than the reach) as in the middle, shrinking, growing and cropped.
+    #[test]
+    fn a_table_read_backwards_weighs_the_same_samples_the_same() {
+        let whole = |from: u32, to: u32| Lattice::whole(axis(from, to).from);
+        let part = Lattice { samples: axis(641, 1).from, start: 301.0, length: 333.0, shift: 0.25 };
+        for (lattice, to, filter) in [(whole(1280, 896), 896, Filter::Bicubic), (whole(7, 448), 448, Filter::Bicubic), (whole(448, 7), 7, Filter::Bilinear), (part, 448, Filter::Bicubic)] {
+            let (samples, to) = (lattice.samples, axis(1, to).to);
+            let forwards = Taps::over(lattice, to, filter);
+            let backwards = forwards.clone().backwards(samples);
+            // every input sample's weight in one output sample, by the sample's place in the axis as stored
+            let spread = |taps: &Taps, out: usize, place: fn(i32, i32) -> i32| -> Vec<(i32, i32)> {
+                let [first, count] = taps.spans[out];
+                let weights = &taps.weights[out * taps.reach as usize..][..count as usize];
+                let mut spread: Vec<(i32, i32)> = weights.iter().enumerate().map(|(tap, weight)| (place(first + tap as i32, samples.get() as i32), *weight)).collect();
+                spread.sort_unstable();
+                spread
+            };
+            for out in 0..to.get() as usize {
+                let [first, count] = backwards.spans[out];
+                assert!(first >= 0 && first + count <= samples.get() as i32, "{lattice:?} output {out}: the reversed span {first}+{count} leaves the axis");
+                assert_eq!(spread(&forwards, out, |at, _| at), spread(&backwards, out, |at, samples| samples - 1 - at), "{lattice:?} output {out}");
+            }
+            assert_eq!(backwards.backwards(samples), forwards, "{lattice:?}: reversed twice is not the table");
         }
     }
 

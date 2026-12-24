@@ -4,16 +4,16 @@
 //! are the bytes the kernel reads, and what the kernel writes is there for the next reader with no readback.
 //! A kernel's regions bind as buffers in its binding order and its parameters after the last.
 
+use std::ptr::NonNull;
 use std::time::Instant;
 
-use continuum_blocks::Region;
 use metal::{Buffer, CommandQueue, CompileOptions, ComputePipelineState, MTLCommandBufferStatus, MTLResourceOptions, MTLSize};
 
 use crate::{Device, NotAddressable, Ran, Refused, Scope, Slot, Step};
 
 mod fit;
 
-/// The system's default Metal device and one queue on it.
+/// The system's default Metal device, where its memory is the host's, and one queue on it.
 pub struct Metal {
     device: metal::Device,
     queue: CommandQueue,
@@ -21,23 +21,27 @@ pub struct Metal {
 }
 
 impl Metal {
+    /// Refused by name on a device with memory of its own (an Intel Mac's discrete GPU, which is also its
+    /// default device): `newBufferWithBytesNoCopy` is the bytes themselves only on unified memory (Cormac on #6553).
     pub fn system() -> Result<Self, Refused> {
         let device = metal::Device::system_default().ok_or(Refused::NoDevice)?;
+        if !device.has_unified_memory() {
+            return Err(Refused::NotUnified);
+        }
         let page = continuum_host::page::size().map_err(|_| Refused::NotAddressable(NotAddressable::PageUnknown))?;
         Ok(Self { queue: device.new_command_queue(), device, page })
     }
 
-    /// `region` as a buffer over its own bytes.
-    fn view(&self, region: &Region) -> Result<Buffer, Refused> {
-        let at = region.as_ptr().as_ptr();
-        if !(at as usize).is_multiple_of(self.page) {
+    /// The `len` bytes at `at` as a buffer over those bytes themselves.
+    fn view(&self, at: NonNull<u8>, len: usize) -> Result<Buffer, Refused> {
+        if !(at.as_ptr() as usize).is_multiple_of(self.page) {
             return Err(Refused::NotAddressable(NotAddressable::Unaligned));
         }
-        if !region.len().is_multiple_of(self.page) {
+        if !len.is_multiple_of(self.page) {
             return Err(Refused::NotAddressable(NotAddressable::PartialPage));
         }
-        let length = region.len() as u64; // usize to u64: lossless on every target Metal runs on
-        Ok(self.device.new_buffer_with_bytes_no_copy(at.cast(), length, MTLResourceOptions::StorageModeShared, None))
+        let length = len as u64; // usize to u64: lossless on every target Metal runs on
+        Ok(self.device.new_buffer_with_bytes_no_copy(at.as_ptr().cast(), length, MTLResourceOptions::StorageModeShared, None))
     }
 }
 
@@ -52,12 +56,18 @@ impl Device for Metal {
         self.device.new_compute_pipeline_state_with_function(&function).map_err(refused)
     }
 
-    fn run(&self, scope: &Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
+    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
         // the command buffer and encoder are autoreleased: without a pool they live as long as the thread
         objc::rc::autoreleasepool(|| {
             let began = Instant::now();
-            let shared = scope.shared.iter().map(|region| self.view(region)).collect::<Result<Vec<_>, _>>()?;
-            let held = scope.held.iter().map(|region| self.view(region)).collect::<Result<Vec<_>, _>>()?;
+            let shared = scope.shared.iter().map(|region| self.view(region.as_ptr(), region.len())).collect::<Result<Vec<_>, _>>()?;
+            // the device writes these through their exclusive borrow, which `scope` keeps until the wait below returns
+            let held = (scope.held.iter_mut())
+                .map(|region| {
+                    let bytes = region.as_mut_slice();
+                    self.view(NonNull::from(&mut *bytes).cast(), bytes.len())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let buffer = |slot: Slot| {
                 let found = match slot {
                     Slot::Shared(at) => shared.get(at),

@@ -9,8 +9,8 @@
 //! What a frame is comes from `continuum-frame`, the contract every producer and consumer shares: its
 //! [`continuum_frame::Pixels`], its [`continuum_frame::Rotation`] and the part of it to fit. Every layout of the contract is
 //! read as it lies: packed colour, and luma with half-size chroma in one plane or two ([`planes`]). A turned
-//! surface is read turned: its rotation is the direction the kernels walk its bytes, so it is never copied
-//! upright and costs what an upright one does.
+//! surface is read turned: its rotation is which stored axis each pass runs along and which taps are reversed,
+//! decided once when the fitting is made, so it is never copied upright and costs what an upright one does.
 //!
 //! For packed colour the result is the engine's own, bit for bit: Pillow's two fixed-point passes
 //! ([`crate::resample`]), then `(sample / 255 - mean) / std` read from a table of the 256 values a sample can
@@ -35,7 +35,7 @@ pub mod planes; // luma and chroma made colour at the projector's size
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-use frame::{halved, sited, upright, Layout, Reads};
+use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownPlanes, PlaneParams};
 
 /// A projector's normalization.
@@ -69,12 +69,12 @@ pub struct TapsAt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 #[repr(C)]
 pub struct FitParams {
-    /// The byte of the part's first sample in the upright surface's order, from the frame region's start.
+    /// The byte of the part's first stored sample, from the frame region's start.
     pub origin: u32,
-    /// Bytes from one sample to the next along an upright row, and from one upright row to the next. Either is
-    /// negative where a turned surface is read backwards.
-    pub along: i32,
-    pub next: i32,
+    /// Bytes from one sample to the next along the axis this pass resamples, and from one of its rows to the
+    /// next: a pixel and a stride, or the other way round for a surface a quarter turn from upright.
+    pub along: u32,
+    pub next: u32,
     /// Where red, green and blue are in a pixel.
     pub red: u32,
     pub green: u32,
@@ -91,6 +91,13 @@ pub struct FitParams {
     pub shades: u32,
     /// The first working pixel this plane's rows are written from.
     pub into: u32,
+}
+
+impl FitParams {
+    /// A sample's own bytes: the smaller of the two steps, since a stride is never less than one sample.
+    pub fn pixel(&self) -> u32 {
+        self.along.min(self.next)
+    }
 }
 
 /// Resample the part of one plane across: `rows` working rows of `wide` four-byte pixels.
@@ -139,9 +146,10 @@ impl Words {
         Ok(at)
     }
 
-    /// One axis's taps, placed.
-    fn taps(&mut self, lattice: Lattice, to: NonZeroU32, filter: Filter) -> Result<TapsAt, FitRefused> {
-        let taps = Taps::over(lattice, to, filter);
+    /// One axis's taps, placed: the upright picture's own, in the order the axis's bytes lie.
+    fn taps(&mut self, axis: Reading, to: NonZeroU32, filter: Filter) -> Result<TapsAt, FitRefused> {
+        let taps = Taps::over(axis.lattice, to, filter);
+        let taps = if axis.backwards { taps.backwards(axis.lattice.samples) } else { taps };
         Ok(TapsAt { reach: taps.reach, spans: self.place(taps.spans.iter().flatten().copied())?, weights: self.place(taps.weights.iter().copied())? })
     }
 
@@ -156,7 +164,7 @@ impl Words {
 }
 
 impl Reads {
-    /// Its [`Across`] step: `taps` along its upright rows, written from working pixel `into`.
+    /// Its [`Across`] step: `taps` along the axis the pass resamples, written from working pixel `into`.
     fn across(&self, across: TapsAt, wide: u32, into: u64) -> Result<FitParams, FitRefused> {
         let ([red, green, blue], walk) = (self.order, self.walk()?);
         let into = u32::try_from(into).map_err(|_| FitRefused::TooLarge)?;
@@ -193,9 +201,9 @@ impl Fitting {
         let (part, turn) = (framed.covered(), framed.rotation);
         let (wide, tall) = (target.width.get(), target.height.get());
         let mut words = Words::default();
-        // each plane's taps along the upright surface's rows, then down them
-        let taps = |words: &mut Words, (along, down): (Lattice, Lattice)| -> Result<(TapsAt, TapsAt, u64), FitRefused> {
-            let rows = u64::from(down.samples.get());
+        // each plane's taps for the across pass, then for the down pass, and the working rows between them
+        let taps = |words: &mut Words, (along, down): (Reading, Reading)| -> Result<(TapsAt, TapsAt, u64), FitRefused> {
+            let rows = u64::from(down.lattice.samples.get());
             Ok((words.taps(along, target.width, target.filter)?, words.taps(down, target.height, target.filter)?, rows))
         };
         // every pixel-rate plane reads the part itself
@@ -294,17 +302,17 @@ impl<D: Device> Fit<D> {
         if fitted.len() < fitting.writes {
             return Err(FitRefused::FittedShort { holds: fitted.len(), writes: fitting.writes });
         }
-        let scope = Scope { shared: &[frame, &fitting.tables], held: &[&mut fitting.working, fitted] };
+        let mut scope = Scope { shared: &[frame, &fitting.tables], held: &mut [&mut fitting.working, fitted] };
         let (frame, tables, working, fitted) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0), Slot::Held(1));
         let (reads, makes) = ([frame, tables, working], [working, tables, fitted]);
         let ran = match &fitting.steps {
-            Steps::Packed(colour) => device.run(&scope, &[self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]),
+            Steps::Packed(colour) => device.run(&mut scope, &[self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]),
             Steps::Planar(planar) => {
                 let Planar { luma, u, v, down } = &**planar;
                 let down = self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?;
                 match v {
-                    None => device.run(&scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, down]),
-                    Some(v) => device.run(&scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, self.plane(&reads, v)?, down]),
+                    None => device.run(&mut scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, down]),
+                    Some(v) => device.run(&mut scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, self.plane(&reads, v)?, down]),
                 }
             }
         };
@@ -584,6 +592,27 @@ mod tests {
 
     /// Mean and worst 8-bit steps between the planar fit and the long way, per planar case in order.
     const BOUNDS: [(f64, f64); 5] = [(0.42, 4.1), (0.32, 3.1), (0.49, 3.1), (0.40, 3.1), (0.32, 3.1)]; // a worst of four steps is 4.000001 in floats
+
+    // what this catches: a device kernel that reads a turned surface's half-size planes anywhere but where the
+    // reference does (Codex's ask for the camera bridge: Metal, chroma that is not centred, and a turn). Siting
+    // and turn reach a kernel only as its taps and its walk, so every siting, stored every way in either planar
+    // layout, must come out of every device as the reference's bits.
+    #[test]
+    fn every_device_reads_turned_chroma_where_the_reference_does() {
+        let case = &CASES[7]; // an even planar frame: it can be stored every way
+        let Pixels::Nv12(yuv) = case.pixels else { panic!("test: {} is not NV12", case.name) };
+        let sited = [Siting::Center, Siting::Left, Siting::TopLeft].map(|siting| Yuv { siting, ..yuv });
+        let stored = sited.into_iter().flat_map(|yuv| [Pixels::Nv12(yuv), Pixels::I420(yuv)]).flat_map(|pixels| TURNS.map(|turn| (pixels, turn)));
+        for (pixels, turn) in stored {
+            let mut devices = proof::on_every_device(&PAGES, &Case { pixels, turn, ..*case }, 1).into_iter();
+            let Some((_, Ok(reference))) = devices.next() else { panic!("test: {pixels:?} stored {turn:?}: the reference did not fit it") };
+            for (device, made) in devices {
+                let Ok(made) = made else { panic!("test: {pixels:?} stored {turn:?}: {device} did not fit it") };
+                let differing = reference.bits.iter().zip(&made.bits).filter(|(a, b)| a != b).count();
+                assert_eq!((differing, made.bits.len()), (0, reference.bits.len()), "{pixels:?} stored {turn:?} on {device}: {differing} floats differ");
+            }
+        }
+    }
 
     // what this catches: a device kernel drifting from the reference by even one bit, in any of the shapes a
     // frame arrives in (shrunk, grown, cropped, either channel order, either filter, packed or planar).

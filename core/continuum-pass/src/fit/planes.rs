@@ -17,7 +17,12 @@ use crate::{Access, Kernel};
 
 /// Fraction bits a resampled sample keeps into the matrix.
 pub const FINE_BITS: u32 = 6;
-/// Fraction bits of a matrix weight. With [`FINE_BITS`] the widest sum, BT.2020 limited blue, is 4.4e8: in 32 bits.
+/// The most a sample is when it reaches the matrix: 255 with its fraction bits. Every device clamps a
+/// resampling sum to `0..=FINE_MAX` first, so a filter's overshoot never reaches the matrix.
+pub const FINE_MAX: i32 = 255 << FINE_BITS;
+/// Fraction bits of a matrix weight. With [`FINE_BITS`] the widest a colour's sum gets while it is added up,
+/// BT.2020 limited blue before its constant, is 4.4e8: in 32 bits at every step, so no device relies on how a
+/// signed sum wraps (checked for every standard by `every_standards_sum_stays_in_32_bits_as_it_is_added`).
 pub const MATRIX_BITS: u32 = 13;
 
 /// What [`DownPlanes`] reads. Offsets into the tables count 32-bit words; rows count working pixels.
@@ -54,7 +59,7 @@ impl Kernel for DownPlanes {
 /// The surface's matrix as the kernel's twelve words: for red, green and blue, the weights of Y, U and V with
 /// [`MATRIX_BITS`] fraction bits, then the constant in the units of the sum (a sample is 0 to 255 with
 /// [`FINE_BITS`] fraction bits) with the half that rounds the final shift already in it.
-pub(super) fn matrix(yuv: Yuv) -> impl Iterator<Item = i32> {
+pub(crate) fn matrix(yuv: Yuv) -> impl Iterator<Item = i32> {
     let weight = f64::from(1u32 << MATRIX_BITS);
     let unit = 255.0 * f64::from(1u32 << (MATRIX_BITS + FINE_BITS));
     let half = 1i32 << (MATRIX_BITS + FINE_BITS - 1);
@@ -67,3 +72,40 @@ pub(super) fn matrix(yuv: Yuv) -> impl Iterator<Item = i32> {
 
 /// A resampling sum starts here, so the shift that keeps [`FINE_BITS`] rounds.
 pub const FINE_HALF: i32 = 1 << (PRECISION_BITS - FINE_BITS - 1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_frame::{Matrix, Range, Siting, Stated};
+
+    // what this catches: a matrix weight or a fraction width raised until a colour's sum leaves 32 bits (Cormac's
+    // ask on #6556): the pixel would come out another colour with no error, and differently on a device where a
+    // signed sum does not wrap. A sample reaches the matrix inside 0..=FINE_MAX and each step of the sum is
+    // linear in the three of them, so every step's extremes are at the eight corners of that range.
+    #[test]
+    fn every_standards_sum_stays_in_32_bits_as_it_is_added() {
+        let mut widest = 0i64;
+        for matrix_of in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020] {
+            for range in [Range::Limited, Range::Full] {
+                let words: Vec<i64> = matrix(Yuv { matrix: matrix_of, range, siting: Siting::Center, stated: Stated::Reported }).map(i64::from).collect();
+                for (colour, row) in words.chunks_exact(4).enumerate() {
+                    for corner in 0..8u32 {
+                        let at = |plane: u32| if corner >> plane & 1 == 1 { i64::from(FINE_MAX) } else { 0 };
+                        // the kernels' own order: luma's term, then U's, then V's, then the constant
+                        let terms = [row[0] * at(0), row[1] * at(1), row[2] * at(2), row[3]];
+                        let mut sum = 0i64;
+                        for term in terms {
+                            sum += term;
+                            for step in [term, sum] {
+                                assert!(i32::try_from(step).is_ok(), "{matrix_of:?} {range:?} colour {colour} corner {corner:03b}: {step} is outside 32 bits");
+                                widest = widest.max(step.abs());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // the number MATRIX_BITS's doc states, so a change to either is seen in the other
+        assert!((430_000_000..450_000_000).contains(&widest), "the widest step is {widest}");
+    }
+}

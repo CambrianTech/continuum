@@ -235,6 +235,22 @@ jobs:
             exit 1
           fi
 
+      # ---- continuum-pass: compile-fail doc guards ----
+      # A submission holds the regions it writes alone (`Scope`): two submissions over one output, a slice kept
+      # across a write, and a region both shared and held must each fail to compile. --lib cannot run a
+      # compile_fail doctest. The count is exact: a guard that is renamed, deleted, or starts to compile fails here.
+      # Same profile and features as the --lib step, so only the doctests themselves are built.
+      - name: cargo test -p continuum-pass --doc (compile-fail guards)
+        if: matrix.crate == 'continuum-pass'
+        run: |
+          set -o pipefail
+          cargo test --locked -p continuum-pass --doc --profile dev-fast --features "$FEATURES" 2>&1 | tee doc-guard.log
+          if ! grep -q 'test result: ok. 6 passed' doc-guard.log; then
+            echo "::error::expected exactly 6 continuum-pass doctests to pass (3 compile_fail guards and their 3 compiling twins)."
+            echo "Check the doc comment on Scope in core/continuum-pass/src/lib.rs."
+            exit 1
+          fi
+
       # Phase 3 locks (CLAUDE.md), on every crate, alone (--no-deps: its dependencies' lints are
       # their own crate's job). Two kinds of lint run here:
       # - the concurrency and discard lints Joel keeps repeating (await_holding_lock: a lock held

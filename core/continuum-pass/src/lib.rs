@@ -77,6 +77,10 @@ pub struct Ran {
 pub enum Refused {
     #[error("this node has no device of this kind")]
     NoDevice,
+    /// The device has memory of its own (a discrete GPU): a region cannot be viewed there where it lies, and
+    /// reaching it is a transfer, which is another adapter's work (UNIFIED-PAGING.md, the dedicated tier).
+    #[error("this node's device has its own memory: a region is not viewed there where it lies")]
+    NotUnified,
     #[error("kernel {kernel} did not compile for this device: {why}")]
     Compile { kernel: &'static str, why: String },
     #[error("kernel {kernel} binds {binds} regions and was given {given}")]
@@ -108,11 +112,91 @@ pub enum NotAddressable {
     PageUnknown,
 }
 
-/// The regions one submission works on: those only read, which other readers may share meanwhile, and those
+/// The regions one submission works on: those only read, which other submissions may read meanwhile, and those
 /// held alone because a step writes them.
+///
+/// The hold is the borrow checker's, not a rule callers keep: `held` is an exclusive slice of exclusive
+/// regions and [`Device::run`] borrows the scope exclusively until the device's work has completed. So two
+/// submissions cannot hold one output, and no reader keeps a written region's bytes across the write
+/// (Codex on #6553). Each refusal below is the compiler's; the block after it is the same code made legal.
+///
+/// Two submissions over one output:
+/// ```compile_fail
+/// # use continuum_blocks::{Region, TierKind};
+/// # use continuum_pass::{Cpu, Device, Scope};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
+/// let mut first = Scope { shared: &[], held: &mut [&mut out] };
+/// let mut second = Scope { shared: &[], held: &mut [&mut out] }; // `out` is already held alone
+/// Cpu.run(&mut first, &[])?;
+/// Cpu.run(&mut second, &[])?;
+/// # Ok(()) }
+/// ```
+/// ```
+/// # use continuum_blocks::{Region, TierKind};
+/// # use continuum_pass::{Cpu, Device, Scope};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let (mut out, mut other) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
+/// let mut first = Scope { shared: &[], held: &mut [&mut out] };
+/// let mut second = Scope { shared: &[], held: &mut [&mut other] };
+/// Cpu.run(&mut first, &[])?;
+/// Cpu.run(&mut second, &[])?;
+/// # Ok(()) }
+/// ```
+///
+/// A slice of a written region kept across the write:
+/// ```compile_fail
+/// # use continuum_blocks::{Region, TierKind};
+/// # use continuum_pass::{Cpu, Device, Scope, Slot};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
+/// let mut scope = Scope { shared: &[], held: &mut [&mut out] };
+/// let before = scope.region(Slot::Held(0))?.as_slice();
+/// Cpu.run(&mut scope, &[])?; // the scope is borrowed alone here, and `before` still reads it
+/// assert_eq!(before[0], 0);
+/// # Ok(()) }
+/// ```
+/// ```
+/// # use continuum_blocks::{Region, TierKind};
+/// # use continuum_pass::{Cpu, Device, Scope, Slot};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
+/// let mut scope = Scope { shared: &[], held: &mut [&mut out] };
+/// Cpu.run(&mut scope, &[])?;
+/// let after = scope.region(Slot::Held(0))?.as_slice(); // read once the work has completed
+/// assert_eq!(after[0], 0);
+/// # Ok(()) }
+/// ```
+///
+/// What stays shared: one source read by two submissions at once, each holding its own output.
+/// ```
+/// # use continuum_blocks::{Region, TierKind};
+/// # use continuum_pass::{Cpu, Device, Scope};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = Region::host(TierKind::Ram, 4096, 4096)?;
+/// let (mut left, mut right) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
+/// let ran = std::thread::scope(|threads| {
+///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut left] }, &[]));
+///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut right] }, &[]));
+///     (first.join(), second.join())
+/// });
+/// assert!(matches!(ran, (Ok(Ok(_)), Ok(Ok(_)))));
+/// # Ok(()) }
+/// ```
+///
+/// A region both read by others and held alone in one submission:
+/// ```compile_fail
+/// # use continuum_blocks::{Region, TierKind};
+/// # use continuum_pass::{Cpu, Device, Scope};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
+/// let mut scope = Scope { shared: &[&out], held: &mut [&mut out] };
+/// Cpu.run(&mut scope, &[])?;
+/// # Ok(()) }
+/// ```
 pub struct Scope<'a> {
     pub shared: &'a [&'a Region],
-    pub held: &'a [&'a mut Region],
+    pub held: &'a mut [&'a mut Region],
 }
 
 /// One of a submission's regions.
@@ -143,13 +227,16 @@ pub trait Device: Sized {
     fn compile(&self, name: &'static str, source: Self::Source) -> Result<Self::Compiled, Refused>;
 
     /// Run `steps` in order as one submission over `scope`'s regions, where they lie. Returns when the
-    /// device's work has completed, so every written region holds its result.
-    fn run(&self, scope: &Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused>;
+    /// device's work has completed, so every written region holds its result. The scope is borrowed alone
+    /// for all of that: a device that returned before its work completed would have to take the held regions
+    /// with it and give them back on completion, never return while it still writes them.
+    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused>;
 }
 
 /// One kernel run inside a submission: the kernel, the regions it binds in order, its parameters, its grid.
 /// Made only by [`Pass::step`], which checks it: an adapter may rely on a written slot being held and bound once.
 pub struct Step<'a, D: Device> {
+    pub(crate) kernel: &'static str,
     pub(crate) compiled: &'a D::Compiled,
     pub(crate) binds: &'static [Access],
     pub(crate) slots: &'a [Slot],
@@ -193,7 +280,7 @@ impl<K: Kernel, D: Device> Pass<K, D> {
         };
         match (0..slots.len()).find_map(aliased) {
             Some(bind) => Err(Refused::Aliased { kernel: K::NAME, bind }),
-            None => Ok(Step { compiled: &self.compiled, binds: K::BINDS, slots, params: bytemuck::bytes_of(params), grid }),
+            None => Ok(Step { kernel: K::NAME, compiled: &self.compiled, binds: K::BINDS, slots, params: bytemuck::bytes_of(params), grid }),
         }
     }
 }
@@ -245,7 +332,7 @@ mod tests {
     // run over whatever lies at that index.
     #[test]
     fn a_slot_the_submission_does_not_hold_is_refused() {
-        let scope = Scope { shared: &[], held: &[] };
+        let scope = Scope { shared: &[], held: &mut [] };
         assert_eq!(scope.region(Slot::Held(1)).err(), Some(Refused::NoSuchSlot { slot: Slot::Held(1) }));
     }
 }

@@ -270,16 +270,21 @@ and on unified memory what the kernel wrote is already where its next reader loo
 ```rust
 pub trait Kernel { const NAME: &'static str; const BINDS: &'static [Access]; type Params: Pod; }  // apart from any device
 pub trait On<D: Device>: Kernel { const SOURCE: D::Source; }                                      // one line per device
-pub trait Device { type Source; type Compiled; fn compile(..); fn run(&self, scope: &Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
-pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a [&'a mut Region] }                     // read by many, or written alone
+pub trait Device { type Source; type Compiled; fn compile(..); fn run(&self, scope: &mut Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
+pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a mut [&'a mut Region] }                 // read by many, or written alone
 ```
 
 - The parent owns what every kernel needs: compiling once, binding regions in order, refusing a step that writes a
   region others share or binds a written region twice, and running several steps as one submission so a form made in
-  two kernels costs one round trip to the device.
+  two kernels costs one round trip to the device. A submission borrows its written regions alone until the device
+  has finished: two submissions over one output, a slice of a written region kept across the write, and a region
+  both shared and held are each a compile error (the `compile_fail` proofs on `Scope`, run by CI), while any number
+  of submissions read one source at once.
 - A device adapter holds only its calls. `metal.rs` views each region where it lies (`newBufferWithBytesNoCopy`);
-  `cpu.rs` runs a kernel as a function and is the reference every other adapter is checked against, bit for bit. A
-  discrete device is one more adapter over the same parent (Codex).
+  `cpu.rs` runs a kernel as a function and is the reference every other adapter is checked against, bit for bit.
+  `metal.rs` is the unified adapter: one buffer and no transfer, so it refuses a device with memory of its own by
+  name (`Refused::NotUnified`, an Intel Mac's discrete GPU), where a view would be a copy the pager never saw. A
+  discrete device is one more adapter over the same parent (Codex): transfer in, run, transfer out.
 - A kernel is its parameters, what it binds, and one `On` line beside each device's source.
 
 First kernel, `fit`: a frame made ready for a vision projector. It reproduces the engine's own preprocessing (the
@@ -303,8 +308,12 @@ run views four regions, submits once and waits, so about a quarter of a millisec
 the kernel, and a small frame gains little from the kernel alone. Timed by stage over the eight proof cases (M5,
 2026-12-24, 50 submissions each): the four region views take 20 to 23 us together, encoding 2 to 3 us, and commit
 plus the wait 280 to 650 us. The floor is the commit and the synchronous wait, so it falls by putting more work in
-one submission and by not waiting (a completion the pass publishes), not by keeping views. The CPU adapter is a reference written for
-clarity (9.7 ms on the first row), not a tuned path. What the device path removes is everything before this stage:
+one submission and by not waiting (a completion the pass publishes), not by keeping views. The CPU adapter is the reference, and it is what a node
+with no device adapter runs, so its sums are added in the order a CPU is fastest at: samples side by side are cut at
+a fixed width, and the pass down takes a whole working row by one weight, both forms the compiler takes many bytes of
+at a step (every sum is integer, so the order changes no bit). Measured on the M5, 2026-12-24 19:34Z, median of 50,
+three runs, no core serving: 4.2 to 4.4 ms on the first row and 1.2 ms on the last, where walking each pixel's own
+taps took 7.4 and 3.6 ms; every case of the proof set is 1.5 to 2.9 times faster, the camera cases 4.5 ms from 9.4. What the device path removes is everything before this stage:
 today a frame reaches the projector through a PNG encode, two base64 round trips, two hashes, a blob written and
 read, and a PNG decode, about 6.6 ms of CPU for a frame this size in a separate bench before the resize begins, and
 every hop a copy.
@@ -325,11 +334,14 @@ this branch: mean 0.32 to 0.49 of an 8-bit step, worst 3 to 4, from each side's 
 
 A turned surface is read turned, never copied upright. The contract's rotation is how the stored surface must be
 turned to be upright (clockwise: at `R90` the stored left edge is the upright top) and a part is fractions of the
-upright surface. Both become three numbers of the resampling kernel: the byte of the part's first sample in the
-upright surface's order, and the signed bytes to the next sample of an upright row and to the next upright row.
-The taps are the upright picture's own, so the same picture stored each way fits to the same bits (and a turned
-packed surface to the engine's own bytes); chroma's half-size samples and its siting, which names a side of the
-stored surface, are flipped with the axis they lie on. A turned frame costs what an upright one does: measured
+upright surface. Both become three numbers of the resampling kernel: the byte of the part's first stored sample,
+and the bytes to the next sample along the axis the first pass resamples and to the next of its rows (a pixel and a
+stride, or the other way round a quarter turn from upright). A kernel always walks forwards through the bytes: the
+taps are the upright picture's own, and an axis whose samples lie in the other order has its table reversed
+(`Taps::backwards`), which changes no bit of an integer sum. So the same picture stored each way fits to the same
+bits (and a turned packed surface to the engine's own bytes); chroma's half-size samples and its siting, which
+names a side of the stored surface, are flipped with the axis they lie on, and every siting stored every way comes
+out of every device as the reference's bits (`every_device_reads_turned_chroma_where_the_reference_does`). A turned frame costs what an upright one does: measured
 on the M5, 2026-12-24, median of 50 beside a serving core, three runs: 613x409 of a 1280x720 screen to 448x308
 in 0.35 ms upright and 0.39 ms stored upside down; a 1280x720 NV12 camera frame to 896x504 in 0.39 to 0.49 ms
 upright and 0.50 ms as a phone held upright stores it (a quarter turn).
