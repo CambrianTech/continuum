@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 
 use continuum_blocks::{Region, RegionRefusal, Regions};
 
-use super::{Across, Crop, Down, Fit, FitRefused, Fitting, Framed, Norm, Pixel, Target};
+use continuum_frame::{Edges, Pixels, Rotation};
+
+use super::{plane, Across, Down, Fit, FitRefused, Fitting, Framed, Norm, Target};
 use crate::resample::Filter;
 use crate::{Cpu, Device, On, Ran, Refused};
 
@@ -18,8 +20,8 @@ pub struct Case {
     pub name: &'static str,
     /// The frame's width and height.
     pub frame: [u32; 2],
-    pub pixel: Pixel,
-    /// Left, top, width, height.
+    pub pixels: Pixels,
+    /// The part to fit, in pixels: left, top, width, height.
     pub crop: [u32; 4],
     /// The fitted width and height.
     pub to: [u32; 2],
@@ -35,11 +37,11 @@ const HALVES: Norm = Norm { mean: [0.5; 3], std: [0.5; 3] };
 const CLIP: Norm = Norm { mean: [0.481_454_66, 0.457_827_5, 0.408_210_73], std: [0.268_629_55, 0.261_302_6, 0.275_777_1] };
 
 pub const CASES: [Case; 5] = [
-    Case { name: "a screen, shrunk", frame: [1280, 720], pixel: Pixel::Rgba8, crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, engine: 0x2bb8_636f_67c5_79da },
-    Case { name: "a small frame, grown", frame: [320, 240], pixel: Pixel::Bgra8, crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bicubic, norm: CLIP, engine: 0xe33b_7ca5_512d_6c19 },
-    Case { name: "a region of a screen", frame: [1280, 720], pixel: Pixel::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, engine: 0x8472_dd3a_f1f4_7fb6 },
-    Case { name: "another filter", frame: [640, 480], pixel: Pixel::Rgba8, crop: [0, 0, 640, 480], to: [224, 224], filter: Filter::Bilinear, norm: CLIP, engine: 0xb3cc_2faf_29b8_ec82 },
-    Case { name: "a thumbnail", frame: [1920, 1080], pixel: Pixel::Rgba8, crop: [0, 0, 1920, 1080], to: [28, 28], filter: Filter::Bicubic, norm: HALVES, engine: 0x3a87_041a_a70c_de58 },
+    Case { name: "a screen, shrunk", frame: [1280, 720], pixels: Pixels::Rgba8, crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, engine: 0x2bb8_636f_67c5_79da },
+    Case { name: "a small frame, grown", frame: [320, 240], pixels: Pixels::Bgra8, crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bicubic, norm: CLIP, engine: 0xe33b_7ca5_512d_6c19 },
+    Case { name: "a region of a screen", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, engine: 0x8472_dd3a_f1f4_7fb6 },
+    Case { name: "another filter", frame: [640, 480], pixels: Pixels::Rgba8, crop: [0, 0, 640, 480], to: [224, 224], filter: Filter::Bilinear, norm: CLIP, engine: 0xb3cc_2faf_29b8_ec82 },
+    Case { name: "a thumbnail", frame: [1920, 1080], pixels: Pixels::Rgba8, crop: [0, 0, 1920, 1080], to: [28, 28], filter: Filter::Bicubic, norm: HALVES, engine: 0x3a87_041a_a70c_de58 },
 ];
 
 /// The proof frame's sample `channel` at `at`: gradients, hard edges and fine detail, the same here and in the
@@ -80,18 +82,25 @@ impl Case {
     }
 
     pub fn layout(&self) -> Option<(Framed, Target)> {
-        let [left, top, width, height] = self.crop;
-        let crop = Crop { left, top, width: NonZeroU32::new(width)?, height: NonZeroU32::new(height)? };
-        let framed = Framed { stride: NonZeroU32::new(self.stride())?, pixel: self.pixel, crop };
+        let size = (NonZeroU32::new(self.frame[0])?, NonZeroU32::new(self.frame[1])?);
+        // a part is fractions of the surface (`continuum_frame::Region`); these are whole pixels over its size
+        let [left, top, right, bottom] = [(0, 0, 0), (1, 1, 1), (0, 2, 0), (1, 3, 1)].map(|(from, more, over)| {
+            let pixel = if more == from { self.crop[from] } else { self.crop[from] + self.crop[more] };
+            pixel as f32 / self.frame[over] as f32
+        });
+        let part = continuum_frame::Region::new(Edges { left, top, right, bottom }).ok()?;
+        let framed = Framed { size, stride: NonZeroU32::new(self.stride())?, pixels: self.pixels, rotation: Rotation::R0, part };
         Some((framed, Target { width: NonZeroU32::new(self.to[0])?, height: NonZeroU32::new(self.to[1])?, filter: self.filter, norm: self.norm }))
     }
 
     /// The whole proof frame in this case's layout.
-    pub fn frame(&self, regions: &dyn Regions) -> Result<Region, RegionRefusal> {
+    pub fn frame(&self, regions: &dyn Regions) -> Result<Region, Unproven> {
         let [width, height] = self.frame;
         let stride = self.stride() as usize;
         let mut region = regions.region(stride * height as usize)?;
-        let order = self.pixel.order();
+        let Some((order, _)) = plane(self.pixels) else {
+            return Err(FitRefused::Layout { pixels: self.pixels, rotation: Rotation::R0 }.into());
+        };
         for (y, row) in region.as_mut_slice().chunks_exact_mut(stride).take(height as usize).enumerate() {
             for (x, stored) in row.chunks_exact_mut(4).take(width as usize).enumerate() {
                 for (channel, at) in order.into_iter().enumerate() {

@@ -3688,6 +3688,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "continuum-blocks",
+ "continuum-frame",
  "continuum-host",
  "metal 0.32.0",
  "objc",

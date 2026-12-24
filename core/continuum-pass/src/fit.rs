@@ -2,8 +2,12 @@
 //!
 //! A projector reads float samples at a size it chooses, resampled and normalized the way its reference image
 //! processor does. Made on the CPU that is a decode, a resize and a normalize per frame; here it is two kernels
-//! in one submission over the frame's own bytes: resample across, then resample down and normalize. A crop is
-//! an offset into the frame and costs nothing.
+//! in one submission over the frame's own bytes: resample across, then resample down and normalize. A part of
+//! the frame ([`continuum_frame::Region`]) is an offset into it and costs nothing.
+//!
+//! What a frame is comes from `continuum-frame`, the contract every producer and consumer shares: its
+//! [`Pixels`], its [`Rotation`] and the part of it to fit. This fit reads the one-plane layouts as they lie; a
+//! layout it has no kernel for yet is refused by name ([`FitRefused::Layout`]), never read as another.
 //!
 //! The result is the engine's own, bit for bit: Pillow's two fixed-point passes ([`crate::resample`]), then
 //! `(sample / 255 - mean) / std` read from a table of the 256 values a sample can take, in the engine's layout
@@ -17,6 +21,7 @@ use std::num::NonZeroU32;
 
 use bytemuck::{Pod, Zeroable};
 use continuum_blocks::{Region, RegionRefusal, Regions};
+use continuum_frame::{Pixels, Rotation, SurfaceDesc};
 
 use crate::resample::{Axis, Filter, Taps};
 use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Slot};
@@ -24,46 +29,57 @@ use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Slot};
 #[cfg(any(test, feature = "validators"))]
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
-/// How a frame's samples lie in each pixel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pixel {
-    Rgba8,
-    Bgra8,
-}
-
-impl Pixel {
-    /// How many bytes one pixel is.
-    fn bytes(self) -> u32 {
-        match self {
-            Self::Rgba8 | Self::Bgra8 => 4,
-        }
+/// Where red, green and blue lie in a pixel of a one-plane layout, and how many bytes a pixel is. `None` for a
+/// layout whose colour is spread over planes.
+pub(crate) fn plane(pixels: Pixels) -> Option<([u32; 3], u32)> {
+    match pixels {
+        Pixels::Rgba8 => Some(([0, 1, 2], 4)),
+        Pixels::Bgra8 => Some(([2, 1, 0], 4)),
+        Pixels::Nv12(_) | Pixels::I420(_) => None,
     }
-
-    /// Where red, green and blue are in a pixel.
-    fn order(self) -> [u32; 3] {
-        match self {
-            Self::Rgba8 => [0, 1, 2],
-            Self::Bgra8 => [2, 1, 0],
-        }
-    }
-}
-
-/// The part of a frame to fit, in pixels from its top left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Crop {
-    pub left: u32,
-    pub top: u32,
-    pub width: NonZeroU32,
-    pub height: NonZeroU32,
 }
 
 /// How a frame's bytes are laid out, and which part of it to fit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Framed {
+    /// The surface's width and height, in pixels, as stored.
+    pub size: (NonZeroU32, NonZeroU32),
     /// Bytes from one row's start to the next.
     pub stride: NonZeroU32,
-    pub pixel: Pixel,
-    pub crop: Crop,
+    pub pixels: Pixels,
+    pub rotation: Rotation,
+    /// The part to fit. [`continuum_frame::Region::WHOLE`] is the frame.
+    pub part: continuum_frame::Region,
+}
+
+impl Framed {
+    /// `part` of a surface whose rows lie `stride` bytes apart.
+    pub fn of(surface: &SurfaceDesc, stride: NonZeroU32, part: continuum_frame::Region) -> Self {
+        Self { size: surface.size, stride, pixels: surface.pixels, rotation: surface.rotation, part }
+    }
+
+    /// The pixels the part covers: each edge at its nearest pixel boundary, and never less than one pixel. A
+    /// part made from pixel counts over the frame's size comes back as exactly those pixels.
+    fn covered(&self) -> Covered {
+        let edges = self.part.edges();
+        // an edge is 0 to 1 (`Region::new`), so each product is 0 to the extent
+        let at = |edge: f32, extent: NonZeroU32| (f64::from(edge) * f64::from(extent.get())).round() as u32;
+        let span = |low: f32, high: f32, extent: NonZeroU32| {
+            let from = at(low, extent).min(extent.get() - 1);
+            let until = at(high, extent).max(from + 1);
+            (from, NonZeroU32::MIN.saturating_add(until - from - 1))
+        };
+        let ((left, width), (top, height)) = (span(edges.left, edges.right, self.size.0), span(edges.top, edges.bottom, self.size.1));
+        Covered { left, top, width, height }
+    }
+}
+
+/// A part of a frame in its own pixels, from its top left.
+struct Covered {
+    left: u32,
+    top: u32,
+    width: NonZeroU32,
+    height: NonZeroU32,
 }
 
 /// A projector's normalization.
@@ -142,6 +158,8 @@ pub enum FitRefused {
     FittedShort { holds: usize, writes: usize },
     #[error("a fitting this large is not addressable")]
     TooLarge,
+    #[error("no fit kernel reads a {pixels:?} surface turned {rotation:?} yet")]
+    Layout { pixels: Pixels, rotation: Rotation },
 }
 
 /// One frame layout fitted to one target: made once, reused for every frame of that layout.
@@ -155,8 +173,12 @@ pub struct Fitting {
 
 impl Fitting {
     pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
-        let across = Taps::new(Axis { from: framed.crop.width, to: target.width }, target.filter);
-        let down = Taps::new(Axis { from: framed.crop.height, to: target.height }, target.filter);
+        let (Some(([red, green, blue], pixel)), Rotation::R0) = (plane(framed.pixels), framed.rotation) else {
+            return Err(FitRefused::Layout { pixels: framed.pixels, rotation: framed.rotation });
+        };
+        let part = framed.covered();
+        let across = Taps::new(Axis { from: part.width, to: target.width }, target.filter);
+        let down = Taps::new(Axis { from: part.height, to: target.height }, target.filter);
         // the tables, in words: each axis's spans then its weights, then the shades
         let shades = (0..3usize).flat_map(|channel| {
             let (mean, std) = (target.norm.mean[channel], target.norm.std[channel]);
@@ -172,13 +194,12 @@ impl Fitting {
         let across_weights = across.spans.len() * 2;
         let down_spans = across_weights + across.weights.len();
         let down_weights = down_spans + down.spans.len() * 2;
-        let [red, green, blue] = framed.pixel.order();
-        let (wide, rows, tall) = (target.width.get(), framed.crop.height.get(), target.height.get());
+        let (wide, rows, tall) = (target.width.get(), part.height.get(), target.height.get());
         let params = FitParams {
             stride: framed.stride.get(),
-            left: framed.crop.left,
-            top: framed.crop.top,
-            pixel: framed.pixel.bytes(),
+            left: part.left,
+            top: part.top,
+            pixel,
             red,
             green,
             blue,
@@ -201,9 +222,9 @@ impl Fitting {
             stored.copy_from_slice(&word.to_ne_bytes());
         }
         let working = regions.region(bytes(u64::from(wide) * u64::from(rows), 4)?)?;
-        // the last row it reads ends where its crop does, not at the row's stride
-        let last_row = u64::from(framed.crop.top) + u64::from(rows) - 1;
-        let row_end = (u64::from(framed.crop.left) + u64::from(framed.crop.width.get())) * u64::from(framed.pixel.bytes());
+        // the last row it reads ends where its part does, not at the row's stride
+        let last_row = u64::from(part.top) + u64::from(rows) - 1;
+        let row_end = (u64::from(part.left) + u64::from(part.width.get())) * u64::from(pixel);
         let reads = bytes(last_row * u64::from(framed.stride.get()) + row_end, 1)?;
         let writes = bytes(u64::from(wide) * u64::from(tall), 12)?;
         Ok(Self { params, tables, working, reads, writes })
@@ -275,11 +296,11 @@ mod tests {
     // size passes every sample through untouched, so each float is exactly its sample over 255.
     #[test]
     fn a_crop_at_its_own_size_is_its_samples() {
-        for pixel in [Pixel::Rgba8, Pixel::Bgra8] {
+        for pixels in [Pixels::Rgba8, Pixels::Bgra8] {
             let plain = Norm { mean: [0.0; 3], std: [1.0; 3] };
-            let case = Case { name: "its own size", frame: [64, 32], pixel, crop: [5, 9, 16, 8], to: [16, 8], filter: Filter::Bicubic, norm: plain, engine: 0 };
+            let case = Case { name: "its own size", frame: [64, 32], pixels, crop: [5, 9, 16, 8], to: [16, 8], filter: Filter::Bicubic, norm: plain, engine: 0 };
             let expected = (0..8u32).flat_map(|y| (0..16u32).flat_map(move |x| (0..3u32).map(move |c| (f32::from(proof::shade([x + 5, y + 9], c)) / 255.0).to_bits())));
-            assert!(proven(&Cpu, &case, 1).bits.into_iter().eq(expected), "{pixel:?}: the fitted crop is not the frame's own samples");
+            assert!(proven(&Cpu, &case, 1).bits.into_iter().eq(expected), "{pixels:?}: the fitted crop is not the frame's own samples");
         }
     }
 
@@ -302,6 +323,18 @@ mod tests {
         let Ok((fit, Ok(mut fitting), Ok(short), Ok(mut small), Ok(source))) = made else { panic!("test: setup refused") };
         assert!(matches!(fit.run(&Cpu, &short, &mut fitting, &mut small), Err(FitRefused::FrameShort { .. })));
         assert!(matches!(fit.run(&Cpu, &source, &mut fitting, &mut small), Err(FitRefused::FittedShort { .. })));
+    }
+
+    // what this catches: a two-plane or turned surface read as upright RGBA would feed the model luma as colour
+    // or a sideways image, with no error anywhere. A layout without a kernel is refused by name.
+    #[test]
+    fn a_layout_without_a_kernel_is_refused_by_name() {
+        use continuum_frame::{Matrix, Range, Siting, Stated, Yuv};
+        let Some((framed, target)) = CASES[0].layout() else { panic!("test: the case has a zero size") };
+        let yuv = Yuv { matrix: Matrix::Bt709, range: Range::Limited, siting: Siting::Left, stated: Stated::Reported };
+        for unread in [Framed { pixels: Pixels::Nv12(yuv), ..framed }, Framed { rotation: Rotation::R90, ..framed }] {
+            assert!(matches!(Fitting::new(&PAGES, unread, target), Err(FitRefused::Layout { .. })), "{unread:?} was fitted");
+        }
     }
 
     // what this catches: a device kernel drifting from the reference by even one bit, in any of the shapes a

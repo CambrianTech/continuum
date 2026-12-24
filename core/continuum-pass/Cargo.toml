@@ -15,6 +15,7 @@ required-features = ["validators"]
 
 [dependencies]
 continuum-blocks = { workspace = true } # the regions a pass reads and writes in place
+continuum-frame = { workspace = true } # what a frame is: its pixels, rotation and the part of it to fit
 bytemuck = { workspace = true } # a kernel's parameters travel as their own bytes
 thiserror = { workspace = true }
 continuum-host = { workspace = true } # the page a device addresses memory by
