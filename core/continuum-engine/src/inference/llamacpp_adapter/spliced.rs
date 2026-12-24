@@ -99,15 +99,6 @@ mod tests {
     use crate::inference::backends::persona_scheduler::HeldViews;
     use crate::inference::llamacpp_adapter::chat_turn::{parse_turn, tests::recorded, thinking_request, ParsedTurn};
 
-    /// Host memory for a test's blocks, a page per region at least.
-    struct Heap;
-
-    impl continuum_blocks::Regions for Heap {
-        fn region(&self, bytes: usize) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
-            continuum_blocks::Region::host(continuum_blocks::TierKind::Ram, bytes.next_multiple_of(4096), 4096)
-        }
-    }
-
     // what this catches: her prompt re-encoding her own turn. Sent whole after a generation of hers, her turn was
     // rendered from text without the reasoning the engine held (the template drops it before her last query), so her
     // next prompt diverged at `<think>` and everything from her last answer on was prefilled again (the M5, 2026-12-07,
@@ -140,7 +131,7 @@ mod tests {
                 let file = models_dir.join(format!("ggml-vocab-{vocab}.gguf"));
                 let Ok(model) = llama::Model::load_vocab(&file) else { panic!("{}", file.display()) };
                 let model = Arc::new(model);
-                let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(Heap)) else { panic!("her spans have a runtime") };
+                let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) else { panic!("her spans have a runtime") };
                 loaded.insert(vocab, (model, blocks));
             }
             let Some((model, blocks)) = loaded.get(vocab) else { panic!("{vocab} is loaded") };
@@ -226,7 +217,7 @@ mod tests {
         let Ok(ParsedTurn { text, tool_calls: Some(calls), .. }) = parse_turn(first, llama::Said::new(&recorded.written, &written), GenerationEnd::Finished) else {
             panic!("her recorded turn reads as a call")
         };
-        let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(Heap)) else { panic!("her spans have a runtime") };
+        let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) else { panic!("her spans have a runtime") };
         let act = crate::ai::RequestId::mint();
         let Ok(span) = blocks.generated(act, &written, 1) else { panic!("her span is held") };
         // a restart: her view saved her span as its ids, and restored it in their vocabulary

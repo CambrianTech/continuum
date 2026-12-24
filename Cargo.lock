@@ -3676,6 +3676,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-pass"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "continuum-blocks",
+ "continuum-host",
+ "metal 0.32.0",
+ "objc",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "continuum-perception"
 version = "0.1.0"
 dependencies = [

@@ -52,6 +52,7 @@ Built (`core/continuum-blocks`, the fork's persona storage):
 | Her recurrent state the same way: a switch is a pointer on hybrids too (Qwen3.6-35B-A3B: 3.16 ms to 0.01 ms) | fork `llama-persona-recurrent-storage.cpp`, `llama-persona-view.cpp` |
 | An OS-locked lease per running core | `continuum-blocks/src/instances.rs` |
 | The OS calls for a writable file mapping, per OS | `continuum-host` (`mod.rs` logic, `unix.rs`/`windows.rs` calls) |
+| A form made on the device where the block lies: `Kernel`, `Device`, `Pass`; the Metal and CPU adapters; `fit` (a frame to a projector's input) | `core/continuum-pass` |
 
 Built 2026-12-14 (F1): the board's disk axis per volume (`ResourceKind::Disk(Volume)`), the flash tier's scratch on
 each volume in placement order. Proposed: rate-ranked volumes, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, a mind's
@@ -258,6 +259,60 @@ of it, test counts unchanged; (2) `Block` carries it and every placement change 
 becomes a block whose device view is a form, so binding, unbinding and stopping never rebuild or free it outside the
 controller; (4) graph slots and recorded encode streams become forms of the step's block, kept per mind across a
 switch.
+
+### A form is made by a pass, where the block lies (Joel, 2026-12-24)
+
+"Anything with more than a short array" is made by pointer on the fastest hardware the node has, and the way it is
+made is written once. A block's forms are made from one another by a **pass** (`core/continuum-pass`): a kernel
+compiled once per device and run over regions in place. Nothing is decoded, encoded, hashed or copied to make a form,
+and on unified memory what the kernel wrote is already where its next reader looks.
+
+```rust
+pub trait Kernel { const NAME: &'static str; const BINDS: &'static [Access]; type Params: Pod; }  // apart from any device
+pub trait On<D: Device>: Kernel { const SOURCE: D::Source; }                                      // one line per device
+pub trait Device { type Source; type Compiled; fn compile(..); fn run(&self, scope: &Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
+pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a [&'a mut Region] }                     // read by many, or written alone
+```
+
+- The parent owns what every kernel needs: compiling once, binding regions in order, refusing a step that writes a
+  region others share or binds a written region twice, and running several steps as one submission so a form made in
+  two kernels costs one round trip to the device.
+- A device adapter holds only its calls. `metal.rs` views each region where it lies (`newBufferWithBytesNoCopy`);
+  `cpu.rs` runs a kernel as a function and is the reference every other adapter is checked against, bit for bit. A
+  discrete device is one more adapter over the same parent (Codex).
+- A kernel is its parameters, what it binds, and one `On` line beside each device's source.
+
+First kernel, `fit`: a frame made ready for a vision projector. It reproduces the engine's own preprocessing (the
+fork's `mtmd-image.cpp`: Pillow's two fixed-point resampling passes, then `(sample / 255 - mean) / std` in rows of
+interleaved floats) so the device's result is the same bytes the engine would have made. A crop is an offset into the
+frame; the per-axis tables are a few kilobytes made once per layout.
+
+Measured on the M5, 2026-12-24 (worktree at canary 4ccee9945a plus this crate; fork 48986cbee):
+
+| Frame to fitted | Engine's own resize and normalize, CPU, best of 20 | `fit` on Metal, median of 50 |
+|---|---|---|
+| 1280x720 to 896x504, bicubic | 3.20 ms | 0.56 ms |
+| 320x240 to 448x336, bicubic | 0.60 ms | 0.29 ms |
+| 613x409 crop of 1280x720 to 448x308 | 0.87 ms | 0.36 ms |
+| 640x480 to 224x224, bilinear | 0.48 ms | 0.28 ms |
+| 1920x1080 to 28x28 | 1.24 ms | 1.00 ms |
+
+All five are the engine's bytes exactly (the hash of its floats, in `fit/proof.rs`), on both adapters. The Metal
+column is `cargo run --release -p continuum-pass --features validators,metal --bin pass-fit`, beside a serving core; each
+run views four regions, submits once and waits, so about a quarter of a millisecond of it is the submission and not
+the kernel, and a small frame gains little from the kernel alone. The CPU adapter is a reference written for
+clarity (9.7 ms on the first row), not a tuned path. What the device path removes is everything before this stage:
+today a frame reaches the projector through a PNG encode, two base64 round trips, two hashes, a blob written and
+read, and a PNG decode, about 6.6 ms of CPU for a frame this size in a separate bench before the resize begins, and
+every hop a copy.
+
+Not built: a frame arriving as a device surface (`Backing::Device`, so a camera's or a renderer's texture is the
+block and its view is kept, not remade per run); the frame's other forms (luminance, edges, flow, a low mip that
+finds what changed before any fit is made) as kernels on this parent; the fitted region handed to the engine's
+projector with no copy (the fork takes a bitmap today); the RGBA to NV12 kernel in
+`continuum-live/src/live/video/metal_gpu_convert.rs` moved onto this parent and out of its renderer plugin; a pass
+run as a `Component` on its own worker. `Device::run` returns when the device has finished, which is right inside a
+worker and wrong anywhere a mind's step could wait on it.
 
 ## Links and transfers
 
@@ -1244,6 +1299,8 @@ otherwise her tokens travel and she is prefilled there, named as a cold start.
   (`test-persona-blocks --test-core`); a stop and restore at 30k and 130k restores in under 10 ms.
 - The pager: a captured horizon trace replayed, misses and moved bytes counted; a law changes only if it beats the
   current one on the same trace.
+- A pass: every device adapter makes the same bits as the CPU reference for every shape a block arrives in, and the
+  reference makes the engine's own bytes (`cargo test -p continuum-pass --features metal`, 6 s; timed per device by `pass-fit`).
 - Live: misses and bytes moved per hour, and `busy_permille` (THE-LANE-ON-SAGE.md).
 
 ## What the engines teach (read 2026-12-07)
