@@ -62,8 +62,9 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
         // on every failed checkpoint would learn to ignore it.
         GracefulStop::CannotAttest(why) => Err(format!(
             "the core answered system/shutdown with an error and could not attest a final \
-             checkpoint ({why}); this is a fault, not a first rollout — do not reboot until it \
-             is resolved"
+             checkpoint ({why}); this is a fault, not a first rollout. To restart from \
+             here: `continuum stop --engine`, preserve the outgoing checkpoints, and use \
+             `continuum checkpoint inspect` / `continuum checkpoint adopt` where recovery is needed"
         )),
     }
 }

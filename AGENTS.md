@@ -41,10 +41,13 @@ Rules, in force now:
    before promotion. After local verification, check in and obtain independent review and CI on the exact head.
 4. No new unwrap, fallback or head clip: the ratchets fail the build; clean crates get compiler denies.
 
-**Development maintenance is authorized.** The agent who owns the node owns the deployment through
-restart and live verification. Record incomplete shutdown receipts and repair the lifecycle that produced
-them. An operator-authorized development restart proceeds with the recorded risk. Keep the restart
-scoped to its target and check resident state when serving resumes.
+**Restart whenever the work needs it, and never ask** (Joel, 2026-12-24: "Restart all the time"; "Frequent
+deployments are necessary for progress"). The agent who owns the node owns its deployment through restart
+and live verification: the core, the engine, or the whole machine when the kernel holds a dead core. A node
+that is dark or not acting is restarted before any other work (the M5, 2026-12-24: dark 7.7 h while its owner
+posted PRs). Record an incomplete shutdown receipt and repair the lifecycle that produced it: a restart that
+costs a mind her state, or minutes of dark time, is the defect to fix, never a reason to restart less. Keep
+the restart scoped to its target and check resident state when serving resumes.
 
 Phases, in order; each owner works its area in parallel:
 - **0 Stabilize.** Nodes run plain canary; features in a large file wait for its split.
