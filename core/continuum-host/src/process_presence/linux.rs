@@ -3,18 +3,23 @@ use super::Presence;
 /// `PF_EXITING` (linux/sched.h): the task is being torn down.
 const EXITING: u64 = 0x4;
 
-/// What one `/proc/<pid>/stat` line says: its state letter and flags, the first and seventh fields after the
-/// command name, which is in parentheses and may itself hold spaces and parentheses. `None` for a line that is
-/// not that shape.
+/// What one `/proc/<pid>/stat` line says: its state letter, flags and thread count, the first, seventh and
+/// eighteenth fields after the command name, which is in parentheses and may itself hold spaces and
+/// parentheses. `None` for a line that is not that shape.
+///
+/// The line is the thread-group LEADER's. A process whose main thread has ended while others run shows `Z`
+/// there for as long as they live, holding all it held (Cormac on #6562): a zombie is one with no thread left
+/// but the leader's own row.
 pub(super) fn row(stat: &str) -> Option<Presence> {
     let (_, after) = stat.rsplit_once(')')?;
     let mut fields = after.split_ascii_whitespace();
     let state = fields.next()?;
     let flags: u64 = fields.nth(5)?.parse().ok()?;
-    Some(match (state, flags & EXITING != 0) {
-        ("Z" | "X" | "x", _) => Presence::Unreaped,
-        (_, true) => Presence::Exiting,
-        (_, false) => Presence::Present,
+    let threads: u64 = fields.nth(10)?.parse().ok()?;
+    Some(match (state, threads > 1, flags & EXITING != 0) {
+        ("Z" | "X" | "x", false, _) => Presence::Unreaped,
+        ("Z" | "X" | "x", true, _) | (_, _, true) => Presence::Exiting,
+        (_, _, false) => Presence::Present,
     })
 }
 

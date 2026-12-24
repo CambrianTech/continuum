@@ -25,7 +25,8 @@ pub enum Presence {
     Unreaped,
     /// POSITIVELY absent: the kernel said no such process.
     Absent,
-    /// The kernel could not answer either way. Never read as absence.
+    /// The kernel could not answer either way. Never read as absence: on an OS this crate has no read for, every
+    /// pid is this, and whoever waits on one being gone waits until someone who can tell says so.
     Unreadable,
 }
 
@@ -106,15 +107,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_stat_line_is_read_after_its_command_name() {
-        for (line, says) in [
-            ("42 (core) S 1 42 42 0 -1 4194304 100 0", Some(Presence::Present)),
-            ("42 (a) b) Z) R 1 42 42 0 -1 4194304 100 0", Some(Presence::Present)),
-            ("42 (core) Z 1 42 42 0 -1 4194308 100 0", Some(Presence::Unreaped)),
-            ("42 (core) D 1 42 42 0 -1 4194308 100 0", Some(Presence::Exiting)),
-            ("42 (core) S 1 42", None),
-            ("", None),
+        // after the name: state ppid pgrp session tty tpgid flags, ten counters and priorities, then threads
+        const REST: &str = "0 0 0 0 0 0 0 0 20 0";
+        for (head, threads, says) in [
+            ("42 (core) S 1 42 42 0 -1 4194304", 9, Some(Presence::Present)),
+            ("42 (a) b) Z) R 1 42 42 0 -1 4194304", 1, Some(Presence::Present)),
+            ("42 (core) Z 1 42 42 0 -1 4194308", 1, Some(Presence::Unreaped)),
+            ("42 (core) Z 1 42 42 0 -1 4194308", 3, Some(Presence::Exiting)), // the leader ended, its threads run
+            ("42 (core) D 1 42 42 0 -1 4194308", 9, Some(Presence::Exiting)),
+            ("42 (core) S 1 42", 1, None),
+            ("", 1, None),
         ] {
-            assert_eq!(os::row(line), says, "{line}");
+            let line = if says.is_some() { format!("{head} {REST} {threads} 0") } else { head.to_owned() };
+            assert_eq!(os::row(&line), says, "{line}");
         }
     }
 }

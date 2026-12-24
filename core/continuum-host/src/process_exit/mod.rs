@@ -28,6 +28,12 @@ pub enum Unobservable {
     Refused { pid: u32, error: String },
     /// The thread watching for the exit ended without an answer.
     WatcherLost { pid: u32 },
+    /// The process had already begun to exit when the watch was asked for, and the kernel has not finished with
+    /// it: it still holds what it held. The kernel binds no watch to a teardown already begun (macOS answers
+    /// `ESRCH`, as for no process at all), so there is no event to give.
+    HeldInExit { pid: u32 },
+    /// No watch could be bound and the kernel would not say what holds the pid.
+    Unreadable { pid: u32 },
 }
 
 impl std::fmt::Display for Unobservable {
@@ -36,6 +42,8 @@ impl std::fmt::Display for Unobservable {
             Self::Unsupported => f.write_str("this OS offers no process-exit event to wait on"),
             Self::Refused { pid, error } => write!(f, "the kernel refused to watch pid {pid}'s exit: {error}"),
             Self::WatcherLost { pid } => write!(f, "the watcher of pid {pid}'s exit ended without an answer"),
+            Self::HeldInExit { pid } => write!(f, "pid {pid} has begun to exit and the kernel has not finished with it; it gives no event for that"),
+            Self::Unreadable { pid } => write!(f, "no exit watch could be bound to pid {pid} and the kernel would not say what holds it"),
         }
     }
 }
@@ -44,9 +52,32 @@ impl std::error::Error for Unobservable {}
 
 /// Why an OS adapter armed no watch.
 pub(super) enum Armless {
-    /// No process holds the pid: the process it named has exited.
+    /// The kernel knows no process to watch at this pid. Not yet proof of exit: see [`unwatched`].
     AlreadyExited,
     Unobservable(Unobservable),
+}
+
+/// What "no process to watch" means once the kernel has said what it holds of the pid. Measured on the M5
+/// 2026-12-24: macOS refuses a watch with `ESRCH` alike for a process it is still tearing down, a zombie and
+/// an absent pid, and only the first of those still holds anything. Exit is proven only by the kernel holding
+/// nothing: a process listed as running at a pid no watch would bind to is not explained, so not an exit
+/// (Codex on #6562); the caller's next identity read tells a reused pid from the same process.
+fn unwatched(pid: u32, held: crate::process_presence::Presence) -> Result<(), Unobservable> {
+    use crate::process_presence::Presence;
+    match held {
+        Presence::Unreaped | Presence::Absent => Ok(()),
+        Presence::Exiting => Err(Unobservable::HeldInExit { pid }),
+        Presence::Present => Err(Unobservable::Refused { pid, error: "the kernel lists a running process there and bound no watch to it".into() }),
+        Presence::Unreadable => Err(Unobservable::Unreadable { pid }),
+    }
+}
+
+/// An adapter's refusal as its caller reads it: `Ok` when the process has exited.
+fn settled(pid: u32, armless: Armless) -> Result<(), Unobservable> {
+    match armless {
+        Armless::AlreadyExited => unwatched(pid, crate::process_presence::kernel_says(pid)),
+        Armless::Unobservable(why) => Err(why),
+    }
 }
 
 /// An exit watch armed on ONE process: the kernel binding (macOS kqueue registration, Linux pidfd, Windows
@@ -72,9 +103,9 @@ pub enum ArmRefusal {
 /// binding is acquired first, without blocking, THEN `is_expected` runs, so a true answer proves the binding is
 /// that process even if the pid is reused the next instant (Codex on #6099).
 pub fn arm(pid: u32, is_expected: impl FnOnce() -> bool) -> Result<ArmedExit, ArmRefusal> {
-    let armed = os::arm(pid).map_err(|armless| match armless {
-        Armless::AlreadyExited => ArmRefusal::AlreadyExited,
-        Armless::Unobservable(why) => ArmRefusal::Unobservable(why),
+    let armed = os::arm(pid).map_err(|armless| match settled(pid, armless) {
+        Ok(()) => ArmRefusal::AlreadyExited,
+        Err(why) => ArmRefusal::Unobservable(why),
     })?;
     if !is_expected() {
         return Err(ArmRefusal::NotThatProcess);
@@ -121,8 +152,10 @@ impl ArmedExit {
 pub async fn exited(pid: u32) -> ExitObserved {
     match os::arm(pid) {
         Ok(armed) => ArmedExit { pid, armed }.exited().await,
-        Err(Armless::AlreadyExited) => ExitObserved::Exited,
-        Err(Armless::Unobservable(why)) => ExitObserved::Unobservable(why),
+        Err(armless) => match settled(pid, armless) {
+            Ok(()) => ExitObserved::Exited,
+            Err(why) => ExitObserved::Unobservable(why),
+        },
     }
 }
 
@@ -179,5 +212,18 @@ mod tests {
     #[tokio::test]
     async fn an_absent_pid_has_already_exited() {
         assert_eq!(exited(u32::MAX >> 2).await, ExitObserved::Exited);
+    }
+
+    // what this catches: a refused watch read as an exit. macOS refuses alike for a process it is still tearing
+    // down, a zombie and an absent pid (measured on the M5 2026-12-24); the first still holds its memory, so an
+    // engine retired on that answer would be replaced while its predecessor's memory was still held.
+    #[test]
+    fn a_refused_watch_is_an_exit_only_when_the_kernel_holds_nothing_of_that_process() {
+        use crate::process_presence::Presence;
+        assert_eq!(unwatched(7, Presence::Absent), Ok(()));
+        assert_eq!(unwatched(7, Presence::Unreaped), Ok(()));
+        assert!(matches!(unwatched(7, Presence::Present), Err(Unobservable::Refused { pid: 7, .. })), "running, unwatched: unexplained");
+        assert_eq!(unwatched(7, Presence::Exiting), Err(Unobservable::HeldInExit { pid: 7 }));
+        assert_eq!(unwatched(7, Presence::Unreadable), Err(Unobservable::Unreadable { pid: 7 }));
     }
 }
