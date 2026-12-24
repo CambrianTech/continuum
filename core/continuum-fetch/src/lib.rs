@@ -1,8 +1,7 @@
 //! Verified fetch: one owner for bringing bytes from a host onto this node.
 //!
 //! - [`Downloader`]: streams a URL to a temporary file, hashes it as it lands, and places it
-//!   only when its sha256 matches; a resumable, verified download. [`RangedFetch`] brings a
-//!   large file down as several concurrent ranges, resumable chunk by chunk.
+//!   only when its sha256 matches; a resumable, verified download.
 //! - [`rate_limit`]: the host's own rate-limit headers read once (`Retry-After`,
 //!   `X-RateLimit-*`), so every caller waits exactly as told.
 //!
@@ -11,7 +10,5 @@
 
 pub mod downloader;
 pub mod rate_limit;
-pub mod ranged;
 
 pub use downloader::{DownloadError, Downloader, NoopProgress, ProgressSink};
-pub use ranged::RangedFetch;
