@@ -70,7 +70,7 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
     let id = format!("{}_{}", prefix::<W>(), call.request.request_id.as_uuid().simple());
     call.request.external = external;
     // Recorded or refused: an agent's call is never served outside the one capture.
-    let mut lease = match crate::session::record(W::NAME, &call.request) {
+    let mut lease = match crate::session::record(W::NAME, &call) {
         Ok(lease) => lease,
         Err(unavailable) => return capture_refused::<W>(&unavailable),
     };
@@ -78,7 +78,7 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
         // Abandoned: the generation is dropped (the engine's cancellation path) and so is the
         // lease, which records the call as cancelled.
         let outcome = tokio::select! {
-            outcome = route::generate(&adapter, call.request) => outcome,
+            outcome = route::generate(&adapter, call) => outcome,
             () = abandoned.raised() => return refuse::<W>(StatusCode::SERVICE_UNAVAILABLE, ErrorKind::Engine, STOPPING),
         };
         crate::session::settle(&mut lease, &outcome);
@@ -93,7 +93,7 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
     // The body owns the generation and its lease: the agent leaving drops both (`answer`).
     let (chunks, received) = tokio::sync::mpsc::unbounded_channel();
     let generation = async move {
-        let outcome = route::stream(&adapter, call.request, chunks).await;
+        let outcome = route::stream(&adapter, call, chunks).await;
         crate::session::settle(&mut lease, &outcome);
         outcome
     };
