@@ -103,6 +103,9 @@ pub(super) enum Holder {
     /// An unkeyed turn under a fresh id: never said, so its writer is never claimed (Codex on #6318
     /// at 707e72c05: each one-off held a writer forever and every driver start said it cold again).
     OneOff,
+    /// An external session's blocks: kept between its calls under this basis, and never said on the node, since no
+    /// mind's composer holds scales against them and nothing of it survives a restart.
+    External,
 }
 
 impl Basis {

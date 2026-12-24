@@ -8,7 +8,7 @@ use continuum_flow::Outbox;
 use tokio::sync::oneshot;
 
 use super::super::Records;
-use super::{emit, record, report, transition, Driver, Suspended, Tenure, TokenEvent, Turn, TurnError};
+use super::{emit, record, report, transition, Driver, Suspended, TokenEvent, Turn, TurnError};
 
 /// A stop's suspend, awaiting its acknowledgement.
 pub(super) struct Stop {
@@ -86,8 +86,8 @@ impl Driver<'_, '_> {
     /// A resident's answered `turn`: her blocks end with its generation now, so an act that follows it appends after it
     /// (`History::follows`), across a swap and a restart alike.
     fn mark_answered(&mut self, turn: &Turn) {
-        if turn.tenure() == Tenure::OneOff {
-            return; // a one-off's blocks are released with its turn: nothing follows it
+        if !turn.tenure().resident() {
+            return; // only a resident's act is followed (`Prompt::After`): a one-off's blocks end with it, a session resends whole
         }
         let request = turn.req.request;
         match self.ending_mind(turn) {
@@ -102,7 +102,7 @@ impl Driver<'_, '_> {
     /// handed over was that turn's, past where her next prompt diverged.
     fn withdraw_view(&mut self, turn: &Turn) {
         let Some(end) = turn.boundaries.view else { return };
-        if turn.tenure() == Tenure::OneOff || !turn.spent.advanced_view {
+        if !turn.tenure().resident() || !turn.spent.advanced_view {
             return;
         }
         if let Some(her) = self.ending_mind(turn) {

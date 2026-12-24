@@ -208,7 +208,7 @@ impl Driver<'_, '_> {
     /// is never resumed, and a turn whose rung was refused takes no more.
     fn rung_due(&mut self, turn: &Turn, end: usize, since: std::time::Duration) -> bool {
         self.model.has_recurrent_state()
-            && turn.tenure() == Tenure::Resident
+            && turn.tenure().kept()
             && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs.refused()))
     }
 

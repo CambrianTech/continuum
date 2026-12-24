@@ -108,21 +108,39 @@ type Mind = PersonaUnit<Blocks, History, Basis, (), Tenure>;
 /// Her parts, as the active mind's record is changed in place.
 type Parts = PersonaParts<Blocks, History, Basis, (), Tenure>;
 
-/// How long she stays: a resident is parked between turns and preserved at a stop; a one-off (no
-/// persona) is dropped, blocks and all, when her turn ends.
+/// How long she stays: a resident is parked between turns and preserved at a stop; an external session
+/// (DRIVER-GATEWAY.md, "G2") is parked between its calls so the next one prefills only what changed, and is nothing
+/// more (never preserved, hosted, learned from or given a view: evicted, or after a restart, its next call starts
+/// cold); a one-off (no persona, no session) is dropped, blocks and all, when her turn ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tenure {
     Resident,
+    External,
     OneOff,
+}
+
+impl Tenure {
+    /// Whether her blocks outlive her turn: what parks her between turns and makes her prefill resumable.
+    fn kept(self) -> bool {
+        match self {
+            Self::Resident | Self::External => true,
+            Self::OneOff => false,
+        }
+    }
+
+    /// Whether this is a resident's act. Everything a mind is owed (learning, a view, fairness among minds, her
+    /// footprint under her name, a place in the run's account of minds) asks this, never "not a one-off".
+    fn resident(self) -> bool {
+        self == Self::Resident
+    }
 }
 
 impl From<super::TurnStream> for Tenure {
     fn from(stream: super::TurnStream) -> Self {
         match stream {
             super::TurnStream::Resident(_) => Self::Resident,
-            // An external session is not yet kept across calls: until the driver holds its context under its key
-            // (DRIVER-GATEWAY.md G2, the next slice) each of its calls runs and ends as a one-off, as it does today.
-            super::TurnStream::External(_) | super::TurnStream::OneOff => Self::OneOff,
+            super::TurnStream::External(_) => Self::External,
+            super::TurnStream::OneOff => Self::OneOff,
         }
     }
 }
@@ -179,7 +197,12 @@ fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis) -> reuse::Decision {
 }
 
 fn resident(her: &Mind) -> bool {
-    her.parts().decode == Tenure::Resident
+    her.parts().decode.resident()
+}
+
+/// Whether her blocks are kept past her turn (a resident's, or an external session's).
+fn kept(her: &Mind) -> bool {
+    her.parts().decode.kept()
 }
 
 /// The driver's state: the model, the one engine over the one context, and every mind not active.
