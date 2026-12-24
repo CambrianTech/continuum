@@ -154,12 +154,16 @@ fn down(bound: Bound<'_>) -> Result<(), Refused> {
         return Err(malformed());
     }
     let fitted: &mut [f32] = bytemuck::try_cast_slice_mut(&mut *bound.writes[0]).map_err(|_| malformed())?;
+    let (step, plane) = (p.fitted.step as usize, p.fitted.plane as usize);
     let mut sums = vec![0i32; wide * 4];
-    for (row, fitted) in fitted.chunks_exact_mut(wide * 3).take(p.tall as usize).enumerate() {
+    for row in 0..p.tall as usize {
         summed(&mut sums, working, axis.taps(row), HALF).ok_or_else(malformed)?;
-        for (stored, sums) in fitted.chunks_exact_mut(3).zip(sums.chunks_exact(4)) {
-            for (channel, stored) in stored.iter_mut().enumerate() {
-                *stored = f32::from_bits(shades[channel * 256 + usize::from(settle(sums[channel], PRECISION_BITS))] as u32);
+        for (column, sums) in sums.chunks_exact(4).enumerate() {
+            // a working pixel is red, green, blue and a byte nothing reads
+            let &[red, green, blue, _] = sums else { return Err(malformed()) };
+            for (channel, sum) in [red, green, blue].into_iter().enumerate() {
+                let stored = fitted.get_mut((row * wide + column) * step + channel * plane).ok_or_else(malformed)?;
+                *stored = f32::from_bits(shades[channel * 256 + usize::from(settle(sum, PRECISION_BITS))] as u32);
             }
         }
     }
@@ -172,7 +176,8 @@ fn down_planes(bound: Bound<'_>) -> Result<(), Refused> {
     let working = bound.reads[0];
     let (luma, chroma) = (Axis::of(tables, p.luma), Axis::of(tables, p.chroma));
     // the matrix is a row of four words for each of the three colours a pixel stores
-    let (matrix, shades) = (&tables[p.matrix as usize..], &tables[p.shades as usize..]);
+    let matrix = tables.get(p.matrix as usize..).and_then(|from| from.first_chunk::<12>()).ok_or_else(malformed)?;
+    let shades = &tables[p.shades as usize..];
     let (wide, v_channel) = (p.wide as usize, p.v_channel as usize);
     if wide == 0 || v_channel >= 4 {
         return Err(malformed());
@@ -182,8 +187,9 @@ fn down_planes(bound: Bound<'_>) -> Result<(), Refused> {
     // where the surface interleaves U and V they share working rows, and one sum serves both
     let shared = p.v_rows == p.u_rows;
     let fitted: &mut [f32] = bytemuck::try_cast_slice_mut(&mut *bound.writes[0]).map_err(|_| malformed())?;
+    let (step, plane) = (p.fitted.step as usize, p.fitted.plane as usize);
     let mut sums = [(); 3].map(|()| vec![0i32; wide * 4]);
-    for (row, fitted) in fitted.chunks_exact_mut(wide * 3).take(p.tall as usize).enumerate() {
+    for row in 0..p.tall as usize {
         let (luma, chroma) = (luma.taps(row), chroma.taps(row));
         let [of_y, of_u, of_v] = &mut sums;
         summed(of_y, working, luma, FINE_HALF).ok_or_else(malformed)?;
@@ -192,10 +198,11 @@ fn down_planes(bound: Bound<'_>) -> Result<(), Refused> {
             summed(of_v, v_rows, chroma, FINE_HALF).ok_or_else(malformed)?;
         }
         let of_v = if shared { &*of_u } else { &*of_v };
-        for (out, stored) in fitted.chunks_exact_mut(3).enumerate() {
+        for out in 0..wide {
             let yuv = [fine(of_y[out * 4]), fine(of_u[out * 4]), fine(of_v[out * 4 + v_channel])];
-            for ((channel, stored), row) in stored.iter_mut().enumerate().zip(matrix.chunks_exact(4)) {
-                *stored = f32::from_bits(shades[channel * 256 + usize::from(coloured(row, yuv))] as u32);
+            for (channel, weights) in matrix.chunks_exact(4).enumerate() {
+                let stored = fitted.get_mut((row * wide + out) * step + channel * plane).ok_or_else(malformed)?;
+                *stored = f32::from_bits(shades[channel * 256 + usize::from(coloured(weights, yuv))] as u32);
             }
         }
     }
