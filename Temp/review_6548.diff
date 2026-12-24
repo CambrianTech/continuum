@@ -1,0 +1,224 @@
+diff --git a/core/continuum-gateway/src/need.rs b/core/continuum-gateway/src/need.rs
+index 98f4954b70..a75271a249 100644
+--- a/core/continuum-gateway/src/need.rs
++++ b/core/continuum-gateway/src/need.rs
+@@ -27,15 +27,15 @@ mod tests {
+     use std::sync::Arc;
+     use tokio::sync::{mpsc, watch};
+ 
+-    fn decoded<W: Wire>(body: Value) -> TextGenerationRequest {
++    fn decoded<W: Wire>(body: Value) -> crate::wire::Call {
+         match W::decode(body) {
+-            Ok(call) => call.request,
++            Ok(call) => call,
+             Err(refused) => panic!("test: {} refused its body: {}", W::NAME, refused.0),
+         }
+     }
+ 
+     /// The same two moments in every format: someone spoke, and an agent carries its tool's result back.
+-    fn calls() -> [(TextGenerationRequest, Urgency); 6] {
++    fn calls() -> [(crate::wire::Call, Urgency); 6] {
+         [
+             (decoded::<Anthropic>(json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})), Urgency::Urgent),
+             (decoded::<Chat>(json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]})), Urgency::Urgent),
+diff --git a/core/continuum-gateway/src/route.rs b/core/continuum-gateway/src/route.rs
+index e59acc6e60..d5e96ef65f 100644
+--- a/core/continuum-gateway/src/route.rs
++++ b/core/continuum-gateway/src/route.rs
+@@ -4,7 +4,7 @@
+ use std::sync::Arc;
+ 
+ use continuum_engine::ai::adapter::{GenerationChunk, InferenceDevice};
+-use continuum_engine::ai::{AIProviderAdapter, TextGenerationRequest, TextGenerationResponse};
++use continuum_engine::ai::{AIProviderAdapter, TextGenerationResponse};
+ use continuum_engine::inference::need::with_urgency;
+ 
+ /// Why a call could not be served, as the status an agent understands.
+@@ -45,24 +45,18 @@ fn served_models_of(registry: &continuum_engine::ai::AdapterRegistry) -> Vec<Str
+     models
+ }
+ 
+-/// An external client's request passes through with no think term of ours: the model's own
+-/// default, the client's body deciding.
+-pub(crate) fn passthrough() -> continuum_engine::ai::types::DispatchTerms {
+-    continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault)
+-}
+-
+ /// Generate the whole answer.
+-pub(crate) async fn generate(adapter: &Arc<dyn AIProviderAdapter>, request: TextGenerationRequest) -> Result<TextGenerationResponse, RouteError> {
+-    let need = crate::need::of(&request);
+-    with_urgency(need, adapter.generate_under(request, passthrough())).await.map_err(|e| RouteError::Engine(e.to_string()))
++pub(crate) async fn generate(adapter: &Arc<dyn AIProviderAdapter>, call: crate::wire::Call) -> Result<TextGenerationResponse, RouteError> {
++    let need = crate::need::of(&call.request);
++    with_urgency(need, adapter.generate_under(call.request, call.terms)).await.map_err(|e| RouteError::Engine(e.to_string()))
+ }
+ 
+ /// Generate, sending each chunk to `sink` as the engine decodes it.
+ pub(crate) async fn stream(
+     adapter: &Arc<dyn AIProviderAdapter>,
+-    request: TextGenerationRequest,
++    call: crate::wire::Call,
+     sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
+ ) -> Result<TextGenerationResponse, RouteError> {
+-    let need = crate::need::of(&request);
+-    with_urgency(need, adapter.generate_admitted(request, passthrough(), sink)).await.map_err(|e| RouteError::Engine(e.to_string()))
++    let need = crate::need::of(&call.request);
++    with_urgency(need, adapter.generate_admitted(call.request, call.terms, sink)).await.map_err(|e| RouteError::Engine(e.to_string()))
+ }
+diff --git a/core/continuum-gateway/src/server.rs b/core/continuum-gateway/src/server.rs
+index 7972437612..53171b790c 100644
+--- a/core/continuum-gateway/src/server.rs
++++ b/core/continuum-gateway/src/server.rs
+@@ -70,7 +70,7 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
+     let id = format!("{}_{}", prefix::<W>(), call.request.request_id.as_uuid().simple());
+     call.request.external = external;
+     // Recorded or refused: an agent's call is never served outside the one capture.
+-    let mut lease = match crate::session::record(W::NAME, &call.request) {
++    let mut lease = match crate::session::record(W::NAME, &call) {
+         Ok(lease) => lease,
+         Err(unavailable) => return capture_refused::<W>(&unavailable),
+     };
+@@ -78,7 +78,7 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
+         // Abandoned: the generation is dropped (the engine's cancellation path) and so is the
+         // lease, which records the call as cancelled.
+         let outcome = tokio::select! {
+-            outcome = route::generate(&adapter, call.request) => outcome,
++            outcome = route::generate(&adapter, call) => outcome,
+             () = abandoned.raised() => return refuse::<W>(StatusCode::SERVICE_UNAVAILABLE, ErrorKind::Engine, STOPPING),
+         };
+         crate::session::settle(&mut lease, &outcome);
+@@ -93,7 +93,7 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
+     // The body owns the generation and its lease: the agent leaving drops both (`answer`).
+     let (chunks, received) = tokio::sync::mpsc::unbounded_channel();
+     let generation = async move {
+-        let outcome = route::stream(&adapter, call.request, chunks).await;
++        let outcome = route::stream(&adapter, call, chunks).await;
+         crate::session::settle(&mut lease, &outcome);
+         outcome
+     };
+diff --git a/core/continuum-gateway/src/session.rs b/core/continuum-gateway/src/session.rs
+index ae8a00bdd2..136daa6ffe 100644
+--- a/core/continuum-gateway/src/session.rs
++++ b/core/continuum-gateway/src/session.rs
+@@ -44,7 +44,8 @@ impl std::fmt::Display for CaptureUnavailable {
+ 
+ /// Start recording one call of `session` through the node's capture writer. A call that
+ /// cannot be recorded is refused, said in a probe and to the agent.
+-pub(crate) fn record(wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
++pub(crate) fn record(wire: &'static str, input: &crate::wire::Call) -> Result<CaptureLease, CaptureUnavailable> {
++    let request = &input.request;
+     let session = session_of(request);
+     let refuse = |why: Unrecordable| {
+         continuum_base::probe!(class = "gateway.capture_unavailable", session = %session, why = ?why, "this agent call is refused: it cannot be recorded");
+@@ -64,7 +65,7 @@ pub(crate) fn record(wire: &'static str, request: &TextGenerationRequest) -> Res
+         cause_root: None,
+         replay_of: None,
+         thread: None,
+-        terms: continuum_capture::prompt_capture::CapturedTerms::of(&crate::route::passthrough()),
++        terms: continuum_capture::prompt_capture::CapturedTerms::of(&input.terms),
+     };
+     let lease = CaptureLease::start(sink, &call, request);
+     match lease.cursor() {
+@@ -123,7 +124,10 @@ mod tests {
+     // starts no capture writer, so the call is refused.
+     #[test]
+     fn a_call_no_writer_can_record_is_refused() {
+-        let call = request("You are a coder.", &[("user", "fix median")]);
++        use crate::wire::Wire;
++        let call = crate::wire::chat::Chat::decode(serde_json::json!({
++            "model":"m","messages":[{"role":"user","content":"hi"}]
++        })).expect("valid chat request");
+         let Err(unavailable) = record("openai_chat", &call) else {
+             panic!("test: a call with no capture writer must be refused");
+         };
+diff --git a/core/continuum-gateway/src/wire/chat.rs b/core/continuum-gateway/src/wire/chat.rs
+index b7d2fad566..7642d56ad9 100644
+--- a/core/continuum-gateway/src/wire/chat.rs
++++ b/core/continuum-gateway/src/wire/chat.rs
+@@ -3,7 +3,7 @@
+ use super::decode::{self, present};
+ use super::{event, place_system, stopped_for_tools, text_of, tool_calls, BadRequest, Call, ErrorKind, Finish, Frame, Wire};
+ use continuum_engine::ai::adapter::GenerationChunk;
+-use continuum_engine::ai::types::ImageInput;
++use continuum_engine::ai::types::{ImageInput, Think, ThinkBudget};
+ use continuum_engine::ai::{ChatMessage, ContentPart, MessageContent, NativeToolSpec, TextGenerationRequest, TextGenerationResponse, ToolChoice};
+ use serde_json::{json, Value};
+ 
+@@ -41,7 +41,22 @@ impl Wire for Chat {
+             ..TextGenerationRequest::mint(Vec::new())
+         };
+         decode::sampling(&body, &mut request)?;
+-        Call::new(request, decode::streamed(&body)?)
++        let mut call = Call::new(request, decode::streamed(&body)?)?;
++        if let Some(options) = present(&body, "chat_template_kwargs") {
++            if !options.is_object() {
++                return Err(BadRequest("chat_template_kwargs must be an object".into()));
++            }
++            if let Some(value) = present(options, "enable_thinking") {
++                // The native template enables thinking by default. Only an explicit
++                // false closes it. Output formatting does not change this decision.
++                match value.as_bool() {
++                    Some(false) => call.terms.think = Think::Budget(ThinkBudget(0)),
++                    Some(true) => {}
++                    None => return Err(BadRequest("chat_template_kwargs.enable_thinking must be a boolean".into())),
++                }
++            }
++        }
++        Ok(call)
+     }
+ 
+     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {
+diff --git a/core/continuum-gateway/src/wire/mod.rs b/core/continuum-gateway/src/wire/mod.rs
+index 3662bf15cd..84fd3a4aa6 100644
+--- a/core/continuum-gateway/src/wire/mod.rs
++++ b/core/continuum-gateway/src/wire/mod.rs
+@@ -13,16 +13,18 @@ use continuum_engine::ai::adapter::GenerationChunk;
+ use continuum_engine::ai::{ChatMessage, ContentPart, FinishReason, MessageContent, TextGenerationRequest, TextGenerationResponse};
+ use serde_json::Value;
+ 
+-/// One decoded call: the engine's request, and whether the agent wants it streamed.
++/// Capture and both response paths share the terms decoded with this request.
+ pub(crate) struct Call {
+     pub request: TextGenerationRequest,
+     pub stream: bool,
++    pub terms: continuum_engine::ai::types::DispatchTerms,
+ }
+ 
+ impl Call {
+     fn new(request: TextGenerationRequest, stream: bool) -> Result<Self, BadRequest> {
+         request.validate_tool_choice().map_err(|reason| BadRequest(reason.to_string()))?;
+-        Ok(Self { request, stream })
++        let terms = continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault);
++        Ok(Self { request, stream, terms })
+     }
+ }
+ 
+diff --git a/core/continuum-gateway/src/wire/tests.rs b/core/continuum-gateway/src/wire/tests.rs
+index 751fc9259d..cf6f87f19b 100644
+--- a/core/continuum-gateway/src/wire/tests.rs
++++ b/core/continuum-gateway/src/wire/tests.rs
+@@ -309,3 +309,24 @@ fn forced_calls_require_an_unambiguous_target() {
+     assert!(decode(json!([tool]), named("read")).is_ok());
+     assert!(decode(json!([tool]), named("unknown")).is_err());
+ }
++
++#[test]
++fn chat_carries_the_clients_thinking_choice() {
++    use continuum_engine::ai::types::{Think, ThinkBudget};
++    for stream in [false, true] {
++        let body = json!({"model":"m","messages":[{"role":"user","content":"hi"}],"stream":stream});
++        for (value, expected) in [(json!(false), Think::Budget(ThinkBudget(0))), (json!(true), Think::ModelDefault), (Value::Null, Think::ModelDefault)] {
++            let mut request = body.clone();
++            request["chat_template_kwargs"] = json!({"enable_thinking":value});
++            let call = Chat::decode(request).expect("valid thinking option");
++            assert_eq!(call.terms.think, expected);
++            assert_eq!(call.stream, stream);
++        }
++        assert_eq!(Chat::decode(body.clone()).expect("default").terms.think, Think::ModelDefault);
++        for invalid in [json!(false), json!({"enable_thinking":"false"}), json!({"enable_thinking":0})] {
++            let mut request = body.clone();
++            request["chat_template_kwargs"] = invalid;
++            assert!(Chat::decode(request).is_err());
++        }
++    }
++}
