@@ -399,6 +399,14 @@ pub async fn install_supervisor<STOP, StopFut, UP, UpFut>(
     injections: super::SupervisorInjections,
     _stop_core: STOP,
     _up: UP,
-) -> Result<ArmReport, ArmError> {
+) -> Result<ArmReport, ArmError>
+where
+    // the save-rail closures are not this OS's, but their types must still be nameable: with no bound the
+    // caller's `StopFut` and `UpFut` cannot be inferred and the Windows binary does not compile
+    STOP: FnOnce() -> StopFut,
+    StopFut: std::future::Future<Output = Result<(), ArmError>>,
+    UP: Fn() -> UpFut,
+    UpFut: std::future::Future<Output = bool>,
+{
     install_supervisor_arm(check_only, injections.judge).await
 }
