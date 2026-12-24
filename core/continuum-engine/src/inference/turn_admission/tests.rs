@@ -176,7 +176,7 @@
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
         let root = format!("http://{}", listener.local_addr().expect("test: addr"));
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let pool = crate::inference::slots::directory().ensure_pool(&root, 2);
+        let pool = crate::inference::slots::directory().fresh_pool(&root, 2);
         assert!(crate::inference::slots::directory()
             .negotiate_page_admission(&root, &pool, None, None).await,
             "this fixture advertises the legacy paging protocol");
