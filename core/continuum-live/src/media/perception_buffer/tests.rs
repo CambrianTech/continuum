@@ -551,3 +551,64 @@
             "warm reopens after the in-flight one finishes"
         );
     }
+
+    fn camera(slots: u8) -> crate::media::frame_fixture::Camera {
+        let size = std::num::NonZeroU32::new(16).zip(std::num::NonZeroU32::new(12)).unwrap();
+        crate::media::frame_fixture::Camera::new(continuum_frame::SourceId(1), size, slots).unwrap()
+    }
+
+    fn shot(camera: &mut crate::media::frame_fixture::Camera, seq: u64, luma: u8) -> MediaFrame {
+        MediaFrame::from_planes(camera.shoot(seq, luma).unwrap(), uuid::Uuid::from_u128(12), "camera")
+    }
+
+    // what this catches: a window of history pinning the producer's slots. Only a source's newest frame
+    // holds its planes; the frame it replaces keeps the thumbnail it warmed and gives its hold back, so a
+    // two-slot camera keeps writing while the buffer's ring fills; and a cold cell of a frame whose planes
+    // are gone is an error by name, never an empty image.
+    #[tokio::test]
+    async fn only_the_newest_frame_holds_planes_and_a_superseded_one_keeps_what_it_warmed() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let compute = SharedCompute::new();
+        let mut camera = camera(2);
+        let first = shot(&mut camera, 1, 235);
+        let first_id = first.planes().unwrap().frame().desc.id;
+        buffer.seed_frame_for_test(source("alice"), first.clone());
+        assert!(first.scaled(&compute, None, AMBIENT).await.is_ok());
+        assert!(buffer.head_planes(first_id).is_some());
+        drop(first);
+
+        let second = shot(&mut camera, 2, 16);
+        buffer.seed_frame_for_test(source("alice"), second);
+        assert!(buffer.head_planes(first_id).is_none(), "a superseded frame's id is not a hold");
+        let history: Vec<MediaFrame> = buffer.rings.lock()[&source("alice")].window(2).cloned().collect();
+        let (head, superseded) = (&history[0], &history[1]);
+        assert!(head.planes().is_some() && superseded.planes().is_none());
+        assert!(superseded.scaled_if_ready(&compute, None, AMBIENT).is_some(), "the warmed thumbnail remains");
+        let cold = superseded.scaled(&compute, None, DestSize { width: 4, height: 3 }).await;
+        assert!(matches!(&*cold, Err(why) if why.contains("given back")), "{cold:?}");
+        drop(history);
+
+        for seq in 3..9 {
+            let next = shot(&mut camera, seq, 16);
+            buffer.seed_frame_for_test(source("alice"), next);
+        }
+        assert_eq!(camera.skipped_held(), 0, "every superseded frame gave its slot back");
+    }
+
+    // what this catches: a call frame shown in the wrong colours. Limited-range luma 235 with neutral chroma
+    // is white and 16 is black through continuum-frame's matrix; the path this replaced wrote the samples
+    // as if they were full range (235 stayed grey 235). The change fingerprint is the luma itself.
+    #[tokio::test]
+    async fn a_frame_held_as_planes_is_seen_in_its_own_colours() {
+        let compute = SharedCompute::new();
+        let mut camera = camera(2);
+        for (seq, luma, rgb) in [(1, 235u8, [255u8, 255, 255]), (2, 16, [0, 0, 0])] {
+            let frame = shot(&mut camera, seq, luma);
+            let thumbnail = frame.scaled(&compute, None, AMBIENT).await;
+            let picture = image::load_from_memory(thumbnail.as_ref().as_ref().unwrap()).unwrap().to_rgb8();
+            assert_eq!((picture.width(), picture.height()), (AMBIENT.width, AMBIENT.height));
+            assert!(picture.pixels().all(|pixel| pixel.0 == rgb), "luma {luma}");
+            let signature = frame.signature(&compute).await;
+            assert!(signature.as_ref().as_ref().unwrap().iter().all(|sample| *sample == luma));
+        }
+    }

@@ -93,9 +93,15 @@ impl FrameRing {
     /// Push the newest frame to the front. COALESCE: a re-send of the SAME content as the
     /// current head (identical hash) is a no-op — the head already IS this frame. Evict the
     /// oldest past capacity (room-as-now, bounded).
+    ///
+    /// Only the head holds a call frame's planes: the frame it replaces keeps its warmed cells and gives its
+    /// hold back, so a window of history never pins the producer's slots.
     fn push(&mut self, frame: MediaFrame) {
         if self.frames.front().map(|f| f.content_hash()) == Some(frame.content_hash()) {
             return;
+        }
+        if let Some(head) = self.frames.front_mut() {
+            *head = head.released();
         }
         self.frames.push_front(frame);
         while self.frames.len() > self.capacity {
@@ -116,7 +122,7 @@ impl FrameRing {
     /// RAM held by this ring: the sum of frame source bytes (Arc-shared, but this ring is
     /// the owner that can drop them). The honest footprint perception can reclaim.
     fn resident_bytes(&self) -> u64 {
-        self.frames.iter().map(|f| f.source().len() as u64).sum()
+        self.frames.iter().map(MediaFrame::held_bytes).sum()
     }
 
     /// Evict oldest frames (from the back) to free ~`want_bytes`, but ALWAYS keep the head
@@ -125,7 +131,7 @@ impl FrameRing {
         let mut freed = 0u64;
         while self.frames.len() > 1 && freed < want_bytes {
             if let Some(f) = self.frames.pop_back() {
-                freed += f.source().len() as u64;
+                freed += f.held_bytes();
             }
         }
         freed
@@ -347,6 +353,8 @@ impl PerceptionBuffer {
             // gates future describes; then the thumbnail; then the expensive describe.
             let _ = frame.signature(&compute).await;
             let _ = frame.scaled(&compute, None, ambient).await; // warm ~480w thumbnail
+            // the describe reads that thumbnail and may take a model's seconds: it does not hold the planes
+            let frame = frame.released();
             if let Some(describer) = describer {
                 let _ = frame.description(&compute, describer.as_ref(), &mime).await;
             }
@@ -439,7 +447,11 @@ impl PerceptionBuffer {
                 LookFidelity::Res(dest) => frame.scaled(compute, None, dest).await,
                 // Deliberate full-res pull: hand back the raw bytes (a copy — the rare,
                 // explicit expensive path; the scaled paths stay zero-copy/shared).
-                LookFidelity::Full => Arc::new(Ok(frame.source().to_vec())),
+                // The mime labels an encoded frame's own bytes for callers that carry one; a look does not.
+                LookFidelity::Full => Arc::new(match &*frame.full(compute, "image/*").await {
+                    Ok((bytes, _)) => Ok(bytes.to_vec()),
+                    Err(why) => Err(why.clone()),
+                }),
             };
             out.push(LookImage {
                 source,
@@ -449,6 +461,16 @@ impl PerceptionBuffer {
             });
         }
         out
+    }
+
+    /// The hold on `frame`'s planes, with the publication it is of, while it is the newest frame of one of
+    /// this viewer's sources. `None` once it was superseded or its track closed: a frame id is not a hold.
+    pub fn head_planes(&self, frame: continuum_frame::FrameId) -> Option<(VideoSource, continuum_frame_block::Lease)> {
+        let rings = self.rings.lock();
+        rings.iter().find_map(|(source, ring)| {
+            let lease = ring.head()?.planes()?;
+            (lease.frame().desc.id == frame).then(|| (source.clone(), lease.clone()))
+        })
     }
 
     /// Total RAM held by this buffer's rings (frame source bytes) — the honest footprint

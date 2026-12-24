@@ -14,6 +14,8 @@ serde_json.workspace = true
 ron = { workspace = true }     # RON scene descriptions (Bevy-idiomatic on-disk format)
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-frame = { workspace = true }
+continuum-frame-block = { workspace = true }
 schemars = { workspace = true }
 thiserror.workspace = true
 inventory = { workspace = true }
@@ -82,6 +84,7 @@ continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every t
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }                   # Temp directories for code module tests
 futures = { workspace = true }
+continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # a real camera block for tests that hold a frame
 
 [features]
 default = []
@@ -91,7 +94,7 @@ coreml = []
 livekit-webrtc = ["dep:livekit"]
 metal = ["continuum-engine/metal"]
 pocket-tts = ["dep:pocket-tts"]
-test-fixtures = ["continuum-engine/test-fixtures"]
+test-fixtures = ["continuum-engine/test-fixtures", "continuum-frame-block/test-fixtures"]
 
 [lints.rust]
 # objc 0.2's msg_send! macro (metal_gpu_convert) uses the deprecated cargo-clippy

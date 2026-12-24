@@ -28,6 +28,7 @@ pub mod artifact;
 pub mod frame;
 pub mod image_ops;
 pub mod perception_buffer;
+mod plane_ops;
 pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
@@ -36,5 +37,10 @@ pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{
     LookFidelity, LookImage, LookScope, ParticipantId, Percept, PerceptionBuffer, VideoSource,
 };
-pub use perception_registry::{registry as perception_registry, AMBIENT_PERCEPTION_SIZE};
+pub use perception_registry::{
+    install_audience, registry as perception_registry, Refused as FrameRefused, AMBIENT_PERCEPTION_SIZE,
+};
+/// A real camera block for tests that hold a frame's planes.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use continuum_frame_block::fixture as frame_fixture;
 pub use projection::{project_image, MediaResolution, ProjectedMedia};

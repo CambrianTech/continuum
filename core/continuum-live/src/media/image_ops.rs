@@ -54,6 +54,17 @@ pub fn scale_crop(src: &[u8], crop: Option<CropRect>, dest: DestSize) -> Result<
 
     let img = image::load_from_memory(src)
         .map_err(|e| format!("scale_crop: could not decode source image: {e}"))?;
+    scale_crop_image(img, crop, dest)
+}
+
+/// [`scale_crop`] from a picture already in memory (a frame held as planes has no encoded source to decode).
+pub fn scale_crop_image(img: image::DynamicImage, crop: Option<CropRect>, dest: DestSize) -> Result<Vec<u8>, String> {
+    if dest.width == 0 || dest.height == 0 {
+        return Err(format!(
+            "scale_crop: destination must be non-zero, got {}x{}",
+            dest.width, dest.height
+        ));
+    }
 
     let source = match crop {
         Some(rect) => {
@@ -111,6 +122,17 @@ pub fn luma_signature(src: &[u8], size: DestSize) -> Result<Vec<u8>, String> {
     }
     let img = image::load_from_memory(src)
         .map_err(|e| format!("luma_signature: could not decode source image: {e}"))?;
+    luma_signature_of(&img, size)
+}
+
+/// [`luma_signature`] from a picture already in memory.
+pub fn luma_signature_of(img: &image::DynamicImage, size: DestSize) -> Result<Vec<u8>, String> {
+    if size.width == 0 || size.height == 0 {
+        return Err(format!(
+            "luma_signature: size must be non-zero, got {}x{}",
+            size.width, size.height
+        ));
+    }
     // Triangle (bilinear) is plenty for a fingerprint and cheaper than Lanczos3.
     let small = img.resize_exact(
         size.width,

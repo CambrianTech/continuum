@@ -59,6 +59,16 @@ pub(super) fn connect(voice: &Arc<VoiceState>) -> Result<(), ConnectError> {
         voice: Arc::downgrade(voice),
         frames: Mutex::default(),
     });
+    // A frame's planes are handed to a viewer only while the viewer is in its call: the check acquire makes.
+    let calls = Arc::downgrade(voice);
+    crate::media::install_audience(move |call, viewer| {
+        calls.upgrade().is_some_and(|state| {
+            state
+                .voice_service
+                .with_video_audience(call, std::time::Instant::now(), |audience| audience.viewers.contains(&viewer))
+                == Some(true)
+        })
+    });
     install_sink(move |frame| {
         // Only the empty-to-nonempty transition schedules work. A frame arriving
         // after take() gets its own wake even while fan-out is still running.
@@ -160,10 +170,10 @@ impl Perception {
         };
         let mut views_with_viewers = 0;
         for frame in batch.latest.into_values() {
-            let VideoUpdate::Jpeg(jpeg) = frame.update else {
+            let VideoUpdate::Planes(lease) = frame.update else {
                 continue;
             };
-            let image = crate::media::MediaFrame::from_bytes(jpeg);
+            let image = crate::media::MediaFrame::from_planes(lease, frame.call_id, &frame.track_sid);
             let delivered = state.voice_service.with_video_audience(frame.call_id, frame.received, |audience| {
             let viewers = &audience.viewers;
             if viewers.is_empty() {
@@ -189,7 +199,8 @@ impl Perception {
                 },
                 viewers,
                 image,
-                "image/jpeg",
+                // what a describer is handed for a call frame: the thumbnail made from its planes
+                "image/png",
                 frame.received_at_ms,
             );
             true
@@ -206,6 +217,17 @@ impl Perception {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The camera a test's frames are shot on, one per test thread. Six slots: a test holds four frames
+        /// at once (three views and the batch after them) while one more is written.
+        static CAMERA: std::cell::RefCell<crate::media::frame_fixture::Camera> = {
+            let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
+            std::cell::RefCell::new(
+                crate::media::frame_fixture::Camera::new(continuum_frame::SourceId(1), size, 6).unwrap(),
+            )
+        };
+    }
+
     fn frame(call: uuid::Uuid, speaker: &str, n: u64) -> IngestFrame {
         IngestFrame {
             received_at_ms: n,
@@ -213,7 +235,7 @@ mod tests {
             call_id: call,
             speaker_id: speaker.into(),
             track_sid: speaker.into(),
-            update: VideoUpdate::Jpeg(n.to_le_bytes().to_vec()),
+            update: VideoUpdate::Planes(CAMERA.with_borrow_mut(|camera| camera.shoot(n, 0).unwrap())),
         }
     }
 
@@ -231,7 +253,7 @@ mod tests {
         assert_eq!(held.latest.len(), 3);
         assert_eq!(held.superseded, 1000);
         assert!(
-            matches!(&held.latest[&(uuid::Uuid::from_u128(1), "a".into())].update, VideoUpdate::Jpeg(data) if data.as_slice() == 1000u64.to_le_bytes())
+            matches!(&held.latest[&(uuid::Uuid::from_u128(1), "a".into())].update, VideoUpdate::Planes(lease) if lease.frame().desc.id.seq == continuum_frame::CaptureSeq(1000))
         );
         assert_eq!(
             held.latest[&(uuid::Uuid::from_u128(1), "b".into())].received_at_ms,

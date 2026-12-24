@@ -9,6 +9,8 @@
 //! This crate owns the header, the slot table and the lease. It has no decoder and no socket: the bridge hands it
 //! planes and carries its two messages.
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixture;
 pub mod header;
 mod reader;
 mod writer;

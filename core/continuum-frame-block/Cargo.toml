@@ -8,6 +8,11 @@ description = "One mapped block of frame slots shared by two processes (NATIVE-F
 continuum-frame = { workspace = true }
 continuum-host = { workspace = true }
 thiserror = { workspace = true }
+tempfile = { workspace = true, optional = true } # fixture: the block's temporary directory
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[features]
+# A real block in a temporary directory for tests in this crate's dependents; never in a release.
+test-fixtures = ["dep:tempfile"]

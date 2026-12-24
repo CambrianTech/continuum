@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn reader_loop(
     mut stream: UnixStream,
     pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
+    releases: std::sync::mpsc::Sender<MediaFrame>,
 ) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
@@ -10,7 +11,7 @@ pub(super) fn reader_loop(
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut in_channels: HashMap<u16, PublishedTrack> = HashMap::new();
+    let mut tracks = Tracks { bound: HashMap::new(), releases };
 
     loop {
         let n = match stream.read(&mut buf) {
@@ -42,7 +43,7 @@ pub(super) fn reader_loop(
             if let Some((kind, channel, payload)) =
                 continuum_bridge_protocol::parse_media_frame(&data[4..4 + frame_len])
             {
-                match in_channels.get_mut(&channel) {
+                match tracks.bound.get_mut(&channel) {
                     Some(track) if track.binding.kind != kind => {
                         clog_warn!(
                             "🌉 media frame kind {:?} ≠ bound {:?} on ch {} — dropped",
@@ -55,6 +56,7 @@ pub(super) fn reader_loop(
                         binding,
                         track_sid,
                         call,
+                        block,
                     }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
@@ -83,26 +85,44 @@ pub(super) fn reader_loop(
                                 );
                             }
                         }
-                        continuum_bridge_protocol::MediaKind::VideoJpeg => {
-                            if let Some((_w, _h, jpeg)) =
-                                continuum_bridge_protocol::parse_video_payload(payload)
-                            {
-                                crate::media::perception_ingest::try_enqueue(
+                        // The header names planes already in the track's mapped block: nothing is copied
+                        // or decoded here. A header this build cannot read, or one whose planes are not
+                        // inside the block, is refused by name and counted, never shown as a frame.
+                        continuum_bridge_protocol::MediaKind::VideoBlock => {
+                            let received = std::time::Instant::now();
+                            let admitted = block
+                                .as_ref()
+                                .ok_or_else(|| "the track announced no block".to_string())
+                                .and_then(|reader| {
+                                    let frame = continuum_frame_block::header::parse_frame(channel, payload)
+                                        .map_err(|refused| refused.to_string())?;
+                                    reader
+                                        .admit(frame, arrival(received))
+                                        .map_err(|refused| refused.to_string())
+                                });
+                            match admitted {
+                                Ok(lease) => crate::media::perception_ingest::try_enqueue(
                                     crate::media::perception_ingest::IngestFrame {
                                         received_at_ms: EpochMs::now().millis(),
-                                        received: std::time::Instant::now(),
+                                        received,
                                         call_id: *call,
                                         track_sid: track_sid.clone(),
                                         speaker_id: binding.speaker_id.clone(),
-                                        update: crate::media::perception_ingest::VideoUpdate::Jpeg(
-                                            jpeg.to_vec(),
-                                        ),
+                                        update: crate::media::perception_ingest::VideoUpdate::Planes(lease),
                                     },
-                                );
+                                ),
+                                Err(why) => continuum_base::probe!(
+                                    class = "live.frame_block.refused",
+                                    channel = u64::from(channel),
+                                    track_sid = track_sid.as_ref(),
+                                    why = why.as_str(),
+                                    "a video frame's header was refused"
+                                ),
                             }
                         }
-                        continuum_bridge_protocol::MediaKind::VideoRgba => {
-                            clog_warn!("🌉 VideoRgba is outbound-only — dropped (ch {channel})");
+                        continuum_bridge_protocol::MediaKind::VideoRgba
+                        | continuum_bridge_protocol::MediaKind::VideoBlockRelease => {
+                            clog_warn!("🌉 {kind:?} is outbound-only — dropped (ch {channel})");
                         }
                     },
                     None => {
@@ -131,7 +151,7 @@ pub(super) fn reader_loop(
 
             // Try as BridgeEvent (pushed from bridge)
             if let Ok(event) = serde_json::from_slice::<BridgeEvent>(json_bytes) {
-                handle_bridge_event(event, binary, &mut audio_processors, &mut in_channels);
+                handle_bridge_event(event, binary, &mut audio_processors, &mut tracks);
             }
         }
     }
@@ -153,18 +173,33 @@ pub struct HumanAudioChunk {
 pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<HumanAudioChunk>> =
     std::sync::OnceLock::new();
 
+/// The inbound channels the bridge has bound, and where a finished frame's release goes back to it.
+struct Tracks {
+    bound: HashMap<u16, PublishedTrack>,
+    releases: std::sync::mpsc::Sender<MediaFrame>,
+}
+
+/// When a frame reached this node, on this process's monotonic clock.
+fn arrival(received: std::time::Instant) -> continuum_frame::ArrivalTime {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = received.saturating_duration_since(*START.get_or_init(std::time::Instant::now));
+    continuum_frame::ArrivalTime(since.as_micros() as u64) // 2^64 us is 584,000 years of uptime
+}
+
 // Loss of the transport tears down every binding through this same path.
 struct PublishedTrack {
     call: uuid::Uuid,
     track_sid: std::sync::Arc<str>,
     binding: InMediaBinding,
+    /// A video track's mapped block. Leases keep it mapped after the track is gone.
+    block: Option<continuum_frame_block::Reader>,
 }
 
 impl Drop for PublishedTrack {
     fn drop(&mut self) {
         if matches!(
             self.binding.kind,
-            continuum_bridge_protocol::MediaKind::VideoJpeg
+            continuum_bridge_protocol::MediaKind::VideoBlock
         ) {
             use crate::media::perception_ingest::{try_enqueue, IngestFrame, VideoUpdate};
             try_enqueue(IngestFrame {
@@ -212,11 +247,11 @@ fn handle_bridge_event(
     event: BridgeEvent,
     binary: Option<&[u8]>,
     processors: &mut HashMap<String, AudioProcessor>,
-    in_channels: &mut HashMap<u16, PublishedTrack>,
+    tracks: &mut Tracks,
 ) {
     match event {
         BridgeEvent::MediaChannelClosed { channel } => {
-            in_channels.remove(&channel);
+            tracks.bound.remove(&channel);
         }
         BridgeEvent::MediaChannelOpened {
             channel,
@@ -225,12 +260,49 @@ fn handle_bridge_event(
             speaker_id,
             speaker_name,
             track_sid,
+            block,
         } => {
             let Ok(call) = uuid::Uuid::parse_str(&call_id) else {
                 // A malformed rebind must not route bytes through the previous channel.
-                in_channels.remove(&channel);
+                tracks.bound.remove(&channel);
                 clog_warn!("Rejected media channel {} with invalid call UUID", channel);
                 return;
+            };
+            // A video track's frames are read where the bridge writes them: map its block now. The last
+            // holder of each frame gives it back through the release queue, from wherever it drops; that
+            // only enqueues. A send after the connection is gone has nobody to tell.
+            let block = match block {
+                None => None,
+                Some(announced) => {
+                    let releases = tracks.releases.clone();
+                    let opened = continuum_frame_block::Reader::open(
+                        continuum_frame_block::Announced {
+                            path: announced.path.into(),
+                            len: announced.len,
+                            source: continuum_frame::SourceId(u32::from(channel)),
+                            generation: continuum_frame::Generation(announced.generation),
+                        },
+                        move |release| {
+                            let mut payload = Vec::new();
+                            continuum_frame_block::header::encode_release_into(&mut payload, release);
+                            let _ = releases.send(MediaFrame::new(
+                                continuum_bridge_protocol::MediaKind::VideoBlockRelease,
+                                channel,
+                                None,
+                                payload,
+                                "frame-release",
+                            ));
+                        },
+                    );
+                    match opened {
+                        Ok(reader) => Some(reader),
+                        Err(e) => {
+                            tracks.bound.remove(&channel);
+                            clog_warn!("Rejected media channel {channel}: its frame block cannot be mapped: {e}");
+                            return;
+                        }
+                    }
+                }
             };
             // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
@@ -242,10 +314,11 @@ fn handle_bridge_event(
                 speaker_name,
                 continuum_base::shown_text::shown_text(&call_id)
             );
-            in_channels.insert(
+            tracks.bound.insert(
                 channel,
                 PublishedTrack {
                     call,
+                    block,
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,

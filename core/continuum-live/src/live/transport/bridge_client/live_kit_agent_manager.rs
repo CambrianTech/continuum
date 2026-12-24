@@ -63,8 +63,16 @@ impl LiveKitAgentManager {
         if !*started {
             *started = true;
             let pending = self.pending.clone();
+            // A frame's release goes back on its own queue: unbounded, so one is never dropped (a dropped
+            // release is a slot the bridge can never write again), and written by its own pump, so the
+            // holder that drops a frame only enqueues.
+            let (releases, release_rx) = std::sync::mpsc::channel::<MediaFrame>();
+            let release_writer = Arc::clone(&self.writer);
             std::thread::spawn(move || {
-                reader_loop(reader_stream, pending);
+                media_pump_loop(release_rx, release_writer);
+            });
+            std::thread::spawn(move || {
+                reader_loop(reader_stream, pending, releases);
             });
         }
         drop(started);
