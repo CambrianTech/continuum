@@ -8,7 +8,7 @@
 //! where it lies for as long as the caller keeps it, and never copied here.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use continuum_frame::{CaptureSeq, Generation, SourceId};
@@ -53,7 +53,18 @@ struct Recent {
 struct Edge {
     /// How many entries have been named for this binding of the publication.
     named: AtomicU64,
+    /// The ring this edge was of is no longer the publication's: its track closed, or a rebind replaced it.
+    retired: AtomicBool,
     woken: Notify,
+}
+
+impl Drop for Recent {
+    /// A ring leaves the index by close or by replacement; either way its waiters are told, so none waits on
+    /// a ring that will name nothing more.
+    fn drop(&mut self) {
+        self.edge.retired.store(true, Ordering::Release);
+        self.edge.woken.notify_waiters();
+    }
 }
 
 /// The edge a change monitor waits on: it moves with each entry the bridge names. It holds no lock and borrows
@@ -68,15 +79,19 @@ impl LumaEdge {
         self.0.named.load(Ordering::Acquire)
     }
 
-    /// Wait until more entries than `seen` have been named, and return the new count. A ring that closes
-    /// names no more: pair this with the track's own end, as any wait on a publication is.
-    pub async fn past(&self, seen: u64) -> u64 {
+    /// Wait until more entries than `seen` have been named, and return the new count. `None` when this ring
+    /// is no longer the publication's (its track closed, or a resize or rebind replaced it): ask
+    /// [`LumaRings::edge`] again for the ring it has now.
+    pub async fn past(&self, seen: u64) -> Option<u64> {
         loop {
-            // registered before the count is read, so a note between the read and the wait still wakes this
+            // registered before the facts are read, so a note or a retirement in between still wakes this
             let woken = self.0.woken.notified();
             let named = self.named();
             if named > seen {
-                return named;
+                return Some(named);
+            }
+            if self.0.retired.load(Ordering::Acquire) {
+                return None;
             }
             woken.await;
         }
@@ -194,8 +209,8 @@ mod tests {
     // bytes under an old note), growing past the ring, or reading after the track closed. A ring of two
     // written three times lists its two newest, newest first, each the bytes of its own capture; a watcher
     // sees the newest note without asking; after close the publication has no ring.
-    #[test]
-    fn the_index_lists_what_the_ring_still_holds_newest_first() {
+    #[tokio::test]
+    async fn the_index_lists_what_the_ring_still_holds_newest_first() {
         let dir = tempfile::tempdir().unwrap();
         let geometry = LumaGeometry {
             width: NonZeroU16::new(4).unwrap(),
@@ -227,6 +242,19 @@ mod tests {
         let shown: Vec<(u64, &[u8])> = newest.iter().map(|held| (held.entry().seq.0, held.luma())).collect();
         assert_eq!(shown, [(3, &[3u8; 8][..]), (2, &[2u8; 8][..])]);
         drop(newest);
+
+        // regression for Codex's review at 61abbd9cf5: a waiter on a ring that a rebind replaced is told, and
+        // does not wait for a ring that will name nothing more; entries it had not seen are still reported first
+        let reopened = LumaReader::open(AnnouncedLuma { path: dir.path().join("luma"), source, generation, geometry }).unwrap();
+        let waiting = tokio::spawn({
+            let edge = edge.clone();
+            async move { (edge.past(0).await, edge.past(3).await) }
+        });
+        rings.open(of.clone(), OpenedRing { reader: reopened, per_second: 5 });
+        assert_eq!(waiting.await.unwrap(), (Some(3), None));
+        for note in &notes[1..] {
+            assert!(rings.note(&of, *note));
+        }
 
         // regression for Codex's review of #6560 at cbf20690ab: an old track that closes after its replacement
         // opened must not take the replacement's ring with it
