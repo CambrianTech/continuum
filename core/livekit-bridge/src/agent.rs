@@ -740,15 +740,15 @@ async fn forward_video_to_core(
             let jpeg = jpeg_buf.into_inner();
             probe.sampled(
                 channel,
-                width,
-                height,
                 crate::frame_probe::Sampled {
+                    width,
+                    height,
                     to_i420,
                     plane_copy,
                     convert,
                     encode: started.elapsed() - convert,
-                    plane_bytes,
-                    jpeg_bytes: jpeg.len(),
+                    plane_bytes: plane_bytes as u64,
+                    jpeg_bytes: jpeg.len() as u64,
                 },
             );
 
