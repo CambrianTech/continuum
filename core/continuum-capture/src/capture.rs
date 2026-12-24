@@ -28,7 +28,7 @@ const PROMPT_SCOPE: &str = "prompt-captures";
 
 /// Where outside agents' calls live: the `external-captures` disk class, one directory per session. Its own class,
 /// never a scope of the minds' `fixtures`, so it has its own pool under pressure and no reader of a mind's captures
-/// can reach it by walking its root. Read by no builder of training data.
+/// can reach it by walking its root. A driver's own learning and replay read it; a resident's dataset never does.
 pub fn external_class() -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
     continuum_kernel::system_resources::disk_reporters::ClassWriter::of(EXTERNAL)
 }
