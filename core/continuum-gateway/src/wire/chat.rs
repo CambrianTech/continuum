@@ -41,7 +41,7 @@ impl Wire for Chat {
             ..TextGenerationRequest::mint(Vec::new())
         };
         decode::sampling(&body, &mut request)?;
-        Ok(Call { request, stream: decode::streamed(&body)? })
+        Call::new(request, decode::streamed(&body)?)
     }
 
     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {

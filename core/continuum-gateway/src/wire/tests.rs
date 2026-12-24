@@ -292,3 +292,20 @@ fn cache_usage_keeps_the_difference_between_unknown_cold_and_reused() {
         }
     }
 }
+
+// what this catches: an impossible choice reaching the engine as a 502 or silently becoming auto.
+#[test]
+fn forced_calls_require_an_unambiguous_target() {
+    let tool = json!({"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}});
+    let named = |name: &str| json!({"type": "function", "function": {"name": name}});
+    let decode = |tools: Value, choice: Value| {
+        Chat::decode(json!({
+            "model": "qwen", "messages": [{"role": "user", "content": "go"}],
+            "tools": tools, "tool_choice": choice,
+        }))
+    };
+    assert!(decode(json!([]), json!("required")).is_err());
+    assert!(decode(json!([tool, tool]), named("read")).is_err());
+    assert!(decode(json!([tool]), named("read")).is_ok());
+    assert!(decode(json!([tool]), named("unknown")).is_err());
+}

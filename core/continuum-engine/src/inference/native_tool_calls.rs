@@ -14,6 +14,10 @@ use crate::ai::types::{ContentPart, TextGenerationRequest};
 /// while the model wrote its calls as text), and every provider reads it here, once, so nothing
 /// downstream parses her text again to find a call. `None` when she made none.
 pub(crate) fn settle(native: Option<Vec<ToolCall>>, text: &str, request: &TextGenerationRequest) -> Option<Vec<ToolCall>> {
+    // Text recovery can recognize calls even with an empty offer. Respect the explicit choice first.
+    if request.tools_disabled() {
+        return None;
+    }
     match native {
         Some(calls) if !calls.is_empty() => Some(calls),
         _ => {
@@ -73,6 +77,18 @@ pub(crate) fn assemble(raw: impl IntoIterator<Item = StreamToolAccum>, end: Gene
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a text-only turn becoming executable through native calls or text recovery.
+    #[test]
+    fn explicit_none_keeps_call_examples_inert() {
+        let mut request = TextGenerationRequest::mint(Vec::new());
+        let text = r#"{"function":"code/list","path":"."}"#;
+        assert!(settle(None, text, &request).is_some());
+        request.tool_choice = Some(crate::ai::types::ToolChoice::Mode("none".into()));
+        assert!(settle(None, text, &request).is_none());
+        let native = vec![ToolCall { id: "n".into(), name: "code/read".into(), input: serde_json::json!({}) }];
+        assert!(settle(Some(native), text, &request).is_none());
+    }
 
     // what this catches: #293 starvation — a lane declared native while the model wrote its call as
     // text; the call must still be read (and only when the engine read none of its own).
