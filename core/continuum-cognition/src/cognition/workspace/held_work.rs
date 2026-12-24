@@ -31,6 +31,19 @@ pub struct HeldWork {
     /// the newest verdict on it, side by side (card 1e9774cc). A review that names a file then
     /// points at a path she can see, and she reads the reviewer's words, not her paraphrase.
     pub submissions: Vec<SubmissionChanges>,
+    /// Where each card above was read: the room whose board carries it. Every item of a card takes its
+    /// visibility from this one fact ([`Self::scope`]), so a card of her private room is private in
+    /// every line that names it.
+    pub scopes: std::collections::BTreeMap<WorkCardId, WorkScope>,
+}
+
+/// Where a card of her held work was read: the room whose board carries it, or unknown when no board
+/// she reads carries it or the boards of two rooms do. Unknown is kept private: nothing of a card whose
+/// room cannot be told is shown, or named, as shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkScope {
+    Room(uuid::Uuid),
+    Unknown,
 }
 
 /// What one submission changes against its recorded base, and the newest verdict on it.
@@ -92,6 +105,9 @@ pub enum ChangesUnread {
     GitRefused { detail: String },
     /// Git answered in a shape the reader does not understand.
     Unparsable { detail: String },
+    /// Her claim on the card ended, so its checkout is not read: what she sees of this submission is
+    /// the verdict on it.
+    NotHeld,
 }
 
 /// The newest verdict on a submission, with the reviewer's own words.
@@ -125,6 +141,11 @@ pub struct EndedClaim {
 }
 
 impl HeldWork {
+    /// Where `card` was read ([`WorkScope`]); unknown for a card this read did not place.
+    pub fn scope(&self, card: WorkCardId) -> WorkScope {
+        self.scopes.get(&card).copied().unwrap_or(WorkScope::Unknown) // unwrap_or: a card no board placed is of unknown room, kept private
+    }
+
     /// The command names (and subtrees) her held cards put in her hands (each card's verbs whose
     /// precondition holds, with what they grant), each once, in canonical order: what her tool
     /// surface adds to the room's declared set. Stable while her cards' facts are.

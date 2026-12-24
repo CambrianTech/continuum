@@ -151,7 +151,7 @@ impl crate::persona::held_work::AircWorkReader for AircHandleAdapter {
             .unwrap_or_default()) // the roster has no row for her: she holds no claims, the fact rather than a guess
     }
 
-    async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, AircError> {
+    async fn boards(&self) -> Result<Vec<crate::persona::held_work::ScopedBoard>, AircError> {
         crate::persona::work_board::her_boards::boards(self.inner.as_ref()).await
     }
 }
