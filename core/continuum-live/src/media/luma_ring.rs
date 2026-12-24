@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use continuum_frame::{CaptureSeq, Generation, SourceId};
-use continuum_frame_block::luma::{LumaHeld, LumaNote, LumaReader};
+use super::frame_block::{LumaHeld, LumaReader};
+use continuum_frame_block::luma::LumaNote;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -201,6 +202,10 @@ pub fn rings() -> &'static LumaRings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::frame_block::open_luma;
+
+    /// A ring's mapping held as the core holds one, with no board to claim on.
+    const PAGES: continuum_blocks::fixtures::Pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
     use continuum_frame::{CaptureTime, Generation, LumaEntry, LumaGeometry, SourceId};
     use continuum_frame_block::luma::{AnnouncedLuma, LumaWriter, NewLumaRing};
     use std::num::NonZeroU16;
@@ -219,7 +224,7 @@ mod tests {
         };
         let (path, source, generation) = (dir.path().join("luma"), SourceId(7), Generation(1));
         let mut writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).unwrap();
-        let reader = LumaReader::open(AnnouncedLuma { path, source, generation, geometry }).unwrap();
+        let reader = open_luma(&PAGES, &AnnouncedLuma { path, source, generation, geometry }).unwrap();
 
         let rings = LumaRings::default();
         let camera = || Publication { call: Uuid::from_u128(1), track: "camera".into() };
@@ -246,7 +251,7 @@ mod tests {
 
         // regression for Codex's review at 61abbd9cf5: a waiter on a ring that a rebind replaced is told, and
         // does not wait for a ring that will name nothing more; entries it had not seen are still reported first
-        let reopened = LumaReader::open(AnnouncedLuma { path: dir.path().join("luma"), source, generation, geometry }).unwrap();
+        let reopened = open_luma(&PAGES, &AnnouncedLuma { path: dir.path().join("luma"), source, generation, geometry }).unwrap();
         let waiting = tokio::spawn({
             let edge = edge.clone();
             async move { (edge.past(0).await, edge.past(3).await) }

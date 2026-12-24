@@ -10,7 +10,7 @@ pub(super) fn reader_loop(
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::clone(connection) };
+    let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::clone(connection), regions: crate::media::frame_block::node };
 
     loop {
         let n = match stream.read(&mut buf) {
@@ -198,6 +198,8 @@ pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<
 struct Tracks {
     bound: HashMap<u16, PublishedTrack>,
     owed: Arc<Connection>,
+    /// Where a mapped block's memory is claimed.
+    regions: crate::media::frame_block::Node,
 }
 
 /// Whether a channel bound to `bound` takes a frame of `kind`: its own kind, and a video channel also the notes
@@ -215,29 +217,30 @@ enum LumaUnread {
     #[error("the ring has a zero dimension or no slots")]
     Empty,
     #[error(transparent)]
-    Ring(#[from] continuum_frame_block::luma::LumaRingError),
+    Unheld(#[from] crate::media::frame_block::Unheld),
 }
 
 impl Tracks {
     /// Map the luma ring announced for a bound video channel and index it, and tell the bridge the outcome.
     /// The answer is sent for every announcement, like a block's: the bridge keeps the file's name until then.
     fn open_luma(&mut self, channel: u16, ring: continuum_bridge_protocol::LumaRing) -> Result<(), LumaUnread> {
-        use continuum_frame_block::luma::{AnnouncedLuma, LumaReader};
+        use continuum_frame_block::luma::AnnouncedLuma;
         use std::num::NonZeroU16;
         let (source, generation) =
             (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(ring.generation));
+        let regions = self.regions;
         let track = self
             .bound
             .get_mut(&channel)
             .filter(|track| track.binding.kind == continuum_bridge_protocol::MediaKind::VideoBlock);
         let opened = match (track, NonZeroU16::new(ring.width), NonZeroU16::new(ring.height), NonZeroU16::new(ring.slots)) {
             (None, ..) => Err(LumaUnread::NoVideoChannel),
-            (Some(track), Some(width), Some(height), Some(slots)) => LumaReader::open(AnnouncedLuma {
-                path: ring.path.into(),
-                source,
-                generation,
-                geometry: continuum_frame::LumaGeometry { width, height, slots },
-            })
+            (Some(track), Some(width), Some(height), Some(slots)) => regions()
+                .map_err(crate::media::frame_block::Unheld::Node)
+                .and_then(|regions| {
+                    let announced = AnnouncedLuma { path: ring.path.into(), source, generation, geometry: continuum_frame::LumaGeometry { width, height, slots } };
+                    crate::media::frame_block::open_luma(regions.as_ref(), &announced)
+                })
             .map(|reader| {
                 track.luma = Some((source, generation));
                 crate::media::luma_ring::rings().open(
@@ -245,7 +248,7 @@ impl Tracks {
                     crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second },
                 );
             })
-            .map_err(LumaUnread::Ring),
+            .map_err(LumaUnread::Unheld),
             (Some(_), ..) => Err(LumaUnread::Empty),
         };
         let mut answer = Vec::new();
@@ -279,6 +282,7 @@ impl Tracks {
         let opened = if wanted {
             let owed = Arc::clone(&self.owed);
             crate::media::frame_block::open(
+                (self.regions)()?.as_ref(),
                 continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
                 move |release| {
                     let mut payload = Vec::new();
@@ -624,7 +628,7 @@ mod tests {
     /// channel was bound.
     fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
         let (connection, sent) = Connection::unconnected();
-        let mut tracks = Tracks { bound: HashMap::new(), owed: connection };
+        let mut tracks = Tracks { bound: HashMap::new(), owed: connection, regions: || Ok(Box::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) };
         handle_bridge_event(
             BridgeEvent::MediaChannelOpened {
                 channel: 7,

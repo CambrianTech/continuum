@@ -87,6 +87,7 @@ tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }                   # Temp directories for code module tests
 futures = { workspace = true }
 continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # a real camera block for tests that hold a frame
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # Pages: a region source for tests that map a block
 
 [features]
 default = []
