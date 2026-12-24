@@ -6,12 +6,12 @@ description = "A compute pass over blocks where their bytes already lie: a kerne
 
 [features]
 metal = ["dep:metal", "dep:objc"] # the Apple GPU adapter: a node with Metal enables it, as the workspace's other `metal` features do
-validators = ["continuum-blocks/test-fixtures"] # fit::proof and the pass-fit binary
+test-fixtures = ["continuum-blocks/test-fixtures"] # fit::proof (the cases every device is checked against) and the pass-fit validator; CI builds a crate with this when it has it
 
 [[bin]]
 name = "pass-fit"
 path = "src/bin/pass-fit.rs"
-required-features = ["validators"]
+required-features = ["test-fixtures"]
 
 [dependencies]
 continuum-blocks = { workspace = true } # the regions a pass reads and writes in place

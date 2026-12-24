@@ -1,7 +1,7 @@
 //! The fit's validator, for any machine: every device this node has fits the proof frames, each result is
 //! checked against the engine's own bytes, and each device's time per frame is written out.
 //!
-//! `cargo run --release -p continuum-pass --features validators,metal --bin pass-fit` (drop `metal` on a node without it)
+//! `cargo run --release -p continuum-pass --features test-fixtures,metal --bin pass-fit` (drop `metal` on a node without it)
 
 use std::io::Write;
 use std::process::ExitCode;

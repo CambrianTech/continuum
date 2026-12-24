@@ -26,7 +26,7 @@ use continuum_frame::{Pixels, Rotation, SurfaceDesc};
 use crate::resample::{Axis, Filter, Taps};
 use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Slot};
 
-#[cfg(any(test, feature = "validators"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 /// Where red, green and blue lie in a pixel of a one-plane layout, and how many bytes a pixel is. `None` for a

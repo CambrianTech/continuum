@@ -298,7 +298,7 @@ Measured on the M5, 2026-12-24 (worktree at canary 4ccee9945a plus this crate; f
 | 1920x1080 to 28x28 | 1.24 ms | 1.00 ms |
 
 All five are the engine's bytes exactly (the hash of its floats, in `fit/proof.rs`), on both adapters. The Metal
-column is `cargo run --release -p continuum-pass --features validators,metal --bin pass-fit`, beside a serving core; each
+column is `cargo run --release -p continuum-pass --features test-fixtures,metal --bin pass-fit`, beside a serving core; each
 run views four regions, submits once and waits, so about a quarter of a millisecond of it is the submission and not
 the kernel, and a small frame gains little from the kernel alone. The CPU adapter is a reference written for
 clarity (9.7 ms on the first row), not a tuned path. What the device path removes is everything before this stage:
