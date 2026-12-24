@@ -127,6 +127,9 @@ pub struct KvPager {
     gone: u64,
     /// Its own state as last decided: the answer to that arrival.
     room: Arc<KvRoom>,
+    /// The parked and bound-idle counts last said for a pass that gave nothing while the host was short: said again only
+    /// when they change.
+    nothing: Option<(u64, u64)>,
     /// A test's cap on the parked minds' room (limit.rs); nothing without the feature.
     limit: limit::Limit,
 }
@@ -245,8 +248,17 @@ impl KvPager {
         for (mind, refused) in refusals {
             self.unread.saw(mind, refused);
         }
+        // the host is short and relief gave nothing: who holds the pages says why (everyone parked already let go, or
+        // the minds left are bound, and a bound mind off the horizon is idle with her pages held). Said when it changes,
+        // never every pass
+        let bound_idle = self.bound.iter().filter(|mind| !matches!(self.seen.get(*mind), Some(Seen::Waiting { .. }))).count() as u64;
+        let nothing = (ended == 0 && host.is_some_and(|reading| reading.shortfall_bytes() > 0)).then_some((pages.len() as u64, bound_idle));
+        let nothing_new = nothing.is_some() && nothing != self.nothing;
+        self.nothing = nothing;
         if ended > 0 || self.unread.count > 0 {
             self.displaced.answered(given);
+        }
+        if ended > 0 || self.unread.count > 0 || nothing_new {
             let unread = std::mem::take(&mut self.unread);
             continuum_base::probe!(
                 class = "persona.kv_pager.relieved",
@@ -259,6 +271,7 @@ impl KvPager {
                 minds = plan.let_go.len() as u64,
                 parked = pages.len() as u64,
                 bound = self.bound.len() as u64,
+                bound_idle = bound_idle,
                 working_set = device.working_set as u64,
                 allocated = device.allocated as u64,
                 host_pressure = ?host.and_then(|reading| reading.pressure),
