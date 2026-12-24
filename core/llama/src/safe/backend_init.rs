@@ -621,6 +621,13 @@ impl Model {
         !unsafe { sys::llama_model_chat_template(self.ptr.as_ptr(), name) }.is_null()
     }
 
+    /// Whether the GGUF carries a chat format of its own: the default template, or a named `tool_use` one that
+    /// common/chat promotes to default. A model with neither is refused by [`crate::ChatTemplates::new`] —
+    /// upstream's fallback renders no reasoning and no tools (Soren's qwen3.5-4b-code-forged, chat_said 9d2d4c883f).
+    pub fn has_chat_format(&self) -> bool {
+        self.has_chat_template(None) || self.has_chat_template(Some(c"tool_use"))
+    }
+
     /// Convert a token to its UTF-8 string representation.
     pub fn token_to_piece(&self, token: i32) -> String {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };

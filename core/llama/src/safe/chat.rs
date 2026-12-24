@@ -127,9 +127,15 @@ unsafe impl Send for ChatTemplates {}
 
 impl ChatTemplates {
     /// The templates of `model`, or `override_template` in place of the GGUF's own, refused unless they read back a
-    /// turn their template writes ([`Self::read_back`]): a model whose format we read wrong never serves a mind.
+    /// turn their template writes ([`Self::read_back`]): a model whose format we read wrong never serves a mind. A
+    /// model that carries no chat format of its own — none default and none named `tool_use` for common/chat to
+    /// promote — and no override is refused here too: upstream's fallback renders no reasoning and no tools, so it
+    /// would serve Soren's qwen3.5-4b-code-forged as plain text forever (chat_said 9d2d4c883f, 2026-12-12).
     pub fn new(model: &Model, override_template: Option<&str>) -> Result<Self, ChatRefusal> {
         let override_template = override_template.map(|text| c_text("init", text)).transpose()?;
+        if override_template.is_none() && !model.has_chat_format() {
+            return Err(ChatRefusal { step: "init", message: "the model carries no chat template of its own and no override was given; a default format is never served".into() });
+        }
         let template = override_template.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
         let mut reply = Reply::new();
         let status = unsafe { continuum_chat_init(model.as_ptr(), template, &mut reply) };
