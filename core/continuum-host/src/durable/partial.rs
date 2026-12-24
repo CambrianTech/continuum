@@ -12,8 +12,9 @@
 //!   its record, durably, BEFORE its bytes get their destination name, and a sealed partial is never
 //!   written or resized again: a crash anywhere in the placement leaves at worst a second name on
 //!   finished bytes, which the next life finishes placing, never a writable alias of a published file.
-//! - **Bytes that are not the ones fenced cover nothing.** A partial whose file is gone or is not
-//!   its identity's length starts over, whatever its record says.
+//! - **A file its record does not vouch for is never touched.** With no valid record, or a length
+//!   that is not the identity's, nothing says the bytes are not already linked at a destination:
+//!   open lets that name go and starts a new file, and never resizes or writes the old one.
 //! - **A live partial is never swept.** The writer holds a lock on the file; [`sweep`] removes the
 //!   partials nobody holds and nobody wants.
 //!
@@ -115,16 +116,31 @@ impl Partial {
     pub fn open(dir: &Dir, identity: Identity) -> Result<Self, PartialError> {
         let dir = dir.try_clone()?;
         let _directory = super::lock(&dir, Path::new(DIRECTORY_LOCK), true)?;
-        let (data, record) = (identity.name(DATA_SUFFIX), identity.name(EXTENTS_SUFFIX));
-        let file = dir.open_with(&data, OpenOptions::new().read(true).write(true).create(true).truncate(false))?.into_std();
-        hold(&file)?.ok_or(PartialError::Held)?;
-        if file.metadata()?.len() != identity.length {
-            // a new file, or not the bytes any fence vouched for: the record goes before the file
-            // is sized, so no cut leaves coverage (or a seal) over bytes it never described
-            absent_ok(dir.remove_file(&record))?;
-            file.set_len(identity.length)?;
+        let data = identity.name(DATA_SUFFIX);
+        let existing = match dir.open_with(&data, OpenOptions::new().read(true).write(true)) {
+            Ok(file) => Some(file.into_std()),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+            Err(other) => return Err(other.into()),
+        };
+        if let Some(file) = &existing {
+            // before anything is decided: a writer that has not fenced yet has a file and no record
+            hold(file)?.ok_or(PartialError::Held)?;
         }
-        let kept = Kept::read(&dir, Path::new(&record), &identity)?;
+        let record = Kept::read(&dir, Path::new(&identity.name(EXTENTS_SUFFIX)), &identity)?;
+        let (file, kept) = match (existing, record) {
+            (Some(file), Some(kept)) if file.metadata()?.len() == identity.length => (file, kept),
+            (untrusted, _) => {
+                // No valid record, or a file that is not the length its record described: nothing
+                // says these bytes are not already linked at a destination, so they are never
+                // resized or written. The name is let go and a new file takes it.
+                remove(&dir, &identity)?;
+                drop(untrusted);
+                let file = dir.open_with(&data, OpenOptions::new().read(true).write(true).create_new(true))?.into_std();
+                hold(&file)?.ok_or(PartialError::Held)?;
+                file.set_len(identity.length)?;
+                (file, Kept::Open(Extents::default()))
+            }
+        };
         Ok(Partial { dir, identity, file, kept })
     }
 

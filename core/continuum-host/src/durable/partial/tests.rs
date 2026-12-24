@@ -142,9 +142,8 @@ fn extents_join_in_any_order_and_a_bad_block_covers_nothing() {
     let mut kept = Extents::default();
     kept.insert(8..16);
     kept.store(&dir, name, &identity).unwrap();
-    let nothing = Kept::Open(Extents::default());
-    assert_eq!(Kept::read(&dir, name, &identity).unwrap(), Kept::Open(kept));
-    assert_eq!(Kept::read(&dir, name, &Identity { length: 65, ..identity }).unwrap(), nothing);
+    assert_eq!(Kept::read(&dir, name, &identity).unwrap(), Some(Kept::Open(kept)));
+    assert_eq!(Kept::read(&dir, name, &Identity { length: 65, ..identity }).unwrap(), None);
 
     let good = std::fs::read(tmp.path().join(name)).unwrap();
     let past_the_end = [&good[..48], &8u64.to_le_bytes(), &65u64.to_le_bytes()].concat();
@@ -153,7 +152,7 @@ fn extents_join_in_any_order_and_a_bad_block_covers_nothing() {
     let sealed_with_ranges = [&good[..40], &1u64.to_le_bytes(), &good[48..]].concat();
     for bad in [&good[..good.len() - 1], &past_the_end[..], &backwards[..], &unknown_state[..], &sealed_with_ranges[..]] {
         std::fs::write(tmp.path().join(name), bad).unwrap();
-        assert_eq!(Kept::read(&dir, name, &identity).unwrap(), nothing);
+        assert_eq!(Kept::read(&dir, name, &identity).unwrap(), None);
     }
 }
 
@@ -205,6 +204,53 @@ fn a_crash_at_any_cut_of_a_placement_never_leaves_a_writable_alias() {
     Partial::open(&dir, identity_of(b"more")).unwrap().publish(Path::new("more.bin")).unwrap();
     assert_eq!(std::fs::read(tmp.path().join("more.bin")).unwrap(), b"more");
     assert!(!data_of(&tmp, &identity_of(b"more")).exists() && !tmp.path().join(record_of(&identity_of(b"more"))).exists());
+}
+
+// regression for Codex's second review of #6558 (07b4612bfa): linked with both names left, then the
+// seal record truncated or lost, read as "open, covering nothing" and write_at wrote through to the
+// published file; a wrong length resized a possibly linked file.
+// what this catches: a file whose record is corrupt, missing or of another length is let go, never
+// written or resized, so the published bytes and length stand; a writer that has not fenced yet (a
+// file and no record) is still held, not replaced under it.
+#[test]
+fn a_linked_file_with_a_lost_or_corrupt_seal_is_never_written_or_resized() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = held(&tmp);
+    let bytes = [1u8, 2, 3, 4];
+    let identity = identity_of(&bytes);
+    let (out, record) = (tmp.path().join("out"), tmp.path().join(record_of(&identity)));
+    let linked = |dir: &Dir| {
+        let mut dying = whole(dir, &bytes);
+        dying.seal().unwrap();
+        dying.place(Path::new("out")).unwrap();
+    };
+
+    linked(&dir);
+    let seal = std::fs::read(&record).unwrap();
+    for lost in [Some(&seal[..seal.len() - 1]), Some(&[][..]), None] {
+        match lost {
+            Some(corrupt) => std::fs::write(&record, corrupt).unwrap(),
+            None => std::fs::remove_file(&record).unwrap(),
+        }
+        let next = Partial::open(&dir, identity).unwrap();
+        assert_eq!(next.missing(), vec![0..4]);
+        next.write_at(0, &[42]).unwrap();
+        drop(next);
+        assert_eq!(std::fs::read(&out).unwrap(), bytes, "the published file is not the new partial");
+        std::fs::remove_file(&out).unwrap();
+        assert_eq!(sweep(&dir, &[]).unwrap(), 1);
+        linked(&dir);
+    }
+
+    // linked, then another length under the same record: the linked file keeps its length
+    std::fs::OpenOptions::new().write(true).open(data_of(&tmp, &identity)).unwrap().set_len(9).unwrap();
+    assert_eq!(std::fs::metadata(&out).unwrap().len(), 9, "the fixture resized the one linked file");
+    drop(Partial::open(&dir, identity).unwrap());
+    assert_eq!(std::fs::metadata(&out).unwrap().len(), 9, "open did not resize what it could not trust");
+
+    let unfenced = Partial::open(&dir, identity_of(b"fresh")).unwrap();
+    assert!(matches!(Partial::open(&dir, identity_of(b"fresh")), Err(PartialError::Held)));
+    drop(unfenced);
 }
 
 // regression for Codex's review of #6558: open resized a short or missing file and then trusted the

@@ -92,17 +92,17 @@ impl Extents {
 }
 
 impl Kept {
-    /// What is kept for `identity` at `name` in `dir`. A record that is absent, written for another
-    /// identity, or not a valid set of ranges inside the file is open and covers nothing: coverage
-    /// is only ever what a fence recorded, so the bytes it cannot vouch for are fetched again.
-    pub(super) fn read(dir: &Dir, name: &Path, identity: &Identity) -> io::Result<Self> {
+    /// What is kept for `identity` at `name` in `dir`: `None` for a record that is absent, written
+    /// for another identity, or not one `store` or `seal` wrote. Such a record says nothing of the
+    /// file beside it, not even that it is unlinked, so the caller trusts none of that file.
+    pub(super) fn read(dir: &Dir, name: &Path, identity: &Identity) -> io::Result<Option<Self>> {
         let mut record = Vec::new();
         match dir.open_with(name, OpenOptions::new().read(true)) {
             Ok(mut file) => file.read_to_end(&mut record)?,
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Kept::Open(Extents::default())),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(other) => return Err(other),
         };
-        Ok(Self::of_record(&record, identity).unwrap_or(Kept::Open(Extents::default()))) // no valid record = nothing fenced
+        Ok(Self::of_record(&record, identity))
     }
 
     /// Replace the record at `name` in `dir` durably with the seal.
