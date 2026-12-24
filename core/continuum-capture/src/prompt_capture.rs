@@ -188,7 +188,6 @@ impl FramePromptCaptureSink {
     /// A record that could not be encoded is said in its place (and in its reserved slot), never
     /// silently dropped.
     fn incomplete(&self, key: &CallKey, error: &crate::frame::FrameError, slot: crate::capture_room::Slot) {
-        tracing::warn!(target: "cognition::capture", persona = %self.persona_id, %error, "prompt lifecycle capture incomplete");
         let receipt = IncompleteHead { key: key.clone(), error: error.to_string() };
         match receipt.record(self.persona_id, self.origin, EpochMs::now().millis()) {
             Ok(record) => self.delivery.deliver(record, slot),
