@@ -273,12 +273,12 @@ impl Tracks {
         channel: u16,
         announced: continuum_bridge_protocol::MappedBlock,
         wanted: bool,
-    ) -> std::io::Result<Option<continuum_frame_block::Reader>> {
+    ) -> Result<Option<crate::media::frame_block::Reader>, crate::media::frame_block::Unheld> {
         let (source, generation) =
             (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(announced.generation));
         let opened = if wanted {
             let owed = Arc::clone(&self.owed);
-            continuum_frame_block::Reader::open(
+            crate::media::frame_block::open(
                 continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
                 move |release| {
                     let mut payload = Vec::new();
@@ -325,7 +325,7 @@ struct PublishedTrack {
     track_sid: std::sync::Arc<str>,
     binding: InMediaBinding,
     /// A video track's mapped block. Leases keep it mapped after the track is gone.
-    block: Option<continuum_frame_block::Reader>,
+    block: Option<crate::media::frame_block::Reader>,
     /// The binding of the publication's luma ring this track mapped and indexed (`media::luma_ring`), if any.
     luma: Option<(continuum_frame::SourceId, continuum_frame::Generation)>,
 }

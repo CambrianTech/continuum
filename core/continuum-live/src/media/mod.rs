@@ -26,6 +26,7 @@
 
 pub mod artifact;
 pub mod frame;
+pub mod frame_block; // the camera's block, mapped and claimed
 pub mod image_ops;
 pub mod luma_ring;
 pub mod perception_buffer;
@@ -41,7 +42,4 @@ pub use perception_buffer::{
 pub use perception_registry::{
     install_audience, registry as perception_registry, Refused as FrameRefused, AMBIENT_PERCEPTION_SIZE,
 };
-/// A real camera block for tests that hold a frame's planes.
-#[cfg(any(test, feature = "test-fixtures"))]
-pub use continuum_frame_block::fixture as frame_fixture;
 pub use projection::{project_image, MediaResolution, ProjectedMedia};

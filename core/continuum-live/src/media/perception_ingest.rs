@@ -114,7 +114,7 @@ pub struct IngestFrame {
 
 pub enum VideoUpdate {
     /// The frame's planes, held where the bridge wrote them. Dropping the update gives the hold back.
-    Planes(continuum_frame_block::Lease),
+    Planes(super::frame_block::Lease),
     Closed,
 }
 

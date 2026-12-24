@@ -3068,7 +3068,6 @@ dependencies = [
  "libc",
  "livekit-api",
  "llama",
- "metal 0.32.0",
  "mio",
  "ndarray",
  "notify",
@@ -3498,7 +3497,6 @@ dependencies = [
  "libc",
  "metal 0.32.0",
  "notify",
- "objc",
  "once_cell",
  "parking_lot",
  "rayon",
@@ -3536,6 +3534,7 @@ dependencies = [
  "candle-core",
  "candle-transformers",
  "continuum-base",
+ "continuum-blocks",
  "continuum-bridge-protocol",
  "continuum-engine",
  "continuum-frame",
@@ -3695,6 +3694,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "continuum-pass"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "continuum-blocks",
+ "continuum-frame",
+ "continuum-host",
+ "metal 0.32.0",
+ "objc",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -7270,6 +7282,7 @@ name = "livekit-bridge"
 version = "0.1.0"
 dependencies = [
  "continuum-bridge-protocol",
+ "continuum-frame",
  "futures-util",
  "image",
  "livekit",

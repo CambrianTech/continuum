@@ -19,6 +19,8 @@
 
 mod agent;
 mod frame_probe;
+#[cfg(target_os = "macos")]
+mod mac_planes; // a decoded frame's planes read in place
 mod server;
 
 use std::env;

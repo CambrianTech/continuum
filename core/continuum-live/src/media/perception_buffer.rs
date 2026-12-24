@@ -465,7 +465,7 @@ impl PerceptionBuffer {
 
     /// The hold on `frame`'s planes, with the publication it is of, while it is the newest frame of one of
     /// this viewer's sources. `None` once it was superseded or its track closed: a frame id is not a hold.
-    pub fn head_planes(&self, frame: continuum_frame::FrameId) -> Option<(VideoSource, continuum_frame_block::Lease)> {
+    pub fn head_planes(&self, frame: continuum_frame::FrameId) -> Option<(VideoSource, super::frame_block::Lease)> {
         let rings = self.rings.lock();
         rings.iter().find_map(|(source, ring)| {
             let lease = ring.head()?.planes()?;

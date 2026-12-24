@@ -7,6 +7,7 @@ repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
 continuum-kernel = { workspace = true }
+continuum-blocks = { workspace = true } # Region: what holds a camera block's mapping, with its claim
 continuum-engine = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
@@ -91,7 +92,6 @@ continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # a r
 default = []
 # 3D avatars (Bevy renderer, GPU frame conversion); enabled per node by deploy profile.
 avatar-3d = ["dep:bevy", "dep:wgpu", "dep:wgpu-hal"]
-coreml = []
 livekit-webrtc = ["dep:livekit"]
 metal = ["continuum-engine/metal"]
 pocket-tts = ["dep:pocket-tts"]

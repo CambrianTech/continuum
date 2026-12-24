@@ -76,3 +76,32 @@ async fn room_is_read_on_the_refused_tier_never_on_free_disk() {
     assert!(!room_for(&daemon, "genes", TierKind::Ram, 64 * 1024), "memory is short, however much disk is free");
     assert!(room_for(&daemon, "genes", TierKind::Ram, 8 * 1024), "room on the refused tier wakes it");
 }
+
+// what this catches: a mapping another process made (a camera's frame block) held by the core outside the one
+// ledger, admitted with no memory for it, or still charged after its last holder dropped. It is leased as memory
+// only (its drive bytes are its maker's), refused whole when memory has no room, and its lease goes with the region.
+#[tokio::test]
+async fn a_mapping_another_holder_made_is_charged_as_memory_and_refused_without_room() {
+    use continuum_blocks::{MappedRegion, RegionRefusal};
+    let daemon = daemon(64 * 1024, 1 << 20);
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let made = |name: &str, bytes: usize| match MappedRegion::create(&dir.path().join(name), bytes) {
+        Ok(made) => made,
+        Err(refused) => panic!("test: the maker's mapping: {refused}"),
+    };
+    let (_block, _large) = (made("block", 48 * 1024), made("large", 32 * 1024));
+    let open = |name: &str, bytes: usize| match MappedRegion::open(&dir.path().join(name), bytes) {
+        Ok(opened) => opened,
+        Err(refused) => panic!("test: opening the maker's file: {refused}"),
+    };
+    let Ok(held) = topology.opened(open("block", 48 * 1024)) else { panic!("test: memory has room") };
+    assert_eq!((held.tier(), held.len()), (TierKind::Ram, 48 * 1024));
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, disk)), (48 * 1024, 0), "memory only: the file is its maker's");
+    let refused = topology.opened(open("large", 32 * 1024));
+    assert!(matches!(refused, Err(RegionRefusal::NoRoom { bytes: 32768, tier: TierKind::Ram })), "16 KiB of memory left: not admitted");
+    assert_eq!(granted(&daemon, ResourceKind::Ram), 48 * 1024, "a refused mapping holds nothing");
+    drop(held);
+    assert_eq!(granted(&daemon, ResourceKind::Ram), 0, "the lease went with the region");
+}

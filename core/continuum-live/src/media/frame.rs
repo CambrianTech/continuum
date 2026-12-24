@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use super::image_ops::{encode_png, scale_crop, scale_crop_image, CropRect, DestSize, ImageOpError};
 use super::plane_ops;
-use continuum_frame_block::Lease;
+use super::frame_block::Lease;
 
 /// The tier a describe reads from — ~480w (the perception buffer's ambient
 /// class): a VL vision tower downsamples to a fixed grid, so full-res input

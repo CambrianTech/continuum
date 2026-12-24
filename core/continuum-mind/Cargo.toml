@@ -89,11 +89,6 @@ continuum-store = { workspace = true, features = ["test-fixtures"] }
 
 [features]
 default = []
-# The GPU backends are the engine's (llama, candle); the mind forwards them so it builds and
-# tests on its own with the same flags core takes.
-metal = ["continuum-academy/metal", "continuum-engine/metal", "continuum-live/metal", "continuum-genome/metal"]
-cuda = ["continuum-academy/cuda", "continuum-kernel/cuda", "continuum-engine/cuda", "continuum-genome/cuda"]
-vulkan = ["continuum-academy/vulkan", "continuum-kernel/vulkan", "continuum-engine/vulkan", "continuum-genome/vulkan"]
 stress-tests = ["continuum-academy/stress-tests", "continuum-kernel/stress-tests"]
 # Test-only code (fixtures shared with core's integration tests, the heuristic adapter it
 # drives); production binaries never build with it.

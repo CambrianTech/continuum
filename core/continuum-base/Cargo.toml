@@ -12,6 +12,11 @@ dirs = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+tracing-subscriber = { workspace = true } # probe: a test subscriber counts what a probe delivers
+serde_json = { workspace = true } # non_empty_list: the empty list is refused at the parse
+tempfile = { workspace = true }
+
 [features]
 # Compile-time logging levels for every crate of the build (Joel, 2026-12-11: "an ability to turn off entirely easily,
 # at macro level so compiled in"; "sometimes you want basically just the timing, probes, tok/s"). tracing's own static
@@ -22,8 +27,3 @@ uuid.workspace = true
 logs-off = ["tracing/max_level_warn"]
 # Everything out, probes included: a run with no measurement cost at all.
 tracing-off = ["tracing/max_level_off"]
-
-[dev-dependencies]
-tracing-subscriber = { workspace = true } # probe: a test subscriber counts what a probe delivers
-serde_json = { workspace = true } # non_empty_list: the empty list is refused at the parse
-tempfile = { workspace = true }

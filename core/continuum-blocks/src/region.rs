@@ -66,6 +66,22 @@ pub struct Region {
 pub trait Regions: Send + Sync {
     /// A region of at least `bytes`, aligned at least to a page.
     fn region(&self, bytes: usize) -> Result<Region, RegionRefusal>;
+    /// The region over `mapping`, a file another holder made and announced (a producer's frame block): its
+    /// memory is claimed here like any region's, for as long as the region lives; its bytes on the drive are
+    /// its maker's. Refused with `NoRoom` when the node has no memory for it, and then nothing stays mapped.
+    fn opened(&self, mapping: MappedRegion) -> Result<Region, RegionRefusal>;
+}
+
+// SAFETY: a region's memory is at one address and of one length from the day it is made until it drops
+// (a demotion drops pages, never the mapping), and both backings are readable for that length.
+unsafe impl continuum_host::mapped_region::Mapping for Region {
+    fn base(&self) -> NonNull<u8> {
+        self.as_ptr()
+    }
+
+    fn mapped_len(&self) -> usize {
+        self.len()
+    }
 }
 
 // SAFETY: a region owns plain memory with no thread-bound state; access is ordered by `&`/`&mut`.
@@ -100,6 +116,11 @@ impl Region {
             return Err(RegionRefusal::Empty);
         }
         Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: None })
+    }
+
+    /// `mapping`, a file another holder made, resident in `tier`. Its claim is the caller's to add.
+    pub fn opened(tier: TierKind, mapping: MappedRegion) -> Self {
+        Self { tier, backing: Backing::Mapped(mapping), claim: None }
     }
 
     /// Reserve `to` on its claim before its bytes move there (a region with no claim has nothing to reserve).
