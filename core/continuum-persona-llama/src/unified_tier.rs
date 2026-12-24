@@ -36,7 +36,7 @@ pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
-pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, Seal, TakenBack};
+pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, Seal, SealedName, TakenBack};
 pub use learn::LearnReply;
 
 

@@ -358,22 +358,21 @@ mod tests {
     use super::*;
 
     // what this catches (Codex, 2026-11-25: two contenders on each side of each rename): two cores both
-    // moving one mind's files, a parallel copy restoring her while another runs her, or a handoff's new
-    // core taking her before the old one handed her over. One holds her custody; the other is refused
-    // until the holder ends, and then takes it.
+    // moving one mind's files. A core of this build is the store's one writer (`Preserved::at`), so the contender
+    // here is what that cannot exclude: a core of a build from before the store's writer lock, still running and
+    // holding her custody the only way it knows. This core is refused her until that one ends, and then takes her.
     #[test]
-    fn one_core_holds_a_minds_custody_and_another_is_refused_until_it_ends() {
+    fn a_mind_held_by_a_core_that_predates_the_store_lock_is_refused_until_it_ends() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let her = uuid::Uuid::from_u128(9);
-        let mut first = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
-        let mut second = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
-        first.take_custody(her).expect("test: the first core takes her"); // expect: the test's own precondition
-        first.take_custody(her).expect("test: held already is held"); // expect: the test's own precondition
-        let refused = second.take_custody(her).expect_err("test: the second core is refused"); // expect: the test's own precondition
+        let older = continuum_host::durable::lock_path(&dir.path().join(format!("{her}.custody")), false).expect("test: the older core holds her"); // expect: the test's own precondition
+        let mut core = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
+        let refused = core.take_custody(her).expect_err("test: this core is refused her"); // expect: the test's own precondition
         assert_eq!(refused.kind(), io::ErrorKind::WouldBlock, "{refused}");
-        second.take_custody(uuid::Uuid::from_u128(10)).expect("test: another mind is free"); // expect: the test's own precondition
-        drop(first); // the holding core ends (its process exits): the OS releases her lock
-        second.take_custody(her).expect("test: then the second core takes her"); // expect: the test's own precondition
+        core.take_custody(uuid::Uuid::from_u128(10)).expect("test: another mind is free"); // expect: the test's own precondition
+        drop(older); // the older core ends (its process exits): the OS releases her lock
+        core.take_custody(her).expect("test: then this core takes her"); // expect: the test's own precondition
+        core.take_custody(her).expect("test: held already is held"); // expect: the test's own precondition
     }
 
     // what this catches: a torn or foreign token history taken as hers. Its length must be exactly the
