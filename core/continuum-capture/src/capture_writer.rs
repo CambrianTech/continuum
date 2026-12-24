@@ -79,7 +79,7 @@ pub fn newest_entries(class: &ClassWriter) -> Vec<Entry> {
 pub struct Classes {
     pub prompts: ClassWriter,
     pub decisions: ClassWriter,
-    /// Outside agents' calls: their own root, read by no builder of training data.
+    /// Outside agents' calls: their own root, apart from every mind's captures.
     pub external: ClassWriter,
 }
 

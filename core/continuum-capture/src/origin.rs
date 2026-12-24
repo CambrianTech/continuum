@@ -1,16 +1,19 @@
 //! Whose a captured call is: this node's own minds, or an outside agent calling through the gateway.
 //!
-//! The two never share a root and never share a reader by accident. A driver's calls land in their own
-//! scope ([`crate::capture::external_class`]); nothing that builds training data reads that scope, and
-//! a reader of any scope refuses a call whose cause names a driver wire ([`DriverWire::of`]), which is
-//! also how the driver calls recorded beside residents before 2026-12-24 are told apart.
+//! We learn from everything, a driver's work included (Joel, 2026-12-24); what this keeps apart is WHOSE
+//! learning a call feeds. A driver's calls land in their own class ([`crate::capture::external_class`]),
+//! the source of that driver's own learning (its own gene, a segregated LoRA where one is wanted), never
+//! mixed into a resident's dataset by a filter. A reader of a mind's captures refuses a call whose cause
+//! names a driver wire ([`DriverWire::of`]), which is also how the driver calls recorded beside residents
+//! before 2026-12-24 are told apart. The reader that learns from the external class does not exist yet
+//! (plan line 16: learning for drivers follows the residents' acceptance test).
 
 /// Where a capture record came from, carried with the record to the node's writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     /// One of this node's own minds or deciders.
     Node,
-    /// An outside agent's call through the gateway: recorded for its own inspection, never learned from.
+    /// An outside agent's call through the gateway: recorded in its own class, the source of its own learning and replay, never a resident's.
     External,
 }
 

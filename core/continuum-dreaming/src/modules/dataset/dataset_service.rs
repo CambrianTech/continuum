@@ -192,9 +192,10 @@ impl DatasetService {
                 .completed(std::num::NonZeroUsize::MAX)
                 .map_err(|error| format!("captures of {owner}: {error}"))?;
             for call in calls {
-                // An outside agent's call through the gateway is never training data: refused for every caller,
-                // filter and opt-in, in whatever class it is read from (the driver calls recorded beside residents
-                // before 2026-12-24 carry the same wire cause).
+                // An outside agent's call is not a mind's lived turn: it never enters a resident's dataset, whatever
+                // the caller filters or opts into and whatever class is read (the driver calls recorded beside
+                // residents before 2026-12-24 carry the same wire cause). A driver's work teaches through its own
+                // captures and its own gene.
                 if crate::cognition::prompt_capture::DriverWire::of(&call.head.cause).is_some() {
                     refused_external += 1;
                     continue;
