@@ -8,10 +8,12 @@
 //! returns are checked against the mapped length by `HostPlanes::new` before any reader computes an address.
 
 use continuum_frame::{
-    CaptureSeq, CaptureTime, Device, FrameId, Generation, Matrix, Pixels, PlaneSpan, Range, Rotation, Siting,
-    SourceId, Stated, SurfaceDesc, Yuv,
+    CaptureSeq, CaptureTime, Device, FrameId, Generation, LumaEntry, Matrix, Pixels, PlaneSpan, Range, Rotation,
+    Siting, SourceId, Stated, SurfaceDesc, Yuv,
 };
 use std::num::NonZeroU32;
+
+use crate::luma::LumaNote;
 
 /// Which of a block's frame slots holds the planes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,6 +73,8 @@ pub enum BlockError {
     Empty,
     #[error("mapped answer {0} is neither yes nor no")]
     Mapped(u8),
+    #[error("luma note flags {0} are not ones this build reads")]
+    LumaFlags(u8),
 }
 
 const FRAME_HEAD: usize = 4 + 8 + 8 + 4 + 4 + 7;
@@ -257,6 +261,32 @@ pub fn parse_mapped(channel: u16, payload: &[u8]) -> Result<Mapped, BlockError> 
     Ok(Mapped { source: SourceId(u32::from(channel)), generation, mapped })
 }
 
+/// The payload of a luma note: generation, slot, flags, then the capture's sequence and time. 24 bytes.
+pub fn encode_luma_note_into(buf: &mut Vec<u8>, note: LumaNote) {
+    buf.clear();
+    buf.extend_from_slice(&note.generation.0.to_le_bytes());
+    buf.extend_from_slice(&note.slot.to_le_bytes());
+    buf.extend_from_slice(&[u8::from(note.entry.full_frame), 0]);
+    buf.extend_from_slice(&note.entry.seq.0.to_le_bytes());
+    buf.extend_from_slice(&note.entry.captured_at.0.to_le_bytes());
+}
+
+/// The entry a luma note on `channel` names. The slot is checked against the ring where the note is used.
+pub fn parse_luma_note(channel: u16, payload: &[u8]) -> Result<LumaNote, BlockError> {
+    let mut rest = Fields { rest: payload, read: 0 };
+    let generation = Generation(u32::from_le_bytes(rest.take()?));
+    let slot = u16::from_le_bytes(rest.take()?);
+    let full_frame = match rest.take()? {
+        [0, 0] => false,
+        [1, 0] => true,
+        [flags, _] => return Err(BlockError::LumaFlags(flags)),
+    };
+    let seq = CaptureSeq(u64::from_le_bytes(rest.take()?));
+    let captured_at = CaptureTime(u64::from_le_bytes(rest.take()?));
+    rest.end()?;
+    Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, entry: LumaEntry { seq, captured_at, full_frame } })
+}
+
 /// The header's remaining bytes, read a field at a time.
 struct Fields<'a> {
     rest: &'a [u8],
@@ -367,8 +397,26 @@ mod tests {
         assert!(matches!(parse_release(9, &buf[..buf.len() - 1]), Err(BlockError::Short(_))));
     }
 
+    // what this catches: a note read as another entry (a reader holding the wrong slot's bytes), or flags this
+    // build does not know taken as known.
+    #[test]
+    fn a_luma_note_round_trips_and_refuses_what_it_cannot_read() {
+        let note = LumaNote {
+            source: SourceId(9),
+            generation: Generation(4),
+            slot: 31,
+            entry: LumaEntry { seq: CaptureSeq(u64::MAX - 1), captured_at: CaptureTime(1 << 40), full_frame: true },
+        };
+        let mut buf = Vec::new();
+        encode_luma_note_into(&mut buf, note);
+        assert_eq!((buf.len(), parse_luma_note(9, &buf)), (24, Ok(note)));
+        assert!(matches!(parse_luma_note(9, &buf[..23]), Err(BlockError::Short(_))));
+        buf[6] = 2;
+        assert_eq!(parse_luma_note(9, &buf), Err(BlockError::LumaFlags(2)));
+    }
+
     // what this catches: the producer unlinking a block the consumer has not mapped, or keeping one it never
-    // will. The answer names the binding and says yes or no; any other byte is refused.
+    // will: the answer names the binding it is for and is exactly yes or no.
     #[test]
     fn a_mapped_answer_names_its_binding_and_is_yes_or_no() {
         let mut buf = Vec::new();

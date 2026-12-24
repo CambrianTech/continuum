@@ -6,12 +6,16 @@
 //! given back ([`Release`]) so its slot may be written again. Nothing is converted, encoded or repacked, and a
 //! held slot is never overwritten: when every slot is held the new frame is skipped and counted.
 //!
+//! [`luma`] is the source's second, much smaller block: a ring of recent low-resolution Y planes, held by a count
+//! in the block itself.
+//!
 //! This crate owns the header, the slot table and the lease. It has no decoder and no socket: the bridge hands it
 //! planes and carries its two messages.
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
 pub mod header;
+pub mod luma;
 mod reader;
 mod writer;
 
