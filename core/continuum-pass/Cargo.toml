@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2021"
 description = "A compute pass over blocks where their bytes already lie: a kernel compiled once per device and run over regions by pointer, so a block's forms (a frame fitted to a model's input, its luminance, edges, flow) are made on the device and never on the CPU. The logic is here once; a device adapter holds only its calls and each kernel's source. UNIFIED-PAGING.md, CONTINUUM-ENGINE.md section 2."
 
-[features]
-metal = ["dep:metal", "dep:objc"] # the Apple GPU adapter: a node with Metal enables it, as the workspace's other `metal` features do
-test-fixtures = ["continuum-blocks/test-fixtures"] # fit::proof (the cases every device is checked against) and the pass-fit validator; CI builds a crate with this when it has it
-
 [[bin]]
 name = "pass-fit"
 path = "src/bin/pass-fit.rs"
@@ -26,3 +22,7 @@ objc = { workspace = true, optional = true } # the autorelease pool around a sub
 
 [dev-dependencies]
 continuum-blocks = { workspace = true, features = ["test-fixtures"] }
+
+[features]
+metal = ["dep:metal", "dep:objc"] # device backend: the Apple GPU adapter
+test-fixtures = ["continuum-blocks/test-fixtures"] # fit::proof (the cases every device is checked against) and the pass-fit validator; CI builds a crate with this when it has it

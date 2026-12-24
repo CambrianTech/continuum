@@ -4,12 +4,6 @@ version = "0.1.0"
 edition = "2021"
 description = "The persona engine's residency tier over the fork's native persona blocks (CONTINUUM-ENGINE 4.14): one context, two execution streams (the active mind decodes in one while the next binds into the other), every other mind's blocks in RAM. A switch is a native bind, never a serialize or a re-prefill."
 
-[features]
-metal = ["llama/metal"]
-# The raw-context accessor custody replays need to put foreign state on a stream. Never on the
-# production path.
-test-fixtures = ["dep:tokio"]
-
 [[example]]
 name = "persona_switch"
 required-features = ["test-fixtures"]
@@ -46,6 +40,11 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile = { workspace = true } # the persona_switch bench maps each mind's KV file in a temp directory
+
+[features]
+# The raw-context accessor custody replays need to put foreign state on a stream. Never on the
+# production path.
+test-fixtures = ["dep:tokio"]
 
 [lints.clippy]
 unwrap_used = "deny"

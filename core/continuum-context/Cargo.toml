@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "A mind's model view as an epoch materialization: a stable head, then keyed items that only append; collapse happens once, at an epoch start, by the caller's one allocator (docs/architecture/CONTINUUM-ENGINE.md)."
 
+# The replay validator's tests run with the crate's (`cargo test -p continuum-context`).
+[[example]]
+name = "replay"
+test = true
+
 [dependencies]
 arc-swap = { workspace = true }
 continuum-base = { workspace = true }
@@ -21,8 +26,3 @@ tempfile = { workspace = true } # a subtree's mapped region paged to flash and b
 # The replay validator fingerprints captured calls through the one canonical encoding the core
 # uses (`ToolCall::canonical_input`), so offline and live repeat identity cannot drift.
 continuum-tool-protocol = { workspace = true }
-
-# The replay validator's tests run with the crate's (`cargo test -p continuum-context`).
-[[example]]
-name = "replay"
-test = true
