@@ -71,9 +71,10 @@ pub struct ChatMsg {
 /// template directly so it's unit-testable without loading a GGUF.
 ///
 /// `template`: the model's `tokenizer.chat_template` string, typically
-/// obtained from `Model::chat_template()`. If you pass a non-existent
-/// template string llama.cpp falls back to a chatml default — prefer
-/// making the caller decide what to do when the model doesn't carry one.
+/// obtained from `Model::chat_template()`. `None` is refused here: a model that carries no template of its
+/// own is never rendered by a default format — upstream's chatml fallback renders no reasoning and no tools
+/// (Soren's qwen3.5-4b-code-forged GGUF carried none; chat_said 9d2d4c883f). A caller holding `None` answers the
+/// refusal with an error or a repaired artifact, never by picking a format.
 ///
 /// `add_assistant`: append the assistant-turn-start tokens, telling the
 /// model "now generate a reply." Set true for inference, false for
@@ -92,13 +93,12 @@ pub fn render_chat(
     if messages.is_empty() {
         return Err("render_chat: messages empty".to_string());
     }
-    // None → pass NULL to llama.cpp; it falls back to its built-in chatml
-    // default. Useful for GGUFs that don't embed a template in metadata
-    // (continuum-ai/qwen3.5-4b-code-forged is one such model — see
-    // forge recipe TODO to add tokenizer.chat_template at next bake).
-    let tmpl_c = template
-        .map(|t| CString::new(t).map_err(|e| format!("template has nul byte: {e}")))
-        .transpose()?;
+    // A missing template is a refusal, never a NULL into llama.cpp's chatml fallback: that default renders no
+    // reasoning and no tools (Soren's qwen3.5-4b-code-forged GGUF carried none; chat_said 9d2d4c883f).
+    let Some(template) = template else {
+        return Err("render_chat: the model carries no chat template; a default format is never served".to_string());
+    };
+    let tmpl_c = CString::new(template).map_err(|e| format!("template has nul byte: {e}"))?;
     let owned: Vec<(CString, CString)> = messages
         .iter()
         .map(|m| {
@@ -115,10 +115,7 @@ pub fn render_chat(
         })
         .collect();
 
-    let tmpl_ptr = tmpl_c
-        .as_ref()
-        .map(|c| c.as_ptr())
-        .unwrap_or(std::ptr::null());
+    let tmpl_ptr = tmpl_c.as_ptr();
     let render = |buf: &mut Vec<i8>| -> i32 {
         unsafe {
             sys::llama_chat_apply_template(

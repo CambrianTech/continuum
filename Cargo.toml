@@ -125,6 +125,7 @@ continuum-host = { path = "core/continuum-host" }
 continuum-orm-derive = { path = "core/continuum-orm-derive" }
 continuum-persona-engine = { path = "core/continuum-persona-engine" }
 continuum-positron = { path = "core/continuum-positron" }
+continuum-proving-types = { path = "core/continuum-proving-types" }
 continuum-service = { path = "core/continuum-service" }
 continuum-text-analysis = { path = "core/continuum-text-analysis" }
 continuum-tool-protocol = { path = "core/continuum-tool-protocol" }

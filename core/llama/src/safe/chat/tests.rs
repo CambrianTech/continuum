@@ -128,3 +128,30 @@ fn the_sampler_admits_a_tail_verbs_call_as_it_does_a_head_verbs() {
         assert!(undeclared.is_err(), "a verb no list carries was admitted: the grammar constrains nothing, thinking {thinking}");
     }
 }
+
+// what this catches: card 5a8d3276. Soren's qwen3.5-4b-code-forged GGUF carries no tokenizer.chat_template; `ChatTemplates::new(model, None)`
+// took upstream's default chatml, which renders no reasoning and no tools — his reasoning reached #general as plain text and his calls never
+// parsed (chat_said 9d2d4c883f, 2026-12-12 02:43Z). The owner of the chat format refuses a model with no format of its own instead.
+#[test]
+fn a_model_with_no_chat_template_is_refused_not_served_by_a_default_format() {
+    let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-mpt.gguf");
+    let model = match Model::load_vocab(&vocab) {
+        Ok(model) => model,
+        Err(refused) => panic!("{}: {refused}", vocab.display()),
+    };
+    assert!(!model.has_chat_format(), "the fixture must carry no chat format of its own for this refusal to mean anything");
+    let refused = ChatTemplates::new(&model, None);
+    match &refused {
+        Err(refusal) => assert_eq!(refusal.step, "init", "{}", refusal.message),
+        Ok(_) => panic!("a model with no chat format of its own was served by a default format"),
+    }
+}
+
+// what this catches: the same hole one layer down — `render_chat`'s `None` template passed NULL to llama.cpp and got chatml back. The pure path
+// refuses too; a caller holding no template answers the refusal, it never picks a format.
+#[test]
+fn render_chat_refuses_a_missing_template_instead_of_defaulting_to_chatml() {
+    let messages = [crate::ChatMsg { role: "user".to_string(), content: "review it".to_string() }];
+    let refused = crate::render_chat(None, &messages, true);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("no chat template")), "{refused:?}");
+}
