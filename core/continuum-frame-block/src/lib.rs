@@ -20,7 +20,7 @@ mod reader;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
-pub use reader::{Announced, Lease, Reader, Refused};
+pub use reader::{Announced, Binding, Lease, Reader, Refused};
 pub use writer::{slot_bytes, Counts, NewBlock, Plane, Shot, Skipped, Writer};
 
 #[cfg(test)]
@@ -131,12 +131,12 @@ mod tests {
         assert_eq!(writer.counts(), Counts { written: 1, skipped_held: 0, stale_releases: 0 });
     }
 
-    // what this catches: a consumer that needs the block as its own owner (the block layer's region, which a
-    // device wraps once and reads in place) getting only byte slices, and so copying. A reader over a wrapper
-    // lends that wrapper itself, and a plane is the wrapper's bytes at the span's offset.
+    // what this catches: a device handed byte slices (so it copies), or handed the whole block (so a kernel can
+    // reach a slot the producer is writing). A lease over an owner of the mapping (the block layer's region)
+    // binds that owner's mapping, once, at exactly the range its frame's planes occupy.
     #[test]
-    fn a_reader_over_an_owner_of_the_mapping_lends_that_owner() {
-        struct Owned(continuum_host::mapped_region::MappedRegion, u8);
+    fn a_lease_binds_its_owners_mapping_at_the_range_it_holds() {
+        struct Owned(continuum_host::mapped_region::MappedRegion);
         // SAFETY: the wrapped region's own address and length, which live as long as the wrapper.
         unsafe impl continuum_host::mapped_region::Mapping for Owned {
             fn base(&self) -> std::ptr::NonNull<u8> {
@@ -155,11 +155,20 @@ mod tests {
             source: SourceId(3),
             generation: writer.generation(),
         };
-        let reader = Reader::over(Owned(announced.map().unwrap(), 7), SourceId(3), writer.generation(), |_| {});
+        let owned = Owned(announced.map().unwrap());
+        let reader_base = owned.0.as_ptr();
+        let reader = Reader::over(owned, SourceId(3), writer.generation(), |_| {});
         let lease = reader.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(9)).unwrap();
-        assert_eq!(lease.block().1, 7, "the owner itself, not a view of it");
-        let luma = lease.frame().planes.spans()[0].offset as usize;
-        assert_eq!(lease.plane(0), Some(&lease.block().0.as_slice()[luma..luma + 30]));
+        let binding = lease.binding().unwrap();
+        assert_eq!((binding.base, binding.mapped_len), (reader_base, writer.mapped_len() as usize), "the owner's own mapping");
+        assert_eq!((binding.source, binding.generation), (SourceId(3), writer.generation()));
+        // the held range is this frame's planes and nothing else: from its luma to the end of its last chroma
+        let spans = lease.frame().planes.spans();
+        let luma = spans[0].offset as usize;
+        assert_eq!(binding.held.start, luma);
+        assert_eq!(binding.held.end, spans[2].offset as usize + 4 + 3, "two rows of chroma: one stride and 3 pixels");
+        assert!(binding.held.end <= writer.mapped_len() as usize / 2 + luma, "inside one slot of the two");
+        assert_eq!(lease.plane(0).map(|plane| plane.as_ptr()), Some(binding.base.as_ptr().wrapping_add(luma).cast_const()));
     }
 
     // what this catches: a block a device cannot wrap without a copy (Codex's finding on #6560 with #6559:

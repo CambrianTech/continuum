@@ -158,6 +158,18 @@ impl<M> Drop for Held<M> {
     }
 }
 
+/// A held frame as a device takes it (see [`Lease::binding`]). Plane offsets in the frame's spans are from the
+/// mapping's first byte; subtract `held.start` for offsets from the bound range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding<'a> {
+    pub base: std::ptr::NonNull<u8>,
+    pub mapped_len: usize,
+    pub source: SourceId,
+    pub generation: Generation,
+    pub held: std::ops::Range<usize>,
+    lease: std::marker::PhantomData<&'a ()>,
+}
+
 /// One frame's planes, held. Clone it to share the hold; the slot is given back when the last clone drops.
 pub struct Lease<M = MappedRegion>(Arc<Held<M>>);
 
@@ -172,10 +184,30 @@ impl<M: Mapping> Lease<M> {
         &self.0.frame
     }
 
-    /// The whole block the frame lies in, as its holder: a device wraps it once per binding and reads each
-    /// plane at its span's offset, with no copy.
-    pub fn block(&self) -> &M {
-        &self.0.block.region
+    /// Where a device finds this frame with no copy: the mapping it wraps once per binding (a page-aligned base
+    /// and a whole-page length), and the one range of it this lease holds. The device binds at the held
+    /// range's start and proves its reads against the held length, so a kernel cannot reach a neighbouring
+    /// slot the producer may be writing. The binding borrows the lease: the hold outlives the device's work.
+    pub fn binding(&self) -> Option<Binding<'_>> {
+        let held = &*self.0;
+        let size = (held.frame.desc.size.0.get(), held.frame.desc.size.1.get());
+        let mut range: Option<(u64, u64)> = None;
+        for (index, span) in held.frame.planes.spans().iter().enumerate() {
+            let shape = held.frame.desc.pixels.plane_shape(index, size)?;
+            let len = u64::from(span.rows.saturating_sub(1)).checked_mul(u64::from(span.stride))?.checked_add(shape.row_bytes)?;
+            let end = span.offset.checked_add(len)?;
+            range = Some(range.map_or((span.offset, end), |(start, last)| (start.min(span.offset), last.max(end))));
+        }
+        let (start, end) = range?;
+        let (start, end) = (usize::try_from(start).ok()?, usize::try_from(end).ok()?);
+        (end <= held.block.region.mapped_len()).then(|| Binding {
+            base: held.block.region.base(),
+            mapped_len: held.block.region.mapped_len(),
+            source: held.block.source,
+            generation: held.block.generation,
+            held: start..end,
+            lease: std::marker::PhantomData,
+        })
     }
 
     /// Plane `index` as the producer wrote it: every row `stride` bytes apart, the last row only its pixels
