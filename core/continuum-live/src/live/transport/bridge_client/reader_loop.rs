@@ -180,6 +180,56 @@ struct Tracks {
     releases: std::sync::mpsc::Sender<MediaFrame>,
 }
 
+impl Tracks {
+    /// Map the block a video track announced, if its binding is `wanted`, and tell the bridge the outcome.
+    /// The answer is sent for every announcement: the bridge keeps the file's name until it has one.
+    ///
+    /// A frame's last holder gives it back through the release queue from wherever it drops; that only
+    /// enqueues. A send after the connection is gone has nobody to tell.
+    fn answer(
+        &self,
+        channel: u16,
+        announced: continuum_bridge_protocol::MappedBlock,
+        wanted: bool,
+    ) -> Result<continuum_frame_block::Reader, String> {
+        let (source, generation) =
+            (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(announced.generation));
+        let opened = if wanted {
+            let releases = self.releases.clone();
+            continuum_frame_block::Reader::open(
+                continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
+                move |release| {
+                    let mut payload = Vec::new();
+                    continuum_frame_block::header::encode_release_into(&mut payload, release);
+                    let _ = releases.send(MediaFrame::new(
+                        continuum_bridge_protocol::MediaKind::VideoBlockRelease,
+                        channel,
+                        None,
+                        payload,
+                        "frame-release",
+                    ));
+                },
+            )
+            .map_err(|e| e.to_string())
+        } else {
+            Err("the binding was refused".to_string())
+        };
+        let mut answer = Vec::new();
+        continuum_frame_block::header::encode_mapped_into(
+            &mut answer,
+            continuum_frame_block::Mapped { source, generation, mapped: opened.is_ok() },
+        );
+        let _ = self.releases.send(MediaFrame::new(
+            continuum_bridge_protocol::MediaKind::VideoBlockMapped,
+            channel,
+            None,
+            answer,
+            "frame-block-mapped",
+        ));
+        opened
+    }
+}
+
 /// When a frame reached this node, on this process's monotonic clock.
 fn arrival(received: std::time::Instant) -> continuum_frame::ArrivalTime {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -263,64 +313,15 @@ fn handle_bridge_event(
             track_sid,
             block,
         } => {
-            let Ok(call) = uuid::Uuid::parse_str(&call_id) else {
+            // One owner of a block's answer: every announcement that carries a block is answered, mapped or
+            // not, whatever else is wrong with the binding, so the bridge never keeps a file nobody will read.
+            let call = uuid::Uuid::parse_str(&call_id);
+            let block = block.map(|announced| tracks.answer(channel, announced, call.is_ok())).transpose();
+            let (Ok(call), Ok(block)) = (call, block) else {
                 // A malformed rebind must not route bytes through the previous channel.
                 tracks.bound.remove(&channel);
-                clog_warn!("Rejected media channel {} with invalid call UUID", channel);
+                clog_warn!("Rejected media channel {channel}: an invalid call UUID, or a frame block that cannot be mapped");
                 return;
-            };
-            // A video track's frames are read where the bridge writes them: map its block now. The last
-            // holder of each frame gives it back through the release queue, from wherever it drops; that
-            // only enqueues. A send after the connection is gone has nobody to tell.
-            let block = match block {
-                None => None,
-                Some(announced) => {
-                    let releases = tracks.releases.clone();
-                    let opened = continuum_frame_block::Reader::open(
-                        continuum_frame_block::Announced {
-                            path: announced.path.into(),
-                            len: announced.len,
-                            source: continuum_frame::SourceId(u32::from(channel)),
-                            generation: continuum_frame::Generation(announced.generation),
-                        },
-                        move |release| {
-                            let mut payload = Vec::new();
-                            continuum_frame_block::header::encode_release_into(&mut payload, release);
-                            let _ = releases.send(MediaFrame::new(
-                                continuum_bridge_protocol::MediaKind::VideoBlockRelease,
-                                channel,
-                                None,
-                                payload,
-                                "frame-release",
-                            ));
-                        },
-                    );
-                    // Tell the bridge either way: it keeps the file's name until it knows the core has it.
-                    let mut answer = Vec::new();
-                    continuum_frame_block::header::encode_mapped_into(
-                        &mut answer,
-                        continuum_frame_block::Mapped {
-                            source: continuum_frame::SourceId(u32::from(channel)),
-                            generation: continuum_frame::Generation(announced.generation),
-                            mapped: opened.is_ok(),
-                        },
-                    );
-                    let _ = tracks.releases.send(MediaFrame::new(
-                        continuum_bridge_protocol::MediaKind::VideoBlockMapped,
-                        channel,
-                        None,
-                        answer,
-                        "frame-block-mapped",
-                    ));
-                    match opened {
-                        Ok(reader) => Some(reader),
-                        Err(e) => {
-                            tracks.bound.remove(&channel);
-                            clog_warn!("Rejected media channel {channel}: its frame block cannot be mapped: {e}");
-                            return;
-                        }
-                    }
-                }
             };
             // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
@@ -502,4 +503,61 @@ pub(super) fn calculate_rms_weights(samples: &[i16], sample_rate: u32, window_ms
             (rms / 4000.0).min(1.0) as f32
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_bridge_protocol::{MappedBlock, MediaKind};
+
+    /// Announce a video track with `block` under `call_id` and return what the bridge is told, and whether the
+    /// channel was bound.
+    fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
+        let (releases, sent) = std::sync::mpsc::channel();
+        let mut tracks = Tracks { bound: HashMap::new(), releases };
+        handle_bridge_event(
+            BridgeEvent::MediaChannelOpened {
+                channel: 7,
+                kind: MediaKind::VideoBlock,
+                call_id: call_id.into(),
+                speaker_id: "human".into(),
+                speaker_name: "Human".into(),
+                track_sid: "camera".into(),
+                block: Some(block),
+            },
+            None,
+            &mut HashMap::new(),
+            &mut tracks,
+        );
+        let answers = sent
+            .try_iter()
+            .filter(|frame: &MediaFrame| frame.header[5] == MediaKind::VideoBlockMapped as u8)
+            .map(|frame| continuum_frame_block::header::parse_mapped(7, &frame.payload).unwrap())
+            .collect();
+        (answers, tracks.bound.contains_key(&7))
+    }
+
+    // what this catches: the bridge keeping a block's file because the core never answered (Codex's review of
+    // #6560: the invalid-call return skipped the answer). Every announcement that carries a block gets exactly
+    // one answer naming its generation: yes when it was mapped and bound, no for a file that is not there and
+    // no for a binding refused for another reason.
+    #[test]
+    fn every_announced_block_is_answered_mapped_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("camera.frames");
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, generation: 3 };
+        let call = uuid::Uuid::from_u128(9).to_string();
+        let answer = |mapped| {
+            vec![continuum_frame_block::Mapped {
+                source: continuum_frame::SourceId(7),
+                generation: continuum_frame::Generation(3),
+                mapped,
+            }]
+        };
+
+        assert_eq!(announce(&call, block(&path)), (answer(true), true));
+        assert_eq!(announce(&call, block(&dir.path().join("gone.frames"))), (answer(false), false));
+        assert_eq!(announce("not a call", block(&path)), (answer(false), false));
+    }
 }
