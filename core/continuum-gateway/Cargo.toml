@@ -10,6 +10,8 @@ continuum-base = { workspace = true }
 continuum-sage = { workspace = true }  # a call states its need (component::Urgency)
 continuum-capture = { workspace = true }  # the one capture of every mind's calls
 async-trait = "0.1"
+rand.workspace = true
+blake3.workspace = true
 axum = "0.8"
 serde.workspace = true
 serde_json.workspace = true
