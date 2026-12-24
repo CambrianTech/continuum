@@ -186,10 +186,14 @@ impl Writer {
         spans.iter_mut().take(count).for_each(|span| span.offset += base);
         // the same check the reader makes, before a byte is written or a header sent
         HostPlanes::new(&desc, &spans[..count], self.mapped_len()).map_err(Skipped::Layout)?;
-        let block = self.region.as_mut_slice();
+        let block = self.region.as_ptr();
         for ((span, len), given) in spans.iter().zip(lens).zip(shot.planes).take(count) {
             let start = span.offset as usize; // below mapped_len, which is a usize: HostPlanes::new just checked it
-            block[start..start + len].copy_from_slice(&given.bytes[..len]);
+            // SAFETY: start..start + len is inside the mapping (HostPlanes::new checked every span against the
+            // mapped length just above) and inside slot `free`, which no reader holds; `given.bytes` is at least
+            // `len` long (checked in the loop above) and is the caller's memory, never this mapping. Only this
+            // range is written: no reference is formed over the slots a reader holds.
+            unsafe { std::ptr::copy_nonoverlapping(given.bytes.as_ptr(), block.as_ptr().add(start), len) };
         }
         let frame = BlockFrame::new(desc, Slot(free as u8), &spans[..count]) // free < slots, a u8
             .ok_or(Skipped::Layout(PlanesError::Count { expected: shot.pixels.planes(), given: count }))?;

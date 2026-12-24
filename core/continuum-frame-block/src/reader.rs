@@ -5,11 +5,12 @@
 //! hook. The hook only enqueues: it runs wherever the last holder drops.
 
 use crate::header::{BlockFrame, Release, Slot};
-use continuum_frame::{ArrivalTime, Generation, HostFrame, HostPlanes, PlanesError, SourceId};
+use continuum_frame::{ArrivalTime, FrameId, Generation, HostFrame, HostPlanes, PlanesError, SourceId};
 use continuum_host::mapped_region::{MappedRegion, Mapping};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 /// The block a producer announced.
 #[derive(Clone, Debug)]
@@ -27,6 +28,18 @@ pub enum Refused {
     Binding { given: (SourceId, Generation), block: (SourceId, Generation) },
     #[error("the frame's planes are not inside the block: {0}")]
     Planes(PlanesError),
+    /// The header of a frame already given back: its slot may hold another frame by now. Nothing is released.
+    #[error("frame {0:?} was already given back")]
+    Repeated(FrameId),
+    /// The slot still holds another frame this reader has not given back. Nothing is released.
+    #[error("slot {slot:?} still holds {holds:?}")]
+    SlotHeld { slot: Slot, holds: FrameId },
+}
+
+/// What a slot last held here: one frame is admitted once, however often its header arrives.
+enum Seat<M> {
+    Live { id: FrameId, held: Weak<Held<M>> },
+    Released(FrameId),
 }
 
 struct Block<M> {
@@ -34,6 +47,13 @@ struct Block<M> {
     source: SourceId,
     generation: Generation,
     released: Box<dyn Fn(Release) + Send + Sync>,
+    seats: Mutex<HashMap<u8, Seat<M>>>,
+}
+
+impl<M> Block<M> {
+    fn seats(&self) -> MutexGuard<'_, HashMap<u8, Seat<M>>> {
+        self.seats.lock().unwrap_or_else(PoisonError::into_inner) // unwrap_or_else: every write to the table is one insert, so a poisoned table is still a whole one
+    }
 }
 
 /// One mapped block, held as `M`: the mapped file itself, or an owner that wraps it (the block layer's region,
@@ -71,7 +91,7 @@ impl<M: Mapping> Reader<M> {
         generation: Generation,
         released: impl Fn(Release) + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(Block { region: mapping, source, generation, released: Box::new(released) }))
+        Self(Arc::new(Block { region: mapping, source, generation, released: Box::new(released), seats: Mutex::default() }))
     }
 
     pub fn mapped_len(&self) -> u64 {
@@ -88,17 +108,40 @@ impl<M: Mapping> Reader<M> {
         } else {
             Err(Refused::Binding { given, block })
         };
-        match checked {
-            Ok(planes) => Ok(Lease(Arc::new(Held {
-                block: self.0.clone(),
-                frame: HostFrame { desc: frame.desc, arrived_at, planes },
-                slot: frame.slot,
-            }))),
+        let planes = match checked {
+            Ok(planes) => planes,
             Err(refused) => {
                 (self.0.released)(Release { frame: frame.desc.id, slot: frame.slot });
-                Err(refused)
+                return Err(refused);
             }
+        };
+        // One admission per frame: a repeated header shares the first lease, so no release of one frees a slot
+        // another still reads; a header that arrives after its frame was given back is refused and frees nothing.
+        let id = frame.desc.id;
+        let mut seats = self.0.seats();
+        let seated = match seats.get(&frame.slot.0) {
+            Some(Seat::Live { id: seated, held }) => Some((*seated, held.upgrade(), true)),
+            Some(Seat::Released(given_back)) => Some((*given_back, None, false)),
+            None => None,
+        };
+        match seated {
+            Some((seated, Some(held), _)) => {
+                // the table is let go first: if this handle is the last, its drop takes the table
+                drop(seats);
+                return if seated == id { Ok(Lease(held)) } else { Err(Refused::SlotHeld { slot: frame.slot, holds: seated }) };
+            }
+            // given back, or its last holder is dropping now and its release is on the way
+            Some((seated, None, _)) if seated == id => return Err(Refused::Repeated(id)),
+            Some((seated, None, true)) => return Err(Refused::SlotHeld { slot: frame.slot, holds: seated }),
+            Some((_, None, false)) | None => {}
         }
+        let held = Arc::new(Held {
+            block: self.0.clone(),
+            frame: HostFrame { desc: frame.desc, arrived_at, planes },
+            slot: frame.slot,
+        });
+        seats.insert(frame.slot.0, Seat::Live { id, held: Arc::downgrade(&held) });
+        Ok(Lease(held))
     }
 }
 
@@ -110,6 +153,7 @@ struct Held<M> {
 
 impl<M> Drop for Held<M> {
     fn drop(&mut self) {
+        self.block.seats().insert(self.slot.0, Seat::Released(self.frame.desc.id));
         (self.block.released)(Release { frame: self.frame.desc.id, slot: self.slot });
     }
 }

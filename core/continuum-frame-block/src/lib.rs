@@ -193,6 +193,34 @@ mod tests {
         }
     }
 
+    // what this catches: one frame admitted twice (Codex's review of #6560): two independent leases on one
+    // slot, where the first to drop frees the slot under the other. A repeated header shares the first lease
+    // and the frame is given back once, by the last holder; the same header after that is refused and frees
+    // nothing; the slot's next frame is admitted as usual.
+    #[test]
+    fn a_repeated_header_shares_one_lease_and_never_frees_a_slot_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 1);
+        let (reader, released) = reader(&writer);
+        let header = sent(&write(&mut writer, 5).unwrap());
+        let first = reader.admit(header, ArrivalTime(1)).unwrap();
+        let again = reader.admit(header, ArrivalTime(2)).unwrap();
+        assert_eq!(again.frame().arrived_at, ArrivalTime(1), "the same lease, not a second one");
+        drop(first);
+        assert!(released.lock().unwrap().is_empty(), "the repeat still reads the slot");
+        assert_eq!(again.plane(0), Some(&planes(5)[0][..30]));
+        drop(again);
+        assert_eq!(released.lock().unwrap().len(), 1);
+
+        assert_eq!(reader.admit(header, ArrivalTime(3)).err(), Some(Refused::Repeated(header.desc.id)));
+        let given_back = std::mem::take(&mut *released.lock().unwrap());
+        assert_eq!(given_back.len(), 1, "a refused repeat releases nothing");
+        assert!(writer.release(given_back[0]));
+        let next = reader.admit(sent(&write(&mut writer, 6).unwrap()), ArrivalTime(4)).unwrap();
+        assert_eq!(next.frame().desc.id.seq, CaptureSeq(6));
+        assert_eq!(writer.counts().stale_releases, 0);
+    }
+
     // what this catches: a held frame overwritten, or freed by a release that is not for it. With every slot
     // held the NEW frame is skipped and the held bytes are untouched; a release for another sequence, slot,
     // generation or source, or a repeated one, frees nothing; the exact one frees the slot for the next frame.
