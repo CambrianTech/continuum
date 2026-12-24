@@ -71,10 +71,7 @@ pub enum ProcessProbe {
 
 /// Ask the OS about `pid`. The process table answers when it lists the pid. When it does not,
 /// absence needs POSITIVE evidence from the kernel, and every other failure is `Unreadable`:
-/// - Unix: `kill(pid, 0)` returning `ESRCH` is absence; success or `EPERM` means it exists
-///   (another user's); any other error is unreadable.
-/// - Windows: `OpenProcess` failing with `ERROR_INVALID_PARAMETER` is absence (no such pid);
-///   a signaled process handle proves termination; other failures are unreadable.
+/// (`continuum_host::process_presence`, which holds each OS's read).
 pub fn probe_process(pid: u32) -> ProcessProbe {
     use crate::system_resources::process_tree::{listed, Listed};
     use continuum_host::process_presence::{kernel_says, Presence};
@@ -85,8 +82,10 @@ pub fn probe_process(pid: u32) -> ProcessProbe {
         Listed::Running { start_time } => ProcessProbe::Present(start_time),
         Listed::Exited => ProcessProbe::Absent,
         Listed::NotListed => match kernel_says(pid) {
-            Presence::Present => ProcessProbe::Present(0),
-            Presence::Absent => ProcessProbe::Absent,
+            // a process the kernel is still tearing down holds all it held, and its start time cannot be read
+            Presence::Present | Presence::Exiting => ProcessProbe::Present(0),
+            // exited and holding only its pid until its parent reaps it
+            Presence::Unreaped | Presence::Absent => ProcessProbe::Absent,
             Presence::Unreadable => ProcessProbe::Unreadable,
         },
     }

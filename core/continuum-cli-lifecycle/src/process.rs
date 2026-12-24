@@ -19,35 +19,30 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
     command
 }
 
-/// True if `pid` names a live process: the ONE liveness check, shared by the deploy claim (here)
-/// and the core's lane reaping (`inference::lane_process`, `lane_registry`, `lane_pidfile`).
+/// False only when the kernel says `pid` holds nothing: no such process, or one that exited and waits for its
+/// reaper. The ONE liveness check, shared by the deploy claim (here), every stop, reboot and launch wait, and the
+/// core's lane reaping. A process the kernel is still tearing down is alive here: it holds its memory, its
+/// devices and the store's lock, so nothing that waits for a core to be gone may go on (the M5, 2026-12-24).
+/// A pid the kernel could not answer for is alive too: never proof of absence.
 pub fn is_alive(pid: u32) -> bool {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    if pid == 0 {
-        return false;
+    use continuum_host::process_presence::{kernel_says, Presence};
+    match kernel_says(pid) {
+        Presence::Present | Presence::Exiting | Presence::Unreadable => pid != 0,
+        Presence::Unreaped | Presence::Absent => false,
     }
-    let target = Pid::from_u32(pid);
-    let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, ProcessRefreshKind::nothing());
-    sys.process(target).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // what this catches: the one liveness check lying either way — this process is alive, pid 0
-    // is never alive (it is not a process; signalling it hits the caller's group), and a pid no
-    // process holds is dead even when live pids CONTAIN its digits (the tasklist substring
-    // scrape read pid 42 alive whenever a pid like 4213 existed).
+    // what this catches: the one liveness check lying either way. This process is alive; pid 0 is never alive
+    // (it is not a process: signalling it hits the caller's group, and a kernel that answers for it must not
+    // make it one); a pid no process holds is not alive.
     #[test]
-    fn liveness_is_the_process_table_not_a_text_match() {
-        let me = std::process::id();
-        assert!(is_alive(me));
+    fn liveness_is_what_the_kernel_holds() {
+        assert!(is_alive(std::process::id()));
         assert!(!is_alive(0));
-        let dead = (1..u32::MAX / 4).map(|k| me.wrapping_mul(10).wrapping_add(k % 10) + k * 1000)
-            .find(|p| !sysinfo::System::new_all().process(sysinfo::Pid::from_u32(*p)).is_some())
-            .expect("an unused pid");
-        assert!(!is_alive(dead));
+        assert!(!is_alive(u32::MAX >> 2));
     }
 }
