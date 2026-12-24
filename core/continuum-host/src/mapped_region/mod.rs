@@ -39,14 +39,26 @@ unsafe impl Sync for MappedRegion {}
 
 /// Whatever holds mapped bytes a reader lends from: the region itself, or an owner that wraps one (a block
 /// layer's region, with its claim). A consumer is generic over this, so the wrapper is lent as itself.
-pub trait Mapping: Send + Sync {
-    /// Every mapped byte, valid while the holder lives.
-    fn bytes(&self) -> &[u8];
+///
+/// It names the memory by address and length, never as one slice: a mapping shared with another process has
+/// parts that process is writing, and a reference over those would promise what nobody keeps. A reader forms a
+/// slice only over the part it holds.
+///
+/// # Safety
+/// `base` must address `mapped_len` readable bytes for as long as the implementor lives, and neither may change.
+pub unsafe trait Mapping: Send + Sync {
+    fn base(&self) -> NonNull<u8>;
+    fn mapped_len(&self) -> usize;
 }
 
-impl Mapping for MappedRegion {
-    fn bytes(&self) -> &[u8] {
-        self.as_slice()
+// SAFETY: a region maps `len` bytes at `base` until it is dropped, and neither field is ever written.
+unsafe impl Mapping for MappedRegion {
+    fn base(&self) -> NonNull<u8> {
+        self.base
+    }
+
+    fn mapped_len(&self) -> usize {
+        self.len
     }
 }
 

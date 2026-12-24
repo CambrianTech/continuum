@@ -15,13 +15,13 @@ pub(super) fn reader_loop(
 
     loop {
         let n = match stream.read(&mut buf) {
-            Ok(0) => {
-                clog_warn!("🌉 Bridge disconnected");
-                break;
-            }
-            Ok(n) => n,
-            Err(e) => {
-                clog_warn!("🌉 Bridge read error: {}", e);
+            Ok(n) if n > 0 => n,
+            ended => {
+                let why = match ended {
+                    Err(cause) => cause.to_string(),
+                    Ok(_) => "the bridge closed it".to_string(),
+                };
+                clog_warn!("🌉 Bridge connection ended: {why}");
                 break;
             }
         };
@@ -534,7 +534,7 @@ mod tests {
     /// Announce a video track with `block` under `call_id` and return what the bridge is told, and whether the
     /// channel was bound.
     fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
-        let (queue, sent) = MediaQueue::new();
+        let (queue, sent) = MediaQueue::new(std::time::Duration::ZERO);
         let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::new(Mutex::new(Some(queue))) };
         handle_bridge_event(
             BridgeEvent::MediaChannelOpened {

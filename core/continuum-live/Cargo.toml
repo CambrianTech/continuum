@@ -15,6 +15,7 @@ ron = { workspace = true }     # RON scene descriptions (Bevy-idiomatic on-disk 
 uuid.workspace = true
 continuum-base = { workspace = true }
 continuum-frame = { workspace = true }
+continuum-host = { workspace = true } # helper_stream: the bridge socket's one OS difference
 continuum-frame-block = { workspace = true }
 schemars = { workspace = true }
 thiserror.workspace = true

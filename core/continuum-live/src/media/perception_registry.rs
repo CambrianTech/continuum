@@ -220,19 +220,21 @@ mod tests {
         let reg = PerceptionRegistry::new();
         let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
         let mut camera = Camera::new(continuum_frame::SourceId(1), size, 3).unwrap();
-        let source = VideoSource { room: Uuid::from_u128(5), call, participant: "human".into(), track: "camera".into() };
-        let frame = MediaFrame::from_planes(camera.shoot(1, 128).unwrap(), call, "camera");
-        let id = frame.planes().unwrap().frame().desc.id;
-        for viewer in [present, left] {
-            reg.handle(viewer).seed_frame_for_test(source.clone(), frame.clone());
-        }
+        let source = || VideoSource { room: Uuid::from_u128(5), call, participant: "human".into(), track: "camera".into() };
+        // each viewer's buffer holds the newest frame it was given: its own hold on its own frame
+        let mut seed = |viewer: Uuid, seq: u64| {
+            let frame = MediaFrame::from_planes(camera.shoot(seq, 128).unwrap(), call, "camera");
+            let id = frame.planes().unwrap().frame().desc.id;
+            reg.handle(viewer).seed_frame_for_test(source(), frame);
+            id
+        };
+        let (id, left_id) = (seed(present, 1), seed(left, 2));
 
         assert_eq!(reg.acquire(present, id).map(|lease| lease.frame().desc.id), Ok(id));
-        assert_eq!(reg.acquire(left, id).err(), Some(Refused::NotInAudience));
+        assert_eq!(reg.acquire(left, left_id).err(), Some(Refused::NotInAudience));
         assert_eq!(reg.acquire(Uuid::from_u128(3), id).err(), Some(Refused::NoSuchViewer));
 
-        let next = MediaFrame::from_planes(camera.shoot(2, 128).unwrap(), call, "camera");
-        reg.handle(present).seed_frame_for_test(source, next);
+        seed(present, 3);
         assert_eq!(reg.acquire(present, id).err(), Some(Refused::NotHeld));
     }
 }

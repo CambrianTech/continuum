@@ -75,7 +75,7 @@ impl<M: Mapping> Reader<M> {
     }
 
     pub fn mapped_len(&self) -> u64 {
-        self.0.region.bytes().len() as u64
+        self.0.region.mapped_len() as u64
     }
 
     /// Take the frame a header names. Its spans are checked against the mapped length here, once, before any
@@ -141,9 +141,14 @@ impl<M: Mapping> Lease<M> {
         let span = held.frame.planes.spans().get(index)?;
         let size = (held.frame.desc.size.0.get(), held.frame.desc.size.1.get());
         let shape = held.frame.desc.pixels.plane_shape(index, size)?;
-        // HostPlanes::new proved this range is inside the mapped length, a usize, so neither step can wrap
         let len = u64::from(span.rows.saturating_sub(1)) * u64::from(span.stride) + shape.row_bytes;
-        let start = span.offset as usize;
-        held.block.region.bytes().get(start..start + len as usize)
+        let start = usize::try_from(span.offset).ok()?;
+        let end = start.checked_add(usize::try_from(len).ok()?).filter(|end| *end <= held.block.region.mapped_len())?;
+        // SAFETY: start..end is inside the mapping (checked on the line above), which lives while this lease
+        // holds its block. The range lies in this frame's slot, and the producer writes a slot only after the
+        // release this lease emits when it drops, so no one writes these bytes while the slice is borrowed
+        // from the lease. No reference is ever formed over the rest of the block, which the producer may be
+        // writing.
+        Some(unsafe { std::slice::from_raw_parts(held.block.region.base().as_ptr().add(start), end - start) })
     }
 }

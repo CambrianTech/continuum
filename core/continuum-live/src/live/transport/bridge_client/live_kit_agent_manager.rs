@@ -11,7 +11,8 @@ impl LiveKitAgentManager {
             media_dropped: Arc::new(AtomicU64::new(0)),
             enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
             drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
-            bridge_socket_path: super::address::bridge_address(),
+            bridge_socket_path: continuum_base::home::continuum_home()
+                .map(|home| home.join("sockets").join("livekit-bridge.sock")),
             next_request_id: AtomicU64::new(1),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
             reader_started: Mutex::new(false),
@@ -25,8 +26,11 @@ impl LiveKitAgentManager {
             return Ok(());
         }
 
-        let address = self.bridge_socket_path.as_ref().map_err(Clone::clone)?;
-        let stream = UnixStream::connect(address)
+        let address = continuum_host::helper_stream::Endpoint {
+            socket: self.bridge_socket_path.as_ref().map_err(Clone::clone)?,
+            loopback: continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS,
+        };
+        let stream = continuum_host::helper_stream::connect(&address)
             .map_err(|e| format!("Bridge not available at {address}: {e}"))?;
 
         clog_info!("🌉 Connected to livekit-bridge at {address}");
@@ -55,7 +59,7 @@ impl LiveKitAgentManager {
         // (Re)start the media pump for this connection. Replacing the sender
         // disconnects the previous pump's receiver, so the old thread exits on
         // its own — one live pump per connection, no generation bookkeeping.
-        let (tx, rx) = MediaQueue::new();
+        let (tx, rx) = MediaQueue::new(super::media_queue::MEDIA_STALE_AFTER);
         *self.media_tx.lock() = Some(tx);
         let pump_writer = Arc::clone(&self.writer);
         std::thread::spawn(move || {

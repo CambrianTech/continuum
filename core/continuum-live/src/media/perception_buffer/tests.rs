@@ -572,10 +572,9 @@
         let mut camera = camera(2);
         let first = shot(&mut camera, 1, 235);
         let first_id = first.planes().unwrap().frame().desc.id;
-        buffer.seed_frame_for_test(source("alice"), first.clone());
         assert!(first.scaled(&compute, None, AMBIENT).await.is_ok());
+        buffer.seed_frame_for_test(source("alice"), first);
         assert!(buffer.head_planes(first_id).is_some());
-        drop(first);
 
         let second = shot(&mut camera, 2, 16);
         buffer.seed_frame_for_test(source("alice"), second);

@@ -101,6 +101,12 @@ impl Writer {
             .and_then(|len| usize::try_from(len).ok())
             .filter(|len| *len > 0)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block of no slots or no bytes"))?;
+        // The mapping is whole pages: a device that wraps the block with no copy takes whole pages only (three
+        // tight 1280x720 slots end 2,048 bytes into a 16 KiB page). Only the mapped length is rounded; slots
+        // and offsets are where they were, and the tail past the last slot is never written or named.
+        let len = len
+            .checked_next_multiple_of(continuum_host::page::size()?)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block longer than this address space"))?;
         let region = MappedRegion::create(&new.path, len)?;
         Ok(Self {
             region,

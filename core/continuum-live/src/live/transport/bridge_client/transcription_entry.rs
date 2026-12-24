@@ -49,8 +49,9 @@ pub struct LiveKitAgentManager {
     pub(super) enqueue_tally: Mutex<super::super::pump_tally::PumpTally>,
     /// Drop-side per-second tally (same rule: a summary, never a row per frame).
     pub(super) drop_tally: Mutex<super::super::pump_tally::PumpTally>,
-    /// Where the bridge listens, or why that is unknown (no continuum home): told at the first connect.
-    pub(super) bridge_socket_path: Result<String, String>,
+    /// The bridge's socket where the launcher binds it (tools/scripts/start-server.sh), or why that is unknown
+    /// (no continuum home): told at the first connect.
+    pub(super) bridge_socket_path: Result<std::path::PathBuf, String>,
     /// Request ID counter.
     pub(super) next_request_id: AtomicU64,
     /// Transcription buffer (populated by event handler).
@@ -105,12 +106,6 @@ impl MediaFrame {
         8 + self.dims.map_or(0, |_| 4) + self.payload.len()
     }
 }
-
-/// Media queue depth. Sized for burst absorption (~a second of mixed PCM chunks
-/// and video frames), small enough that a stalled bridge surfaces as drops
-/// within one breath rather than buffering minutes of stale media.
-pub(super) const MEDIA_QUEUE_DEPTH: usize = 32;
-
 /// i16 PCM → little-endian wire bytes in ONE allocation. The former per-site
 /// `flat_map(to_le_bytes).collect()` has no useful size hint, so `collect`
 /// re-allocates its way up the buffer on the per-turn audio hot path — the

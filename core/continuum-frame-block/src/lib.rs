@@ -133,9 +133,14 @@ mod tests {
     #[test]
     fn a_reader_over_an_owner_of_the_mapping_lends_that_owner() {
         struct Owned(continuum_host::mapped_region::MappedRegion, u8);
-        impl continuum_host::mapped_region::Mapping for Owned {
-            fn bytes(&self) -> &[u8] {
-                self.0.as_slice()
+        // SAFETY: the wrapped region's own address and length, which live as long as the wrapper.
+        unsafe impl continuum_host::mapped_region::Mapping for Owned {
+            fn base(&self) -> std::ptr::NonNull<u8> {
+                self.0.as_ptr()
+            }
+
+            fn mapped_len(&self) -> usize {
+                self.0.len()
             }
         }
         let dir = tempfile::tempdir().unwrap();
@@ -151,6 +156,41 @@ mod tests {
         assert_eq!(lease.block().1, 7, "the owner itself, not a view of it");
         let luma = lease.frame().planes.spans()[0].offset as usize;
         assert_eq!(lease.plane(0), Some(&lease.block().0.as_slice()[luma..luma + 30]));
+    }
+
+    // what this catches: a block a device cannot wrap without a copy (Codex's finding on #6560 with #6559:
+    // three tight 1280x720 slots are 4,147,200 bytes, 2,048 past a 16 KiB page, and Metal refuses a partial
+    // page). The mapped length is whole pages at a real camera size and at odd ones, it holds every slot, the
+    // reader maps exactly the announced length, and a frame in the LAST slot still reads back.
+    #[test]
+    fn a_block_is_whole_pages_and_still_holds_every_slot() {
+        let page = continuum_host::page::size().unwrap() as u64;
+        for (width, height) in [(1280u32, 720u32), (1279, 719), (641, 359)] {
+            let size = NonZeroU32::new(width).zip(NonZeroU32::new(height)).unwrap();
+            let half = width.div_ceil(2);
+            let slot_len = slot_bytes(pixels(), size, &[width, half, half]).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let mut writer = Writer::create(NewBlock {
+                path: dir.path().join("camera.frames"),
+                source: SourceId(3),
+                generation: Generation(1),
+                slot_len,
+                slots: 3,
+            })
+            .unwrap();
+            assert_eq!(writer.mapped_len() % page, 0, "{width}x{height}");
+            assert!(writer.mapped_len() >= 3 * slot_len && writer.mapped_len() - 3 * slot_len < page);
+            let (reader, _released) = reader(&writer);
+            assert_eq!(reader.mapped_len(), writer.mapped_len());
+
+            let (luma, chroma) = (vec![7u8; (width * height) as usize], vec![9u8; (half * height.div_ceil(2)) as usize]);
+            let planes = [Plane { bytes: &luma, stride: width }, Plane { bytes: &chroma, stride: half }, Plane { bytes: &chroma, stride: half }];
+            let shoot = |seq: u8| Shot { size, ..shot(seq, &planes) };
+            // hold the first two slots so the third frame lands in the last one
+            let held: Vec<_> = (1..=3).map(|seq| reader.admit(sent(&writer.write(&shoot(seq)).unwrap()), ArrivalTime(0)).unwrap()).collect();
+            assert_eq!(held[2].plane(0).map(<[u8]>::len), Some(luma.len()));
+            assert_eq!(held[2].plane(2), Some(&chroma[..]));
+        }
     }
 
     // what this catches: a held frame overwritten, or freed by a release that is not for it. With every slot
