@@ -222,8 +222,9 @@ mod tests {
         let reader = LumaReader::open(AnnouncedLuma { path, source, generation, geometry }).unwrap();
 
         let rings = LumaRings::default();
-        let of = Publication { call: Uuid::from_u128(1), track: "camera".into() };
-        rings.open(of.clone(), OpenedRing { reader, per_second: 5 });
+        let camera = || Publication { call: Uuid::from_u128(1), track: "camera".into() };
+        let of = camera();
+        rings.open(camera(), OpenedRing { reader, per_second: 5 });
         let edge = LumaEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
         let mut notes = Vec::new();
         for seq in 1..=3u64 {
@@ -250,7 +251,7 @@ mod tests {
             let edge = edge.clone();
             async move { (edge.past(0).await, edge.past(3).await) }
         });
-        rings.open(of.clone(), OpenedRing { reader: reopened, per_second: 5 });
+        rings.open(camera(), OpenedRing { reader: reopened, per_second: 5 });
         assert_eq!(waiting.await.unwrap(), (Some(3), None));
         for note in &notes[1..] {
             assert!(rings.note(&of, *note));
