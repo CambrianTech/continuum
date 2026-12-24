@@ -21,8 +21,10 @@ use crate::{clog_info, clog_warn};
 /// Re-export for compatibility.
 pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole};
 
+mod connection;
+use connection::{refusal, Connection};
 mod media_queue;
-use media_queue::{MediaQueue, MediaSlot, Offer, Queued};
+use media_queue::{MediaQueue, Offer, Queued, Taken};
 mod transcription_entry;
 pub use transcription_entry::*;
 mod live_kit_agent_manager;

@@ -2,8 +2,7 @@ use super::*;
 
 pub(super) fn reader_loop(
     mut stream: UnixStream,
-    pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
-    owed: MediaSlot,
+    connection: &Arc<Connection>,
 ) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
@@ -11,7 +10,7 @@ pub(super) fn reader_loop(
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut tracks = Tracks { bound: HashMap::new(), owed };
+    let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::clone(connection) };
 
     loop {
         let n = match stream.read(&mut buf) {
@@ -141,7 +140,7 @@ pub(super) fn reader_loop(
 
             // Try as BridgeResponse first (has request_id)
             if let Ok(response) = serde_json::from_slice::<BridgeResponse>(json_bytes) {
-                let mut map = pending.lock();
+                let mut map = connection.pending.lock();
                 if let Some(req) = map.remove(&response.request_id) {
                     let mut resp = req.response.lock();
                     *resp = Some(response);
@@ -174,10 +173,11 @@ pub struct HumanAudioChunk {
 pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<HumanAudioChunk>> =
     std::sync::OnceLock::new();
 
-/// The inbound channels the bridge has bound, and the queue what it is owed goes back on.
+/// The inbound channels the bridge has bound on one connection, and that connection: what the bridge is owed
+/// for them goes back on the connection they were announced on, never on a later one.
 struct Tracks {
     bound: HashMap<u16, PublishedTrack>,
-    owed: MediaSlot,
+    owed: Arc<Connection>,
 }
 
 impl Tracks {
@@ -201,16 +201,13 @@ impl Tracks {
                 move |release| {
                     let mut payload = Vec::new();
                     continuum_frame_block::header::encode_release_into(&mut payload, release);
-                    super::media_queue::owe(
-                        &owed,
-                        MediaFrame::new(
+                    owed.queue.owe(MediaFrame::new(
                             continuum_bridge_protocol::MediaKind::VideoBlockRelease,
                             channel,
                             None,
                             payload,
                             "frame-release",
-                        ),
-                    );
+                    ));
                 },
             )
             .map(Some)
@@ -222,16 +219,13 @@ impl Tracks {
             &mut answer,
             continuum_frame_block::Mapped { source, generation, mapped: matches!(opened, Ok(Some(_))) },
         );
-        super::media_queue::owe(
-            &self.owed,
-            MediaFrame::new(
+        self.owed.queue.owe(MediaFrame::new(
                 continuum_bridge_protocol::MediaKind::VideoBlockMapped,
                 channel,
                 None,
                 answer,
                 "frame-block-mapped",
-            ),
-        );
+        ));
         opened
     }
 }
@@ -534,8 +528,8 @@ mod tests {
     /// Announce a video track with `block` under `call_id` and return what the bridge is told, and whether the
     /// channel was bound.
     fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
-        let (queue, sent) = MediaQueue::new(std::time::Duration::ZERO);
-        let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::new(Mutex::new(Some(queue))) };
+        let (connection, sent) = Connection::unconnected();
+        let mut tracks = Tracks { bound: HashMap::new(), owed: connection };
         handle_bridge_event(
             BridgeEvent::MediaChannelOpened {
                 channel: 7,

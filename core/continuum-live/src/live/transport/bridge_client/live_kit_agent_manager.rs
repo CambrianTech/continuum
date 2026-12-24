@@ -3,132 +3,52 @@ use super::*;
 impl LiveKitAgentManager {
     pub fn new() -> Self {
         Self {
-            writer: Arc::new(Mutex::new(None)),
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            media_tx: Arc::new(Mutex::new(None)),
-            out_channels: Mutex::new(std::collections::HashMap::new()),
-            next_out_channel: AtomicU64::new(1),
+            connection: Mutex::new(None),
             media_dropped: Arc::new(AtomicU64::new(0)),
             enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
             drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
             bridge_socket_path: continuum_base::home::continuum_home()
                 .map(|home| home.join("sockets").join("livekit-bridge.sock")),
-            next_request_id: AtomicU64::new(1),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
-            reader_started: Mutex::new(false),
         }
     }
 
-    /// Ensure connected to bridge. Spawns reader thread on first connection.
-    pub(super) fn ensure_connected(&self) -> Result<(), String> {
-        let mut writer = self.writer.lock();
-        if writer.is_some() {
-            return Ok(());
+    /// The live connection, opening one if there is none or the last one ended.
+    fn connected(&self) -> Result<Arc<Connection>, String> {
+        let mut current = self.connection.lock();
+        if let Some(live) = current.as_ref().filter(|connection| connection.alive()) {
+            return Ok(Arc::clone(live));
         }
-
         let address = continuum_host::helper_stream::Endpoint {
             socket: self.bridge_socket_path.as_ref().map_err(Clone::clone)?,
             loopback: continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS,
         };
-        let stream = continuum_host::helper_stream::connect(&address)
-            .map_err(|e| format!("Bridge not available at {address}: {e}"))?;
-
+        let opened =
+            Connection::open(&address).map_err(|e| format!("Bridge not available at {address}: {e}"))?;
         clog_info!("🌉 Connected to livekit-bridge at {address}");
-
-        // Clone for reader thread
-        let reader_stream = stream
-            .try_clone()
-            .map_err(|e| format!("Failed to clone socket: {}", e))?;
-
-        *writer = Some(stream);
-
-        // Start reader thread (once)
-        let mut started = self.reader_started.lock();
-        if !*started {
-            *started = true;
-            let pending = self.pending.clone();
-            // What the reader owes the bridge (a frame's release, a block's answer) goes out on the live
-            // connection's one queue, by the one pump: the holder that drops a frame only enqueues.
-            let owed = Arc::clone(&self.media_tx);
-            std::thread::spawn(move || {
-                reader_loop(reader_stream, pending, owed);
-            });
-        }
-        drop(started);
-
-        // (Re)start the media pump for this connection. Replacing the sender
-        // disconnects the previous pump's receiver, so the old thread exits on
-        // its own — one live pump per connection, no generation bookkeeping.
-        let (tx, rx) = MediaQueue::new(super::media_queue::MEDIA_STALE_AFTER);
-        *self.media_tx.lock() = Some(tx);
-        let pump_writer = Arc::clone(&self.writer);
-        std::thread::spawn(move || {
-            media_pump_loop(rx, pump_writer);
-        });
-
-        Ok(())
+        *current = Some(Arc::clone(&opened));
+        Ok(opened)
     }
 
-    /// Fire-and-forget media-plane send: enqueue a wire-encoded frame for the
-    /// pump thread and return immediately. Never blocks the caller on the
-    /// socket, never waits for an ack (the bridge's response, if any, falls
-    /// through `reader_loop`'s unclaimed-id path). A full queue DROPS the frame
-    /// and counts it — the doctrine: media never starves the producer, and a
-    /// drop is loud, never silent.
+    /// Fire-and-forget media-plane send to `(call, user)`: bind the stream's outbound channel on the live
+    /// connection (once), queue the wire-encoded frame for that connection's pump and return. Never blocks the
+    /// caller on the socket and never waits for an ack. A frame the queue drops is counted, loudly: media never
+    /// starves its producer, and stale media is never written (`media_queue`).
     ///
-    /// Grid contract: this is the LOCAL media plane. A remote node never speaks
-    /// this socket — it acquires a media handle via a command (grid calls are
-    /// commands) and its bytes arrive through that handle's plane.
-    /// Bind (once) the outbound binary channel for `(call, user, kind)`. The
-    /// control round-trip happens on the FIRST frame of a stream; every frame
-    /// after rides the binary plane with no identity and no JSON.
-    pub(super) fn ensure_out_channel(
-        &self,
-        call_id: &str,
-        user_id: &str,
-        kind: continuum_bridge_protocol::MediaKind,
-    ) -> Result<u16, String> {
-        let key = (call_id.to_string(), user_id.to_string(), kind as u8);
-        if let Some(ch) = self.out_channels.lock().get(&key) {
-            return Ok(*ch);
-        }
-        let channel = self.next_out_channel.fetch_add(1, Ordering::Relaxed) as u16;
-        self.send_command(
-            BridgeCommand::OpenMediaOut {
-                channel,
-                kind,
-                call_id: call_id.to_string(),
-                user_id: user_id.to_string(),
-            },
-            None,
-        )?;
-        self.out_channels.lock().insert(key, channel);
-        continuum_base::probe!(
-            class = "media.pump.channel_open",
-            module = "livekit-bridge",
-            channel = channel as u64,
-            "outbound media channel bound — identity once, binary frames from here on"
-        );
-        Ok(channel)
-    }
-
-    pub(super) fn send_media(
-        &self,
-        kind: continuum_bridge_protocol::MediaKind,
-        channel: u16,
-        dims: Option<(u16, u16)>,
-        payload: Vec<u8>,
-        label: &'static str,
-    ) -> Result<(), String> {
-        self.ensure_connected()?;
-        let tx_guard = self.media_tx.lock();
-        let Some(tx) = tx_guard.as_ref() else {
-            return Err("Not connected".to_string());
-        };
-        let item = MediaFrame::new(kind, channel, dims, payload, label);
+    /// Grid contract: this is the LOCAL media plane. A remote node never speaks this socket: it acquires a
+    /// media handle via a command (grid calls are commands) and its bytes arrive through that handle's plane.
+    pub(super) fn send_media(&self, to: MediaOut<'_>, payload: Vec<u8>) -> Result<(), String> {
+        let connection = self.connected()?;
+        let channel = connection.out_channel(to.call_id, to.user_id, to.kind)?;
+        let item = MediaFrame::new(to.kind, channel, to.dims, payload, to.label);
         let frame_bytes = item.wire_len();
-        let kind = label;
-        match tx.offer(item) {
+        let kind = to.label;
+        // video is latest-wins per channel; everything else keeps its order
+        let offered = match to.kind {
+            continuum_bridge_protocol::MediaKind::VideoRgba => connection.queue.offer_latest(channel, item),
+            _ => connection.queue.offer(item),
+        };
+        match offered {
             Offer::Queued => {
                 // One summary row per second, not one per frame (12 pumps ×
                 // 30 fps blinded the ledger — see pump_tally.rs).
@@ -145,7 +65,7 @@ impl LiveKitAgentManager {
                 }
                 Ok(())
             }
-            Offer::Full => {
+            Offer::Dropped => {
                 let n = self.media_dropped.fetch_add(1, Ordering::Relaxed) + 1;
                 // One summary row per second, like enqueue/write — a saturated
                 // pump dropped 12,327 frames in eight minutes on 2026-09-05 and
@@ -169,68 +89,17 @@ impl LiveKitAgentManager {
                 }
                 Ok(())
             }
-            Offer::Closed => Err("Media pump not running".to_string()),
+            Offer::Closed => Err("the bridge connection ended".to_string()),
         }
     }
 
-    /// Send command and wait for response (up to 30s).
+    /// Send a command on the live connection and wait for its response (up to 30s).
     pub(super) fn send_command(
         &self,
         command: BridgeCommand,
         binary: Option<&[u8]>,
     ) -> Result<BridgeResponse, String> {
-        self.ensure_connected()?;
-
-        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-
-        // Build envelope
-        let mut envelope = serde_json::to_value(&command) // wire protocol: the bridge socket's control envelope is JSON, and the request id is added to it as a field
-            .map_err(|e| format!("Serialize error: {}", e))?;
-        let Some(fields) = envelope.as_object_mut() else {
-            return Err("Serialize error: bridge command did not serialize to a JSON object".to_string());
-        };
-        fields.insert("request_id".to_string(), request_id.into());
-        let json_bytes = serde_json::to_vec(&envelope) // wire protocol: the control envelope's bytes on the bridge socket
-            .map_err(|e| format!("Serialize error: {}", e))?;
-        let frame = continuum_bridge_protocol::encode_frame(&json_bytes, binary);
-
-        // Register pending request
-        let pending_req = Arc::new(PendingRequest {
-            response: Mutex::new(None),
-            signal: Condvar::new(),
-        });
-        self.pending
-            .lock()
-            .insert(request_id, pending_req.clone());
-
-        // Write command
-        {
-            let mut writer = self.writer.lock();
-            if let Some(ref mut stream) = *writer {
-                if let Err(e) = stream.write_all(&frame) {
-                    *writer = None;
-                    self.pending.lock().remove(&request_id);
-                    return Err(format!("Bridge write failed: {}", e));
-                }
-            } else {
-                self.pending.lock().remove(&request_id);
-                return Err("Not connected".to_string());
-            }
-        }
-
-        // Wait for response (30s timeout)
-        let mut guard = pending_req.response.lock();
-        let timeout = std::time::Duration::from_secs(30);
-        let timed_out = pending_req.signal.wait_while_for(&mut guard, |r| r.is_none(), timeout);
-
-        if timed_out.timed_out() {
-            self.pending.lock().remove(&request_id);
-            return Err("Bridge command timed out after 30s".to_string());
-        }
-
-        guard
-            .take()
-            .ok_or_else(|| "No response received".to_string())
+        self.connected()?.command(command, binary)
     }
 
     // =========================================================================
@@ -388,17 +257,9 @@ impl LiveKitAgentManager {
         // plane, fire-and-forget: identity bound once, payload moved (never
         // copied), the speak turn never blocks behind the bridge.
         let _ = num_samples;
-        let channel = self.ensure_out_channel(
-            call_id,
-            user_id,
-            continuum_bridge_protocol::MediaKind::AudioPcm,
-        )?;
         self.send_media(
-            continuum_bridge_protocol::MediaKind::AudioPcm,
-            channel,
-            None,
+            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "speak-pcm" },
             pcm_le_bytes(&synthesis.samples),
-            "speak-pcm",
         )?;
 
         // Return the synthesized PCM so the caller can tee it into the native call
@@ -412,17 +273,9 @@ impl LiveKitAgentManager {
         user_id: &str,
         samples: Vec<i16>,
     ) -> Result<(), String> {
-        let channel = self.ensure_out_channel(
-            call_id,
-            user_id,
-            continuum_bridge_protocol::MediaKind::AudioPcm,
-        )?;
         self.send_media(
-            continuum_bridge_protocol::MediaKind::AudioPcm,
-            channel,
-            None,
+            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "inject-audio" },
             pcm_le_bytes(&samples),
-            "inject-audio",
         )
     }
 
@@ -445,17 +298,9 @@ impl LiveKitAgentManager {
         // BINARY plane: [w][h] ride as a 4-byte header part; the ~3.7MB RGBA
         // payload is MOVED end-to-end — pump → queue → kernel, zero copies
         // (30fps × N personas forbids any other answer).
-        let channel = self.ensure_out_channel(
-            call_id,
-            user_id,
-            continuum_bridge_protocol::MediaKind::VideoRgba,
-        )?;
         self.send_media(
-            continuum_bridge_protocol::MediaKind::VideoRgba,
-            channel,
-            Some((width as u16, height as u16)),
+            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::VideoRgba, dims: Some((width as u16, height as u16)), label: "video-frame" },
             rgba,
-            "video-frame",
         )
     }
 
@@ -604,67 +449,14 @@ pub struct AgentHandle {
 
 // =============================================================================
 // Reader thread — receives responses + pushed events from bridge
-/// Why the bridge refused a command, in its words.
-fn refusal(resp: BridgeResponse) -> String {
-    resp.error.unwrap_or_else(|| "the bridge refused the command and gave no reason".to_string()) // unwrap_or_else: the protocol's error text is optional; a refusal without one is still reported as a refusal
-}
-
-// =============================================================================
-/// Media-plane pump: drain the connection's queue (`media_queue`) onto the shared socket writer.
-/// Runs on its own thread so a slow/stalled bridge back-pressures into DROPPED
-/// frames (counted at enqueue) instead of blocking speak turns or the Bevy
-/// render loop. Writes serialize through the SAME writer mutex as control
-/// commands, so wire framing stays intact; each write is a short memcpy to the
-/// kernel, never a wait-for-ack. Exits when the sender is replaced (reconnect)
-/// or dropped (shutdown); a write error clears the shared writer so the next
-/// caller's `ensure_connected` reconnects and spawns a fresh pump.
-pub(super) fn media_pump_loop(
-    rx: Queued,
-    writer: Arc<Mutex<Option<UnixStream>>>,
-) {
-    let mut tally = super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1));
-    while let Some(item) = rx.recv() {
-        let start = std::time::Instant::now();
-        let mut guard = writer.lock();
-        match guard.as_mut() {
-            Some(stream) => {
-                // Parts back-to-back — the payload was MOVED here, never
-                // copied into a combined frame (30fps HD forbids it).
-                let write = stream
-                    .write_all(&item.header)
-                    .and_then(|_| match &item.dims {
-                        Some(d) => stream.write_all(d),
-                        None => Ok(()),
-                    })
-                    .and_then(|_| stream.write_all(&item.payload));
-                if let Err(e) = write {
-                    clog_warn!("🌉 media pump write failed ({}): {}", item.kind, e);
-                    *guard = None;
-                    return;
-                }
-                drop(guard);
-                // Timing per write: lock wait + kernel copy together. Steady
-                // state is tens of µs; a growing write_us trend means the
-                // bridge socket buffer is backing up — the drop counter's
-                // leading indicator.
-                if let Some(s) = tally.record(item.wire_len() as u64, start.elapsed().as_micros() as u64) {
-                    continuum_base::probe!(
-                        class = "media.pump.write",
-                        module = "livekit-bridge",
-                        kind = item.kind,
-                        frames = s.frames,
-                        bytes = s.bytes,
-                        max_write_us = s.max_us,
-                        span_ms = s.span_ms
-                    );
-                }
-            }
-            None => {
-                // Connection died under us — this pump's generation is over.
-                return;
-            }
-        }
-    }
+/// Where a media frame goes and what it is: the stream's identity (bound to a channel once per connection),
+/// its kind, a video frame's dimensions, and the name its probes carry.
+pub(super) struct MediaOut<'a> {
+    pub(super) call_id: &'a str,
+    pub(super) user_id: &'a str,
+    pub(super) kind: continuum_bridge_protocol::MediaKind,
+    pub(super) dims: Option<(u16, u16)>,
+    pub(super) label: &'static str,
 }
 
 /// One bound INBOUND media channel: identity strings held once as `Arc<str>`
