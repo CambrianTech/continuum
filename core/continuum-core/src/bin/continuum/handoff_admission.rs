@@ -20,7 +20,7 @@ impl HandoffAdmission {
     /// `commands/list`, never inferred from an error's wording.
     pub(super) async fn close(&self) -> AdmissionClose {
         // a core the kernel is still tearing down is found by its pidfile, not listed by name: not "no serving"
-        if !cores_to_tear_down().into_iter().any(pid_alive) {
+        if cores_seen().is_empty() {
             return AdmissionClose::NoServing;
         }
         let listed = match running_core_call("commands/list", serde_json::json!({ "filter": CLOSE }), "handoff admission close").await {

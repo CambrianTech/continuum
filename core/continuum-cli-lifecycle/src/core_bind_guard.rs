@@ -43,11 +43,25 @@ pub struct Seen {
     pub held: Held,
 }
 
-impl Seen {
-    /// `pid` as the kernel holds it now, or `None` when it holds nothing of it.
-    pub fn of(pid: i32) -> Option<Self> {
-        u32::try_from(pid).ok().and_then(crate::process::held).map(|held| Self { pid, held })
+/// What the kernel holds of a pid now ([`crate::process::held`]), for [`seen`].
+pub fn kernel(pid: i32) -> Option<Held> {
+    u32::try_from(pid).ok().and_then(crate::process::held)
+}
+
+/// The cores a launch must answer to: every process the table lists as a core by name (`named`), and the
+/// pidfile's pid (`recorded`) ONLY while the kernel holds it in exit or will not say. The table does not list a
+/// core in teardown, so its pidfile is the one trace of it. A recorded pid the kernel reports as running and
+/// the table does not name is not a core this caller identified: the file can be stale and the pid reused by
+/// an unrelated process, so it is not seen at all, and nothing here can make it a kill target (Codex's review
+/// of a080fce0). `held` is the kernel read, a parameter so the rule is tested without processes.
+pub fn seen(named: &[i32], recorded: Option<i32>, held: impl Fn(i32) -> Option<Held>) -> Vec<Seen> {
+    let mut cores: Vec<Seen> = named.iter().filter_map(|pid| held(*pid).map(|held| Seen { pid: *pid, held })).collect();
+    if let Some(pid) = recorded.filter(|pid| !named.contains(pid)) {
+        if let Some(held @ (Held::Exiting | Held::Unreadable)) = held(pid) {
+            cores.push(Seen { pid, held });
+        }
     }
+    cores
 }
 
 /// What the pre-launch guard decided, given a ping answer and the cores found.
@@ -165,5 +179,28 @@ mod tests {
         assert_eq!(decide(false, &[silent, unread, held]), BindDecision::HeldInExit { pids: vec![594] });
         assert_eq!(decide(false, &[silent, unread]), BindDecision::Unreadable { pids: vec![7] });
         assert_eq!(decide(true, &[held, silent]), BindDecision::AlreadyServing { pids: vec![594, 9] });
+    }
+
+    // what this catches (Codex's review of a080fce0): a stale pidfile whose pid an unrelated process now has,
+    // read as a core. It would be Occupied, and `start --force` would kill a stranger. A recorded pid counts
+    // only while the kernel holds it in exit or will not say, where nothing is ever killed; beside a real core
+    // it adds nothing to what may be reclaimed.
+    #[test]
+    fn a_recorded_pid_never_becomes_a_core_to_reclaim() {
+        let kernel = |running: &'static [i32], exiting: &'static [i32]| {
+            move |pid: i32| match (running.contains(&pid), exiting.contains(&pid)) {
+                (true, _) => Some(Held::Running),
+                (_, true) => Some(Held::Exiting),
+                _ => None,
+            }
+        };
+        let stale = seen(&[], Some(4242), kernel(&[4242], &[]));
+        assert_eq!((stale.clone(), decide(false, &stale)), (vec![], BindDecision::Free), "an unrelated live process is not a core");
+        let mixed = seen(&[70240], Some(4242), kernel(&[70240, 4242], &[]));
+        assert_eq!(decide(false, &mixed), BindDecision::Occupied { pids: vec![70240] }, "only the named core may be reclaimed");
+        let held = seen(&[], Some(594), kernel(&[], &[594]));
+        assert_eq!(decide(false, &held), BindDecision::HeldInExit { pids: vec![594] }, "the pidfile is the one trace of a core in teardown");
+        assert_eq!(seen(&[594], Some(594), kernel(&[594], &[])).len(), 1, "a named core is seen once");
+        assert_eq!(seen(&[], Some(594), kernel(&[], &[])), vec![], "a pid the kernel holds nothing of");
     }
 }

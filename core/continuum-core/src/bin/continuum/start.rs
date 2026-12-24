@@ -83,7 +83,11 @@ pub(super) async fn start(force: bool) -> Result<(), String> {
                  benchmark lease is checked on this path; use `continuum reboot` if those matter",
                 pids.len()
             );
-            for pid in &pids {
+            // asked again at the act: only a pid the table still names as a core is signalled, so one that
+            // exited since the decision, its number given to another process, is left alone. No handle pins
+            // a process across the two reads on this OS; the name is what identifies a core here.
+            let named = running_core_pids();
+            for pid in pids.iter().filter(|pid| named.contains(pid)) {
                 kill_pid_tree(*pid);
             }
             // Hand the reaped pids to launch_core as its death-wait set, so readiness is
