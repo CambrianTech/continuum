@@ -161,8 +161,9 @@ pub enum CatalogError {
     /// a download against, so it is never fetched.
     #[error("{repo} lists {} without a sha256 to verify it against", path.display())]
     Unverifiable { repo: RepoName, path: std::path::PathBuf },
-    /// The repo's head is not a commit sha, so no listing or download can be pinned to it.
-    #[error("{repo} reported a head that is not a commit sha")]
+    /// The repo's head is not a whole commit id (40 hex digits), so no listing or download can
+    /// be pinned to it. An abbreviated one is refused too: it does not name one commit for good.
+    #[error("{repo} reported a head that is not a whole 40-digit commit id")]
     NoRevision { repo: RepoName },
 }
 
@@ -257,6 +258,14 @@ fn ggufs_of_tree(repo: &str, entries: Vec<HfTreeEntry>) -> Result<Vec<GgufCandid
         .collect()
 }
 
+/// The commit a repo's head names, whole, or the typed refusal.
+fn pinned_head(repo: &str, head: HfRevision) -> Result<GitSha, CatalogError> {
+    match GitSha::try_from(head.sha) {
+        Ok(revision) if revision.is_whole() => Ok(revision),
+        _ => Err(CatalogError::NoRevision { repo: RepoName::of(repo) }),
+    }
+}
+
 /// Query the HF API for a repo's GGUF files at its current head, pinned: the head's commit is
 /// read once, and the tree, every size and sha256, and every later download name that commit.
 /// WE are the catalog, so this is how we learn what quants exist to choose among. Returns every
@@ -264,7 +273,7 @@ fn ggufs_of_tree(repo: &str, entries: Vec<HfTreeEntry>) -> Result<Vec<GgufCandid
 pub async fn list_repo_ggufs(client: &reqwest::Client, repo: &str) -> Result<RepoSnapshot, CatalogError> {
     let repo = normalize_repo(repo);
     let head: HfRevision = hf_api_json(client, &repo, &format!("https://huggingface.co/api/models/{repo}/revision/main")).await?;
-    let revision = GitSha::try_from(head.sha).map_err(|_| CatalogError::NoRevision { repo: RepoName::of(&repo) })?;
+    let revision = pinned_head(&repo, head)?;
     let pinned = revision.as_str();
     let entries: Vec<HfTreeEntry> =
         hf_api_json(client, &repo, &format!("https://huggingface.co/api/models/{repo}/tree/{pinned}?recursive=true")).await?;
@@ -545,6 +554,34 @@ mod tests {
             ggufs_of_tree("org/m", entries),
             Err(CatalogError::Unverifiable { path, .. }) if path.to_str() == Some("m-Q4_K_M.gguf")
         ));
+
+        // a mixed tree (follow-up of #6554): one LFS gguf, one stored in git, one file that is
+        // not a gguf. The git-stored one refuses the listing by name; the other two do not hide it.
+        let mixed = format!(
+            r#"[
+              {{"type":"file","oid":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","size":7,"path":"config.json"}},
+              {{"type":"file","oid":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c","size":40,
+                "lfs":{{"oid":"{content}","size":40,"pointerSize":136}},"path":"m-Q8_0.gguf"}},
+              {{"type":"file","oid":"1f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c","size":9,"path":"mmproj-tiny.gguf"}}
+            ]"#
+        );
+        let entries: Vec<HfTreeEntry> = serde_json::from_str(&mixed).expect("test: HF's tree shape parses");
+        assert!(matches!(
+            ggufs_of_tree("org/m", entries),
+            Err(CatalogError::Unverifiable { path, .. }) if path.to_str() == Some("mmproj-tiny.gguf")
+        ));
+    }
+
+    // what this catches (card 38c9a3a3, Codex on #6554): a head HF returned abbreviated, or as
+    // a branch name, pinned as if it named one commit for good.
+    #[test]
+    fn only_a_whole_commit_id_pins_a_repo() {
+        let head = |sha: &str| HfRevision { sha: sha.to_string() };
+        let whole = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(pinned_head("org/m", head(whole)).expect("test: a whole id pins").as_str(), whole);
+        for not_whole in [&whole[..7], &whole[..39], "main", ""] {
+            assert!(matches!(pinned_head("org/m", head(not_whole)), Err(CatalogError::NoRevision { .. })), "{not_whole:?} pinned");
+        }
     }
 
     // what this catches: LIVE — the real HF tree API yields this repo's GGUF quants with
