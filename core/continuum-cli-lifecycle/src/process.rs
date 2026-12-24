@@ -19,17 +19,36 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
     command
 }
 
-/// False only when the kernel says `pid` holds nothing: no such process, or one that exited and waits for its
-/// reaper. The ONE liveness check, shared by the deploy claim (here), every stop, reboot and launch wait, and the
-/// core's lane reaping. A process the kernel is still tearing down is alive here: it holds its memory, its
-/// devices and the store's lock, so nothing that waits for a core to be gone may go on (the M5, 2026-12-24).
-/// A pid the kernel could not answer for is alive too: never proof of absence.
-pub fn is_alive(pid: u32) -> bool {
+/// What the kernel holds of a pid that is not gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// A process, not exiting.
+    Running,
+    /// A process the kernel is still tearing down: it holds its memory, its devices and the store's lock, no
+    /// signal reaches it, and it ends by itself or with the machine (the M5, 2026-12-24).
+    Exiting,
+    /// The kernel would not say. Never proof of absence.
+    Unreadable,
+}
+
+/// What the kernel holds of `pid`, or `None` when it holds nothing: no such process, or one that exited and
+/// waits for its reaper. The ONE liveness read, shared by the deploy claim, every stop, reboot and launch wait,
+/// the launch guard and the core's lane reaping. Pid 0 is never a process.
+pub fn held(pid: u32) -> Option<Held> {
     use continuum_host::process_presence::{kernel_says, Presence};
     match kernel_says(pid) {
-        Presence::Present | Presence::Exiting | Presence::Unreadable => pid != 0,
-        Presence::Unreaped | Presence::Absent => false,
+        _ if pid == 0 => None,
+        Presence::Present => Some(Held::Running),
+        Presence::Exiting => Some(Held::Exiting),
+        Presence::Unreadable => Some(Held::Unreadable),
+        Presence::Unreaped | Presence::Absent => None,
     }
+}
+
+/// False only when the kernel holds nothing of `pid` ([`held`]). A process the kernel is still tearing down is
+/// alive here, so nothing that waits for a core to be gone goes on while its memory and locks are held.
+pub fn is_alive(pid: u32) -> bool {
+    held(pid).is_some()
 }
 
 #[cfg(test)]
@@ -44,5 +63,6 @@ mod tests {
         assert!(is_alive(std::process::id()));
         assert!(!is_alive(0));
         assert!(!is_alive(u32::MAX >> 2));
+        assert_eq!(held(std::process::id()), Some(Held::Running));
     }
 }

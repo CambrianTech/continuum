@@ -33,7 +33,24 @@
 //! An implicit autostart (`ensure_core_running`) never reclaims at all: a command that
 //! merely wants a live core has no business killing one.
 
-/// What the pre-launch guard decided, given a ping answer and the process table.
+pub use crate::process::Held;
+
+/// One core process the caller found (its pidfile's pid, or a row of the process table), and what the kernel
+/// holds of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub pid: i32,
+    pub held: Held,
+}
+
+impl Seen {
+    /// `pid` as the kernel holds it now, or `None` when it holds nothing of it.
+    pub fn of(pid: i32) -> Option<Self> {
+        u32::try_from(pid).ok().and_then(crate::process::held).map(|held| Self { pid, held })
+    }
+}
+
+/// What the pre-launch guard decided, given a ping answer and the cores found.
 /// Exhaustive over both inputs so a new state cannot be silently dropped into an
 /// existing arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,31 +66,44 @@ pub enum BindDecision {
     /// booting, or bound elsewhere. Binding on top of this is what manufactures a
     /// split brain, so the caller must reclaim explicitly or refuse.
     Occupied { pids: Vec<i32> },
+    /// The kernel is still tearing down a core that has begun to exit (`pids`): it holds its memory, the GPU
+    /// and the store's lock, and no signal reaches it. Never launched over and never reclaimed, `--force`
+    /// included: there is nothing a caller can do to it. It ends by itself, and the supervisor that is its
+    /// parent starts the core when it reaps it, or it ends with the machine.
+    HeldInExit { pids: Vec<i32> },
+    /// The kernel would not say what holds a core's pid (`pids`). Not absence, and not a process this caller
+    /// may kill on a guess: never launched over and never reclaimed.
+    Unreadable { pids: Vec<i32> },
 }
 
 /// Decide whether this process may launch a core, from the two facts the caller can
-/// observe: whether a `ping` round-trip succeeded, and which `continuum-core-server`
-/// pids are in the process table.
+/// observe: whether a `ping` round-trip succeeded, and which cores the kernel still holds.
 ///
 /// Pure and total — the caller supplies the observations, so this is testable without
 /// a live core, and both `start` and the implicit autostart share ONE truth table.
-pub fn decide(ping_ok: bool, running: &[i32]) -> BindDecision {
-    match (ping_ok, running.is_empty()) {
+pub fn decide(ping_ok: bool, cores: &[Seen]) -> BindDecision {
+    let pids = |of: Held| -> Vec<i32> { cores.iter().filter(|core| core.held == of).map(|core| core.pid).collect() };
+    let (exiting, unreadable) = (pids(Held::Exiting), pids(Held::Unreadable));
+    match (ping_ok, cores.is_empty()) {
         // Serving wins over process-table visibility in BOTH directions: a core that
         // answers is a core, whether or not we can see its process.
-        (true, _) => BindDecision::AlreadyServing {
-            pids: running.to_vec(),
-        },
+        (true, _) => BindDecision::AlreadyServing { pids: cores.iter().map(|core| core.pid).collect() },
         (false, true) => BindDecision::Free,
-        (false, false) => BindDecision::Occupied {
-            pids: running.to_vec(),
-        },
+        // one core the kernel will not let go of decides for all: killing its silent neighbours frees nothing
+        // it holds
+        (false, false) if !exiting.is_empty() => BindDecision::HeldInExit { pids: exiting },
+        (false, false) if !unreadable.is_empty() => BindDecision::Unreadable { pids: unreadable },
+        (false, false) => BindDecision::Occupied { pids: pids(Held::Running) },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn running(pids: &[i32]) -> Vec<Seen> {
+        pids.iter().map(|pid| Seen { pid: *pid, held: Held::Running }).collect()
+    }
 
     // what this catches: the ONLY row that may launch a core is "nothing answers AND
     // no core process exists". If this ever widens, `start` can bind a second core.
@@ -82,7 +112,7 @@ mod tests {
         assert_eq!(decide(false, &[]), BindDecision::Free);
         for (ping, pids) in [(true, &[][..]), (true, &[101][..]), (false, &[101][..])] {
             assert_ne!(
-                decide(ping, pids),
+                decide(ping, &running(pids)),
                 BindDecision::Free,
                 "ping={ping} pids={pids:?} must not be launchable"
             );
@@ -95,7 +125,7 @@ mod tests {
     #[test]
     fn a_running_but_silent_core_is_occupied_not_free() {
         assert_eq!(
-            decide(false, &[70240, 68653]),
+            decide(false, &running(&[70240, 68653])),
             BindDecision::Occupied {
                 pids: vec![70240, 68653]
             }
@@ -119,8 +149,21 @@ mod tests {
     #[test]
     fn ping_dominates_the_process_table() {
         assert_eq!(
-            decide(true, &[70240]),
+            decide(true, &running(&[70240])),
             BindDecision::AlreadyServing { pids: vec![70240] }
         );
+    }
+
+    // what this catches (the M5, 2026-12-24): a core the kernel is still tearing down read as launchable or as
+    // reclaimable. It holds the memory, the GPU and the store's lock; a second core over it is two writers, and
+    // a kill cannot reach it. One such core decides for every core found, an unanswered pid is next, and a
+    // serving core still wins over both.
+    #[test]
+    fn a_core_held_in_exit_is_never_free_and_never_reclaimable() {
+        let (held, unread, silent) = (Seen { pid: 594, held: Held::Exiting }, Seen { pid: 7, held: Held::Unreadable }, Seen { pid: 9, held: Held::Running });
+        assert_eq!(decide(false, &[held]), BindDecision::HeldInExit { pids: vec![594] });
+        assert_eq!(decide(false, &[silent, unread, held]), BindDecision::HeldInExit { pids: vec![594] });
+        assert_eq!(decide(false, &[silent, unread]), BindDecision::Unreadable { pids: vec![7] });
+        assert_eq!(decide(true, &[held, silent]), BindDecision::AlreadyServing { pids: vec![594, 9] });
     }
 }

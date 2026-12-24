@@ -33,6 +33,23 @@ pub(super) async fn start(force: bool) -> Result<(), String> {
                 deploy_gate("start")?;
             }
         }
+        BindDecision::HeldInExit { pids } => {
+            return Err(format!(
+                "core pid(s) {pids:?} have begun to exit and the kernel has not finished with them: they still \
+                 hold the memory, the GPU and the store's lock, and no signal reaches them. Nothing is started \
+                 over them and --force cannot reclaim them.\n  \
+                 • it ends by itself: the supervisor starts the core when the kernel lets go, and `continuum \
+                 start` is then a no-op\n  \
+                 • it does not end: only a machine restart clears it; tell whoever must log in first"
+            ));
+        }
+        BindDecision::Unreadable { pids } => {
+            return Err(format!(
+                "the kernel would not say what holds core pid(s) {pids:?}: not proof they are gone, and not \
+                 processes to kill on a guess. Nothing is started and --force does not reclaim them; run \
+                 `continuum start` again when the kernel answers"
+            ));
+        }
         BindDecision::Occupied { pids } => {
             let list = pids
                 .iter()
@@ -40,6 +57,11 @@ pub(super) async fn start(force: bool) -> Result<(), String> {
                 .collect::<Vec<_>>()
                 .join(",");
             if !force {
+                // a hint only when a core is bound to another socket; nothing to add otherwise
+                let elsewhere = match bound_elsewhere_hint(&running_core_sockets_for(&pids), &socket) {
+                    Some(hint) => hint,
+                    None => String::new(),
+                };
                 return Err(format!(
                     "{} core process(es) are running (pid(s) {list}) but NONE is answering on \
                      {socket}. Refusing to start a second core: both would hold the same socket \
@@ -48,10 +70,8 @@ pub(super) async fn start(force: bool) -> Result<(), String> {
                      • still booting? wait — a healthy core answers shortly, then `continuum start` \
                      is a no-op\n  \
                      • wedged? `continuum stop` reaps every core, then start\n  \
-                     • sure it is dead weight? `continuum start --force` reclaims it here{}",
+                     • sure it is dead weight? `continuum start --force` reclaims it here{elsewhere}",
                     pids.len(),
-                    bound_elsewhere_hint(&running_core_sockets_for(&pids), &socket)
-                        .unwrap_or_default()
                 ));
             }
             // Explicit reclaim. `reboot` guards destructive restarts behind live-training

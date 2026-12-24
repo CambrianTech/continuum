@@ -19,7 +19,8 @@ impl HandoffAdmission {
     /// it). A core that predates the command is `NotSupported`, asked by name through its own
     /// `commands/list`, never inferred from an error's wording.
     pub(super) async fn close(&self) -> AdmissionClose {
-        if !running_core_pids().into_iter().any(pid_alive) {
+        // a core the kernel is still tearing down is found by its pidfile, not listed by name: not "no serving"
+        if !cores_to_tear_down().into_iter().any(pid_alive) {
             return AdmissionClose::NoServing;
         }
         let listed = match running_core_call("commands/list", serde_json::json!({ "filter": CLOSE }), "handoff admission close").await {

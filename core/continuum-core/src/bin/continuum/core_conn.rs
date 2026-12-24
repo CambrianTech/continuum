@@ -71,9 +71,7 @@ pub(super) async fn ensure_core_running(command: &str) -> Result<(), CliError> {
 /// the split brain existed because each launch path had its own ad-hoc guard.
 pub(super) async fn bind_decision() -> BindDecision {
     let ping_ok = core_is_up().await;
-    let running: Vec<i32> = running_core_pids()
-        .into_iter()
-        .filter(|p| pid_alive(*p))
-        .collect();
-    continuum_cli_lifecycle::core_bind_guard::decide(ping_ok, &running)
+    // the pidfile's pid as well as the table's rows: the table does not list a core the kernel is tearing down
+    let cores: Vec<_> = cores_to_tear_down().into_iter().filter_map(continuum_cli_lifecycle::core_bind_guard::Seen::of).collect();
+    continuum_cli_lifecycle::core_bind_guard::decide(ping_ok, &cores)
 }
