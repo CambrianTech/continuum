@@ -264,6 +264,8 @@ pub fn frame_at(writer: &ClassWriter, generation: u64, entry: &Entry) -> io::Res
 #[derive(Debug, Clone)]
 pub struct CaptureRecord {
     pub owner: Uuid,
+    /// Whose record this is: it chooses the root the node's writer files it under.
+    pub origin: crate::origin::Origin,
     pub kind: FrameKind,
     pub header: Vec<u8>,
     pub runs: Vec<Arc<[u8]>>,
@@ -285,18 +287,32 @@ pub(crate) fn roll_open() -> usize {
     registered.iter().filter_map(std::sync::Weak::upgrade).map(|logs| logs.roll()).sum()
 }
 
-/// Roll only `owners`' open logs in every registered set: what relief closes when only those owners hold history past
-/// their readers' horizons. Returns the logs closed.
-pub fn roll_owners(owners: &std::collections::HashSet<Uuid>) -> usize {
+/// Roll only `owners`' open logs under `class` in every registered set: what relief closes when only those owners hold
+/// history past their readers' horizons. An owner's log under another class stays open. Returns the logs closed.
+pub fn roll_owners(class: &ClassWriter, owners: &std::collections::HashSet<Uuid>) -> usize {
     let mut registered = registry().lock();
     registered.retain(|logs| logs.strong_count() > 0);
-    registered.iter().filter_map(std::sync::Weak::upgrade).map(|logs| logs.roll_only(owners)).sum()
+    registered.iter().filter_map(std::sync::Weak::upgrade).map(|logs| logs.roll_only(class, owners)).sum()
+}
+
+/// Which open log a record is appended to: its owner's, under one class root. One owner id under two roots (a
+/// mind's captures and an outside agent's) is two logs, never the first one opened.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Open {
+    root: std::path::PathBuf,
+    owner: Uuid,
+}
+
+impl Open {
+    fn of(class: &ClassWriter, owner: Uuid) -> Self {
+        Self { root: class.dir(), owner }
+    }
 }
 
 /// Each owner's open log, opened on its first record: the one place records are appended, shared
 /// by the node's writer and the one-time migration so they never open competing generations.
 #[derive(Default)]
-pub struct OpenLogs(parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, CaptureLog>>);
+pub struct OpenLogs(parking_lot::Mutex<std::collections::HashMap<Open, CaptureLog>>);
 
 impl OpenLogs {
     /// An open-log set the captures pool can roll under disk pressure (every long-lived set is one:
@@ -317,18 +333,19 @@ impl OpenLogs {
         closed
     }
 
-    /// Close only `owners`' open logs, under the append lock. Returns how many it closed.
-    pub fn roll_only(&self, owners: &std::collections::HashSet<Uuid>) -> usize {
+    /// Close only `owners`' open logs under `class`, under the append lock. Returns how many it closed.
+    pub fn roll_only(&self, class: &ClassWriter, owners: &std::collections::HashSet<Uuid>) -> usize {
+        let root = class.dir();
         let mut logs = self.0.lock();
         let before = logs.len();
-        logs.retain(|owner, _| !owners.contains(owner));
+        logs.retain(|open, _| !(open.root == root && owners.contains(&open.owner)));
         before - logs.len()
     }
 
     /// Append `record` to its owner's open log in `class`, opening the owner's next generation first.
     pub fn append(&self, class: &ClassWriter, record: &CaptureRecord) -> io::Result<()> {
         let mut logs = self.0.lock();
-        let log = match logs.entry(record.owner) {
+        let log = match logs.entry(Open::of(class, record.owner)) {
             std::collections::hash_map::Entry::Occupied(open) => open.into_mut(),
             std::collections::hash_map::Entry::Vacant(slot) => slot.insert(CaptureLog::open(class.owned_by(record.owner))?),
         };
@@ -336,7 +353,7 @@ impl OpenLogs {
         let appended = log.append_parts(frame::Parts { kind: record.kind, header: &record.header, runs: &runs }, record.captured_at_ms);
         if appended.is_err() {
             // a failed append damages its generation: retire it, and the owner's next record opens the next
-            logs.remove(&record.owner);
+            logs.remove(&Open::of(class, record.owner));
         }
         appended.map(|_| ()).map_err(io::Error::other)
     }
@@ -382,7 +399,7 @@ mod tests {
         let class = TrackedDir::new("captures-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = OpenLogs::default();
-        let record = |kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
+        let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
 
         logs.append(&class, &record(FrameKind::Submitted)).expect("test: the first frame");
         FAIL_NEXT_INDEX.with(|fail| fail.set(true));
@@ -393,6 +410,48 @@ mod tests {
         scan(&class.owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");
         assert_eq!(kinds, vec![FrameKind::Submitted, FrameKind::Incomplete], "the failed frame is not history, and the next reads back as itself");
         assert_eq!(generations(&class.owned_by(owner)).expect("test: generations").len(), 2, "the damaged generation retired; the next began");
+    }
+
+    // what this catches (Codex on #6546): one owner id under two class roots (a mind's captures and an outside agent's)
+    // sharing the first log opened, so every later frame lands in whichever root opened first; a failed append in one
+    // root retiring the other root's log; or relief rolling an owner's log in a class it was not relieving.
+    #[test]
+    fn one_owner_under_two_roots_is_two_logs_in_either_order_through_a_failure_and_a_roll() {
+        for minds_first in [true, false] {
+            let (a, b) = (tempfile::tempdir().expect("test: dir"), tempfile::tempdir().expect("test: dir"));
+            let minds = TrackedDir::new("captures-test", a.path().to_path_buf()).writer();
+            let outside = TrackedDir::new("external-test", b.path().to_path_buf()).writer();
+            let owner = uuid::Uuid::new_v4();
+            let logs = OpenLogs::default();
+            let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
+            let kinds = |class: &ClassWriter| {
+                let mut kinds = Vec::new();
+                scan(&class.owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");
+                kinds
+            };
+            let (first, second) = if minds_first { (&minds, &outside) } else { (&outside, &minds) };
+
+            logs.append(first, &record(FrameKind::Submitted)).expect("test: first root");
+            logs.append(second, &record(FrameKind::Terminal)).expect("test: second root");
+            assert_eq!((kinds(first), kinds(second)), (vec![FrameKind::Submitted], vec![FrameKind::Terminal]), "each root holds only what was filed under it");
+
+            // a failed append in the second root retires that root's generation only
+            FAIL_NEXT_INDEX.with(|fail| fail.set(true));
+            assert!(logs.append(second, &record(FrameKind::Incomplete)).is_err());
+            logs.append(first, &record(FrameKind::Terminal)).expect("test: the first root's log is still open");
+            assert_eq!(generations(&first.owned_by(owner)).expect("test: generations").len(), 1, "the other root's failure opened nothing here");
+            logs.append(second, &record(FrameKind::Submitted)).expect("test: the second root records again");
+            assert_eq!(generations(&second.owned_by(owner)).expect("test: generations").len(), 2);
+
+            // relief of the first root closes the owner's log there and nowhere else
+            assert_eq!(logs.roll_only(first, &std::collections::HashSet::from([owner])), 1);
+            logs.append(first, &record(FrameKind::Submitted)).expect("test: after the roll");
+            logs.append(second, &record(FrameKind::Terminal)).expect("test: untouched by the roll");
+            assert_eq!(generations(&first.owned_by(owner)).expect("test: generations").len(), 2, "the rolled root began its next generation");
+            assert_eq!(generations(&second.owned_by(owner)).expect("test: generations").len(), 2, "the other root kept its open one");
+            assert_eq!(kinds(first), vec![FrameKind::Submitted, FrameKind::Terminal, FrameKind::Submitted]);
+            assert_eq!(kinds(second), vec![FrameKind::Terminal, FrameKind::Submitted, FrameKind::Terminal]);
+        }
     }
 
     // what this catches: a frame read back through its index that is not the frame written (an

@@ -24,7 +24,7 @@ pub(crate) struct Chat {
 }
 
 impl Wire for Chat {
-    const NAME: &'static str = "openai_chat";
+    const NAME: &'static str = continuum_capture::origin::DriverWire::OpenAiChat.cause();
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
         let Required { model, messages, rest } = decode::fields(body)?;

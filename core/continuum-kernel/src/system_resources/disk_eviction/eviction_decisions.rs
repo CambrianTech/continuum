@@ -22,6 +22,11 @@ pub(super) const OWNED: &[&str] = &[
         // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
         // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
         "decisions",
+        // Owner: continuum-capture's CapturesPool over this class (registered in pressure_broker_wiring), the same rule
+        // as a mind's prompt captures: closed generations oldest first, never one an open log appends to. A driver's
+        // session is cold after a restart by contract (its capability dies with the gateway process), so nothing here
+        // is owed to a later call.
+        "external-captures",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
         // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,
         // 2026-11-24, while relief wanted 74 GB and freed 67 KB).

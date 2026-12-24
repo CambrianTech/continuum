@@ -36,7 +36,7 @@ enum Input {
 }
 
 impl Wire for Responses {
-    const NAME: &'static str = "openai_responses";
+    const NAME: &'static str = continuum_capture::origin::DriverWire::OpenAiResponses.cause();
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
         let Required { model, input, rest } = decode::fields(body)?;

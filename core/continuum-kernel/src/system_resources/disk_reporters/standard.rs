@@ -147,6 +147,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // what a decider is judged by and the offline race replays. Its own class (Joel, 2026-11-29: it takes care of its
         // own disk like any resource): under prompt-captures it was evicted with them under pressure, the receipts with it.
         kept(continuum, "decisions"),
+        // Outside agents' calls through the gateway (continuum-capture `capture::external_class`): one directory of
+        // frames per driver session. Its own class since 2026-12-24, when a driver's calls were found filed in
+        // `fixtures/prompt-captures` beside residents', one flag from a training dataset.
+        kept(continuum, "external-captures"),
         kept(continuum, "moe-probe"),
         // The substrate's OWN rotation-generation dirs. Registered
         // 2026-08-06 — they had been the two directories continuum

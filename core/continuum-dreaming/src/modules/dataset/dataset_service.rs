@@ -186,11 +186,20 @@ impl DatasetService {
         let owners = class.owners().map_err(|e| format!("prompt captures {}: {e}", class.dir().display()))?;
 
         let mut examples: Vec<Value> = Vec::new();
+        let mut refused_external = 0u64;
         for owner in owners.into_iter().filter(|owner| persona.is_none_or(|wanted| wanted == *owner)) {
             let calls = crate::cognition::prompt_capture::Playback::of(class, owner)
                 .completed(std::num::NonZeroUsize::MAX)
                 .map_err(|error| format!("captures of {owner}: {error}"))?;
             for call in calls {
+                // An outside agent's call is not a mind's lived turn: it never enters a resident's dataset, whatever
+                // the caller filters or opts into and whatever class is read (the driver calls recorded beside
+                // residents before 2026-12-24 carry the same wire cause). A driver's work teaches through its own
+                // captures and its own gene.
+                if crate::cognition::prompt_capture::DriverWire::of(&call.head.cause).is_some() {
+                    refused_external += 1;
+                    continue;
+                }
                 let room = call.head.room_id.to_string();
                 if p.room_id.as_deref().is_some_and(|rid| rid != room) {
                     continue;
@@ -215,6 +224,10 @@ impl DatasetService {
             }
         }
 
+        if refused_external > 0 {
+            continuum_base::probe!(class = "dataset.external_calls_refused", count = refused_external, dataset = %p.name,
+                "outside agents' calls were found among the captures read and kept out of this dataset");
+        }
         if examples.is_empty() {
             return Err(format!(
                 "No usable turns in {} (after filters + structural curation) — nothing to train on",

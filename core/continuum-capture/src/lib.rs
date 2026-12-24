@@ -27,4 +27,6 @@ pub mod decision_frames;
 pub mod call_index;
 /// A persona's captured calls read back: pages, one call whole, and the completed calls.
 pub mod call_playback;
+/// Whose a captured call is: the node's own minds or an outside agent, and the wires an agent calls on.
+pub mod origin;
 pub mod prompt_capture;

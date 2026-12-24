@@ -53,7 +53,7 @@ pub(crate) fn record(wire: &'static str, request: &TextGenerationRequest) -> Res
     if !continuum_capture::capture_writer::running() {
         return Err(refuse(Unrecordable::NoWriter));
     }
-    let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::new(session, Delivery::Node));
+    let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::external(session, Delivery::Node));
     let call = PromptCall {
         request_id: request.request_id,
         persona_id: session,
