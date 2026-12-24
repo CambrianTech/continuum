@@ -71,22 +71,28 @@ pub enum ProcessProbe {
 
 /// Ask the OS about `pid`. The process table answers when it lists the pid. When it does not,
 /// absence needs POSITIVE evidence from the kernel, and every other failure is `Unreadable`:
-/// - Unix: `kill(pid, 0)` returning `ESRCH` is absence; success or `EPERM` means it exists
-///   (another user's); any other error is unreadable.
-/// - Windows: `OpenProcess` failing with `ERROR_INVALID_PARAMETER` is absence (no such pid);
-///   a signaled process handle proves termination; other failures are unreadable.
+/// (`continuum_host::process_presence`, which holds each OS's read).
 pub fn probe_process(pid: u32) -> ProcessProbe {
-    use crate::system_resources::process_tree::{listed, Listed};
-    use continuum_host::process_presence::{kernel_says, Presence};
     if pid == 0 {
         return ProcessProbe::Absent;
     }
-    match listed(pid) {
+    probed(crate::system_resources::process_tree::listed(pid), || continuum_host::process_presence::kernel_says(pid))
+}
+
+/// What a process-table listing and the kernel's own answer make together. The table alone proves a running
+/// process and its start time. Its "exited" does not prove a process holds nothing (on Linux it is the
+/// thread-group leader's zombie row, shown while its other threads still run: Codex on #6562), so both that
+/// and an unlisted pid are the kernel's to answer.
+fn probed(listed: crate::system_resources::process_tree::Listed, kernel_says: impl FnOnce() -> continuum_host::process_presence::Presence) -> ProcessProbe {
+    use crate::system_resources::process_tree::Listed;
+    use continuum_host::process_presence::Presence;
+    match listed {
         Listed::Running { start_time } => ProcessProbe::Present(start_time),
-        Listed::Exited => ProcessProbe::Absent,
-        Listed::NotListed => match kernel_says(pid) {
-            Presence::Present => ProcessProbe::Present(0),
-            Presence::Absent => ProcessProbe::Absent,
+        Listed::Exited | Listed::NotListed => match kernel_says() {
+            // a process the kernel is still tearing down holds all it held, and its start time cannot be read
+            Presence::Present | Presence::Exiting => ProcessProbe::Present(0),
+            // exited and holding only its pid until its parent reaps it
+            Presence::Unreaped | Presence::Absent => ProcessProbe::Absent,
             Presence::Unreadable => ProcessProbe::Unreadable,
         },
     }
@@ -521,6 +527,26 @@ mod tests {
         assert_eq!(occupancy(&path, 58060), Occupancy::Free, "its record is released on the way");
         assert!(all(&path)?.is_empty());
         Ok(())
+    }
+
+    // what this catches: custody released on the process table's word alone. A table that lists a process as
+    // exited while the kernel is still tearing it down (or, on Linux, while its other threads run) must not free
+    // its engine's residency: the memory is still held. Only the kernel holding nothing releases; a running
+    // process keeps the start time that identifies it.
+    #[test]
+    fn a_listing_releases_custody_only_when_the_kernel_holds_nothing() {
+        use crate::system_resources::process_tree::Listed;
+        use continuum_host::process_presence::Presence;
+        let engine = EngineIncarnation { pid: 7, started_s: 1_798_000_000, port: 58061 };
+        let liveness = |listed: Listed, says: Presence| engine.liveness_with(|_| probed(listed, || says));
+        assert_eq!(liveness(Listed::Running { start_time: 1_798_000_000 }, Presence::Absent), Liveness::Alive, "the table's running row is not second-guessed");
+        for listed in [Listed::Exited, Listed::NotListed] {
+            assert_eq!(liveness(listed, Presence::Exiting), Liveness::Unknown, "{listed:?}: held in exit");
+            assert_eq!(liveness(listed, Presence::Present), Liveness::Unknown, "{listed:?}: present, start time unread");
+            assert_eq!(liveness(listed, Presence::Unreadable), Liveness::Unknown, "{listed:?}: unanswered");
+            assert_eq!(liveness(listed, Presence::Unreaped), Liveness::Dead, "{listed:?}: a zombie");
+            assert_eq!(liveness(listed, Presence::Absent), Liveness::Dead, "{listed:?}: gone");
+        }
     }
 
     fn work(job: u128, pid: u32, started_s: u64, port: u16) -> ResidentWork {

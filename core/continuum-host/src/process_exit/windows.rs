@@ -2,12 +2,6 @@ use super::{Armless, Unobservable};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
 
-/// Windows has no zombie: a retained terminated handle is the presence probe's to read.
-pub(super) fn exited_unreaped(_pid: u32) -> bool {
-    false
-}
-
-
 /// A synchronize-only process handle: bound to the process that held the pid when it was opened.
 pub(super) struct Armed {
     handle: HANDLE,

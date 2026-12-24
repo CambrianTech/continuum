@@ -1,11 +1,4 @@
-//! Whether a process that still answers by pid has in fact EXITED and only waits for its reaper
-//! (a zombie). Its pid answers `kill(pid, 0)`, so a liveness probe that stops there reads it as
-//! running, and a resource bound to it is held forever (card e4ef7780). What differs by OS is the
-//! call that can tell: macOS lists no zombie in its process table and only `proc_pidinfo` can
-//! tell (measured 2026-10-28: running -> 136 bytes; zombie -> 0 with ESRCH); Linux keeps zombies
-//! in /proc, where a process table reader already sees their status, so it has nothing to add.
-//!
-//! And the EXIT ITSELF as the event the kernel delivers, never a liveness poll (card b5b9bef3):
+//! A process's EXIT as the event the kernel delivers, never a liveness poll (card b5b9bef3):
 //! every stop, reboot, kill and engine retirement polled `pid_alive` because nothing could await
 //! another process's exit. [`exited`] is that one owner. What differs by OS is the call: macOS a
 //! kqueue `EVFILT_PROC` / `NOTE_EXIT` filter, Linux a pidfd that turns readable, Windows the
@@ -35,6 +28,12 @@ pub enum Unobservable {
     Refused { pid: u32, error: String },
     /// The thread watching for the exit ended without an answer.
     WatcherLost { pid: u32 },
+    /// The process had already begun to exit when the watch was asked for, and the kernel has not finished with
+    /// it: it still holds what it held. The kernel binds no watch to a teardown already begun (macOS answers
+    /// `ESRCH`, as for no process at all), so there is no event to give.
+    HeldInExit { pid: u32 },
+    /// No watch could be bound and the kernel would not say what holds the pid.
+    Unreadable { pid: u32 },
 }
 
 impl std::fmt::Display for Unobservable {
@@ -43,6 +42,8 @@ impl std::fmt::Display for Unobservable {
             Self::Unsupported => f.write_str("this OS offers no process-exit event to wait on"),
             Self::Refused { pid, error } => write!(f, "the kernel refused to watch pid {pid}'s exit: {error}"),
             Self::WatcherLost { pid } => write!(f, "the watcher of pid {pid}'s exit ended without an answer"),
+            Self::HeldInExit { pid } => write!(f, "pid {pid} has begun to exit and the kernel has not finished with it; it gives no event for that"),
+            Self::Unreadable { pid } => write!(f, "no exit watch could be bound to pid {pid} and the kernel would not say what holds it"),
         }
     }
 }
@@ -51,9 +52,32 @@ impl std::error::Error for Unobservable {}
 
 /// Why an OS adapter armed no watch.
 pub(super) enum Armless {
-    /// No process holds the pid: the process it named has exited.
+    /// The kernel knows no process to watch at this pid. Not yet proof of exit: see [`unwatched`].
     AlreadyExited,
     Unobservable(Unobservable),
+}
+
+/// What "no process to watch" means once the kernel has said what it holds of the pid. Measured on the M5
+/// 2026-12-24: macOS refuses a watch with `ESRCH` alike for a process it is still tearing down, a zombie and
+/// an absent pid, and only the first of those still holds anything. Exit is proven only by the kernel holding
+/// nothing: a process listed as running at a pid no watch would bind to is not explained, so not an exit
+/// (Codex on #6562); the caller's next identity read tells a reused pid from the same process.
+fn unwatched(pid: u32, held: crate::process_presence::Presence) -> Result<(), Unobservable> {
+    use crate::process_presence::Presence;
+    match held {
+        Presence::Unreaped | Presence::Absent => Ok(()),
+        Presence::Exiting => Err(Unobservable::HeldInExit { pid }),
+        Presence::Present => Err(Unobservable::Refused { pid, error: "the kernel lists a running process there and bound no watch to it".into() }),
+        Presence::Unreadable => Err(Unobservable::Unreadable { pid }),
+    }
+}
+
+/// An adapter's refusal as its caller reads it: `Ok` when the process has exited.
+fn settled(pid: u32, armless: Armless) -> Result<(), Unobservable> {
+    match armless {
+        Armless::AlreadyExited => unwatched(pid, crate::process_presence::kernel_says(pid)),
+        Armless::Unobservable(why) => Err(why),
+    }
 }
 
 /// An exit watch armed on ONE process: the kernel binding (macOS kqueue registration, Linux pidfd, Windows
@@ -79,9 +103,9 @@ pub enum ArmRefusal {
 /// binding is acquired first, without blocking, THEN `is_expected` runs, so a true answer proves the binding is
 /// that process even if the pid is reused the next instant (Codex on #6099).
 pub fn arm(pid: u32, is_expected: impl FnOnce() -> bool) -> Result<ArmedExit, ArmRefusal> {
-    let armed = os::arm(pid).map_err(|armless| match armless {
-        Armless::AlreadyExited => ArmRefusal::AlreadyExited,
-        Armless::Unobservable(why) => ArmRefusal::Unobservable(why),
+    let armed = os::arm(pid).map_err(|armless| match settled(pid, armless) {
+        Ok(()) => ArmRefusal::AlreadyExited,
+        Err(why) => ArmRefusal::Unobservable(why),
     })?;
     if !is_expected() {
         return Err(ArmRefusal::NotThatProcess);
@@ -128,15 +152,11 @@ impl ArmedExit {
 pub async fn exited(pid: u32) -> ExitObserved {
     match os::arm(pid) {
         Ok(armed) => ArmedExit { pid, armed }.exited().await,
-        Err(Armless::AlreadyExited) => ExitObserved::Exited,
-        Err(Armless::Unobservable(why)) => ExitObserved::Unobservable(why),
+        Err(armless) => match settled(pid, armless) {
+            Ok(()) => ExitObserved::Exited,
+            Err(why) => ExitObserved::Unobservable(why),
+        },
     }
-}
-
-/// True only on positive evidence that `pid` exited and awaits its reaper. Anything short of
-/// that is false: never proof of exit.
-pub fn exited_unreaped(pid: u32) -> bool {
-    os::exited_unreaped(pid)
 }
 
 #[cfg(test)]
@@ -194,36 +214,16 @@ mod tests {
         assert_eq!(exited(u32::MAX >> 2).await, ExitObserved::Exited);
     }
 
-    // what this catches (card e4ef7780): a zombie read as running, so its engine's residency held
-    // serving forever. A real child: not exited while it runs, exited once it ends and before it
-    // is reaped (macOS: proc_pidinfo's ESRCH; elsewhere the process table reader's job, so false).
-    #[cfg(unix)]
+    // what this catches: a refused watch read as an exit. macOS refuses alike for a process it is still tearing
+    // down, a zombie and an absent pid (measured on the M5 2026-12-24); the first still holds its memory, so an
+    // engine retired on that answer would be replaced while its predecessor's memory was still held.
     #[test]
-    fn a_running_child_is_not_exited_and_an_unreaped_one_is_on_macos() {
-        use std::io::Write;
-        struct Reaped(std::process::Child);
-        impl Drop for Reaped {
-            fn drop(&mut self) {
-                let _ = self.0.kill(); // best effort: an exited child refuses the kill
-                let _ = self.0.wait(); // the reap; nothing to report from a drop
-            }
-        }
-        let mut child = Reaped(
-            std::process::Command::new("sh")
-                .args(["-c", "read line"])
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .expect("test: sh spawns"),
-        );
-        let pid = child.0.id();
-        assert!(!exited_unreaped(pid), "a running child has not exited");
-        child.0.stdin.take().expect("test: piped stdin").write_all(b"done\n").expect("test: write");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while exited_unreaped(pid) != cfg!(target_os = "macos") {
-            assert!(std::time::Instant::now() < deadline, "test: the exited child never read as exited on macOS");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        // a pid that never existed is not proof of anything
-        assert!(!exited_unreaped(u32::MAX >> 1), "an absent pid is not an unreaped zombie");
+    fn a_refused_watch_is_an_exit_only_when_the_kernel_holds_nothing_of_that_process() {
+        use crate::process_presence::Presence;
+        assert_eq!(unwatched(7, Presence::Absent), Ok(()));
+        assert_eq!(unwatched(7, Presence::Unreaped), Ok(()));
+        assert!(matches!(unwatched(7, Presence::Present), Err(Unobservable::Refused { pid: 7, .. })), "running, unwatched: unexplained");
+        assert_eq!(unwatched(7, Presence::Exiting), Err(Unobservable::HeldInExit { pid: 7 }));
+        assert_eq!(unwatched(7, Presence::Unreadable), Err(Unobservable::Unreadable { pid: 7 }));
     }
 }
