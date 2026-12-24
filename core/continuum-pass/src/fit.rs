@@ -27,7 +27,7 @@ use continuum_blocks::{Region, RegionRefusal, Regions};
 use continuum_frame::Pixels;
 
 use crate::resample::{Filter, Lattice, Taps};
-use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Slot};
+use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Sealed, Slot};
 
 mod frame; // where a frame's planes lie, and the samples a part covers
 pub mod planes; // luma and chroma made colour at the projector's size
@@ -103,6 +103,8 @@ impl FitParams {
 /// Resample the part of one plane across: `rows` working rows of `wide` four-byte pixels.
 pub struct Across;
 
+impl Sealed for Across {}
+
 impl Kernel for Across {
     const NAME: &'static str = "fit_across";
     const BINDS: &'static [Access] = &[Access::Read, Access::Read, Access::Write]; // frame, tables, working rows
@@ -111,6 +113,8 @@ impl Kernel for Across {
 
 /// Resample packed colour's working rows down and normalize: `tall` rows of `wide` pixels of three floats.
 pub struct Down;
+
+impl Sealed for Down {}
 
 impl Kernel for Down {
     const NAME: &'static str = "fit_down";
@@ -295,6 +299,48 @@ impl<D: Device> Fit<D> {
     }
 
     /// Fit `frame` into `fitted`, both where they lie, as one submission.
+    ///
+    /// Refused before any device is called when `frame` holds fewer bytes than the fitting reads, or `fitted`
+    /// fewer than it writes. The kernels' parameters rest on that: it is why a step is made only behind this
+    /// entry ([`crate::Step`]).
+    /// ```
+    /// # use std::num::NonZeroU32;
+    /// # use continuum_blocks::{fixtures::Pages, Regions, TierKind};
+    /// # use continuum_frame::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};
+    /// # use continuum_pass::fit::{FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
+    /// # use continuum_pass::{resample::Filter, Cpu};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let regions = Pages(TierKind::Unified);
+    /// # let sized = |side: u32| NonZeroU32::new(side).ok_or("a zero size");
+    /// # let surface = |side| Ok::<_, &str>(SurfaceDesc {
+    /// #     id: FrameId { source: SourceId(0), generation: Generation(0), seq: CaptureSeq(0) },
+    /// #     captured_at: CaptureTime(0),
+    /// #     size: (sized(side)?, sized(side)?),
+    /// #     rotation: Rotation::R0,
+    /// #     device: Device(0),
+    /// #     pixels: Pixels::Rgba8,
+    /// # });
+    /// // a 4 x 4 frame of one colour, where its producer stored it
+    /// let mut frame = regions.region(4 * 4 * 4)?;
+    /// for pixel in frame.as_mut_slice()[..4 * 4 * 4].chunks_exact_mut(4) {
+    ///     pixel.copy_from_slice(&[51, 102, 204, 255]);
+    /// }
+    /// let rows = |side: u32| Ok::<_, &str>([Plane { offset: 0, stride: sized(side * 4)? }]);
+    /// let target = Target { width: sized(2)?, height: sized(2)?, filter: Filter::Bicubic, norm: Norm { mean: [0.0; 3], std: [1.0; 3] } };
+    ///
+    /// let fit = Cpu.fit()?;
+    /// let mut fitting = Fitting::new(&regions, Framed::of(&surface(4)?, &rows(4)?, continuum_frame::Region::WHOLE)?, target)?;
+    /// let mut fitted = regions.region(fitting.fitted_bytes())?;
+    /// fit.run(&Cpu, &frame, &mut fitting, &mut fitted)?;
+    /// let floats: Vec<f32> = fitted.as_slice()[..fitting.fitted_bytes()].chunks_exact(4).map(|f| f32::from_ne_bytes([f[0], f[1], f[2], f[3]])).collect();
+    /// assert_eq!(floats, [0.2, 0.4, 0.8].repeat(2 * 2)); // 2 x 2 pixels of (51, 102, 204) / 255
+    ///
+    /// // the same frame said to be 512 x 512: more than its region holds, so nothing runs
+    /// let mut larger = Fitting::new(&regions, Framed::of(&surface(512)?, &rows(512)?, continuum_frame::Region::WHOLE)?, target)?;
+    /// let refused = fit.run(&Cpu, &frame, &mut larger, &mut fitted);
+    /// assert!(matches!(refused, Err(FitRefused::FrameShort { reads: 1_048_576, .. })));
+    /// # Ok(()) }
+    /// ```
     pub fn run(&self, device: &D, frame: &Region, fitting: &mut Fitting, fitted: &mut Region) -> Result<Ran, FitRefused> {
         if frame.len() < fitting.reads {
             return Err(FitRefused::FrameShort { holds: frame.len(), reads: fitting.reads });

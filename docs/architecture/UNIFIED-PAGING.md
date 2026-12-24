@@ -268,9 +268,9 @@ compiled once per device and run over regions in place. Nothing is decoded, enco
 and on unified memory what the kernel wrote is already where its next reader looks.
 
 ```rust
-pub trait Kernel { const NAME: &'static str; const BINDS: &'static [Access]; type Params: Pod; }  // apart from any device
+pub trait Kernel: Sealed { const NAME: &'static str; const BINDS: &'static [Access]; type Params: Pod; }  // apart from any device
 pub trait On<D: Device>: Kernel { const SOURCE: D::Source; }                                      // one line per device
-pub trait Device { type Source; type Compiled; fn compile(..); fn run(&self, scope: &mut Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
+pub trait Device { type Source; type Compiled; fn compile<K: On<Self>>(&self) -> Result<Self::Compiled, Refused>; fn run(&self, scope: &mut Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
 pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a mut [&'a mut Region] }                 // read by many, or written alone
 ```
 
@@ -285,7 +285,16 @@ pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a mut [&'a mut Region] 
   `metal.rs` is the unified adapter: one buffer and no transfer, so it refuses a device with memory of its own by
   name (`Refused::NotUnified`, an Intel Mac's discrete GPU), where a view would be a copy the pager never saw. A
   discrete device is one more adapter over the same parent (Codex): transfer in, run, transfer out.
-- A kernel is its parameters, what it binds, and one `On` line beside each device's source.
+- A kernel is its parameters, what it binds, one `On` line beside each device's source, and the entry that proves
+  its regions. A device indexes its buffers by a kernel's parameters and takes its binds as given, so neither is a
+  caller's to supply. Kernels are declared only in this crate (`Kernel` is sealed) and a step is made only there:
+  `Fit::run` refuses a frame that holds fewer bytes than its fitting reads before it makes one, and nothing outside
+  the crate can make a step, from a compiled kernel or written out (the `compile_fail` proofs on `Step` and
+  `Kernel`, with the public fit run beside them; Codex on #6559). What a kernel says of its binds is checked on
+  each device when it compiles: the CPU hands a function shared slices for what it reads, and Metal compares what
+  the compiled function says of each buffer and refuses a source that could write a region its kernel only reads,
+  could not write one it holds to write, could write its parameters, or binds a buffer the kernel never declared
+  (`Refused::BindsDiffer`).
 
 First kernel, `fit`: a frame made ready for a vision projector. It reproduces the engine's own preprocessing (the
 fork's `mtmd-image.cpp`: Pillow's two fixed-point resampling passes, then `(sample / 255 - mean) / std` in rows of

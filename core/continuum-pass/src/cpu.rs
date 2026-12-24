@@ -6,14 +6,15 @@
 
 use std::time::Instant;
 
-use crate::{Access, Device, Grid, Ran, Refused, Scope, Slot, Step};
+use crate::{Access, Device, Grid, On, Ran, Refused, Scope, Slot, Step};
 
 pub mod fit;
 
 /// The CPU.
 pub struct Cpu;
 
-/// What a kernel's function is handed: the regions it reads and those it writes, each in binding order.
+/// What a kernel's function is handed: the regions it reads and those it writes, each in binding order. A
+/// function cannot write a bind its kernel says it reads: it is handed that one shared.
 pub struct Bound<'a> {
     pub reads: &'a [&'a [u8]],
     pub writes: &'a mut [&'a mut [u8]],
@@ -31,8 +32,8 @@ impl Device for Cpu {
     type Source = fn(Bound<'_>) -> Result<(), Refused>;
     type Compiled = Self::Source;
 
-    fn compile(&self, _name: &'static str, source: Self::Source) -> Result<Self::Compiled, Refused> {
-        Ok(source)
+    fn compile<K: On<Self>>(&self) -> Result<Self::Compiled, Refused> {
+        Ok(K::SOURCE)
     }
 
     fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {

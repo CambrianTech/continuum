@@ -11,11 +11,14 @@
 //! - [`Device`]: what a device adapter provides: compile a kernel once, run steps over regions as one
 //!   submission. Adapters: [`cpu`] (any node, and the reference every other adapter is checked against) and
 //!   [`metal`] (Apple GPUs, behind the `metal` feature a node with one enables).
-//! - [`Pass`]: a kernel compiled for a device. It makes [`Step`]s; a [`Device`] runs several as one submission,
+//! - `Pass`: a kernel compiled for a device. It makes [`Step`]s; a [`Device`] runs several as one submission,
 //!   so a form made in two kernels costs one round trip.
 //!
-//! A new kernel is its parameters, its binds, and one [`On`] line per device beside that device's source. A new
-//! device is one adapter module holding its calls. Kernels: [`fit`].
+//! A new kernel is its parameters, its binds, one [`On`] line per device beside that device's source, and the
+//! entry that proves its regions. A new device is one adapter module holding its calls. Both are modules of this
+//! crate and of no other: a device indexes its buffers by a kernel's parameters, so a step is made only here
+//! ([`Step`]), behind an entry that has proven the regions hold everything those parameters reach
+//! ([`fit::Fit::run`]). Kernels: [`fit`].
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -42,8 +45,28 @@ pub enum Access {
     Write,
 }
 
+mod sealed {
+    /// Declared in this crate: see [`Kernel`](super::Kernel).
+    pub trait Sealed {}
+}
+pub(crate) use sealed::Sealed;
+
 /// A kernel, apart from any device.
-pub trait Kernel: 'static {
+///
+/// Declared only in this crate: what a kernel says of its binds is what every device's source must do, and its
+/// parameters are what a device indexes its buffers by. Each device checks the first where it can tell (the
+/// CPU's compiler by the slices a function is handed, Metal by what the compiled function says of each buffer),
+/// and the second is proven by the kernel's own entry, so neither is left to a caller.
+/// ```compile_fail
+/// # use continuum_pass::{Access, Kernel};
+/// struct Mine;
+/// impl Kernel for Mine { // not this crate's to declare
+///     const NAME: &'static str = "mine";
+///     const BINDS: &'static [Access] = &[Access::Write];
+///     type Params = u32;
+/// }
+/// ```
+pub trait Kernel: Sealed + 'static {
     /// Its entry point's name in every device's source.
     const NAME: &'static str;
     /// What it does with each region it binds, in binding order. Its parameters bind after the last.
@@ -83,6 +106,10 @@ pub enum Refused {
     NotUnified,
     #[error("kernel {kernel} did not compile for this device: {why}")]
     Compile { kernel: &'static str, why: String },
+    /// The device's source reads a bind the kernel says it writes, writes one it says it reads, or binds a
+    /// buffer the kernel does not declare.
+    #[error("kernel {kernel}'s source for this device does not treat buffer {buffer} as the kernel declares")]
+    BindsDiffer { kernel: &'static str, buffer: usize },
     #[error("kernel {kernel} binds {binds} regions and was given {given}")]
     Arity { kernel: &'static str, binds: usize, given: usize },
     #[error("kernel {kernel} writes its bind {bind}, which was given a region held only to read")]
@@ -224,7 +251,9 @@ pub trait Device: Sized {
     /// A kernel compiled for this device.
     type Compiled;
 
-    fn compile(&self, name: &'static str, source: Self::Source) -> Result<Self::Compiled, Refused>;
+    /// `K` compiled for this device. Refused where the device can tell that `K`'s source does not treat a
+    /// bind as `K` declares ([`Refused::BindsDiffer`]).
+    fn compile<K: On<Self>>(&self) -> Result<Self::Compiled, Refused>;
 
     /// Run `steps` in order as one submission over `scope`'s regions, where they lie. Returns when the
     /// device's work has completed, so every written region holds its result. The scope is borrowed alone
@@ -234,7 +263,38 @@ pub trait Device: Sized {
 }
 
 /// One kernel run inside a submission: the kernel, the regions it binds in order, its parameters, its grid.
-/// Made only by [`Pass::step`], which checks it: an adapter may rely on a written slot being held and bound once.
+///
+/// Made only inside this crate, by `Pass::step`, which checks its slots: an adapter may rely on a written slot
+/// being held and bound once. Its parameters are not checked there, and a device trusts them (Metal indexes
+/// its buffers by them), so nothing outside the crate can make one (Codex on #6559). Each refusal below is the
+/// compiler's; the block after them is the way in, a kernel's own entry, which proves each frame it is given
+/// ([`fit::Fit::run`]).
+///
+/// A step from a compiled kernel:
+/// ```compile_fail
+/// # use continuum_pass::fit::{Across, FitParams};
+/// # use continuum_pass::{Cpu, Grid, Slot};
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let pass = continuum_pass::Pass::<Across, Cpu>::compile(&Cpu)?; // `Pass` is the crate's own
+/// let params: FitParams = bytemuck::Zeroable::zeroed();
+/// let step = pass.step(&[Slot::Shared(0), Slot::Shared(1), Slot::Held(0)], &params, Grid { width: 4, height: 4 })?;
+/// # Ok(()) }
+/// ```
+/// A step written out:
+/// ```compile_fail
+/// # use continuum_pass::{Cpu, Device, Grid, Step};
+/// fn forged<'a>(compiled: &'a <Cpu as Device>::Compiled, params: &'a [u8]) -> Step<'a, Cpu> {
+///     Step { kernel: "fit_across", compiled, binds: &[], slots: &[], params, grid: Grid { width: 4, height: 4 } } // its fields are the crate's
+/// }
+/// ```
+/// ```
+/// # use continuum_pass::fit::Fits;
+/// # use continuum_pass::Cpu;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let fit = Cpu.fit()?; // the fit's kernels: `Fit::run` makes their steps once it has proven a frame
+/// # let _ = fit;
+/// # Ok(()) }
+/// ```
 pub struct Step<'a, D: Device> {
     pub(crate) kernel: &'static str,
     pub(crate) compiled: &'a D::Compiled,
@@ -244,22 +304,23 @@ pub struct Step<'a, D: Device> {
     pub(crate) grid: Grid,
 }
 
-/// A kernel compiled for a device: made once, run for every block.
-pub struct Pass<K: Kernel, D: Device> {
+/// A kernel compiled for a device: made once, run for every block. The crate's own: see [`Step`].
+pub(crate) struct Pass<K: Kernel, D: Device> {
     compiled: D::Compiled,
     kernel: PhantomData<K>,
 }
 
 impl<K: On<D>, D: Device> Pass<K, D> {
-    pub fn compile(device: &D) -> Result<Self, Refused> {
-        Ok(Self { compiled: device.compile(K::NAME, K::SOURCE)?, kernel: PhantomData })
+    pub(crate) fn compile(device: &D) -> Result<Self, Refused> {
+        Ok(Self { compiled: device.compile::<K>()?, kernel: PhantomData })
     }
 }
 
 impl<K: Kernel, D: Device> Pass<K, D> {
     /// This kernel over `grid`, binding `slots` in order. Refused here, before any device is called, when the
-    /// slots do not fit what the kernel declares.
-    pub fn step<'a>(&'a self, slots: &'a [Slot], params: &'a K::Params, grid: Grid) -> Result<Step<'a, D>, Refused> {
+    /// slots do not fit what the kernel declares. What `params` reach in each region is the caller's to have
+    /// proven: a kernel's module calls this from an entry that has.
+    pub(crate) fn step<'a>(&'a self, slots: &'a [Slot], params: &'a K::Params, grid: Grid) -> Result<Step<'a, D>, Refused> {
         if grid.width == 0 || grid.height == 0 {
             return Err(Refused::EmptyGrid);
         }

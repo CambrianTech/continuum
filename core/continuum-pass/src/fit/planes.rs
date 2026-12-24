@@ -13,7 +13,7 @@ use continuum_frame::Yuv;
 
 use super::TapsAt;
 use crate::resample::PRECISION_BITS;
-use crate::{Access, Kernel};
+use crate::{Access, Kernel, Sealed};
 
 /// Fraction bits a resampled sample keeps into the matrix.
 pub const FINE_BITS: u32 = 6;
@@ -49,6 +49,8 @@ pub struct PlaneParams {
 /// Resample the working rows of each plane down, make colour of them and normalize: `tall` rows of `wide` pixels
 /// of three floats.
 pub struct DownPlanes;
+
+impl Sealed for DownPlanes {}
 
 impl Kernel for DownPlanes {
     const NAME: &'static str = "fit_down_planes";

@@ -2,14 +2,19 @@
 //!
 //! A region is viewed where it lies (`newBufferWithBytesNoCopy`): on unified memory the bytes the CPU wrote
 //! are the bytes the kernel reads, and what the kernel writes is there for the next reader with no readback.
-//! A kernel's regions bind as buffers in its binding order and its parameters after the last.
+//! A kernel's regions bind as buffers in its binding order and its parameters after the last. What a compiled
+//! function says of each buffer is checked against the kernel's binds when it compiles, so a source cannot
+//! write a region a submission only shares.
 
 use std::ptr::NonNull;
 use std::time::Instant;
 
-use metal::{Buffer, CommandQueue, CompileOptions, ComputePipelineState, MTLCommandBufferStatus, MTLResourceOptions, MTLSize};
+use metal::{
+    Buffer, CommandQueue, CompileOptions, ComputePipelineDescriptor, ComputePipelineReflectionRef, ComputePipelineState, MTLArgumentAccess, MTLCommandBufferStatus,
+    MTLPipelineOption, MTLResourceOptions, MTLSize,
+};
 
-use crate::{Device, NotAddressable, Ran, Refused, Scope, Slot, Step};
+use crate::{Access, Device, NotAddressable, On, Ran, Refused, Scope, Slot, Step};
 
 mod fit;
 
@@ -45,15 +50,35 @@ impl Metal {
     }
 }
 
+/// The first buffer a compiled function does not treat as `binds` declares. Every argument of a kernel here is
+/// a buffer: its binds in order, then its parameters. Refused: a bind the function does not report, one it can
+/// write that the kernel only reads (the regions other submissions read meanwhile), one it cannot write that
+/// the kernel holds alone to write, parameters it can write, and any buffer past the parameters.
+fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<usize> {
+    let arguments = says.arguments();
+    // a buffer's index in a function's argument table is under 31
+    let said: Vec<(usize, bool)> = (0..arguments.count()).filter_map(|at| arguments.object_at(at)).map(|argument| (argument.index() as usize, argument.access() == MTLArgumentAccess::ReadOnly)).collect();
+    let reads = |buffer: usize| said.iter().find(|(index, _)| *index == buffer).map(|(_, reads)| *reads);
+    let bind = binds.iter().enumerate().find_map(|(buffer, access)| (reads(buffer) != Some(*access == Access::Read)).then_some(buffer));
+    let past = said.iter().find_map(|(buffer, reads)| (*buffer > binds.len() || (*buffer == binds.len() && !reads)).then_some(*buffer));
+    bind.or(past)
+}
+
 impl Device for Metal {
     type Source = &'static str;
     type Compiled = ComputePipelineState;
 
-    fn compile(&self, name: &'static str, source: &'static str) -> Result<ComputePipelineState, Refused> {
-        let refused = |why: String| Refused::Compile { kernel: name, why };
-        let library = self.device.new_library_with_source(source, &CompileOptions::new()).map_err(refused)?;
-        let function = library.get_function(name, None).map_err(refused)?;
-        self.device.new_compute_pipeline_state_with_function(&function).map_err(refused)
+    fn compile<K: On<Self>>(&self) -> Result<ComputePipelineState, Refused> {
+        let refused = |why: String| Refused::Compile { kernel: K::NAME, why };
+        let library = self.device.new_library_with_source(K::SOURCE, &CompileOptions::new()).map_err(refused)?;
+        let function = library.get_function(K::NAME, None).map_err(refused)?;
+        let described = ComputePipelineDescriptor::new();
+        described.set_compute_function(Some(&function));
+        let (compiled, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
+        match differs(&says, K::BINDS) {
+            Some(buffer) => Err(Refused::BindsDiffer { kernel: K::NAME, buffer }),
+            None => Ok(compiled),
+        }
     }
 
     fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
@@ -96,5 +121,63 @@ impl Device for Metal {
                 _ => Err(Refused::Failed),
             }
         })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kernel, Pass, Sealed};
+
+    /// A kernel over one region and a source for it, to hold against each other.
+    macro_rules! kernel {
+        ($kernel:ident, $name:literal, $access:expr, $arguments:literal) => {
+            struct $kernel;
+            impl Sealed for $kernel {}
+            impl Kernel for $kernel {
+                const NAME: &'static str = $name;
+                const BINDS: &'static [Access] = &[$access];
+                type Params = u32;
+            }
+            impl On<Metal> for $kernel {
+                const SOURCE: &'static str = concat!(
+                    "#include <metal_stdlib>\nusing namespace metal;\nkernel void ",
+                    $name,
+                    "(",
+                    $arguments,
+                    ", uint2 at [[thread_position_in_grid]]) { uint read = bytes[at.x] + p; if (read == 0x7fffffff) { return; } }"
+                );
+            }
+        };
+    }
+
+    kernel!(Reads, "reads", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(Writes, "writes", Access::Write, "device uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(WritesShared, "writes_shared", Access::Read, "device uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(NeverWrites, "never_writes", Access::Write, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(WritesParams, "writes_params", Access::Read, "device const uchar *bytes [[buffer(0)]], device uint &p [[buffer(1)]]");
+    kernel!(BindsPast, "binds_past", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]], device uchar *more [[buffer(2)]]");
+    kernel!(BindsElsewhere, "binds_elsewhere", Access::Read, "device const uchar *bytes [[buffer(1)]], constant uint &p [[buffer(2)]]");
+
+    fn compiled<K: On<Metal>>() -> Result<(), Refused> {
+        match Metal::system() {
+            Ok(metal) => Pass::<K, Metal>::compile(&metal).map(|_| ()),
+            Err(refused) => panic!("test: this node was built with the Metal adapter and has no device for it: {refused}"),
+        }
+    }
+
+    // what this catches: a source that writes a region its kernel says it only reads. A submission shares that
+    // region with every other reader (`Scope::shared`), so the write would land under them with no borrow held;
+    // and a source binding a buffer its kernel never declared would index whatever the encoder last left there.
+    #[test]
+    fn a_source_that_treats_a_buffer_otherwise_than_its_kernel_declares_does_not_compile() {
+        assert_eq!(compiled::<Reads>(), Ok(()), "a source that only reads what its kernel reads");
+        assert_eq!(compiled::<Writes>(), Ok(()), "a source that can write what its kernel writes");
+        assert_eq!(compiled::<WritesShared>(), Err(Refused::BindsDiffer { kernel: "writes_shared", buffer: 0 }));
+        assert_eq!(compiled::<NeverWrites>(), Err(Refused::BindsDiffer { kernel: "never_writes", buffer: 0 }));
+        assert_eq!(compiled::<WritesParams>(), Err(Refused::BindsDiffer { kernel: "writes_params", buffer: 1 }));
+        assert_eq!(compiled::<BindsPast>(), Err(Refused::BindsDiffer { kernel: "binds_past", buffer: 2 }));
+        assert_eq!(compiled::<BindsElsewhere>(), Err(Refused::BindsDiffer { kernel: "binds_elsewhere", buffer: 0 }));
     }
 }
