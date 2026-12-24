@@ -89,7 +89,7 @@ impl PerceptionRegistry {
     /// viewer was in its call's audience when it was captured; that is checked AGAIN here, now, so a viewer
     /// who has since left is refused the pixels however it came by the id. Takes two short locks and reads
     /// no file or socket.
-    pub fn acquire(&self, viewer: Uuid, frame: continuum_frame::FrameId) -> Result<continuum_frame_block::Lease, Refused> {
+    pub fn acquire(&self, viewer: Uuid, frame: continuum_frame::FrameId) -> Result<super::frame_block::Lease, Refused> {
         let buffer = self.get(&viewer).ok_or(Refused::NoSuchViewer)?;
         let (source, lease) = buffer.head_planes(frame).ok_or(Refused::NotHeld)?;
         if !in_audience(source.call, viewer).ok_or(Refused::NoAudience)? {
@@ -220,12 +220,12 @@ mod tests {
     // id that was superseded are each refused by name. (The one test that installs the process's audience.)
     #[test]
     fn a_viewer_is_handed_planes_only_while_it_is_in_the_frames_call() {
-        use crate::media::{frame_fixture::Camera, MediaFrame, VideoSource};
+        use crate::media::{frame_block, MediaFrame, VideoSource};
         let (present, left, call) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(7));
         assert!(install_audience(move |of_call, viewer| of_call == call && viewer == present));
         let reg = PerceptionRegistry::new();
         let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
-        let mut camera = Camera::new(continuum_frame::SourceId(1), size, 3).unwrap();
+        let mut camera = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();
         let source = || VideoSource { room: Uuid::from_u128(5), call, participant: "human".into(), track: "camera".into() };
         // each viewer's buffer holds the newest frame it was given: its own hold on its own frame
         let mut seed = |viewer: Uuid, seq: u64| {

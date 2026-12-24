@@ -220,10 +220,10 @@ mod tests {
     thread_local! {
         /// The camera a test's frames are shot on, one per test thread. Six slots: a test holds four frames
         /// at once (three views and the batch after them) while one more is written.
-        static CAMERA: std::cell::RefCell<crate::media::frame_fixture::Camera> = {
+        static CAMERA: std::cell::RefCell<crate::media::frame_block::Camera> = {
             let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
             std::cell::RefCell::new(
-                crate::media::frame_fixture::Camera::new(continuum_frame::SourceId(1), size, 6).unwrap(),
+                crate::media::frame_block::camera(continuum_frame::SourceId(1), size, 6).unwrap(),
             )
         };
     }

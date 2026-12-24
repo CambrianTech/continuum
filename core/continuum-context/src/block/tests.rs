@@ -355,6 +355,10 @@ impl Regions for Mapped {
         let n = self.opened.fetch_add(1, Ordering::Relaxed);
         continuum_blocks::Region::mapped(continuum_blocks::TierKind::Ram, &self.dir.path().join(n.to_string()), bytes.next_multiple_of(16 * 1024))
     }
+
+    fn opened(&self, mapping: continuum_blocks::MappedRegion) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
+        Ok(continuum_blocks::Region::opened(continuum_blocks::TierKind::Ram, mapping))
+    }
 }
 
 // what this catches: a file's spans scattered over the heap so its subtree cannot move as one, or forms lost or

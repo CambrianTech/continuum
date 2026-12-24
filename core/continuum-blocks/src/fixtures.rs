@@ -13,4 +13,8 @@ impl Regions for Pages {
         };
         Region::host(self.0, bytes.next_multiple_of(page), page)
     }
+
+    fn opened(&self, mapping: crate::MappedRegion) -> Result<Region, RegionRefusal> {
+        Ok(Region::opened(self.0, mapping))
+    }
 }

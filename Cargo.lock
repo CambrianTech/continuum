@@ -3534,6 +3534,7 @@ dependencies = [
  "candle-core",
  "candle-transformers",
  "continuum-base",
+ "continuum-blocks",
  "continuum-bridge-protocol",
  "continuum-engine",
  "continuum-frame",

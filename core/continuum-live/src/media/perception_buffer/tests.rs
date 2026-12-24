@@ -552,12 +552,12 @@
         );
     }
 
-    fn camera(slots: u8) -> crate::media::frame_fixture::Camera {
+    fn camera(slots: u8) -> crate::media::frame_block::Camera {
         let size = std::num::NonZeroU32::new(16).zip(std::num::NonZeroU32::new(12)).unwrap();
-        crate::media::frame_fixture::Camera::new(continuum_frame::SourceId(1), size, slots).unwrap()
+        crate::media::frame_block::camera(continuum_frame::SourceId(1), size, slots).unwrap()
     }
 
-    fn shot(camera: &mut crate::media::frame_fixture::Camera, seq: u64, luma: u8) -> MediaFrame {
+    fn shot(camera: &mut crate::media::frame_block::Camera, seq: u64, luma: u8) -> MediaFrame {
         MediaFrame::from_planes(camera.shoot(seq, luma).unwrap(), uuid::Uuid::from_u128(12), "camera")
     }
 

@@ -5,7 +5,7 @@
 //! This is the CPU path until the fit pass (continuum-fit) takes thumbnails on the device the frame is on.
 
 use continuum_frame::{Pixels, Rotation, ToRgb, Yuv};
-use continuum_frame_block::Lease;
+use super::frame_block::Lease;
 use image::{DynamicImage, GrayImage, RgbImage};
 
 /// Why a held frame could not be read as a picture. The reader checked every span against the block when it
