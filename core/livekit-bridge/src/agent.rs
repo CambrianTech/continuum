@@ -669,6 +669,7 @@ async fn forward_video_to_core(
     let min_interval = std::time::Duration::from_secs(1); // 1 fps
     let mut last_capture = std::time::Instant::now() - min_interval;
     let mut frame_count: u64 = 0;
+    let probe = Arc::new(crate::frame_probe::FrameProbe::default());
 
     loop {
         let frame = match pinned_stream.next().await {
@@ -677,6 +678,7 @@ async fn forward_video_to_core(
         };
 
         frame_count += 1;
+        probe.arrived(frame.buffer.buffer_type());
 
         // Rate limit
         if last_capture.elapsed() < min_interval {
@@ -692,7 +694,9 @@ async fn forward_video_to_core(
         // Convert I420 → RGBA on blocking thread
         let mtx_clone = media_tx.clone();
 
+        let started = std::time::Instant::now();
         let i420_data = frame.buffer.to_i420();
+        let to_i420 = started.elapsed();
         let (data_y, data_u, data_v) = i420_data.data();
         let strides = i420_data.strides();
 
@@ -700,6 +704,9 @@ async fn forward_video_to_core(
         let y_plane = data_y.to_vec();
         let u_plane = data_u.to_vec();
         let v_plane = data_v.to_vec();
+        let plane_copy = started.elapsed() - to_i420;
+        let plane_bytes = y_plane.len() + u_plane.len() + v_plane.len();
+        let probe = probe.clone();
         let stride_y = strides.0 as usize;
         let stride_u = strides.1 as usize;
         let stride_v = strides.2 as usize;
@@ -708,6 +715,7 @@ async fn forward_video_to_core(
             let w = width as usize;
             let h = height as usize;
 
+            let started = std::time::Instant::now();
             // I420 → RGB, written straight into the image JPEG encodes (JPEG has no alpha).
             let mut rgb_img = image::RgbImage::new(width, height);
             for y in 0..h {
@@ -724,11 +732,25 @@ async fn forward_video_to_core(
                 }
             }
 
+            let convert = started.elapsed();
             let mut jpeg_buf = std::io::Cursor::new(Vec::new());
             rgb_img
                 .write_to(&mut jpeg_buf, image::ImageFormat::Jpeg)
                 .ok();
             let jpeg = jpeg_buf.into_inner();
+            probe.sampled(
+                channel,
+                width,
+                height,
+                crate::frame_probe::Sampled {
+                    to_i420,
+                    plane_copy,
+                    convert,
+                    encode: started.elapsed() - convert,
+                    plane_bytes,
+                    jpeg_bytes: jpeg.len(),
+                },
+            );
 
             if jpeg.is_empty() {
                 return;
