@@ -257,6 +257,8 @@ impl KvPager {
                 unread_reach = unread_reach,
                 ended = ended,
                 minds = plan.let_go.len() as u64,
+                parked = pages.len() as u64,
+                bound = self.bound.len() as u64,
                 working_set = device.working_set as u64,
                 allocated = device.allocated as u64,
                 host_pressure = ?host.and_then(|reading| reading.pressure),
