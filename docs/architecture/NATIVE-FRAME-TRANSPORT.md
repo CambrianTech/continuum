@@ -105,7 +105,35 @@ Rules:
 7. **The OS difference is an adapter.** The contract is one; each backend holds only how a
    surface is obtained and bound (`continuum-host` pattern, no `cfg` in logic).
 
-## The frame owns its derivatives
+## The frame is a Block; its derivatives are its Forms
+
+The parent already exists (Fable, 12-24). `continuum-blocks/src/life.rs:22` `trait Form`: a
+block holds forms, each made once, with its cost, reads, worth and remake kept in the block.
+Its one implementor today is the context block's `FormKind` (bytes, tokens, embedding). A
+frame is a Block whose form enum is `Surface` (the source), `Fitted` (the model input),
+`Luma`, `Edges`, `Flow`, `Rows` (the projector's output). Residency, worth, eviction, remake
+and history come from the block layer unchanged; there is no frame cache, no cell map and no
+hash-keyed store. `NativeFrame` above is the descriptor of the `Surface` form, not a second
+owner. Audio is one more enum (samples, mel, rows).
+
+Two things the parent lacks, added there once (Joel, 12-24: an optimization is written once,
+"in a sage parent class or the cache orchestration module itself", so "a pivot or extension
+takes few almost effortless code"):
+
+1. **A maker on the block's own tier.** Today a form is made by its consumer on the CPU and
+   handed in. The block layer gains "make form F from form G on this tier": a compute pass
+   over regions, with Metal and CUDA adapters holding only the kernel. First, and proven on
+   the frame path before anything else uses it (Codex).
+2. **Coarse before exact.** A form may name a cheaper form of itself (a low mip, an L1 or
+   sign-bit sketch) and the parent offers narrow-then-confirm with a stated bound. Limits
+   (Codex): the bound is specific to the query; unknown means refine; an approximate match
+   ranks and never authorizes reuse of KV or of a made form; luma misses equal-luminance
+   change and a low mip misses small text. Exact identity stays separate from hints.
+
+A borrowed device tensor is not a form. The graph's input tensor is lent to a fenced writer
+for one execution and is never kept as a block (Codex).
+
+### The forms
 
 As in CBAR. A derivative is keyed by `(frame identity, kind, parameters)`, made on the GPU
 once on first demand, shared by handle by every mind and every consumer, and held under the
