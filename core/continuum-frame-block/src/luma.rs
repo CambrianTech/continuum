@@ -260,17 +260,31 @@ impl<M> Clone for LumaReader<M> {
     }
 }
 
+impl AnnouncedLuma {
+    /// Map the announced file, for a consumer that wraps the mapping in its own owner before reading
+    /// ([`LumaReader::over`]). Its length is this host's layout of the announced shape.
+    pub fn map(&self) -> Result<MappedRegion, LumaRingError> {
+        let layout = LumaLayout::new(self.geometry, continuum_host::page::size()?)?;
+        Ok(MappedRegion::open(&self.path, layout.len())?)
+    }
+}
+
 impl LumaReader {
-    /// Map the ring the producer announced. Its length is this host's layout of the announced shape.
+    /// Map the ring the producer announced and read it through the mapping itself.
     pub fn open(announced: AnnouncedLuma) -> Result<Self, LumaRingError> {
-        let layout = LumaLayout::new(announced.geometry, continuum_host::page::size()?)?;
-        let region = MappedRegion::open(&announced.path, layout.len())?;
-        fits(&region, &layout)?;
-        Ok(Self { ring: Arc::new(Ring { region, layout }), source: announced.source, generation: announced.generation })
+        Self::over(announced.map()?, &announced)
     }
 }
 
 impl<M: Mapping> LumaReader<M> {
+    /// A reader over `mapping`, an owner of the announced ring's mapped file (the block layer's region, whose
+    /// memory the node counts). Refused when the mapping is shorter than the announced shape's layout.
+    pub fn over(mapping: M, announced: &AnnouncedLuma) -> Result<Self, LumaRingError> {
+        let layout = LumaLayout::new(announced.geometry, continuum_host::page::size()?)?;
+        fits(&mapping, &layout)?;
+        Ok(Self { ring: Arc::new(Ring { region: mapping, layout }), source: announced.source, generation: announced.generation })
+    }
+
     pub fn layout(&self) -> LumaLayout {
         self.ring.layout
     }
@@ -353,7 +367,7 @@ mod tests {
     }
 
     fn entry(seq: u64) -> LumaEntry {
-        LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: seq % 5 == 0 }
+        LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: seq.is_multiple_of(5) }
     }
 
     fn push(writer: &mut LumaWriter, seq: u64) -> Result<LumaNote, LumaSkipped> {
