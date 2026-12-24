@@ -43,7 +43,8 @@ pub(super) fn reader_loop(
                 continuum_bridge_protocol::parse_media_frame(&data[4..4 + frame_len])
             {
                 match tracks.bound.get_mut(&channel) {
-                    Some(track) if track.binding.kind != kind => {
+                    // a luma note rides its video channel: the one kind that is not the channel's own
+                    Some(track) if track.binding.kind != kind && kind != continuum_bridge_protocol::MediaKind::VideoLuma => {
                         clog_warn!(
                             "🌉 media frame kind {:?} ≠ bound {:?} on ch {} — dropped",
                             kind,
@@ -56,6 +57,7 @@ pub(super) fn reader_loop(
                         track_sid,
                         call,
                         block,
+                        luma,
                     }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
@@ -119,9 +121,30 @@ pub(super) fn reader_loop(
                                 ),
                             }
                         }
+                        // The note names an entry already in the publication's luma ring: indexed, never read
+                        // or copied here.
+                        continuum_bridge_protocol::MediaKind::VideoLuma => {
+                            let noted = continuum_frame_block::header::parse_luma_note(channel, payload).map(|note| {
+                                *luma
+                                    && crate::media::luma_ring::rings().note(
+                                        &crate::media::luma_ring::Publication { call: *call, track: track_sid.clone() },
+                                        note,
+                                    )
+                            });
+                            if !matches!(noted, Ok(true)) {
+                                continuum_base::probe!(
+                                    class = "live.luma_ring.note_dropped",
+                                    channel = u64::from(channel),
+                                    track_sid = track_sid.as_ref(),
+                                    unreadable = noted.is_err(),
+                                    "a luma note was dropped: unreadable, or its publication has no ring mapped"
+                                );
+                            }
+                        }
                         continuum_bridge_protocol::MediaKind::VideoRgba
                         | continuum_bridge_protocol::MediaKind::VideoBlockRelease
-                        | continuum_bridge_protocol::MediaKind::VideoBlockMapped => {
+                        | continuum_bridge_protocol::MediaKind::VideoBlockMapped
+                        | continuum_bridge_protocol::MediaKind::VideoLumaMapped => {
                             clog_warn!("🌉 {kind:?} is outbound-only — dropped (ch {channel})");
                         }
                     },
@@ -180,7 +203,62 @@ struct Tracks {
     owed: Arc<Connection>,
 }
 
+/// Why an announced luma ring is not read.
+#[derive(Debug, thiserror::Error)]
+enum LumaUnread {
+    #[error("the channel is not a bound video channel")]
+    NoVideoChannel,
+    #[error("the ring has a zero dimension or no slots")]
+    Empty,
+    #[error(transparent)]
+    Ring(#[from] continuum_frame_block::luma::LumaRingError),
+}
+
 impl Tracks {
+    /// Map the luma ring announced for a bound video channel and index it, and tell the bridge the outcome.
+    /// The answer is sent for every announcement, like a block's: the bridge keeps the file's name until then.
+    fn open_luma(&mut self, channel: u16, ring: continuum_bridge_protocol::LumaRing) -> Result<(), LumaUnread> {
+        use continuum_frame_block::luma::{AnnouncedLuma, LumaReader};
+        use std::num::NonZeroU16;
+        let (source, generation) =
+            (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(ring.generation));
+        let track = self
+            .bound
+            .get_mut(&channel)
+            .filter(|track| track.binding.kind == continuum_bridge_protocol::MediaKind::VideoBlock);
+        let opened = match (track, NonZeroU16::new(ring.width), NonZeroU16::new(ring.height), NonZeroU16::new(ring.slots)) {
+            (None, ..) => Err(LumaUnread::NoVideoChannel),
+            (Some(track), Some(width), Some(height), Some(slots)) => LumaReader::open(AnnouncedLuma {
+                path: ring.path.into(),
+                source,
+                generation,
+                geometry: continuum_frame::LumaGeometry { width, height, slots },
+            })
+            .map(|reader| {
+                track.luma = true;
+                crate::media::luma_ring::rings().open(
+                    crate::media::luma_ring::Publication { call: track.call, track: track.track_sid.clone() },
+                    crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second },
+                );
+            })
+            .map_err(LumaUnread::Ring),
+            (Some(_), ..) => Err(LumaUnread::Empty),
+        };
+        let mut answer = Vec::new();
+        continuum_frame_block::header::encode_mapped_into(
+            &mut answer,
+            continuum_frame_block::Mapped { source, generation, mapped: opened.is_ok() },
+        );
+        self.owed.queue.owe(MediaFrame::new(
+            continuum_bridge_protocol::MediaKind::VideoLumaMapped,
+            channel,
+            None,
+            answer,
+            "luma-ring-mapped",
+        ));
+        opened
+    }
+
     /// Map the block a video track announced, if its binding is `wanted`, and tell the bridge the outcome.
     /// The answer is sent for every announcement: the bridge keeps the file's name until it has one.
     /// `Ok(None)` is a binding that was not wanted; an error is a block that could not be mapped.
@@ -244,10 +322,16 @@ struct PublishedTrack {
     binding: InMediaBinding,
     /// A video track's mapped block. Leases keep it mapped after the track is gone.
     block: Option<continuum_frame_block::Reader>,
+    /// Whether the publication's luma ring is mapped and indexed (`media::luma_ring`).
+    luma: bool,
 }
 
 impl Drop for PublishedTrack {
     fn drop(&mut self) {
+        if self.luma {
+            crate::media::luma_ring::rings()
+                .close(&crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() });
+        }
         if matches!(
             self.binding.kind,
             continuum_bridge_protocol::MediaKind::VideoBlock
@@ -304,6 +388,16 @@ fn handle_bridge_event(
         BridgeEvent::MediaChannelClosed { channel } => {
             tracks.bound.remove(&channel);
         }
+        BridgeEvent::LumaRingOpened { channel, ring } => {
+            if let Err(why) = tracks.open_luma(channel, ring) {
+                continuum_base::probe!(
+                    class = "live.luma_ring.rejected",
+                    channel = u64::from(channel),
+                    why = why.to_string().as_str(),
+                    "a luma ring was not mapped; the bridge was told so"
+                );
+            }
+        }
         BridgeEvent::MediaChannelOpened {
             channel,
             kind,
@@ -353,6 +447,7 @@ fn handle_bridge_event(
                 PublishedTrack {
                     call,
                     block,
+                    luma: false,
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,

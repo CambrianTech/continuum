@@ -27,6 +27,7 @@
 pub mod artifact;
 pub mod frame;
 pub mod image_ops;
+pub mod luma_ring;
 pub mod perception_buffer;
 mod plane_ops;
 pub mod perception_ingest;

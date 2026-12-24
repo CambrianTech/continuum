@@ -92,8 +92,7 @@ impl PerceptionRegistry {
     pub fn acquire(&self, viewer: Uuid, frame: continuum_frame::FrameId) -> Result<continuum_frame_block::Lease, Refused> {
         let buffer = self.get(&viewer).ok_or(Refused::NoSuchViewer)?;
         let (source, lease) = buffer.head_planes(frame).ok_or(Refused::NotHeld)?;
-        let audience = AUDIENCE.get().ok_or(Refused::NoAudience)?;
-        if !audience(source.call, viewer) {
+        if !in_audience(source.call, viewer).ok_or(Refused::NoAudience)? {
             return Err(Refused::NotInAudience);
         }
         Ok(lease)
@@ -147,6 +146,13 @@ static AUDIENCE: OnceLock<Audience> = OnceLock::new();
 /// video audience at this moment. Returns whether this was the first install; a second is not taken.
 pub fn install_audience(check: impl Fn(Uuid, Uuid) -> bool + Send + Sync + 'static) -> bool {
     AUDIENCE.set(Box::new(check)).is_ok()
+}
+
+/// Whether `viewer` is in `call`'s video audience now; `None` when no audience check is installed. The one
+/// check every reader of a call's pixels makes at the moment it reads (full frames here, recent luma in
+/// `luma_ring`).
+pub(crate) fn in_audience(call: Uuid, viewer: Uuid) -> Option<bool> {
+    AUDIENCE.get().map(|audience| audience(call, viewer))
 }
 
 /// Process-global perception registry. Same `OnceLock` shape as
