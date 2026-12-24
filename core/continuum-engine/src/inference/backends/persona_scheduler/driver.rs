@@ -316,6 +316,8 @@ pub(super) struct Start {
     pub(super) requests: Receiver<Submission>,
     /// The queue, held weakly, that the residents' need registry wakes.
     pub(super) wake: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
+    /// The same queue, held weakly, for the stop that suspends this engine once it has started (handoff.rs).
+    pub(super) stop_target: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
     pub(super) emit: StageInput<emit::Out>,
     pub(super) record: StageInput<record::Fact>,
     /// The runtime its stages run on, which a driver with nothing to advance awaits their space on.
@@ -325,7 +327,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut busy, mut requests, wake, emit, record, stages_on } = start;
+    let Start { incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -389,6 +391,8 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     };
     let mut lane = lane;
     lane.resume(store.dir(), &config.model);
+    // its store is open and this engine is its writer: a stop suspends this one from here (handoff.rs)
+    super::engine_started(stop_target);
     let live = files.dir().to_path_buf();
     // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
     // `allocated` past this context's own model, context and compute
