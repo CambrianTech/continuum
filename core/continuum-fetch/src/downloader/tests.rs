@@ -10,14 +10,32 @@ use continuum_host::confine::open_root;
 
 use super::*;
 
-/// A local host for one file. It records every range it was asked for, can end a body after
-/// `cut` bytes (0: never), and can answer a ranged ask with the whole file.
+/// A local host for one file. It records every range it was asked for, can go away after
+/// sending `cut` bytes of a body (0: never), and can answer a ranged ask with the whole file.
+/// It goes away only once the fetcher has said those bytes arrived ([`Seen`]), so what a cut
+/// fetch holds is exact and no test waits on a clock.
 #[derive(Clone)]
 struct Host {
     file: Arc<Vec<u8>>,
     asked: Arc<Mutex<Vec<Option<String>>>>,
     cut: Arc<AtomicU64>,
+    arrived: Arc<tokio::sync::Notify>,
     ignores_ranges: bool,
+}
+
+/// The size the tests' files have, and where a cut falls: one progress report in.
+const FILE: usize = 6 << 20;
+const CUT: u64 = PROGRESS_EVERY;
+
+/// A progress sink that tells the host its first `CUT` bytes arrived.
+struct Seen(Arc<tokio::sync::Notify>, u64);
+
+impl ProgressSink for Seen {
+    fn on_progress(&self, downloaded: u64, _total: Option<u64>) {
+        if downloaded == self.1 + CUT {
+            self.0.notify_one();
+        }
+    }
 }
 
 async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
@@ -39,14 +57,17 @@ async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
     }
     let cut = host.cut.load(Ordering::Relaxed) as usize;
     let body = if cut > 0 && cut < end - start {
-        let sent = bytes::Bytes::copy_from_slice(&host.file[start..start + cut]);
-        Body::from_stream(futures_util::stream::unfold(Some(sent), |sent| async move {
-            match sent {
-                Some(sent) => Some((Ok(sent), None)),
-                None => {
-                    // let the first part reach the client before the connection is dropped
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    Some((Err(io::Error::other("test: the host went away")), None))
+        let sent = host.file[start..start + cut].to_vec();
+        let arrived = Arc::clone(&host.arrived);
+        Body::from_stream(futures_util::stream::unfold(Some(sent), move |sent| {
+            let arrived = Arc::clone(&arrived);
+            async move {
+                match sent {
+                    Some(sent) => Some((Ok(sent), None)),
+                    None => {
+                        arrived.notified().await;
+                        Some((Err(io::Error::other("test: the host went away")), None))
+                    }
                 }
             }
         }))
@@ -58,12 +79,18 @@ async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
 
 impl Host {
     async fn of(file: Vec<u8>, ignores_ranges: bool) -> (Self, String) {
-        let host = Host { file: Arc::new(file), asked: Arc::default(), cut: Arc::default(), ignores_ranges };
+        let host = Host { file: Arc::new(file), asked: Arc::default(), cut: Arc::default(), arrived: Arc::default(), ignores_ranges };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: a port");
         let url = format!("http://{}/file", listener.local_addr().expect("test: its address"));
         let app = axum::Router::new().route("/file", axum::routing::get(serve)).with_state(host.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         (host, url)
+    }
+
+    /// The sink of a fetch that already holds `held` bytes and is about to be cut.
+    fn seen(&self, held: u64) -> Seen {
+        self.cut.store(CUT, Ordering::Relaxed);
+        Seen(Arc::clone(&self.arrived), held)
     }
 
     fn asked(&self) -> Vec<Option<String>> {
@@ -82,22 +109,21 @@ fn file_of(len: usize) -> (Vec<u8>, PartialIdentity) {
 // asked content, and a third call must find it there and ask for nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_fetch_asks_next_time_only_for_what_is_missing() {
-    let (file, identity) = file_of(600_000);
+    let (file, identity) = file_of(FILE);
     let (host, url) = Host::of(file.clone(), false).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let ask = || Whole { url: &url, dir: &dir, name: Path::new("model.gguf"), identity };
     let fetcher = Downloader::default();
 
-    host.cut.store(200_000, Ordering::Relaxed);
-    let cut = fetcher.whole(ask(), &NoopProgress).await;
-    assert!(matches!(cut, Err(DownloadError::Http { .. } | DownloadError::Short { .. })), "{cut:?}");
+    let cut = fetcher.whole(ask(), &host.seen(0)).await;
+    assert!(matches!(cut, Err(DownloadError::Http { .. })), "{cut:?}");
     assert!(!home.path().join("model.gguf").exists(), "a cut fetch has no name");
 
     host.cut.store(0, Ordering::Relaxed);
     let resumed = fetcher.whole(ask(), &NoopProgress).await.expect("test: the second life finishes");
-    assert_eq!(host.asked(), vec![None, Some("bytes=200000-599999".to_owned())], "only the hole is asked for");
-    assert_eq!(resumed, Fetched { bytes: 600_000, over_network: 400_000 });
+    assert_eq!(host.asked(), vec![None, Some(format!("bytes={CUT}-{}", FILE - 1))], "only the hole is asked for");
+    assert_eq!(resumed, Fetched { bytes: FILE as u64, over_network: FILE as u64 - CUT });
     assert_eq!(std::fs::read(home.path().join("model.gguf")).expect("test: placed"), file);
 
     let again = fetcher.whole(ask(), &NoopProgress).await.expect("test: already there");
@@ -109,24 +135,24 @@ async fn a_cut_fetch_asks_next_time_only_for_what_is_missing() {
 // life fenced is still there for a host that does answer ranges.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_body_for_a_ranged_ask_is_refused() {
-    let (file, identity) = file_of(300_000);
+    let (file, identity) = file_of(FILE);
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let fetcher = Downloader::default();
+    let hole = format!("bytes={CUT}-{}", FILE - 1);
 
     let (first, url) = Host::of(file.clone(), false).await;
-    first.cut.store(100_000, Ordering::Relaxed);
-    let cut = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await;
+    let cut = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &first.seen(0)).await;
     assert!(cut.is_err(), "{cut:?}");
 
     let (deaf, url) = Host::of(file.clone(), true).await;
     let refused = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await;
-    assert!(matches!(refused, Err(DownloadError::RangeIgnored { start: 100_000, end: 300_000, status: 200, .. })), "{refused:?}");
-    assert_eq!(deaf.asked(), vec![Some("bytes=100000-299999".to_owned())]);
+    assert!(matches!(refused, Err(DownloadError::RangeIgnored { start: CUT, status: 200, .. })), "{refused:?}");
+    assert_eq!(deaf.asked(), vec![Some(hole.clone())]);
 
     let (good, url) = Host::of(file.clone(), false).await;
     let done = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await.expect("test: finishes");
-    assert_eq!((done.over_network, good.asked()), (200_000, vec![Some("bytes=100000-299999".to_owned())]));
+    assert_eq!((done.over_network, good.asked()), (FILE as u64 - CUT, vec![Some(hole)]));
 }
 
 // what this catches: bytes that are not the asked content given the file's name, and an older
@@ -150,26 +176,35 @@ async fn only_the_asked_content_gets_the_name_and_an_older_file_gives_way_to_it(
     assert_eq!(std::fs::read(&named).expect("test: placed"), file);
 }
 
+// what this catches: file work asked of a runtime with one thread, which would stop every other
+// task (or panic inside tokio) instead of being refused by name.
+#[tokio::test]
+async fn a_one_thread_runtime_is_refused_by_name() {
+    let home = tempfile::tempdir().expect("test: a dir");
+    let dir = open_root(home.path()).expect("test: held");
+    let ask = Whole { url: "http://127.0.0.1:9/none", dir: &dir, name: Path::new("m"), identity: PartialIdentity { sha256: [0; 32], length: 1 } };
+    assert!(matches!(Downloader::default().whole(ask, &NoopProgress).await, Err(DownloadError::OneThread)));
+}
+
 // what this catches: a file with no published digest left half-written at its name when the
 // body failed, or fetched again when it is already there.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unpinned_file_lands_whole_or_not_at_all() {
-    let (file, _) = file_of(120_000);
+    let (file, _) = file_of(FILE);
     let (host, url) = Host::of(file.clone(), false).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dest = home.path().join("avatars/one.vrm");
     let fetcher = Downloader::default();
 
-    host.cut.store(40_000, Ordering::Relaxed);
-    let cut = fetcher.unpinned(&url, &dest, &NoopProgress).await;
+    let cut = fetcher.unpinned(&url, &dest, &host.seen(0)).await;
     assert!(cut.is_err() && !dest.exists(), "{cut:?}");
     let left: Vec<_> = std::fs::read_dir(home.path().join("avatars")).expect("test: the dir").collect();
     assert!(left.is_empty(), "a failed body leaves nothing: {left:?}");
 
     host.cut.store(0, Ordering::Relaxed);
-    assert_eq!(fetcher.unpinned(&url, &dest, &NoopProgress).await.expect("test: lands"), 120_000);
+    assert_eq!(fetcher.unpinned(&url, &dest, &NoopProgress).await.expect("test: lands"), FILE as u64);
     assert_eq!(std::fs::read(&dest).expect("test: placed"), file);
-    assert_eq!(fetcher.unpinned(&url, &dest, &NoopProgress).await.expect("test: there"), 120_000);
+    assert_eq!(fetcher.unpinned(&url, &dest, &NoopProgress).await.expect("test: there"), FILE as u64);
     assert_eq!(host.asked().len(), 2, "a file already there asks the host nothing");
 }
 

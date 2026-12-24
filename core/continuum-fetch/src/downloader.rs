@@ -10,20 +10,19 @@
 //!   into a staging file, placed when the body ended. Nothing is resumed, because without an
 //!   identity a kept tail cannot be told from another file's.
 //!
-//! The network side is async; every write, sync and hash runs on a blocking thread that receives
-//! the body's chunks as they arrived (by handle, never copied), so a slow disk holds the stream
-//! back and never the runtime.
+//! The network side is async and the file side is not: every write, sync and hash runs in place
+//! on the worker that received the bytes, with the runtime told so it moves its other tasks off
+//! that worker ([`on_disk`]). No worker is spawned and no chunk is copied; a slow disk holds the
+//! stream back.
 
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use bytes::Bytes;
 use continuum_host::confine::Dir;
 use continuum_host::durable::{Partial, PartialError, PartialIdentity, Staging};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
 
 #[cfg(test)]
 mod tests;
@@ -36,9 +35,6 @@ mod tests;
 /// slowest disk we run and costs a killed fetch at most 32 MiB.
 const FENCE_EVERY: u64 = 32 << 20;
 
-/// How many chunks may wait for the disk before the stream is held back.
-const CHUNKS_AHEAD: usize = 8;
-
 /// How much of a file one hash read holds.
 const HASH_BLOCK: usize = 1 << 20;
 
@@ -47,9 +43,11 @@ const PROGRESS_EVERY: u64 = 4 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
+    #[error("not a URL: {0}")]
+    NotAUrl(#[source] <reqwest::Url as std::str::FromStr>::Err),
     #[error("http error fetching {url}: {source}")]
     Http {
-        url: String,
+        url: reqwest::Url,
         #[source]
         source: reqwest::Error,
     },
@@ -67,16 +65,17 @@ pub enum DownloadError {
     },
     /// Asked for bytes `start..end`, the host answered with something else (a whole body, or
     /// another range). Appending it would corrupt the file, so nothing of it is written.
-    #[error("{url} was asked for bytes {start}..{end} and answered {status} {answered:?}")]
-    RangeIgnored { url: String, start: u64, end: u64, status: u16, answered: Option<String> },
+    #[error("{url} was asked for bytes {start}..{end} and answered {status} with another range or none")]
+    RangeIgnored { url: reqwest::Url, start: u64, end: u64, status: u16 },
     /// The body ended before the range did. What arrived is kept; the next fetch asks for the rest.
     #[error("{url} ended {missing} bytes short of what was asked for")]
-    Short { url: String, missing: u64 },
+    Short { url: reqwest::Url, missing: u64 },
     /// The body went on past the range asked for.
     #[error("{url} sent more than the {wanted} bytes asked for")]
-    Overrun { url: String, wanted: u64 },
-    #[error("the disk writer ended without an answer")]
-    WriterLost,
+    Overrun { url: reqwest::Url, wanted: u64 },
+    /// File work runs in place on a runtime worker, which a one-thread runtime cannot give up.
+    #[error("a fetch needs a multi-thread runtime: its file work runs in place on a worker")]
+    OneThread,
 }
 
 /// Receives download progress so a fetch is never a blind wait. `total` is None when the host
@@ -116,13 +115,6 @@ pub struct Downloader {
     client: reqwest::Client,
 }
 
-/// What the network side hands the disk side.
-enum Piece {
-    At(u64, Bytes),
-    /// Everything handed so far is to count.
-    Fence,
-}
-
 /// How far one fetch has come, as its progress sink is told.
 struct Arrived<'a> {
     have: u64,
@@ -145,80 +137,64 @@ impl Arrived<'_> {
     }
 }
 
-impl Downloader {
-    pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+/// A partial being filled: what was written and does not count yet.
+struct Filling {
+    partial: Partial,
+    unfenced: Option<Range<u64>>,
+}
+
+impl Filling {
+    /// Write `bytes` at `offset`, fencing every [`FENCE_EVERY`] bytes of an unbroken run.
+    fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), PartialError> {
+        self.partial.write_at(offset, bytes)?;
+        let end = offset + bytes.len() as u64;
+        let written = match self.unfenced.take() {
+            Some(run) if run.end == offset => run.start..end,
+            Some(apart) => {
+                self.partial.fence(apart)?;
+                offset..end
+            }
+            None => offset..end,
+        };
+        if written.end - written.start >= FENCE_EVERY {
+            return self.partial.fence(written);
+        }
+        self.unfenced = Some(written);
+        Ok(())
     }
 
-    /// Bring `ask` onto this node, verified. A file already at its name with the asked sha256 is
-    /// left alone and nothing is requested. Otherwise only the ranges no earlier life fenced are
-    /// asked for, and the file is placed when its sha256 is the identity's; a file of another
-    /// content at that name (an older revision) gives way only then.
-    pub async fn whole(&self, ask: Whole<'_>, progress: &dyn ProgressSink) -> Result<Fetched, DownloadError> {
-        let Whole { url, dir, name, identity } = ask;
-        let named = |source: PartialError| DownloadError::Partial { name: name.to_path_buf(), source };
-        let io_at = |source: io::Error| DownloadError::Io { path: name.to_path_buf(), source };
-
-        let (held, at) = (dir.try_clone().map_err(io_at)?, name.to_path_buf());
-        if blocking(move || is_already(&held, &at, &identity)).await?.map_err(io_at)? {
-            return Ok(Fetched { bytes: identity.length, over_network: 0 });
+    /// Make everything written so far count.
+    fn fence(&mut self) -> Result<(), PartialError> {
+        match self.unfenced.take() {
+            Some(written) => self.partial.fence(written),
+            None => Ok(()),
         }
-
-        let held = dir.try_clone().map_err(io_at)?;
-        let partial = blocking(move || Partial::open(&held, identity)).await?.map_err(named)?;
-        let missing = partial.missing();
-        let before = identity.length - missing.iter().map(|range| range.end - range.start).sum::<u64>();
-        let mut arrived = Arrived { have: before, reported: before, total: Some(identity.length), sink: progress };
-        arrived.say();
-
-        let (pieces, arriving) = mpsc::channel(CHUNKS_AHEAD);
-        let writer = tokio::task::spawn_blocking(move || write_pieces(partial, arriving));
-        let mut failed = None;
-        for range in missing {
-            if let Err(error) = self.range_into(url, range, identity.length, &pieces, &mut arrived).await {
-                failed = Some(error);
-                break;
-            }
-        }
-        drop(pieces);
-        let partial = writer.await.map_err(|_| DownloadError::WriterLost)?.map_err(named)?;
-        if let Some(error) = failed {
-            return Err(error); // what arrived is fenced: the next call asks for the rest
-        }
-
-        let (held, at) = (dir.try_clone().map_err(io_at)?, name.to_path_buf());
-        blocking(move || {
-            // only now, with every byte fenced: a file of another content at the name gives way
-            match held.remove_file(&at) {
-                Ok(()) => {}
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-                Err(other) => return Err(PartialError::Io(other)),
-            }
-            partial.publish(&at)
-        })
-        .await?
-        .map_err(named)?;
-        arrived.say();
-        Ok(Fetched { bytes: identity.length, over_network: arrived.have - before })
     }
+}
 
-    /// Ask for `range` of a file `length` long and hand its bytes to the disk side as they arrive.
-    async fn range_into(
-        &self,
-        url: &str,
-        range: Range<u64>,
-        length: u64,
-        pieces: &mpsc::Sender<Piece>,
-        arrived: &mut Arrived<'_>,
-    ) -> Result<(), DownloadError> {
-        let http = |source: reqwest::Error| DownloadError::Http { url: url.to_owned(), source };
-        let whole = range == (0..length);
-        let mut request = self.client.get(url);
+/// One pinned file on its way in: where it comes from, where its bytes go, how far it has come.
+struct Incoming<'a> {
+    url: reqwest::Url,
+    length: u64,
+    name: &'a Path,
+    filling: Filling,
+    arrived: Arrived<'a>,
+}
+
+impl Incoming<'_> {
+    /// Ask for `range` and write its bytes as they arrive. Whatever arrived is fenced before this
+    /// returns, on failure too: the next fetch asks only for the rest.
+    async fn range(&mut self, client: &reqwest::Client, range: Range<u64>) -> Result<(), DownloadError> {
+        let (url, name) = (self.url.clone(), self.name.to_path_buf());
+        let http = |source: reqwest::Error| DownloadError::Http { url: url.clone(), source };
+        let named = |source: PartialError| DownloadError::Partial { name: name.clone(), source };
+        let whole = range == (0..self.length);
+        let mut request = client.get(url.clone());
         if !whole {
             request = request.header(reqwest::header::RANGE, format!("bytes={}-{}", range.start, range.end - 1));
         }
         let response = request.send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
-        answers(url, &response, &range, whole)?;
+        answers(&response, &range, whole)?;
 
         let mut at = range.start;
         let mut body = response.bytes_stream();
@@ -233,23 +209,68 @@ impl Downloader {
             };
             let len = chunk.len() as u64;
             if at + len > range.end {
-                ended = Err(DownloadError::Overrun { url: url.to_owned(), wanted: range.end - range.start });
+                ended = Err(DownloadError::Overrun { url: url.clone(), wanted: range.end - range.start });
                 break;
             }
-            if pieces.send(Piece::At(at, chunk)).await.is_err() {
-                return Err(DownloadError::WriterLost);
-            }
+            on_disk(|| self.filling.write(at, &chunk))?.map_err(named)?;
             at += len;
-            arrived.more(len);
+            self.arrived.more(len);
         }
-        if pieces.send(Piece::Fence).await.is_err() {
-            return Err(DownloadError::WriterLost);
-        }
+        on_disk(|| self.filling.fence())?.map_err(named)?;
         ended?;
         match range.end - at {
             0 => Ok(()),
-            missing => Err(DownloadError::Short { url: url.to_owned(), missing }),
+            missing => Err(DownloadError::Short { url, missing }),
         }
+    }
+}
+
+impl Downloader {
+    pub fn new(client: reqwest::Client) -> Self {
+        Self { client }
+    }
+
+    /// Bring `ask` onto this node, verified. A file already at its name with the asked sha256 is
+    /// left alone and nothing is requested. Otherwise only the ranges no earlier life fenced are
+    /// asked for, and the file is placed when its sha256 is the identity's; a file of another
+    /// content at that name (an older revision) gives way only then.
+    pub async fn whole(&self, ask: Whole<'_>, progress: &dyn ProgressSink) -> Result<Fetched, DownloadError> {
+        let Whole { url, dir, name, identity } = ask;
+        let named = |source: PartialError| DownloadError::Partial { name: name.to_path_buf(), source };
+        let io_at = |source: io::Error| DownloadError::Io { path: name.to_path_buf(), source };
+        let url = url.parse().map_err(DownloadError::NotAUrl)?;
+
+        if on_disk(|| is_already(dir, name, &identity))?.map_err(io_at)? {
+            return Ok(Fetched { bytes: identity.length, over_network: 0 });
+        }
+        let partial = on_disk(|| Partial::open(dir, identity))?.map_err(named)?;
+        let missing = partial.missing();
+        let before = identity.length - missing.iter().map(|range| range.end - range.start).sum::<u64>();
+        let mut incoming = Incoming {
+            url,
+            length: identity.length,
+            name,
+            filling: Filling { partial, unfenced: None },
+            arrived: Arrived { have: before, reported: before, total: Some(identity.length), sink: progress },
+        };
+        incoming.arrived.say();
+        for range in missing {
+            incoming.range(&self.client, range).await?;
+        }
+
+        let Incoming { filling, mut arrived, .. } = incoming;
+        on_disk(|| {
+            // only now, with every byte fenced: a file of another content at the name gives way
+            match dir.remove_file(name) {
+                Ok(()) => {}
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                Err(other) => return Err(PartialError::Io(other)),
+            }
+            filling.partial.publish(name)
+        })?
+        .map_err(named)?;
+        arrived.say();
+        Ok(Fetched { bytes: identity.length, over_network: arrived.have - before })
     }
 
     /// Bring a file the host publishes no digest for to `dest`. A file already there is left
@@ -257,48 +278,28 @@ impl Downloader {
     /// placed over `dest` when the body ended; a body that fails leaves nothing.
     pub async fn unpinned(&self, url: &str, dest: &Path, progress: &dyn ProgressSink) -> Result<u64, DownloadError> {
         let io_at = |source: io::Error| DownloadError::Io { path: dest.to_path_buf(), source };
-        let http = |source: reqwest::Error| DownloadError::Http { url: url.to_owned(), source };
+        let url: reqwest::Url = url.parse().map_err(DownloadError::NotAUrl)?;
+        let http = |source: reqwest::Error| DownloadError::Http { url: url.clone(), source };
         if let Ok(there) = tokio::fs::metadata(dest).await {
             return Ok(there.len());
         }
-        let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().map(PathBuf::from)) else {
+        let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().map(Path::new)) else {
             return Err(io_at(io::Error::new(io::ErrorKind::InvalidInput, "a destination needs a directory and a name")));
         };
-        let dir = continuum_host::confine::open_root(parent).map_err(io_at)?;
-        let response = self.client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
+        let response = self.client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
         let mut arrived = Arrived { have: 0, reported: 0, total: response.content_length(), sink: progress };
+        let mut staging = on_disk(|| Staging::new(&continuum_host::confine::open_root(parent)?))?.map_err(io_at)?;
 
-        let (chunks, mut arriving) = mpsc::channel::<Bytes>(CHUNKS_AHEAD);
-        let writer = tokio::task::spawn_blocking(move || -> io::Result<Staging> {
-            let mut staging = Staging::new(&dir)?;
-            while let Some(chunk) = arriving.blocking_recv() {
-                staging.file().write_all(&chunk)?;
-            }
-            Ok(staging)
-        });
         let mut body = response.bytes_stream();
-        let mut ended = Ok(());
         while let Some(chunk) = body.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(source) => {
-                    ended = Err(http(source));
-                    break;
-                }
-            };
-            let len = chunk.len() as u64;
-            if chunks.send(chunk).await.is_err() {
-                break; // the writer failed: its error is read below
-            }
-            arrived.more(len);
+            let chunk = chunk.map_err(http)?; // a staging file dropped unplaced is removed
+            on_disk(|| staging.file().write_all(&chunk))?.map_err(io_at)?;
+            arrived.more(chunk.len() as u64);
         }
-        drop(chunks);
-        let staging = writer.await.map_err(|_| DownloadError::WriterLost)?.map_err(io_at)?;
-        ended?; // a staging file dropped unplaced is removed
         if let Some(missing) = arrived.total.and_then(|total| total.checked_sub(arrived.have)).filter(|missing| *missing > 0) {
-            return Err(DownloadError::Short { url: url.to_owned(), missing });
+            return Err(DownloadError::Short { url, missing });
         }
-        blocking(move || staging.replace(&name)).await?.map_err(io_at)?;
+        on_disk(|| staging.replace(name))?.map_err(io_at)?;
         arrived.say();
         Ok(arrived.have)
     }
@@ -306,60 +307,21 @@ impl Downloader {
 
 /// Whether the host answered the question asked: a ranged ask is answered 206 with that range's
 /// start, a whole ask by a whole body.
-fn answers(url: &str, response: &reqwest::Response, range: &Range<u64>, whole: bool) -> Result<(), DownloadError> {
+fn answers(response: &reqwest::Response, range: &Range<u64>, whole: bool) -> Result<(), DownloadError> {
     let status = response.status();
-    let answered = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|value| value.to_str().ok());
-    let starts_here = answered
+    let starts_here = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("bytes "))
         .and_then(|span| span.split_once('-'))
         .and_then(|(start, _)| start.parse::<u64>().ok())
         == Some(range.start);
-    let right = match (whole, status) {
-        (true, reqwest::StatusCode::OK) => true,
-        (_, reqwest::StatusCode::PARTIAL_CONTENT) => starts_here,
-        _ => false,
-    };
-    if right {
-        return Ok(());
+    match (whole, status) {
+        (true, reqwest::StatusCode::OK) => Ok(()),
+        (_, reqwest::StatusCode::PARTIAL_CONTENT) if starts_here => Ok(()),
+        _ => Err(DownloadError::RangeIgnored { url: response.url().clone(), start: range.start, end: range.end, status: status.as_u16() }),
     }
-    Err(DownloadError::RangeIgnored { url: url.to_owned(), start: range.start, end: range.end, status: status.as_u16(), answered: answered.map(str::to_owned) })
-}
-
-/// The disk side of [`Downloader::whole`]: write each piece where it belongs and fence what was
-/// written every [`FENCE_EVERY`] bytes and at each [`Piece::Fence`]. Returns the partial when the
-/// network side has no more.
-fn write_pieces(mut partial: Partial, mut arriving: mpsc::Receiver<Piece>) -> Result<Partial, PartialError> {
-    let mut unfenced: Option<Range<u64>> = None;
-    while let Some(piece) = arriving.blocking_recv() {
-        match piece {
-            Piece::At(offset, bytes) => {
-                partial.write_at(offset, &bytes)?;
-                let end = offset + bytes.len() as u64;
-                let written = match unfenced.take() {
-                    Some(open) if open.end == offset => open.start..end,
-                    Some(apart) => {
-                        partial.fence(apart)?;
-                        offset..end
-                    }
-                    None => offset..end,
-                };
-                if written.end - written.start >= FENCE_EVERY {
-                    partial.fence(written)?;
-                } else {
-                    unfenced = Some(written);
-                }
-            }
-            Piece::Fence => {
-                if let Some(written) = unfenced.take() {
-                    partial.fence(written)?;
-                }
-            }
-        }
-    }
-    if let Some(written) = unfenced {
-        partial.fence(written)?;
-    }
-    Ok(partial)
 }
 
 /// Whether `name` in `dir` is already the file `identity` describes.
@@ -383,7 +345,11 @@ fn is_already(dir: &Dir, name: &Path, identity: &PartialIdentity) -> io::Result<
     Ok(<[u8; 32]>::from(hasher.finalize()) == identity.sha256)
 }
 
-/// Run file work off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, DownloadError> {
-    tokio::task::spawn_blocking(work).await.map_err(|_| DownloadError::WriterLost)
+/// Run file work in place: the runtime is told this worker is about to block and moves its other
+/// tasks off it. Refused on a one-thread runtime, which has no other worker to move them to.
+fn on_disk<T>(work: impl FnOnce() -> T) -> Result<T, DownloadError> {
+    match tokio::runtime::Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::CurrentThread) | Err(_) => Err(DownloadError::OneThread),
+        Ok(_) => Ok(tokio::task::block_in_place(work)),
+    }
 }

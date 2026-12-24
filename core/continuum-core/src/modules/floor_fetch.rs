@@ -202,15 +202,11 @@ async fn fetch_floor(
     let downloader = continuum_fetch::Downloader::new(client.clone());
     let progress = continuum_fetch::NoopProgress;
     let family = ModelFamily::coder();
-    let Some(floor) = family.ladder.first().copied() else {
-        continuum_base::probe!(class = "provisioning.floor_fetch.no_ladder", family = family.name, "the family names no model to fetch");
-        return;
-    };
 
     continuum_base::probe!(
         class = "provisioning.floor_fetch.started",
         family = family.name,
-        floor,
+        rungs = family.ladder.len() as u64,
         total_gb = total_memory / 1_000_000_000,
         "no serveable model — climbing the coder ladder for the fitting floor"
     );
