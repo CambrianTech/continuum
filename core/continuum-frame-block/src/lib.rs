@@ -127,6 +127,32 @@ mod tests {
         assert_eq!(writer.counts(), Counts { written: 1, skipped_held: 0, stale_releases: 0 });
     }
 
+    // what this catches: a consumer that needs the block as its own owner (the block layer's region, which a
+    // device wraps once and reads in place) getting only byte slices, and so copying. A reader over a wrapper
+    // lends that wrapper itself, and a plane is the wrapper's bytes at the span's offset.
+    #[test]
+    fn a_reader_over_an_owner_of_the_mapping_lends_that_owner() {
+        struct Owned(continuum_host::mapped_region::MappedRegion, u8);
+        impl continuum_host::mapped_region::Mapping for Owned {
+            fn bytes(&self) -> &[u8] {
+                self.0.as_slice()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let announced = Announced {
+            path: writer.path().to_path_buf(),
+            len: writer.mapped_len(),
+            source: SourceId(3),
+            generation: writer.generation(),
+        };
+        let reader = Reader::over(Owned(announced.map().unwrap(), 7), SourceId(3), writer.generation(), |_| {});
+        let lease = reader.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(9)).unwrap();
+        assert_eq!(lease.block().1, 7, "the owner itself, not a view of it");
+        let luma = lease.frame().planes.spans()[0].offset as usize;
+        assert_eq!(lease.plane(0), Some(&lease.block().0.as_slice()[luma..luma + 30]));
+    }
+
     // what this catches: a held frame overwritten, or freed by a release that is not for it. With every slot
     // held the NEW frame is skipped and the held bytes are untouched; a release for another sequence, slot,
     // generation or source, or a repeated one, frees nothing; the exact one frees the slot for the next frame.

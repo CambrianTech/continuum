@@ -6,7 +6,7 @@
 
 use crate::header::{BlockFrame, Release, Slot};
 use continuum_frame::{ArrivalTime, Generation, HostFrame, HostPlanes, PlanesError, SourceId};
-use continuum_host::mapped_region::MappedRegion;
+use continuum_host::mapped_region::{MappedRegion, Mapping};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,38 +29,58 @@ pub enum Refused {
     Planes(PlanesError),
 }
 
-struct Block {
-    region: MappedRegion,
+struct Block<M> {
+    region: M,
     source: SourceId,
     generation: Generation,
     released: Box<dyn Fn(Release) + Send + Sync>,
 }
 
-/// One mapped block. Cheap to clone; the mapping lives while the reader or any lease does.
-#[derive(Clone)]
-pub struct Reader(Arc<Block>);
+/// One mapped block, held as `M`: the mapped file itself, or an owner that wraps it (the block layer's region,
+/// which a device reads in place). Cheap to clone; the mapping lives while the reader or any lease does.
+pub struct Reader<M = MappedRegion>(Arc<Block<M>>);
+
+impl<M> Clone for Reader<M> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
 
 impl Reader {
-    /// Map the announced file. `released` is called once per frame, when its last lease drops or when its
-    /// header is refused; it must only enqueue.
+    /// Map the announced file. `released` is as in [`Reader::over`].
     pub fn open(announced: Announced, released: impl Fn(Release) + Send + Sync + 'static) -> io::Result<Self> {
-        let len = usize::try_from(announced.len)
+        Ok(Self::over(announced.map()?, announced.source, announced.generation, released))
+    }
+}
+
+impl Announced {
+    /// The announced file, mapped: nothing created or extended.
+    pub fn map(&self) -> io::Result<MappedRegion> {
+        let len = usize::try_from(self.len)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a frame block longer than this address space"))?;
-        Ok(Self(Arc::new(Block {
-            region: MappedRegion::open(&announced.path, len)?,
-            source: announced.source,
-            generation: announced.generation,
-            released: Box::new(released),
-        })))
+        MappedRegion::open(&self.path, len)
+    }
+}
+
+impl<M: Mapping> Reader<M> {
+    /// Read binding (`source`, `generation`) from `mapping`. `released` is called once per frame, when its last
+    /// lease drops or when its header is refused; it must only enqueue.
+    pub fn over(
+        mapping: M,
+        source: SourceId,
+        generation: Generation,
+        released: impl Fn(Release) + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(Block { region: mapping, source, generation, released: Box::new(released) }))
     }
 
     pub fn mapped_len(&self) -> u64 {
-        self.0.region.len() as u64
+        self.0.region.bytes().len() as u64
     }
 
     /// Take the frame a header names. Its spans are checked against the mapped length here, once, before any
     /// holder reads through them.
-    pub fn admit(&self, frame: BlockFrame, arrived_at: ArrivalTime) -> Result<Lease, Refused> {
+    pub fn admit(&self, frame: BlockFrame, arrived_at: ArrivalTime) -> Result<Lease<M>, Refused> {
         let block = (self.0.source, self.0.generation);
         let given = (frame.desc.id.source, frame.desc.id.generation);
         let checked = if given == block {
@@ -82,25 +102,36 @@ impl Reader {
     }
 }
 
-struct Held {
-    block: Arc<Block>,
+struct Held<M> {
+    block: Arc<Block<M>>,
     frame: HostFrame,
     slot: Slot,
 }
 
-impl Drop for Held {
+impl<M> Drop for Held<M> {
     fn drop(&mut self) {
         (self.block.released)(Release { frame: self.frame.desc.id, slot: self.slot });
     }
 }
 
 /// One frame's planes, held. Clone it to share the hold; the slot is given back when the last clone drops.
-#[derive(Clone)]
-pub struct Lease(Arc<Held>);
+pub struct Lease<M = MappedRegion>(Arc<Held<M>>);
 
-impl Lease {
+impl<M> Clone for Lease<M> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<M: Mapping> Lease<M> {
     pub fn frame(&self) -> &HostFrame {
         &self.0.frame
+    }
+
+    /// The whole block the frame lies in, as its holder: a device wraps it once per binding and reads each
+    /// plane at its span's offset, with no copy.
+    pub fn block(&self) -> &M {
+        &self.0.block.region
     }
 
     /// Plane `index` as the producer wrote it: every row `stride` bytes apart, the last row only its pixels
@@ -113,6 +144,6 @@ impl Lease {
         // HostPlanes::new proved this range is inside the mapped length, a usize, so neither step can wrap
         let len = u64::from(span.rows.saturating_sub(1)) * u64::from(span.stride) + shape.row_bytes;
         let start = span.offset as usize;
-        held.block.region.as_slice().get(start..start + len as usize)
+        held.block.region.bytes().get(start..start + len as usize)
     }
 }

@@ -37,6 +37,19 @@ pub struct MappedRegion {
 unsafe impl Send for MappedRegion {}
 unsafe impl Sync for MappedRegion {}
 
+/// Whatever holds mapped bytes a reader lends from: the region itself, or an owner that wraps one (a block
+/// layer's region, with its claim). A consumer is generic over this, so the wrapper is lent as itself.
+pub trait Mapping: Send + Sync {
+    /// Every mapped byte, valid while the holder lives.
+    fn bytes(&self) -> &[u8];
+}
+
+impl Mapping for MappedRegion {
+    fn bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 impl MappedRegion {
     /// Map `len` bytes of the file at `path`, created if absent and extended to `len` if shorter (the
     /// extension is sparse on every OS: no byte is written, and an untouched page costs neither memory nor
