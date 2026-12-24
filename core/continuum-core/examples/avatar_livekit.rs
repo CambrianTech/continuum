@@ -64,7 +64,11 @@ async fn main() -> Result<(), String> {
 
     let manager = Arc::new(LiveKitAgentManager::new());
     println!("🎬 avatar_livekit: identity='{identity}' room='{room}' secs={secs}");
-    println!("   bridge/livekit target: {}", manager.url());
+    // The bridge process holds the LiveKit address (its own LIVEKIT_URL); this example only tells the viewer
+    // which one to paste, when this shell knows it.
+    let livekit = std::env::var("LIVEKIT_URL").ok();
+    let livekit = livekit.as_deref().map_or("the LIVEKIT_URL the bridge was started with", |url| url);
+    println!("   bridge/livekit target: {livekit}");
 
     // Boot Bevy up front so the first slot allocation isn't also paying cold
     // engine startup. (get_or_init spins the dedicated render thread.)
@@ -102,8 +106,7 @@ async fn main() -> Result<(), String> {
         "     lk token create --api-key devkey --api-secret secret \\\n         --join --room {room} --identity viewer --valid-for 24h"
     );
     println!(
-        "   then paste token + {} into https://meet.livekit.io",
-        manager.url()
+        "   then paste token + {livekit} into https://meet.livekit.io"
     );
     println!("\n   streaming for {secs}s (Ctrl-C to stop early)…");
 
