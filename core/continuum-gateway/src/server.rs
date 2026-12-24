@@ -1,5 +1,7 @@
 //! The one HTTP server: every format's route through the same handler.
 
+use crate::capability::{Issuer, Refused};
+use std::sync::Arc;
 use crate::stop::{Signal, STOPPING};
 use crate::route::{self, RouteError};
 use crate::wire::{anthropic::Anthropic, chat::Chat, responses::Responses, BadRequest, ErrorKind, Wire};
@@ -20,7 +22,7 @@ pub(crate) fn router(abandoned: Signal) -> Router {
         .route("/v1/responses", post(serve::<Responses>))
         .route("/v1/models", get(models))
         .route("/health", get(|| async { Json(json!({"status": "ok", "service": "continuum-gateway"})) }))
-        .with_state(abandoned)
+        .with_state((abandoned, Arc::new(Issuer::new())))
 }
 
 /// `GET /v1/models`: what this node serves, in the shape every format's clients read.
@@ -34,7 +36,27 @@ async fn models() -> Json<Value> {
 }
 
 /// Decode, select, generate, encode: the same for every format.
-async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
+type ListenerState = (Signal, Arc<Result<Issuer, Refused>>);
+
+async fn serve<W: Wire>(
+    State((abandoned, issuer)): State<ListenerState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let admission = match issuer.as_ref().as_ref().map_err(|_| Refused::Entropy).and_then(|issuer| issuer.admit(&headers)) {
+        Ok(admission) => admission,
+        Err(Refused::Entropy) => return refuse::<W>(StatusCode::SERVICE_UNAVAILABLE, ErrorKind::Engine, "session issuer unavailable"),
+        Err(Refused::Malformed) => return refuse::<W>(StatusCode::BAD_REQUEST, ErrorKind::InvalidRequest, "invalid session headers"),
+        Err(Refused::InvalidCapability) => return refuse::<W>(StatusCode::UNAUTHORIZED, ErrorKind::InvalidRequest, "session expired or invalid, mint a new capability"),
+    };
+    let mut response = dispatch::<W>(abandoned, body, admission.session).await;
+    if response.status().is_success() {
+        admission.respond(response.headers_mut());
+    }
+    response
+}
+
+async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<continuum_base::external_session::ExternalKey>) -> Response {
     let mut call = match W::decode(body) {
         Ok(call) => call,
         Err(BadRequest(why)) => return refuse::<W>(StatusCode::BAD_REQUEST, ErrorKind::InvalidRequest, &why),
@@ -46,17 +68,9 @@ async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::He
     };
     // the wire names the call by its request: one id, in the driver's own prefix
     let id = format!("{}_{}", prefix::<W>(), call.request.request_id.as_uuid().simple());
-    let session = crate::session::session_of(&call.request);
-    // The session is a mind: its id keys a warm page the engine pins, saves and restores.
-    // Opt-in (`x-continuum-session: on`) until a driver mind is seated by MindMemory instead of
-    // queueing behind resident pins: on by default it measured a 61 s steady-state step against
-    // 18 s without (card e3ce65f9, M5 2026-10-27).
-    let remembered = headers.get("x-continuum-session").and_then(|v| v.to_str().ok()) == Some("on");
-    if remembered {
-        call.request.persona_id = Some(session.to_string());
-    }
+    call.request.external = external;
     // Recorded or refused: an agent's call is never served outside the one capture.
-    let mut lease = match crate::session::record(session, W::NAME, &call.request) {
+    let mut lease = match crate::session::record(W::NAME, &call.request) {
         Ok(lease) => lease,
         Err(unavailable) => return capture_refused::<W>(&unavailable),
     };

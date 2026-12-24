@@ -3285,10 +3285,12 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "blake3",
  "continuum-base",
  "continuum-capture",
  "continuum-engine",
  "continuum-sage",
+ "rand 0.8.6",
  "serde",
  "serde_json",
  "tokio",

@@ -163,9 +163,14 @@ fn envelope(id: &str, model: &str, created: u64, status: &str, output: Vec<Value
     json!({
         "id": id, "object": "response", "created_at": created, "status": status, "model": model,
         "output": output,
-        "usage": response.map(|(r, _)| json!({"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens,
-            "total_tokens": r.usage.input_tokens + r.usage.output_tokens,
-            "input_tokens_details": {"cached_tokens": super::cached_tokens(r).unwrap_or(0)}})), // unwrap_or: no measured reuse reads as none
+        "usage": response.map(|(r, _)| {
+            let mut counts = json!({"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens,
+                "total_tokens": r.usage.input_tokens + r.usage.output_tokens});
+            if let Some(cached) = super::cached_tokens(r) {
+                counts["input_tokens_details"] = json!({"cached_tokens": cached});
+            }
+            counts
+        }),
         "incomplete_details": response.filter(|&(r, finish)| finish == Finish::Length && !stopped_for_tools(r, finish))
             .map(|_| json!({"reason": "max_output_tokens"})),
     })

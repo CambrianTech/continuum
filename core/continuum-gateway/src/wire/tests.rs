@@ -268,3 +268,27 @@ fn only_a_finish_the_engine_reported_is_an_answer() {
         assert_eq!(Anthropic::answer(&response, finish, "m")["stop_reason"], anthropic);
     }
 }
+
+// what this catches: absent timing becomes a false cache miss. A measured
+// cold start must remain distinguishable in every protocol.
+#[test]
+fn cache_usage_keeps_the_difference_between_unknown_cold_and_reused() {
+    for cached in [None, Some(0), Some(93)] {
+        let mut answer = tool_answer();
+        answer.timing = cached.map(|cached_tokens| continuum_engine::ai::types::GenerationTiming {
+            cached_tokens,
+            prefill_tokens: 120 - cached_tokens,
+            ..Default::default()
+        });
+        let msg = Anthropic::answer(&answer, Finish::ToolUse, "msg_1");
+        let chat = Chat::answer(&answer, Finish::ToolUse, "chatcmpl_1");
+        let response = Responses::answer(&answer, Finish::ToolUse, "resp_1");
+        let expected = cached.map(|n| json!(n));
+        assert_eq!(msg.pointer("/usage/cache_read_input_tokens"), expected.as_ref());
+        assert_eq!(chat.pointer("/usage/prompt_tokens_details/cached_tokens"), expected.as_ref());
+        assert_eq!(response.pointer("/usage/input_tokens_details/cached_tokens"), expected.as_ref());
+        if let Some(n) = cached {
+            assert_eq!(msg["usage"]["input_tokens"], 120 - n);
+        }
+    }
+}
