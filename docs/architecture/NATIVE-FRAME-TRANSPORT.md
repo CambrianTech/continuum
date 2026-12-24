@@ -116,7 +116,7 @@ same lease rules.
 | Luminance | the Y plane itself | free: NV12 and I420 already carry it; no pass, no copy |
 | Pyramid | the surface's mip chain | the flow pyramid and every smaller size |
 | Region crop, scale | sampling coordinates | not a new image until a consumer needs one |
-| Model input | ONE pass: crop, scale, YUV to RGB, normalize, in the model's layout and patch order | replaces decode + resize + normalize on the CPU; layout agreed per model with Codex first |
+| Model input | ONE pass: crop, scale, YUV to RGB, normalize, written straight into the graph's F32 input tensor: planar, W fastest, `[W, H, 3, B]` | replaces decode + resize + normalize + repack on the CPU; keyed by model config; needs a fork entry that takes the block (probe 3) |
 | Edges | one pass over luminance | can ride in a spare plane, as `alphaIsEdges` did |
 | Flow | one pass over this frame's and the previous frame's pyramids | key includes the previous generation |
 | Change | the coarsest mip against the previous frame's | must see chroma, not luma alone |
@@ -152,8 +152,16 @@ Before any type is written:
    with hardware decode on and off, is unmeasured.
 2. **Where does the time go today?** Per frame: `to_i420`, RGB conversion, JPEG encode,
    transfer, hash, decode, rescale. CPU time and bytes allocated, on each node class.
-3. **What does the consumer take?** Whether mtmd and the native visual walk can accept a
-   device texture or a mapped float block as the model input, per backend (Codex).
+3. **What does the consumer take?** Answered from source by Codex, 12-24 (read, not run):
+   `mtmd.h:202` accepts images as RGB u8 only. `mtmd-subcontext.cpp:805-840` repacks normalized
+   host HWC pixels into the graph input `inp_raw`, which is strictly F32
+   (`mtmd-subcontext.cpp:681-685`; the F16 branch there is for the mask only): normalized,
+   planar, W fastest, `[W, H, 3, B]`, B the temporal group for Qwen, not pre-patchified.
+   `mtmd-helper.cpp:242-250` reads the embeddings back through the host as well. There is no
+   texture import and no float-image API today. So the native backend must expose its graph
+   input tensor to a fenced writer, and the model-input derivative is keyed by model config,
+   layout and temporal grouping. Both host stagings, the input and the embedding output, are
+   counted in the before/after.
 
 Each probe is a counter published through `probe!`, read on a live call.
 
