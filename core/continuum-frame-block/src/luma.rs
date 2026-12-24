@@ -20,8 +20,13 @@ use continuum_host::mapped_region::{MappedRegion, Mapping};
 
 /// The hold word's value while the writer is in the slot. Any lower value is a count of readers.
 const WRITING: u32 = 1 << 31;
-/// A slot that has never held an entry: its sequence word before the first write.
-const NEVER: u64 = u64::MAX;
+/// A slot's flags word once its entry is committed; zero while the slot is empty or open, so no note matches
+/// an entry that was never committed, whatever sequence and time it names.
+const COMMITTED: u64 = 1 << 1;
+
+fn flags(entry: LumaEntry) -> u64 {
+    COMMITTED | u64::from(entry.full_frame)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LumaRingError {
@@ -114,9 +119,9 @@ impl LumaWriter {
         for slot in 0..new.geometry.slots.get() {
             if let (Some(hold), Some(record)) = (ring.hold(slot), ring.record(slot)) {
                 hold.store(WRITING, Ordering::Release);
-                // SAFETY: the record is inside the mapping and aligned (`Ring::record`), and no reader exists
-                // yet: the file was made just above and is announced only after this returns.
-                unsafe { record.write(NEVER) };
+                // SAFETY: the record's flags word is inside the mapping and aligned (`Ring::record`), and no
+                // reader exists yet: the file was made just above and is announced only after this returns.
+                unsafe { record.add(2).write(0) };
                 hold.store(0, Ordering::Release);
             }
         }
@@ -140,7 +145,9 @@ impl LumaWriter {
     /// skipped, never waited for; with every slot held the entry is skipped and counted.
     pub fn open(&mut self) -> Result<LumaOpen<'_>, LumaSkipped> {
         let slots = self.ring.layout.geometry().slots.get();
-        let taken = (0..slots).map(|step| (self.next + step) % slots).find(|slot| {
+        // in u32: `next + step` passes u16 for a ring of more than 32,768 slots
+        let nth = |step: u16| ((u32::from(self.next) + u32::from(step)) % u32::from(slots)) as u16; // below `slots`, a u16
+        let taken = (0..slots).map(nth).find(|slot| {
             self.ring.hold(*slot).is_some_and(|hold| hold.compare_exchange(0, WRITING, Ordering::AcqRel, Ordering::Relaxed).is_ok())
         });
         let Some(slot) = taken else {
@@ -148,7 +155,7 @@ impl LumaWriter {
             return Err(LumaSkipped::Held);
         };
         // The slot holds nothing until it is committed: a note for what it held before no longer matches.
-        self.record(slot, NEVER, 0, false);
+        self.record(slot, [0, 0, 0]);
         Ok(LumaOpen { writer: self, slot })
     }
 
@@ -159,26 +166,28 @@ impl LumaWriter {
         Ok(open.commit(entry))
     }
 
-    fn record(&self, slot: u16, seq: u64, captured_at: u64, full_frame: bool) {
+    fn record(&self, slot: u16, [seq, captured_at, flags]: [u64; 3]) {
         if let Some(record) = self.ring.record(slot) {
             // SAFETY: called only while this writer has the slot's hold word at WRITING (`open`, `commit`), so
             // no reader is in the slot; the three words are inside the mapping and aligned (`Ring::record`).
             unsafe {
                 record.write(seq);
                 record.add(1).write(captured_at);
-                record.add(2).write(u64::from(full_frame));
+                record.add(2).write(flags);
             }
         }
     }
 }
 
-/// Where a device finds an open entry's Y plane: the mapping, and the entry's range inside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LumaBinding {
+/// Where a device finds an open entry's Y plane: the mapping, and the entry's range inside it. It borrows the
+/// open slot for as long as the device writes, so the entry cannot be committed, read or abandoned meanwhile.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LumaBinding<'a> {
     pub base: std::ptr::NonNull<u8>,
     pub mapped_len: usize,
     pub offset: usize,
     pub len: usize,
+    open: std::marker::PhantomData<&'a mut ()>,
 }
 
 /// One slot open for writing. Nothing reads it until [`LumaOpen::commit`]; dropped uncommitted, the slot stays
@@ -201,21 +210,22 @@ impl LumaOpen<'_> {
     }
 
     /// The same plane for a device that writes it in place. Commit only after the device's work has completed.
-    pub fn binding(&self) -> Option<LumaBinding> {
+    pub fn binding(&mut self) -> Option<LumaBinding<'_>> {
         let ring = &self.writer.ring;
         Some(LumaBinding {
             base: ring.region.base(),
             mapped_len: ring.region.mapped_len(),
             offset: ring.layout.slot(self.slot)?,
             len: ring.layout.entry_len(),
+            open: std::marker::PhantomData,
         })
     }
 
     /// The plane is written: name the entry and let readers in.
     pub fn commit(self, entry: LumaEntry) -> LumaNote {
         let slots = self.writer.ring.layout.geometry().slots.get();
-        self.writer.record(self.slot, entry.seq.0, entry.captured_at.0, entry.full_frame);
-        self.writer.next = (self.slot + 1) % slots;
+        self.writer.record(self.slot, [entry.seq.0, entry.captured_at.0, flags(entry)]);
+        self.writer.next = if self.slot + 1 == slots { 0 } else { self.slot + 1 }; // slot < slots, a u16
         LumaNote { source: self.writer.source, generation: self.writer.generation, slot: self.slot, entry }
         // dropping `self` lets readers in
     }
@@ -278,8 +288,8 @@ impl<M: Mapping> LumaReader<M> {
         let record = self.ring.record(note.slot)?;
         // SAFETY: the record is inside the mapping and aligned (`Ring::record`); a reader's hold is counted in
         // the slot's word, so the writer cannot be in the slot, and the record is not being written.
-        let (seq, captured_at) = unsafe { (record.read(), record.add(1).read()) };
-        (seq == note.entry.seq.0 && captured_at == note.entry.captured_at.0).then_some(held)
+        let stored = unsafe { [record.read(), record.add(1).read(), record.add(2).read()] };
+        (stored == [note.entry.seq.0, note.entry.captured_at.0, flags(note.entry)]).then_some(held)
     }
 }
 
@@ -376,6 +386,9 @@ mod tests {
         let mut open = writer.open().unwrap();
         let abandoned = open.slot;
         assert_eq!(open.binding().map(|binding| (binding.offset % 64, binding.len)), Some((0, 15)));
+        // no note reads an open slot, not even one naming the zeros an uncommitted record holds
+        let zeros = LumaEntry { seq: CaptureSeq(0), captured_at: CaptureTime(0), full_frame: false };
+        assert!(reader.hold(LumaNote { slot: abandoned, entry: zeros, ..fifth }).is_none());
         open.luma().fill(9);
         drop(open);
         let of_that_slot = [first, third, fifth].into_iter().filter(|note| note.slot == abandoned);
@@ -400,6 +413,8 @@ mod tests {
         assert!(reader.hold(old).is_none(), "the slot holds a newer entry");
         assert!(reader.hold(LumaNote { generation: Generation(3), ..newer }).is_none());
         assert!(reader.hold(LumaNote { slot: 1, ..newer }).is_none());
+        let other_flag = LumaEntry { full_frame: !newer.entry.full_frame, ..newer.entry };
+        assert!(reader.hold(LumaNote { entry: other_flag, ..newer }).is_none(), "every stated fact must match");
         assert_eq!(push(&mut writer, 3).map(|note| note.slot), Ok(0), "no refused hold left a count");
     }
 }
