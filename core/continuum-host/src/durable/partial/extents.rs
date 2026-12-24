@@ -118,7 +118,9 @@ impl Kept {
             return None;
         }
         match word(state)? {
-            OPEN => Extents::of_body(body, identity).map(Kept::Open),
+            // an open record with no range vouches for nothing, and is one cleared bit from a seal:
+            // read as no record, so the file beside it is let go, never taken for an unlinked one
+            OPEN if !body.is_empty() => Extents::of_body(body, identity).map(Kept::Open),
             SEALED if body.is_empty() => Some(Kept::Sealed),
             _ => None,
         }

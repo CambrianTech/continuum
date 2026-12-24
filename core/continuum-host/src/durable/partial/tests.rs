@@ -227,7 +227,9 @@ fn a_linked_file_with_a_lost_or_corrupt_seal_is_never_written_or_resized() {
 
     linked(&dir);
     let seal = std::fs::read(&record).unwrap();
-    for lost in [Some(&seal[..seal.len() - 1]), Some(&[][..]), None] {
+    // byte 40 is the state word's low byte: zeroing it turns SEALED into OPEN over an empty body
+    let unsealed = [&seal[..40], &[0u8][..], &seal[41..]].concat();
+    for lost in [Some(&seal[..seal.len() - 1]), Some(&[][..]), Some(&unsealed[..]), None] {
         match lost {
             Some(corrupt) => std::fs::write(&record, corrupt).unwrap(),
             None => std::fs::remove_file(&record).unwrap(),
