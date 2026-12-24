@@ -598,6 +598,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         };
         let parse = if rendered { super::tail_calls::Parse::Read(super::tail_calls::Calls::of(&request, tool_calls.as_deref())) } else { super::tail_calls::Parse::Unrendered };
         let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
+        // a caller owed a call that never came is told so: never a finished turn, never a call written for her
+        crate::inference::native_tool_calls::paid(tool_calls.as_deref(), end, &request)?;
         let tail = super::tail_calls::TailCalls::of(&request, mentions, parse, tool_calls.as_deref());
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());

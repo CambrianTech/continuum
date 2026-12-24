@@ -15,9 +15,9 @@ use continuum_tool_protocol::GenerationEnd;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::ai::types::{ChatMessage, ToolCall, ToolChoice};
+use crate::ai::types::{ChatMessage, ToolCall};
 use crate::inference::native_tool_calls;
-use crate::inference::request_body::{openai_tools, wire_messages};
+use crate::inference::request_body::{openai_tool_choice, openai_tools, wire_messages};
 use crate::inference::sse_stream::StreamToolAccum;
 
 /// Why her turn could not go through the model's chat handling.
@@ -25,10 +25,8 @@ use crate::inference::sse_stream::StreamToolAccum;
 pub enum ChatTurnError {
     #[error(transparent)]
     Refused(#[from] llama::ChatRefusal),
-    /// The model's own tool-choice parser takes a mode; a named tool is not forced through it yet.
-    /// Carries the choice she asked for, as she asked it.
-    #[error("tool_choice {choice:?} is not supported in-process yet")]
-    SpecificToolChoice { choice: ToolChoice },
+    #[error(transparent)]
+    InvalidToolChoice(#[from] crate::ai::types::ToolChoiceError),
     /// A continuation's render holds its stub turn's mark other than exactly once, so where her turn ends in it
     /// is unknown.
     #[error("the continuation's render holds its stub turn {found} times, not once")]
@@ -101,18 +99,17 @@ pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMess
         "messages": wire_messages(messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID),
         "add_generation_prompt": true,
     });
-    if let Some(tools) = request.tools.as_deref().filter(|tools| !tools.is_empty()) {
+    if let Some(tools) = request.tools.as_deref().filter(|tools| !request.tools_disabled() && !tools.is_empty()) {
         body["tools"] = json!(openai_tools(tools));
-        match &request.tool_choice {
-            Some(ToolChoice::Mode(mode)) => body["tool_choice"] = json!(mode),
-            Some(choice @ ToolChoice::Specific { .. }) => return Err(ChatTurnError::SpecificToolChoice { choice: choice.clone() }), // cold: a refused tool choice
-            None => {}
-        }
+    }
+    request.validate_tool_choice()?;
+    if let Some(choice) = &request.tool_choice {
+        body["tool_choice"] = openai_tool_choice(choice);
     }
     if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) = &request.response_format {
         body["json_schema"] = json_schema.schema.clone();
     }
-    if let Some(tail) = request.tail_tools.as_deref().filter(|tools| !tools.is_empty()) {
+    if let Some(tail) = request.tail_tools.as_deref().filter(|tools| !request.tools_disabled() && !tools.is_empty()) {
         body["tail_tools"] = json!(openai_tools(tail));
     }
     Ok(body)
@@ -256,6 +253,7 @@ pub(super) fn finish_reason(end: GenerationEnd, called: bool) -> FinishReason {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::ai::types::ToolChoice;
 
     /// A turn recorded live: the request as cognition sent it, and what she wrote after its generation prompt.
     #[derive(serde::Deserialize)]
@@ -274,6 +272,7 @@ pub(super) mod tests {
     #[derive(Debug, Default, PartialEq, serde::Deserialize)]
     struct Offered {
         tools: Option<serde_json::Value>,
+        tail_tools: Option<serde_json::Value>,
         tool_choice: Option<serde_json::Value>,
         json_schema: Option<serde_json::Value>,
     }
@@ -425,19 +424,25 @@ pub(super) mod tests {
         assert!(matches!(chat_request(&TextGenerationRequest::mint(Vec::new()), &[]), Ok(body) if Offered::of(&body).json_schema.is_none()));
     }
 
-    // what this catches: a named tool choice silently widened to any tool (the model's own parser
-    // takes a mode, not a name): refused until it is forced through the grammar (slice 2).
+    // what this catches: refusing a named call, widening it to any function or sending the internal mode to llama.
     #[test]
-    fn a_named_tool_choice_is_refused_not_widened() {
-        let request = TextGenerationRequest {
-            tools: Some(vec![spec("code_read")].into()),
+    fn forced_choices_reach_the_native_template() {
+        let mut request = TextGenerationRequest {
+            tools: Some(vec![spec("list"), spec("code_read")].into()),
             tool_choice: Some(ToolChoice::Specific { name: "code_read".into() }),
             ..TextGenerationRequest::mint(Vec::new())
         };
-        assert!(matches!(
-            chat_request(&request, &request.messages),
-            Err(ChatTurnError::SpecificToolChoice { choice: ToolChoice::Specific { name } }) if name == "code_read"
-        ));
+        let named = json!({"type": "function", "function": {"name": "code_read"}});
+        assert!(matches!(chat_request(&request, &[]), Ok(body) if Offered::of(&body).tool_choice.as_ref() == Some(&named)));
+        request.tail_tools = Some(vec![spec("write")]);
+        for (mode, expected) in [("any", "required"), ("auto", "auto"), ("none", "none")] {
+            request.tool_choice = Some(ToolChoice::Mode(mode.into()));
+            let Ok(body) = chat_request(&request, &[]) else { panic!("test: valid {mode} choice refused") };
+            let offered = Offered::of(&body);
+            assert_eq!(offered.tool_choice, Some(json!(expected)));
+            assert_eq!(offered.tools.is_some(), mode != "none");
+            assert_eq!(offered.tail_tools.is_some(), mode != "none");
+        }
     }
 
     // what this catches (Codex on #6145): a turn the output limit cut reported as a finished call or

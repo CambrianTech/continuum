@@ -142,7 +142,8 @@ impl Until {
             | InferenceError::FormatUnenforceable { .. }
             | InferenceError::ContinuationLost(_)
             | InferenceError::Sampler(_)
-            | InferenceError::GeneUnloadable(_) => Self::Asked,
+            | InferenceError::GeneUnloadable(_)
+            | InferenceError::CallOwed(_) => Self::Asked,
         }
     }
 

@@ -19,6 +19,13 @@ pub(crate) struct Call {
     pub stream: bool,
 }
 
+impl Call {
+    fn new(request: TextGenerationRequest, stream: bool) -> Result<Self, BadRequest> {
+        request.validate_tool_choice().map_err(|reason| BadRequest(reason.to_string()))?;
+        Ok(Self { request, stream })
+    }
+}
+
 /// A body the format cannot read, with the reason the agent is told.
 #[derive(Debug)]
 pub(crate) struct BadRequest(pub String);

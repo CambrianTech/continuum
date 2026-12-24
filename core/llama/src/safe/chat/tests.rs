@@ -30,31 +30,81 @@ struct Offer<'t> {
     thinking: bool,
 }
 
-/// How far the sampler of `offer`'s render admits her writing a call of `verb`: `Ok` when every token is admitted,
-/// else the index of the first token refused and the stage's words.
-fn admits(model: &Model, offer: Offer<'_>, verb: &str) -> Result<(), (usize, String)> {
-    let Offer { head, tail, thinking } = offer;
+/// How far the sampler of `request`'s render on the served Qwen4 template admits her writing `written`: `Ok` when
+/// every token is admitted, else the index of the first token refused and the stage's words.
+fn admits_writing(model: &Model, request: &str, written: &str) -> Result<(), (usize, String)> {
     let template = include_str!("../../../../continuum-engine/fixtures/chat_turn/qwen4-35b-a3b.chat_template.jinja");
-    let request = format!(
-        r#"{{"messages":[{{"role":"user","content":"review it"}}],"tools":[{}],"tail_tools":[{}],"tool_choice":"auto","enable_thinking":{thinking}}}"#,
-        head.join(","),
-        tail.join(","),
-    );
     let knobs = SamplingKnobs { temperature: 0.0, top_k: 0, top_p: 1.0, repeat_penalty: 1.0 };
     let sampler = ChatTemplates::new(model, Some(template))
-        .and_then(|templates| templates.render(&request, ReasoningFormat::Auto))
+        .and_then(|templates| templates.render(request, ReasoningFormat::Auto))
         .and_then(|render| render.sampler(model, knobs, None));
     let mut sampler = match sampler {
         Ok(sampler) => sampler,
         Err(refused) => panic!("no sampler for the request: {refused:?}"),
     };
-    let closed = if thinking { "</think>\n\n" } else { "" };
-    let written = format!("{closed}<tool_call>\n<function={verb}>\n</function>\n</tool_call>");
-    let ids = match model.tokenize(&written, false, true) {
+    let ids = match model.tokenize(written, false, true) {
         Ok(ids) => ids,
-        Err(refused) => panic!("her call does not tokenize: {refused}"),
+        Err(refused) => panic!("her writing does not tokenize: {refused}"),
     };
     ids.iter().enumerate().try_for_each(|(at, id)| sampler.accept(*id).map_err(|refused| (at, format!("{refused:?}"))))
+}
+
+/// How far the sampler of `offer`'s render admits her writing a call of `verb`.
+fn admits(model: &Model, offer: Offer<'_>, verb: &str) -> Result<(), (usize, String)> {
+    let Offer { head, tail, thinking } = offer;
+    let request = format!(
+        r#"{{"messages":[{{"role":"user","content":"review it"}}],"tools":[{}],"tail_tools":[{}],"tool_choice":"auto","enable_thinking":{thinking}}}"#,
+        head.join(","),
+        tail.join(","),
+    );
+    let closed = if thinking { "</think>\n\n" } else { "" };
+    admits_writing(model, &request, &format!("{closed}<tool_call>\n<function={verb}>\n</function>\n</tool_call>"))
+}
+
+/// The registered vocabulary every sampler validator here runs on.
+fn qwen_vocab() -> Model {
+    let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-qwen35.gguf");
+    match Model::load_vocab(&vocab) {
+        Ok(model) => model,
+        Err(refused) => panic!("{}: {refused}", vocab.display()),
+    }
+}
+
+// what this catches (the M5, 2026-12-24, Qwen4-35B-A3B through the gateway): a caller that REQUIRES a tool call
+// getting prose instead. The grammar allowed unbounded text before a required call, so 2 of 4 `required` requests
+// answered "Hello! How can I help..." until their token limit and returned 200 with no call (one after 1,500
+// tokens). Under `required` and under a named function, with her thinking closed by the template and by her own
+// tag, the first thing she may write after her reasoning is a call: prose is refused at its first token, a named
+// choice refuses the other tool, and `auto` still admits prose (the control: without it a grammar that refuses
+// everything passes).
+#[test]
+fn a_required_call_admits_no_prose_before_it() {
+    let model = qwen_vocab();
+    let tools = [tool("get_weather"), tool("record_mass")].join(",");
+    let call = |verb: &str| format!("<tool_call>\n<function={verb}>\n</function>\n</tool_call>");
+    for thinking in [false, true] {
+        let closed = if thinking { "</think>\n\n" } else { "" };
+        let asked = |choice: &str| format!(r#"{{"messages":[{{"role":"user","content":"say hello"}}],"tools":[{tools}],"tool_choice":{choice},"enable_thinking":{thinking}}}"#);
+        let said = |choice: &str, written: &str| admits_writing(&model, &asked(choice), &format!("{closed}{written}"));
+        let named = r#"{"type":"function","function":{"name":"record_mass"}}"#;
+
+        assert_eq!(said(r#""auto""#, "Hello! How can I help you today?"), Ok(()), "auto admits prose, thinking {thinking}");
+        for (choice, why) in [(r#""required""#, "required"), (named, "named")] {
+            assert_eq!(said(choice, &call("record_mass")), Ok(()), "{why}: the call itself, thinking {thinking}");
+            let prose = said(choice, "Hello! How can I help you today?");
+            assert_eq!(prose.as_ref().map_err(|(at, _)| *at), Err(closed_len(&model, closed)), "{why}: prose must be refused at its first token, thinking {thinking}: {prose:?}");
+        }
+        assert_eq!(said(r#""required""#, &call("get_weather")), Ok(()), "required leaves every offered tool selectable, thinking {thinking}");
+        assert!(said(named, &call("get_weather")).is_err(), "a named choice admitted the other tool, thinking {thinking}");
+    }
+}
+
+/// How many tokens her own closing of her thinking takes: where prose after it begins.
+fn closed_len(model: &Model, closed: &str) -> usize {
+    match model.tokenize(closed, false, true) {
+        Ok(ids) => ids.len(),
+        Err(refused) => panic!("the closing tag does not tokenize: {refused}"),
+    }
 }
 
 // what this catches: a verb her tail carries that the turn's sampler will not let her call. The M5, 2026-12-19
@@ -66,11 +116,7 @@ fn admits(model: &Model, offer: Offer<'_>, verb: &str) -> Result<(), (usize, Str
 // (the control: without it an unconstrained grammar passes everything).
 #[test]
 fn the_sampler_admits_a_tail_verbs_call_as_it_does_a_head_verbs() {
-    let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-qwen35.gguf");
-    let model = match Model::load_vocab(&vocab) {
-        Ok(model) => model,
-        Err(refused) => panic!("{}: {refused}", vocab.display()),
-    };
+    let model = qwen_vocab();
     let head: Vec<String> = (0..32).map(|at| tool(&format!("head_verb_{at}"))).collect();
     let with_review: Vec<String> = head.iter().cloned().chain([tool("work_review")]).collect();
     let tail = [tool("work_review")];

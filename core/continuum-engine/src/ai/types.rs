@@ -192,6 +192,15 @@ pub enum ToolChoice {
     Specific { name: String },
 }
 
+/// Why the offered functions cannot satisfy this request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ToolChoiceError {
+    #[error("required tool_choice needs at least one tool")]
+    NoToolForRequired,
+    #[error("named tool_choice must match exactly one declared tool")]
+    NameNotUniquelyDeclared,
+}
+
 // ============================================================================
 // REQUEST/RESPONSE TYPES
 // ============================================================================
@@ -459,6 +468,24 @@ impl TextGenerationRequest {
     /// A new generation's request: its id minted here, where it is built.
     pub fn mint(messages: Vec<ChatMessage>) -> Self {
         Self::new(RequestId::mint(), messages)
+    }
+
+    /// Explicitly text-only, even if the history or answer contains a call example.
+    pub(crate) fn tools_disabled(&self) -> bool {
+        matches!(&self.tool_choice, Some(ToolChoice::Mode(mode)) if mode == "none")
+    }
+
+    /// Check forced calls before rendering. A required call needs a tool and a name must resolve uniquely.
+    pub fn validate_tool_choice(&self) -> Result<(), ToolChoiceError> {
+        match &self.tool_choice {
+            Some(ToolChoice::Mode(mode)) if mode == "any" && self.offered_tools().next().is_none() => {
+                Err(ToolChoiceError::NoToolForRequired)
+            }
+            Some(ToolChoice::Specific { name }) if self.offered_tools().filter(|tool| tool.name == *name).count() != 1 => {
+                Err(ToolChoiceError::NameNotUniquelyDeclared)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Every tool she was offered: the head's surface, then the verbs she loaded into the tail.
