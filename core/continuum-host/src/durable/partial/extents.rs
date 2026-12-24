@@ -68,7 +68,7 @@ impl Extents {
 
     /// Replace the record at `name` in `dir` durably with this coverage, still open.
     pub(super) fn store(&self, dir: &Dir, name: &Path, identity: &Identity) -> io::Result<()> {
-        store(dir, name, identity, OPEN, &self.0)
+        replace(dir, name, &record(identity, OPEN, &self.0))
     }
 
     fn of_body(body: &[u8], identity: &Identity) -> Option<Self> {
@@ -107,7 +107,7 @@ impl Kept {
 
     /// Replace the record at `name` in `dir` durably with the seal.
     pub(super) fn seal(dir: &Dir, name: &Path, identity: &Identity) -> io::Result<()> {
-        store(dir, name, identity, SEALED, &[])
+        replace(dir, name, &record(identity, SEALED, &[]))
     }
 
     fn of_record(record: &[u8], identity: &Identity) -> Option<Self> {
@@ -125,7 +125,7 @@ impl Kept {
     }
 }
 
-fn store(dir: &Dir, name: &Path, identity: &Identity, state: u64, ranges: &[Range<u64>]) -> io::Result<()> {
+fn record(identity: &Identity, state: u64, ranges: &[Range<u64>]) -> Vec<u8> {
     let mut record = Vec::with_capacity(HEAD + ranges.len() * 2 * WORD);
     record.extend_from_slice(&identity.sha256);
     record.extend_from_slice(&identity.length.to_le_bytes());
@@ -134,8 +134,12 @@ fn store(dir: &Dir, name: &Path, identity: &Identity, state: u64, ranges: &[Rang
         record.extend_from_slice(&have.start.to_le_bytes());
         record.extend_from_slice(&have.end.to_le_bytes());
     }
+    record
+}
+
+fn replace(dir: &Dir, name: &Path, record: &[u8]) -> io::Result<()> {
     let mut staging = super::super::Staging::new(dir)?;
-    staging.write_all(&record)?;
+    staging.write_all(record)?;
     staging.replace(name)
 }
 
