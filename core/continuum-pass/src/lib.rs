@@ -111,6 +111,10 @@ pub enum Refused {
     /// buffer the kernel does not declare.
     #[error("kernel {kernel}'s source for this device does not treat buffer {buffer} as the kernel declares")]
     BindsDiffer { kernel: &'static str, buffer: usize },
+    /// The device's source takes something a kernel here never binds (a texture, a sampler): nothing would be
+    /// set there, so what it read would be whatever the encoder last held.
+    #[error("kernel {kernel}'s source for this device takes argument {name}, which is not a buffer")]
+    NotABuffer { kernel: &'static str, name: String },
     #[error("kernel {kernel} binds {binds} regions and was given {given}")]
     Arity { kernel: &'static str, binds: usize, given: usize },
     #[error("kernel {kernel} writes its bind {bind}, which was given a region held only to read")]
