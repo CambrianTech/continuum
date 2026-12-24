@@ -10,7 +10,7 @@
 //! on-disk 4B whose window could not hold a turn (the Intel tier, 2026-09-17, down).
 //!
 //! This module is the missing wire. It watches the serving snapshot; when serving reports
-//! NO SERVEABLE MODEL ([`reason_is_no_candidate`]) for a debounce of ticks, it climbs the
+//! no model it can serve (the snapshot's typed `no_model`) for a debounce of ticks, it climbs the
 //! coder ladder top-down via [`provision_model`] (idempotent — a present file is a
 //! cache-hit) and downloads the largest rung that fits, which on a tiny box is the 1.5B
 //! floor. The fetch runs OFF the tick in a spawned task (models are GB, minutes) with an
@@ -52,14 +52,6 @@ pub const NO_CANDIDATE_DEBOUNCE: u32 = 2;
 /// host-driven bound ON TOP of this steady floor.
 pub const FLOOR_FETCH_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 
-/// Does a serving `degraded_reason` mean "this node has no serveable model"? Keyed on the
-/// substrate sentences `no_candidate_reason` emits (serving_daemon.rs) — an unfit or empty
-/// disk, never a transient. A reason we do not recognise is NOT treated as no-candidate
-/// (we do not fetch on an unknown degrade).
-pub fn reason_is_no_candidate(reason: &str) -> bool {
-    reason.contains("no servable model") || reason.contains("no candidate to host")
-}
-
 /// The pure gate: fetch only when the no-candidate state has held the debounce, no fetch
 /// is already running, the host has not asked us to wait, and the steady cooldown has
 /// elapsed.
@@ -74,7 +66,7 @@ pub fn should_fetch_floor(
 
 /// Whether the live snapshot says the node has no serveable model.
 fn snapshot_has_no_candidate(snap: &ServingSnapshot) -> bool {
-    !snap.ready && snap.degraded_reason.as_deref().is_some_and(reason_is_no_candidate)
+    !snap.ready && snap.no_model.is_some()
 }
 
 pub struct FloorFetchModule {
@@ -278,6 +270,7 @@ async fn fetch_floor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::llama_server::{NoModel, Unserved};
 
     // what this catches (Joel 2026-09-17, the Intel tier down): the module fetches only
     // when the node has held a no-serveable-model state past the debounce, nothing is
@@ -293,13 +286,13 @@ mod tests {
         assert!(!should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, false, false), "the steady cooldown holds between attempts");
     }
 
-    // what this catches: the fetch trigger is keyed on the substrate sentences the serving
-    // daemon actually emits, and an unrelated degrade (or a healthy lane) never fetches.
+    // what this catches: the fetch trigger reading a sentence again, or firing on a degrade
+    // that is not about the node's models (a missing binary, an empty completion).
     #[test]
-    fn only_a_real_no_candidate_reason_triggers() {
-        assert!(reason_is_no_candidate("no servable model on disk — the planner found no local weights"));
-        assert!(reason_is_no_candidate("no candidate to host citizens — 1 model(s) on disk were refused: qwen (window)"));
-        assert!(!reason_is_no_candidate("the lane returned an EMPTY completion"));
-        assert!(!reason_is_no_candidate("cache_reuse is not supported"));
+    fn only_a_node_without_a_model_triggers() {
+        let without = ServingSnapshot::unserved(Unserved { no_model: Some(NoModel::NoWeights), reason: String::from("no weights") });
+        assert!(snapshot_has_no_candidate(&without));
+        assert!(!snapshot_has_no_candidate(&ServingSnapshot::degraded(String::from("no servable model on disk"))), "the sentence decides nothing");
+        assert!(!snapshot_has_no_candidate(&ServingSnapshot::empty()));
     }
 }

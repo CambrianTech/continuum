@@ -189,7 +189,7 @@ impl Incoming<'_> {
         let http = |source: reqwest::Error| DownloadError::Http { url: url.clone(), source };
         let named = |source: PartialError| DownloadError::Partial { name: name.clone(), source };
         let whole = range == (0..self.length);
-        let mut request = client.get(url.clone());
+        let mut request = client.get(url.as_str());
         if !whole {
             request = request.header(reqwest::header::RANGE, format!("bytes={}-{}", range.start, range.end - 1));
         }
@@ -286,7 +286,7 @@ impl Downloader {
         let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().map(Path::new)) else {
             return Err(io_at(io::Error::new(io::ErrorKind::InvalidInput, "a destination needs a directory and a name")));
         };
-        let response = self.client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
+        let response = self.client.get(url.as_str()).send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
         let mut arrived = Arrived { have: 0, reported: 0, total: response.content_length(), sink: progress };
         let mut staging = on_disk(|| Staging::new(&continuum_host::confine::open_root(parent)?))?.map_err(io_at)?;
 

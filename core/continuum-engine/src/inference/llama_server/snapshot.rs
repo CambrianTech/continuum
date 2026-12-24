@@ -8,6 +8,23 @@ pub const SERVING_TOPIC: continuum_flow::dataflow::TopicName = continuum_flow::d
 /// daemon owns the `watch::Sender<ServingSnapshot>`; everything downstream
 /// (adapters, operators, a future grid allocator) reads it instead of probing
 /// the process directly.
+/// Why nothing is served: the typed fact a reader matches, and the sentence a person reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unserved {
+    pub no_model: Option<NoModel>,
+    pub reason: String,
+}
+
+/// Why a node serves nothing when no fault is to blame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../protocol/typescript/serving/NoModel.ts")]
+pub enum NoModel {
+    /// No weights on disk the planner could bring up.
+    NoWeights,
+    /// Weights are on disk and every one was refused for a named reason.
+    EveryModelRefused,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(
     export,
@@ -156,6 +173,11 @@ pub struct ServingSnapshot {
     #[serde(default)]
     #[ts(optional)]
     pub held_for: Option<super::serving_hold::ServingHold>,
+    /// Set when nothing is served because of the models this node has, not because something
+    /// failed. A reader that would fetch a model matches this; `degraded_reason` is for people.
+    #[serde(default)]
+    #[ts(optional)]
+    pub no_model: Option<NoModel>,
 }
 
 
@@ -203,6 +225,7 @@ impl ServingSnapshot {
             vision_sidecar_window: None,
             loading_model: None,
             held_for: None,
+            no_model: None,
         }
     }
 
@@ -215,6 +238,11 @@ impl ServingSnapshot {
             degraded_reason: Some(reason),
             ..Self::empty()
         }
+    }
+
+    /// Nothing served, and `unserved` says whether the node's models are why.
+    pub fn unserved(unserved: Unserved) -> Self {
+        Self { no_model: unserved.no_model, ..Self::degraded(unserved.reason) }
     }
 }
 

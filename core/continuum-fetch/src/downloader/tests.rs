@@ -39,10 +39,9 @@ impl ProgressSink for Seen {
 }
 
 async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
-    let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    host.asked.lock().expect("test: the asks").push(range.clone());
+    let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok());
+    host.asked.lock().expect("test: the asks").push(range.map(str::to_owned));
     let span = range
-        .as_deref()
         .filter(|_| !host.ignores_ranges)
         .and_then(|value| value.strip_prefix("bytes="))
         .and_then(|span| span.split_once('-'))
@@ -78,11 +77,12 @@ async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
 }
 
 impl Host {
-    async fn of(file: Vec<u8>, ignores_ranges: bool) -> (Self, String) {
-        let host = Host { file: Arc::new(file), asked: Arc::default(), cut: Arc::default(), arrived: Arc::default(), ignores_ranges };
+    async fn of(file: &[u8], ignores_ranges: bool) -> (Self, String) {
+        let host = Host { file: Arc::new(file.to_vec()), asked: Arc::default(), cut: Arc::default(), arrived: Arc::default(), ignores_ranges };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: a port");
         let url = format!("http://{}/file", listener.local_addr().expect("test: its address"));
-        let app = axum::Router::new().route("/file", axum::routing::get(serve)).with_state(host.clone());
+        let served = host.clone();
+        let app = axum::Router::new().route("/file", axum::routing::get(serve)).with_state(served);
         tokio::spawn(async move { axum::serve(listener, app).await });
         (host, url)
     }
@@ -110,7 +110,7 @@ fn file_of(len: usize) -> (Vec<u8>, PartialIdentity) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_fetch_asks_next_time_only_for_what_is_missing() {
     let (file, identity) = file_of(FILE);
-    let (host, url) = Host::of(file.clone(), false).await;
+    let (host, url) = Host::of(&file, false).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let ask = || Whole { url: &url, dir: &dir, name: Path::new("model.gguf"), identity };
@@ -139,20 +139,20 @@ async fn a_whole_body_for_a_ranged_ask_is_refused() {
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let fetcher = Downloader::default();
-    let hole = format!("bytes={CUT}-{}", FILE - 1);
+    let hole = vec![Some(format!("bytes={CUT}-{}", FILE - 1))];
 
-    let (first, url) = Host::of(file.clone(), false).await;
+    let (first, url) = Host::of(&file, false).await;
     let cut = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &first.seen(0)).await;
     assert!(cut.is_err(), "{cut:?}");
 
-    let (deaf, url) = Host::of(file.clone(), true).await;
+    let (deaf, url) = Host::of(&file, true).await;
     let refused = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await;
     assert!(matches!(refused, Err(DownloadError::RangeIgnored { start: CUT, status: 200, .. })), "{refused:?}");
-    assert_eq!(deaf.asked(), vec![Some(hole.clone())]);
+    assert_eq!(deaf.asked(), hole);
 
-    let (good, url) = Host::of(file.clone(), false).await;
+    let (good, url) = Host::of(&file, false).await;
     let done = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await.expect("test: finishes");
-    assert_eq!((done.over_network, good.asked()), (FILE as u64 - CUT, vec![Some(hole)]));
+    assert_eq!((done.over_network, good.asked()), (FILE as u64 - CUT, hole));
 }
 
 // what this catches: bytes that are not the asked content given the file's name, and an older
@@ -160,7 +160,7 @@ async fn a_whole_body_for_a_ranged_ask_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_asked_content_gets_the_name_and_an_older_file_gives_way_to_it() {
     let (file, identity) = file_of(50_000);
-    let (_host, url) = Host::of(file.clone(), false).await;
+    let (_host, url) = Host::of(&file, false).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let fetcher = Downloader::default();
@@ -191,7 +191,7 @@ async fn a_one_thread_runtime_is_refused_by_name() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unpinned_file_lands_whole_or_not_at_all() {
     let (file, _) = file_of(FILE);
-    let (host, url) = Host::of(file.clone(), false).await;
+    let (host, url) = Host::of(&file, false).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dest = home.path().join("avatars/one.vrm");
     let fetcher = Downloader::default();
@@ -225,7 +225,7 @@ fn a_fence_costs_what_this_says() {
             partial.write_at(at, &block).expect("test: writes");
             unfenced.end = at + block.len() as u64;
             if unfenced.end - unfenced.start >= every {
-                partial.fence(unfenced.clone()).expect("test: fences");
+                partial.fence(unfenced.start..unfenced.end).expect("test: fences");
                 unfenced.start = unfenced.end;
             }
         }

@@ -553,6 +553,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     }
 }
 
