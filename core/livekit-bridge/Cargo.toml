@@ -11,6 +11,8 @@ path = "src/main.rs"
 [dependencies]
 # Protocol types shared with continuum-core
 continuum-bridge-protocol = { workspace = true }
+# A frame's colour facts, stated once for every producer and consumer
+continuum-frame = { workspace = true }
 
 # LiveKit WebRTC — the ONLY binary that links webrtc-sys.
 # No ort, no fastembed, no candle — zero protobuf conflict.

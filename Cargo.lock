@@ -7267,6 +7267,7 @@ name = "livekit-bridge"
 version = "0.1.0"
 dependencies = [
  "continuum-bridge-protocol",
+ "continuum-frame",
  "futures-util",
  "image",
  "livekit",
