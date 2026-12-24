@@ -36,10 +36,18 @@ use llama::{DeviceMemory, Page, PageRun, ResidencyHandle, ResidencyRefused};
 /// Where the KV pager's readiness table is published, state keyed `Key::ONE`.
 pub const KV_READINESS: TopicName = TopicName("persona/kv-readiness");
 
+/// Idle external contexts relinquish pages before an idle resident.
+/// Demand on the horizon and announced arrivals retain their normal protection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Standing {
+    Resident,
+    External,
+}
+
 /// What the driver tells the KV pager: facts, never decisions.
 pub enum KvAct {
     /// She parked: her residency and her reached pages' bytes as she parked.
-    Parked { mind: PersonaId, residency: ResidencyHandle, reached: u64 },
+    Parked { mind: PersonaId, standing: Standing, residency: ResidencyHandle, reached: u64 },
     /// She is bound: a step reads her, and her pages are resident whatever the pager decides.
     Bound(PersonaId),
     /// The bound minds' pages grew (a prefill landed): the room is read again.
@@ -64,6 +72,7 @@ pub enum KvRefusal {
 }
 
 struct Held {
+    standing: Standing,
     residency: ResidencyHandle,
     reached: u64,
     bound: bool,
@@ -172,7 +181,7 @@ impl KvPager {
         let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
         let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
-            .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect(); // cold: once a relief pass
+            .map(|mind| (*mind, Seen::parked(self.seen.get(mind).copied(), self.held[mind].standing))).collect(); // cold: once a relief pass
         let slots = relief::slots(&relief::ranked(&weighed), &pages);
         let host = continuum_host::host_memory::read();
         let asked = host.map(|reading| (reading, self.displaced.unanswered(reading)));
@@ -347,9 +356,9 @@ impl Readies for KvPager {
 
     fn act(&mut self, act: KvAct) -> Option<(PersonaId, Advanced<Bring, KvRefusal>)> {
         match act {
-            KvAct::Parked { mind, residency, reached } => {
+            KvAct::Parked { mind, standing, residency, reached } => {
                 self.gone += 1;
-                self.held.insert(mind, Held { residency, reached, bound: false, parked: self.gone });
+                self.held.insert(mind, Held { standing, residency, reached, bound: false, parked: self.gone });
                 self.bound.remove(&mind);
             }
             KvAct::Bound(mind) => {

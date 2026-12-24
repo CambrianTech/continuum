@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 use continuum_flow::dataflow::OwnerId;
-use continuum_persona_llama::kv_pager::{KvAct, KvPager};
+use continuum_persona_llama::kv_pager::{KvAct, KvPager, Standing};
 use continuum_sage::component::{node, start, Running, Sayer, Teller};
 use continuum_sage::readiness::{Readiness, ReadinessIn};
 
@@ -56,6 +56,12 @@ impl Driver<'_, '_> {
     /// She parked: the pager holds her residency and the bytes her pages pin.
     pub(super) fn parked_for_pager(&mut self, mind: &Mind) {
         let (residency, reached) = mind.parts().blocks.residency();
-        self.tell_pager(KvAct::Parked { mind: mind.id(), residency, reached });
+        // an idle external session gives up pages before any parked resident; its own waiting turn protects it as a
+        // resident's does (the pager's relief order, `Seen::parked`)
+        let standing = match mind.parts().decode {
+            Tenure::External => Standing::External,
+            Tenure::Resident | Tenure::OneOff => Standing::Resident,
+        };
+        self.tell_pager(KvAct::Parked { mind: mind.id(), standing, residency, reached });
     }
 }

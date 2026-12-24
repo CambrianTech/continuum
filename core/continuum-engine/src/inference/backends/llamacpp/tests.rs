@@ -209,6 +209,18 @@
         answered(long, "the long call").await;
         let after = answered(call(session, NEXT, 8), "the call after").await;
         assert!(after.facts.reused_tokens >= second.facts.reused_tokens, "the session kept what its own call wrote: {} reused", after.facts.reused_tokens);
+
+        // a caller that goes away mid-answer: its turn ends at the engine's own next step, never by the session being
+        // torn from under it, and the session is whole for the calls after
+        let mut abandoned = call(session, NEXT, 96);
+        abandoned.until_first_token().await;
+        drop(abandoned);
+        answered(call(session, NEXT, 8), "the call beside the abandoned one").await;
+        let resumed = answered(call(session, NEXT, 8), "the call after the abandoned one").await;
+        assert!(resumed.facts.reused_tokens >= second.facts.reused_tokens, "an abandoned call leaves the session resumable: {} reused", resumed.facts.reused_tokens);
+        drop(started);
+        drop(backend);
+        crate::inference::backends::persona_scheduler::engines_left().expect("test: the engine left cleanly"); // expect: the test's own precondition
     }
 
     /// L2's validator (IN-PROCESS-LEARNING.md): a resident learns between her turns through the
