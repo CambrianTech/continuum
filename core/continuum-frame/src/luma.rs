@@ -112,7 +112,7 @@ impl LumaLayout {
 mod tests {
     use super::*;
 
-    fn geometry(width: u16, height: u16, slots: u16) -> LumaGeometry {
+    fn geometry([width, height, slots]: [u16; 3]) -> LumaGeometry {
         LumaGeometry {
             width: NonZeroU16::new(width).unwrap(),
             height: NonZeroU16::new(height).unwrap(),
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn every_slot_is_its_own_aligned_range_after_the_control_pages() {
         for page in [4096usize, 16384] {
-            for shape in [geometry(80, 45, 32), geometry(81, 45, 3), geometry(1, 1, 600)] {
+            for shape in [[80, 45, 32], [81, 45, 3], [1, 1, 600]].map(geometry) {
                 let layout = LumaLayout::new(shape, page).unwrap();
                 let slots = shape.slots.get();
                 assert_eq!(layout.pixels() % page, 0);
@@ -143,6 +143,6 @@ mod tests {
                 assert_eq!((layout.control(slots), layout.slot(slots)), (None, None));
             }
         }
-        assert_eq!(LumaLayout::new(geometry(80, 45, 32), 0), Err(LumaError::Page(0)));
+        assert_eq!(LumaLayout::new(geometry([80, 45, 32]), 0), Err(LumaError::Page(0)));
     }
 }

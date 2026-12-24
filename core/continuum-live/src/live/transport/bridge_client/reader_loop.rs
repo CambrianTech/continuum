@@ -43,8 +43,7 @@ pub(super) fn reader_loop(
                 continuum_bridge_protocol::parse_media_frame(&data[4..4 + frame_len])
             {
                 match tracks.bound.get_mut(&channel) {
-                    // a luma note rides its video channel: the one kind that is not the channel's own
-                    Some(track) if track.binding.kind != kind && kind != continuum_bridge_protocol::MediaKind::VideoLuma => {
+                    Some(track) if !takes(track.binding.kind, kind) => {
                         clog_warn!(
                             "🌉 media frame kind {:?} ≠ bound {:?} on ch {} — dropped",
                             kind,
@@ -144,9 +143,7 @@ pub(super) fn reader_loop(
                         continuum_bridge_protocol::MediaKind::VideoRgba
                         | continuum_bridge_protocol::MediaKind::VideoBlockRelease
                         | continuum_bridge_protocol::MediaKind::VideoBlockMapped
-                        | continuum_bridge_protocol::MediaKind::VideoLumaMapped => {
-                            clog_warn!("🌉 {kind:?} is outbound-only — dropped (ch {channel})");
-                        }
+                        | continuum_bridge_protocol::MediaKind::VideoLumaMapped => {} // never reached: `takes` refused them above
                     },
                     None => {
                         clog_warn!("🌉 media frame on unbound in-channel {channel} — dropped");
@@ -201,6 +198,13 @@ pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<
 struct Tracks {
     bound: HashMap<u16, PublishedTrack>,
     owed: Arc<Connection>,
+}
+
+/// Whether a channel bound to `bound` takes a frame of `kind`: its own kind, and a video channel also the notes
+/// of its luma ring. A kind the core only sends is taken by no channel.
+fn takes(bound: continuum_bridge_protocol::MediaKind, kind: continuum_bridge_protocol::MediaKind) -> bool {
+    use continuum_bridge_protocol::MediaKind::{AudioPcm, VideoBlock, VideoLuma};
+    matches!((bound, kind), (AudioPcm, AudioPcm) | (VideoBlock, VideoBlock | VideoLuma))
 }
 
 /// Why an announced luma ring is not read.
@@ -476,14 +480,10 @@ fn handle_bridge_event(
             };
 
             let key = format!("{}:{}", call_id, speaker_id);
-            let processor = processors.entry(key).or_insert_with(|| {
-                clog_info!(
-                    "🎤 New audio processor for '{}' in call {}",
-                    speaker_name,
-                    continuum_base::shown_text::shown_text(&call_id)
-                );
-                AudioProcessor::new(call_id.clone(), speaker_id.clone(), speaker_name.clone())
-            });
+            // its first frame is logged just below
+            let processor = processors
+                .entry(key)
+                .or_insert_with(|| AudioProcessor::new(call_id.clone(), speaker_id.clone(), speaker_name.clone()));
 
             processor.frame_count += 1;
             if processor.frame_count == 1 || processor.frame_count % 3000 == 0 {
