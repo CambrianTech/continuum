@@ -69,6 +69,8 @@ pub enum BlockError {
     Rotation(u8),
     #[error("a frame has no zero dimension")]
     Empty,
+    #[error("mapped answer {0} is neither yes nor no")]
+    Mapped(u8),
 }
 
 const FRAME_HEAD: usize = 4 + 8 + 8 + 4 + 4 + 7;
@@ -226,6 +228,35 @@ pub fn parse_release(channel: u16, payload: &[u8]) -> Result<Release, BlockError
     })
 }
 
+/// The consumer's answer to a block's announcement: whether it mapped binding `generation` of the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Mapped {
+    pub source: SourceId,
+    pub generation: Generation,
+    /// False: the consumer could not map the file, and will read no frame of this binding.
+    pub mapped: bool,
+}
+
+/// The payload of a mapped message. The producer keeps the block's file name until it has one.
+pub fn encode_mapped_into(buf: &mut Vec<u8>, mapped: Mapped) {
+    buf.clear();
+    buf.extend_from_slice(&mapped.generation.0.to_le_bytes());
+    buf.push(u8::from(mapped.mapped));
+}
+
+/// The answer a mapped payload on `channel` carries.
+pub fn parse_mapped(channel: u16, payload: &[u8]) -> Result<Mapped, BlockError> {
+    let mut rest = Fields { rest: payload, read: 0 };
+    let generation = Generation(u32::from_le_bytes(rest.take()?));
+    let mapped = match rest.take()? {
+        [0] => false,
+        [1] => true,
+        [other] => return Err(BlockError::Mapped(other)),
+    };
+    rest.end()?;
+    Ok(Mapped { source: SourceId(u32::from(channel)), generation, mapped })
+}
+
 /// The header's remaining bytes, read a field at a time.
 struct Fields<'a> {
     rest: &'a [u8],
@@ -334,5 +365,19 @@ mod tests {
         encode_release_into(&mut buf, release);
         assert_eq!(parse_release(9, &buf), Ok(release));
         assert!(matches!(parse_release(9, &buf[..buf.len() - 1]), Err(BlockError::Short(_))));
+    }
+
+    // what this catches: the producer unlinking a block the consumer has not mapped, or keeping one it never
+    // will. The answer names the binding and says yes or no; any other byte is refused.
+    #[test]
+    fn a_mapped_answer_names_its_binding_and_is_yes_or_no() {
+        let mut buf = Vec::new();
+        for mapped in [true, false] {
+            let answer = Mapped { source: SourceId(9), generation: Generation(4), mapped };
+            encode_mapped_into(&mut buf, answer);
+            assert_eq!(parse_mapped(9, &buf), Ok(answer));
+        }
+        buf[4] = 2;
+        assert_eq!(parse_mapped(9, &buf), Err(BlockError::Mapped(2)));
     }
 }

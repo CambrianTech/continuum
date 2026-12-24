@@ -280,6 +280,7 @@ pub struct BridgeResponse {
 //     kind 2 = VIDEO_RGBA: payload = [w: u16 LE][h: u16 LE][rgba bytes]
 //     kind 3 = VIDEO_BLOCK: payload = a frame's fixed header (continuum-frame-block); its planes are in the mapped block
 //     kind 4 = VIDEO_BLOCK_RELEASE: payload = the frame and slot the core gives back (continuum-frame-block)
+//     kind 5 = VIDEO_BLOCK_MAPPED: payload = the binding's generation and whether the core mapped its block
 //
 // Channel id spaces are PER-DIRECTION (each sender assigns its own ids and
 // announces the binding), so no negotiation and no races. Receivers hold a
@@ -307,6 +308,9 @@ pub enum MediaKind {
     VideoBlock = 3,
     /// The core's last reader of a block frame is done; its slot may be written again (`continuum-frame-block`).
     VideoBlockRelease = 4,
+    /// The core's answer to a video track's block announcement: it mapped the block, or could not. Until this
+    /// arrives the bridge keeps the block's file name; after it, the name is not needed (`continuum-frame-block`).
+    VideoBlockMapped = 5,
 }
 
 impl MediaKind {
@@ -316,6 +320,7 @@ impl MediaKind {
             2 => Some(Self::VideoRgba),
             3 => Some(Self::VideoBlock),
             4 => Some(Self::VideoBlockRelease),
+            5 => Some(Self::VideoBlockMapped),
             _ => None,
         }
     }

@@ -121,7 +121,8 @@ pub(super) fn reader_loop(
                             }
                         }
                         continuum_bridge_protocol::MediaKind::VideoRgba
-                        | continuum_bridge_protocol::MediaKind::VideoBlockRelease => {
+                        | continuum_bridge_protocol::MediaKind::VideoBlockRelease
+                        | continuum_bridge_protocol::MediaKind::VideoBlockMapped => {
                             clog_warn!("🌉 {kind:?} is outbound-only — dropped (ch {channel})");
                         }
                     },
@@ -294,6 +295,23 @@ fn handle_bridge_event(
                             ));
                         },
                     );
+                    // Tell the bridge either way: it keeps the file's name until it knows the core has it.
+                    let mut answer = Vec::new();
+                    continuum_frame_block::header::encode_mapped_into(
+                        &mut answer,
+                        continuum_frame_block::Mapped {
+                            source: continuum_frame::SourceId(u32::from(channel)),
+                            generation: continuum_frame::Generation(announced.generation),
+                            mapped: opened.is_ok(),
+                        },
+                    );
+                    let _ = tracks.releases.send(MediaFrame::new(
+                        continuum_bridge_protocol::MediaKind::VideoBlockMapped,
+                        channel,
+                        None,
+                        answer,
+                        "frame-block-mapped",
+                    ));
                     match opened {
                         Ok(reader) => Some(reader),
                         Err(e) => {
