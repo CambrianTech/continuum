@@ -19,7 +19,6 @@ members = [
     "core/continuum-tool-protocol",
     "core/continuum-gateway",
     "core/continuum-base",
-    "core/continuum-fetch",
     "core/continuum-flow",
     "core/continuum-frame",
     "core/continuum-contest",
@@ -491,7 +490,6 @@ continuum-process = { path = "core/continuum-process" }
 continuum-prompt = { path = "core/continuum-prompt" }
 continuum-proving-types = { path = "core/continuum-proving-types" }
 continuum-rooms = { path = "core/continuum-rooms" }
-continuum-fetch = { path = "core/continuum-fetch" }
 continuum-flow = { path = "core/continuum-flow" }
 continuum-frame = { path = "core/continuum-frame" }
 continuum-contest = { path = "core/continuum-contest" }
