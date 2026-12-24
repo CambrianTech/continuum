@@ -190,6 +190,7 @@ impl KvPager {
         }
         let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|said| said.residency.as_ref()?.device_memory()));
         let Some(device) = device else {
+            self.limit.unsupported();
             self.bring.clear(); // no device here holds pages resident by a view
             self.answer(coming.map(|coming| Answer { coming, short: 0, leave: Vec::new(), after: self.gone })); // nor bounds a bind
             return;
@@ -839,6 +840,22 @@ mod tests {
     // mind), a withdrawal of an old attempt cancelling the current one, an arrival left pending after she bound or
     // withdrew (every later bind priced against a mind who is not coming), and a departure that leaves the room's
     // state unchanged (the driver that made a mind leave would wait on it for ever)
+    // what this catches (Codex on #6544 at 31ab5b58): a capped pass that ends before any page is read (no device views
+    // pages here) says nothing, so the test that set the cap waits for ever; or says an empty measurement, which reads
+    // as "measured, nothing to let go"
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_capped_pass_with_no_device_says_unsupported_and_never_a_measurement() {
+        let (said, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let mut pager = KvPager::default();
+        pager.act(KvAct::LimitParkedRoom(Some((0, said))));
+        assert_eq!(heard.try_recv().ok(), Some(Relieved::Unsupported)); // ok: an empty channel is the failure asserted
+        pager.act(KvAct::Grew);
+        assert_eq!(heard.try_recv().ok(), Some(Relieved::Unsupported), "every capped pass says one"); // ok: as above
+        pager.act(KvAct::LimitParkedRoom(None));
+        assert!(heard.try_recv().is_err(), "the cap is gone: nothing more is said");
+    }
+
     #[test]
     fn the_room_answers_the_newest_arrival_and_changes_with_every_departure() {
         let (first, second, other) = (PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()));

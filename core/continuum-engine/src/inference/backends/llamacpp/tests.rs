@@ -186,6 +186,7 @@
         };
         const HEAD: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\n";
         const NEXT: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\nNoted.<|im_end|>\n<|im_start|>user\nNow give the tonnes per productive hour.<|im_end|>\n<|im_start|>assistant\n";
+        const CHANGED: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\nNoted.<|im_end|>\n<|im_start|>user\nWhich section mentions the conveyor? Answer with the section number only.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
         let (issuer, other) = (Principal::from_digest([1; 32]), Principal::from_digest([2; 32]));
         let label = SessionId::from_digest([9; 32]);
         let (session, same_label_elsewhere) = (TurnStream::External(ExternalKey::of(&issuer, &label)), TurnStream::External(ExternalKey::of(&other, &label)));
@@ -228,14 +229,25 @@
         let (said, mut relieved) = tokio::sync::mpsc::unbounded_channel();
         assert!(crate::inference::backends::persona_scheduler::limit_parked_room(&tokio::runtime::Handle::current(), Some((0, said))), "the node's pager runs here");
         let pass = relieved.recv().await.expect("test: the pager says its capped pass"); // expect: the test's own precondition
-        let gave = pass.let_go.iter().find(|(mind, _)| *mind == hers).map(|(_, bytes)| *bytes);
-        eprintln!("capped pass let go: {:?}", pass.let_go);
-        assert!(gave.is_some_and(|bytes| bytes > 0), "the idle session's pages were actually let go: {:?}", pass.let_go);
+        eprintln!("capped pass: {pass:?}");
+        let continuum_persona_llama::kv_pager::Relieved::Measured { let_go } = pass else { panic!("test: this device views minds' pages, so relief measures") }; // the test's own precondition
+        let gave = let_go.iter().find(|(mind, _)| *mind == hers).map(|(_, bytes)| *bytes);
+        assert!(gave.is_some_and(|bytes| bytes > 0), "the idle session's pages were actually let go: {let_go:?}");
         assert!(crate::inference::backends::persona_scheduler::limit_parked_room(&tokio::runtime::Handle::current(), None));
-        let evicted = answered(call(session, NEXT, 8), "the call after eviction").await;
-        assert!(evicted.facts.reused_tokens >= second.facts.reused_tokens, "an evicted session still resumes from what it holds: {} reused", evicted.facts.reused_tokens);
-        let unseen = TurnStream::External(ExternalKey::of(&Principal::from_digest([3; 32]), &label));
-        assert_eq!(answered(call(unseen, NEXT, 8), "a principal never seen").await.facts.reused_tokens, 0, "eviction and return leave callers apart");
+        // reuse alone cannot catch a stale answer: the call after eviction asks something new after the shared prefix,
+        // greedy, and must write exactly what a caller with nothing held writes for the same prompt
+        let exact = |stream: TurnStream| {
+            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler"); // expect: the test's own precondition
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text: CHANGED, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            backend.submit_for_persona(allocation, stream, prompt, 16, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
+        };
+        let evicted = answered(exact(session), "the call after eviction").await;
+        let cold = answered(exact(TurnStream::External(ExternalKey::of(&Principal::from_digest([3; 32]), &label))), "a principal never seen").await;
+        eprintln!("after eviction: prompt {} reused {}; cold: reused {}; wrote {:?}", evicted.facts.prompt_tokens, evicted.facts.reused_tokens, cold.facts.reused_tokens, evicted.text);
+        assert_eq!(cold.facts.reused_tokens, 0, "eviction and return leave callers apart");
+        assert!(evicted.facts.reused_tokens > 0, "an evicted session still resumes from what it holds");
+        assert!(evicted.facts.prompt_tokens - evicted.facts.reused_tokens > 1, "and prefills the new tail: {} of {}", evicted.facts.reused_tokens, evicted.facts.prompt_tokens);
+        assert_eq!(evicted.ids, cold.ids, "what it writes from evicted-and-returned pages is what a cold caller writes");
         drop(started);
         drop(backend);
         crate::inference::backends::persona_scheduler::engines_left().expect("test: the engine left cleanly"); // expect: the test's own precondition
