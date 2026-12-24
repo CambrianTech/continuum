@@ -10,6 +10,8 @@
 //! A block's bytes are the consumer's native layout. Nothing here reads, copies or encodes them.
 
 mod block;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixtures; // region sources for tests
 mod instances;
 mod region;
 mod tier;

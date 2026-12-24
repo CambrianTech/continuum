@@ -10,7 +10,7 @@
 //! Every token she decodes after the rewind must equal the control's (next-token continuity), and the
 //! prefill she paid after the restart is the tail's, not her view's.
 //!
-//! cargo run --release --features metal,test-fixtures --example checkpoint_handoff -- <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example checkpoint_handoff -- <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>
 
 use std::time::Instant;
 
