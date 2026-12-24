@@ -17,5 +17,5 @@ mod region;
 mod surface;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
-pub use region::{Region, RegionError};
+pub use region::{Edges, Region, RegionError};
 pub use surface::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};

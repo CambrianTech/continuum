@@ -5,6 +5,7 @@
 pub enum Matrix {
     Bt601,
     Bt709,
+    /// BT.2020 non-constant luminance only; the constant-luminance form is not a matrix and is not representable.
     Bt2020,
 }
 
