@@ -19,15 +19,18 @@ mod gpu;
 /// One frame, one way of fitting it, and what the engine makes of it.
 pub struct Case {
     pub name: &'static str,
-    /// The frame's width and height.
+    /// The picture's width and height, upright: what a mind sees.
     pub frame: [u32; 2],
     pub pixels: Pixels,
-    /// The part to fit, in pixels: left, top, width, height.
+    /// The part of the upright picture to fit, in pixels: left, top, width, height.
     pub crop: [u32; 4],
     /// The fitted width and height.
     pub to: [u32; 2],
     pub filter: Filter,
     pub norm: Norm,
+    /// How the producer stored the picture: the turn that makes its surface upright. The picture is the same
+    /// whatever the turn, so a turned packed case is held to the engine's result for the upright one.
+    pub turn: Rotation,
     /// FNV-1a 64 over the floats the engine's `img_tool::resize`, `from_u8` and `normalize` made from this
     /// frame (fork 48986cbee, `tools/mtmd/mtmd-image.cpp` built as it stands with clang -O3 on the M5,
     /// 2026-12-24; the harness is in the pull request that added this). `None` for a layout the engine does
@@ -43,15 +46,18 @@ const VIDEO: Yuv = Yuv { matrix: Matrix::Bt709, range: Range::Limited, siting: S
 const WEBCAM: Yuv = Yuv { matrix: Matrix::Bt601, range: Range::Full, siting: Siting::Center, stated: Stated::Reported };
 const WIDE: Yuv = Yuv { matrix: Matrix::Bt2020, range: Range::Limited, siting: Siting::TopLeft, stated: Stated::CodecDefault };
 
-pub const CASES: [Case; 8] = [
-    Case { name: "a screen, shrunk", frame: [1280, 720], pixels: Pixels::Rgba8, crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, engine: Some(0x2bb8_636f_67c5_79da) },
-    Case { name: "a small frame, grown", frame: [320, 240], pixels: Pixels::Bgra8, crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bicubic, norm: CLIP, engine: Some(0xe33b_7ca5_512d_6c19) },
-    Case { name: "a region of a screen", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, engine: Some(0x8472_dd3a_f1f4_7fb6) },
-    Case { name: "another filter", frame: [640, 480], pixels: Pixels::Rgba8, crop: [0, 0, 640, 480], to: [224, 224], filter: Filter::Bilinear, norm: CLIP, engine: Some(0xb3cc_2faf_29b8_ec82) },
-    Case { name: "a thumbnail", frame: [1920, 1080], pixels: Pixels::Rgba8, crop: [0, 0, 1920, 1080], to: [28, 28], filter: Filter::Bicubic, norm: HALVES, engine: Some(0x3a87_041a_a70c_de58) },
-    Case { name: "a camera frame, shrunk", frame: [1280, 720], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, engine: None },
-    Case { name: "an odd part of an odd webcam frame", frame: [641, 481], pixels: Pixels::I420(WEBCAM), crop: [301, 77, 333, 211], to: [448, 284], filter: Filter::Bicubic, norm: CLIP, engine: None },
-    Case { name: "a small video frame, grown", frame: [320, 240], pixels: Pixels::Nv12(WIDE), crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bilinear, norm: HALVES, engine: None },
+pub const CASES: [Case; 11] = [
+    Case { name: "a screen, shrunk", frame: [1280, 720], pixels: Pixels::Rgba8, crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: Some(0x2bb8_636f_67c5_79da) },
+    Case { name: "a small frame, grown", frame: [320, 240], pixels: Pixels::Bgra8, crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bicubic, norm: CLIP, turn: Rotation::R0, engine: Some(0xe33b_7ca5_512d_6c19) },
+    Case { name: "a region of a screen", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: Some(0x8472_dd3a_f1f4_7fb6) },
+    Case { name: "another filter", frame: [640, 480], pixels: Pixels::Rgba8, crop: [0, 0, 640, 480], to: [224, 224], filter: Filter::Bilinear, norm: CLIP, turn: Rotation::R0, engine: Some(0xb3cc_2faf_29b8_ec82) },
+    Case { name: "a thumbnail", frame: [1920, 1080], pixels: Pixels::Rgba8, crop: [0, 0, 1920, 1080], to: [28, 28], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: Some(0x3a87_041a_a70c_de58) },
+    Case { name: "a camera frame, shrunk", frame: [1280, 720], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: None },
+    Case { name: "an odd part of an odd webcam frame", frame: [641, 481], pixels: Pixels::I420(WEBCAM), crop: [301, 77, 333, 211], to: [448, 284], filter: Filter::Bicubic, norm: CLIP, turn: Rotation::R0, engine: None },
+    Case { name: "a small video frame, grown", frame: [320, 240], pixels: Pixels::Nv12(WIDE), crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bilinear, norm: HALVES, turn: Rotation::R0, engine: None },
+    Case { name: "a region of a screen stored upside down", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R180, engine: Some(0x8472_dd3a_f1f4_7fb6) },
+    Case { name: "a phone's camera, held upright", frame: [720, 1280], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 720, 1280], to: [504, 896], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R90, engine: None },
+    Case { name: "an odd part of a webcam turned the other way", frame: [480, 640], pixels: Pixels::I420(WEBCAM), crop: [77, 301, 211, 333], to: [284, 448], filter: Filter::Bicubic, norm: CLIP, turn: Rotation::R270, engine: None },
 ];
 
 /// The proof frame's sample `channel` at `at`: gradients, hard edges and fine detail, the same here and in the
@@ -81,6 +87,17 @@ pub fn tint(at: [u32; 2], channel: u32) -> u8 {
 pub fn surface(size: (NonZeroU32, NonZeroU32), pixels: Pixels) -> SurfaceDesc {
     let id = FrameId { source: SourceId(0), generation: Generation(0), seq: CaptureSeq(0) };
     SurfaceDesc { id, captured_at: CaptureTime(0), size, rotation: Rotation::R0, device: Device(0), pixels }
+}
+
+/// Where the stored sample at `at` of a plane `size` samples as stored lies in the upright plane, for a
+/// surface that `turn` makes upright (clockwise: at `R90` the stored left edge is the upright top).
+fn upright_at(turn: Rotation, [width, height]: [u32; 2], [column, row]: [u32; 2]) -> [u32; 2] {
+    match turn {
+        Rotation::R0 => [column, row],
+        Rotation::R90 => [height - 1 - row, column],
+        Rotation::R180 => [width - 1 - column, height - 1 - row],
+        Rotation::R270 => [row, width - 1 - column],
+    }
 }
 
 /// A frame, how it is laid out and what to fit it to.
@@ -118,14 +135,24 @@ pub struct Fitted {
 const PAD: u32 = 64;
 
 impl Case {
-    /// Each plane of this case's frame: where it lies, its width and height, and how many bytes a pixel is.
-    pub(super) fn planes(&self) -> Vec<(Plane, [u32; 2], u32)> {
+    /// The surface's width and height as the producer stored it: the picture's, a quarter turn back.
+    fn stored(&self) -> [u32; 2] {
         let [width, height] = self.frame;
-        let half = [width.div_ceil(2), height.div_ceil(2)];
+        match self.turn {
+            Rotation::R0 | Rotation::R180 => [width, height],
+            Rotation::R90 | Rotation::R270 => [height, width],
+        }
+    }
+
+    /// Each plane of this case's surface: where it lies, its stored width and height, and how many bytes a
+    /// pixel is.
+    pub(super) fn planes(&self) -> Vec<(Plane, [u32; 2], u32)> {
+        let stored = self.stored();
+        let half = stored.map(|extent| extent.div_ceil(2));
         let shapes = match self.pixels {
-            Pixels::Rgba8 | Pixels::Bgra8 => vec![(self.frame, 4)],
-            Pixels::Nv12(_) => vec![(self.frame, 1), (half, 2)],
-            Pixels::I420(_) => vec![(self.frame, 1), (half, 1), (half, 1)],
+            Pixels::Rgba8 | Pixels::Bgra8 => vec![(stored, 4)],
+            Pixels::Nv12(_) => vec![(stored, 1), (half, 2)],
+            Pixels::I420(_) => vec![(stored, 1), (half, 1), (half, 1)],
         };
         let mut offset = 0;
         let lie = |(size, pixel): ([u32; 2], u32)| {
@@ -146,8 +173,11 @@ impl Case {
         continuum_frame::Region::new(Edges { left, top, right, bottom }).map_err(|_| Unproven::Shape)
     }
 
-    fn size(&self) -> Result<(NonZeroU32, NonZeroU32), Unproven> {
-        NonZeroU32::new(self.frame[0]).zip(NonZeroU32::new(self.frame[1])).ok_or(Unproven::Shape)
+    /// The case's surface as its producer describes it.
+    fn surface(&self) -> Result<SurfaceDesc, Unproven> {
+        let [width, height] = self.stored();
+        let size = NonZeroU32::new(width).zip(NonZeroU32::new(height)).ok_or(Unproven::Shape)?;
+        Ok(SurfaceDesc { rotation: self.turn, ..surface(size, self.pixels) })
     }
 
     pub fn target(&self) -> Result<Target, Unproven> {
@@ -157,19 +187,21 @@ impl Case {
 
     pub fn layout(&self) -> Result<(Framed, Target), Unproven> {
         let planes: Vec<Plane> = self.planes().into_iter().map(|(plane, ..)| plane).collect();
-        Ok((Framed::of(&surface(self.size()?, self.pixels), &planes, self.part()?)?, self.target()?))
+        Ok((Framed::of(&self.surface()?, &planes, self.part()?)?, self.target()?))
     }
 
-    /// The whole proof frame in this case's layout.
+    /// The whole proof picture in this case's layout, stored the way its turn says: each stored sample is the
+    /// picture's sample at the place the turn brings it to.
     pub fn frame(&self, regions: &dyn Regions) -> Result<Region, Unproven> {
         let planes = self.planes();
         let bytes = planes.iter().map(|(plane, size, _)| plane.offset + plane.stride.get() * size[1]).max().ok_or(Unproven::Shape)?;
         let mut region = regions.region(bytes as usize)?;
-        for (index, (plane, [width, height], pixel)) in planes.into_iter().enumerate() {
+        for (index, (plane, size, pixel)) in planes.into_iter().enumerate() {
+            let [width, height] = size;
             let rows = region.as_mut_slice()[plane.offset as usize..].chunks_exact_mut(plane.stride.get() as usize);
             for (y, row) in rows.take(height as usize).enumerate() {
                 for (x, stored) in row.chunks_exact_mut(pixel as usize).take(width as usize).enumerate() {
-                    let at = [x as u32, y as u32]; // within the frame's u32 sizes
+                    let at = upright_at(self.turn, size, [x as u32, y as u32]); // within the frame's u32 sizes
                     match (self.pixels, index) {
                         (Pixels::Rgba8, _) => stored.copy_from_slice(&[shade(at, 0), shade(at, 1), shade(at, 2), 255]),
                         (Pixels::Bgra8, _) => stored.copy_from_slice(&[shade(at, 2), shade(at, 1), shade(at, 0), 255]),
@@ -183,9 +215,9 @@ impl Case {
         Ok(region)
     }
 
-    /// A planar case's frame made colour the long way: every pixel converted at the frame's own size from its
-    /// luma and the chroma sample of its cell, by the contract's matrix in floats. What a decoder that hands
-    /// out RGB would have given the engine. `None` for a case that is colour already.
+    /// An upright planar case's picture made colour the long way: every pixel converted at the picture's own
+    /// size from its luma and the chroma sample of its cell, by the contract's matrix in floats. What a decoder
+    /// that hands out RGB would have given the engine. `None` for a case that is colour already.
     pub fn long_way(&self, regions: &dyn Regions) -> Option<Result<(Framed, Region), Unproven>> {
         let to_rgb = self.pixels.yuv()?.to_rgb();
         let [width, height] = self.frame;
@@ -200,7 +232,8 @@ impl Case {
                     stored.copy_from_slice(&[colour[0], colour[1], colour[2], 255]);
                 }
             }
-            let framed = Framed::of(&surface(self.size()?, Pixels::Rgba8), &[Plane { offset: 0, stride }], self.part()?)?;
+            let size = NonZeroU32::new(width).zip(NonZeroU32::new(height)).ok_or(Unproven::Shape)?;
+            let framed = Framed::of(&surface(size, Pixels::Rgba8), &[Plane { offset: 0, stride }], self.part()?)?;
             Ok((framed, region))
         };
         Some(made())

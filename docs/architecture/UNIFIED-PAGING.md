@@ -323,7 +323,16 @@ this branch: mean 0.32 to 0.49 of an 8-bit step, worst 3 to 4, from each side's 
 | 1280x720 to 896x504, bicubic | 0.55 to 0.64 ms | 0.65 to 0.70 ms |
 | 320x240 to 448x336 | 0.29 ms (bicubic) | 0.32 to 0.34 ms (bilinear) |
 
-A turned surface is refused by name until a kernel turns it.
+A turned surface is read turned, never copied upright. The contract's rotation is how the stored surface must be
+turned to be upright (clockwise: at `R90` the stored left edge is the upright top) and a part is fractions of the
+upright surface. Both become three numbers of the resampling kernel: the byte of the part's first sample in the
+upright surface's order, and the signed bytes to the next sample of an upright row and to the next upright row.
+The taps are the upright picture's own, so the same picture stored each way fits to the same bits (and a turned
+packed surface to the engine's own bytes); chroma's half-size samples and its siting, which names a side of the
+stored surface, are flipped with the axis they lie on. A turned frame costs what an upright one does: measured
+on the M5, 2026-12-24, median of 50 beside a serving core, three runs: 613x409 of a 1280x720 screen to 448x308
+in 0.35 ms upright and 0.39 ms stored upside down; a 1280x720 NV12 camera frame to 896x504 in 0.39 to 0.49 ms
+upright and 0.50 ms as a phone held upright stores it (a quarter turn).
 
 Not built: a frame arriving as a device surface (`Backing::Device`, so a camera's or a renderer's texture is the
 block with no copy in; the gain is the copy, since remaking a view per run measured 5 us); the frame's other forms (luminance, edges, flow, a low mip that

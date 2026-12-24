@@ -65,6 +65,11 @@ impl Lattice {
     pub fn whole(samples: std::num::NonZeroU32) -> Self {
         Self { samples, start: 0.0, length: f64::from(samples.get()), shift: 0.0 }
     }
+
+    /// The same part read from the other end, the last sample first: what an axis of a turned surface is.
+    pub fn flipped(self) -> Self {
+        Self { start: f64::from(self.samples.get()) - (self.start + self.length), shift: -self.shift, ..self }
+    }
 }
 
 /// One axis's table: `reach` weights per output sample, and per output sample the first input sample it

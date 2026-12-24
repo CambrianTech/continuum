@@ -1,5 +1,10 @@
 //! What the fit knows of a frame beyond the contract's descriptor: where each plane's rows lie in the frame's
-//! region, and which samples of each plane the part to fit covers.
+//! region, which samples of each plane the part to fit covers, and how a turned surface is walked.
+//!
+//! A [`Rotation`] is how the stored surface must be turned to be upright, clockwise: at `R90` the stored left
+//! edge is the upright top. A part is fractions of the upright surface. Neither moves a byte: the part is found
+//! where the turn puts it ([`Framed::covered`]), and the kernels read it in the upright surface's order
+//! ([`Reads::walk`], [`upright`]).
 
 use std::num::NonZeroU32;
 
@@ -52,8 +57,9 @@ impl Framed {
         Ok(Self { size: surface.size, rotation: surface.rotation, part, layout })
     }
 
-    /// The pixels the part covers: each edge at its nearest pixel boundary, and never less than one pixel. A
-    /// part made from pixel counts over the frame's size comes back as exactly those pixels.
+    /// The stored pixels the part covers. Each edge is taken at its nearest pixel boundary of the upright
+    /// surface, never less than one pixel, so a part made from pixel counts over the upright size is exactly
+    /// those pixels; they are then found where the turn stores them.
     pub(super) fn covered(&self) -> Covered {
         let edges = self.part.edges();
         // an edge is 0 to 1 (`Region::new`), so each product is 0 to the extent
@@ -63,12 +69,83 @@ impl Framed {
             let until = at(high, extent).max(from + 1);
             (from, NonZeroU32::MIN.saturating_add(until - from - 1))
         };
-        let ((left, width), (top, height)) = (span(edges.left, edges.right, self.size.0), span(edges.top, edges.bottom, self.size.1));
-        Covered { left, top, width, height }
+        let (stored_wide, stored_tall) = self.size;
+        let (wide, tall) = match self.rotation {
+            Rotation::R0 | Rotation::R180 => (stored_wide, stored_tall),
+            Rotation::R90 | Rotation::R270 => (stored_tall, stored_wide),
+        };
+        let ((left, width), (top, height)) = (span(edges.left, edges.right, wide), span(edges.top, edges.bottom, tall));
+        // a span ends inside its extent, so what lies past it is not negative
+        let past = |extent: NonZeroU32, from: u32, length: NonZeroU32| extent.get() - from - length.get();
+        match self.rotation {
+            Rotation::R0 => Covered { left, top, width, height },
+            Rotation::R90 => Covered { left: top, top: past(stored_tall, left, width), width: height, height: width },
+            Rotation::R180 => Covered { left: past(stored_wide, left, width), top: past(stored_tall, top, height), width, height },
+            Rotation::R270 => Covered { left: past(stored_wide, top, height), top: left, width: height, height: width },
+        }
     }
 }
 
-/// A part of a frame in its own pixels, from its top left.
+/// The part of one plane a kernel reads, in the plane's own samples as stored, and the turn it is read by.
+pub(super) struct Reads {
+    pub plane: Plane,
+    pub turn: Rotation,
+    pub left: u32,
+    pub top: u32,
+    /// Bytes per pixel, and where red, green and blue are in one.
+    pub pixel: u32,
+    pub order: [u32; 3],
+    pub samples: NonZeroU32,
+    pub rows: NonZeroU32,
+}
+
+/// How a kernel walks a plane's part in the upright surface's order: the byte of its first sample, the bytes
+/// from one sample to the next along an upright row and from one upright row to the next, and how many
+/// upright rows there are. A turn is these numbers, so a turned surface costs what an upright one does.
+pub(super) struct Walk {
+    pub origin: u32,
+    pub along: i32,
+    pub next: i32,
+    pub rows: NonZeroU32,
+}
+
+impl Reads {
+    pub(super) fn walk(&self) -> Result<Walk, FitRefused> {
+        let (pixel, stride) = (i64::from(self.pixel), i64::from(self.plane.stride.get()));
+        let (left, right) = (i64::from(self.left), i64::from(self.left) + i64::from(self.samples.get()) - 1);
+        let (top, bottom) = (i64::from(self.top), i64::from(self.top) + i64::from(self.rows.get()) - 1);
+        let at = |row: i64, column: i64| i64::from(self.plane.offset) + row * stride + column * pixel;
+        // the upright top left is the stored corner the turn brings there; upright rows run from it
+        let (origin, along, next, rows) = match self.turn {
+            Rotation::R0 => (at(top, left), pixel, stride, self.rows),
+            Rotation::R90 => (at(bottom, left), -stride, pixel, self.samples),
+            Rotation::R180 => (at(bottom, right), -pixel, -stride, self.rows),
+            Rotation::R270 => (at(top, right), stride, -pixel, self.samples),
+        };
+        let step = |bytes: i64| i32::try_from(bytes).map_err(|_| FitRefused::TooLarge);
+        Ok(Walk { origin: u32::try_from(origin).map_err(|_| FitRefused::TooLarge)?, along: step(along)?, next: step(next)?, rows })
+    }
+
+    /// The bytes of the frame's region it reads up to: its last row ends where its part does, not at the stride.
+    pub(super) fn until(&self) -> u64 {
+        let last_row = u64::from(self.top) + u64::from(self.rows.get()) - 1;
+        let row_end = (u64::from(self.left) + u64::from(self.samples.get())) * u64::from(self.pixel);
+        u64::from(self.plane.offset) + last_row * u64::from(self.plane.stride.get()) + row_end
+    }
+}
+
+/// A plane's stored axes as the upright surface reads them: along its rows, then down them. A quarter turn
+/// swaps the axes, and an axis the turn reads backwards is its lattice flipped.
+pub(super) fn upright(turn: Rotation, across: Lattice, down: Lattice) -> (Lattice, Lattice) {
+    match turn {
+        Rotation::R0 => (across, down),
+        Rotation::R90 => (down.flipped(), across),
+        Rotation::R180 => (across.flipped(), down.flipped()),
+        Rotation::R270 => (down, across.flipped()),
+    }
+}
+
+/// A part of a frame in its stored pixels, from the stored top left.
 pub(super) struct Covered {
     pub left: u32,
     pub top: u32,
@@ -84,7 +161,7 @@ pub(super) fn halved(from: u32, length: NonZeroU32, shift: f64) -> (u32, Lattice
     (first, lattice)
 }
 
-/// Where a chroma sample sits off the centre of its cell, across and down, in chroma samples. A cell is two
+/// Where a chroma sample sits off the centre of its cell, across and down the stored surface, in chroma samples. A cell is two
 /// luma samples wide: one sited on the left luma column sits a quarter of a cell left of its centre.
 pub(super) fn sited(siting: Siting) -> (f64, f64) {
     match siting {
