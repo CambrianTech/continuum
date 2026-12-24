@@ -117,10 +117,12 @@ fn to_axis(samples: usize) -> Result<NonZeroU32, LumaRefused> {
 fn level(range: Range) -> [u8; 256] {
     let mut level = [0u8; 256];
     for (sample, full) in level.iter_mut().enumerate() {
-        *full = match range {
-            Range::Full => sample as u8, // 0..256
-            // rounded, clamped at both ends: (sample - 16) * 255 / 219
-            Range::Limited => ((sample.saturating_sub(16) * 255 + 109) / 219).min(255) as u8,
+        *full = match (range, sample) {
+            (Range::Full, _) => sample as u8, // 0..256
+            (Range::Limited, ..=16) => 0,
+            (Range::Limited, 235..) => 255,
+            // rounded: (sample - 16) * 255 / 219, at most 254 below 235
+            (Range::Limited, _) => (((sample - 16) * 255 + 109) / 219) as u8,
         };
     }
     level
@@ -172,25 +174,37 @@ mod tests {
         NonZeroU32::new(v).unwrap_or(NonZeroU32::MIN)
     }
 
-    fn from(wide: u32, tall: u32, stride: u32, turn: Rotation, range: Range) -> LumaFrom {
-        LumaFrom { size: (n(wide), n(tall)), stride: n(stride), turn, range }
+    /// A stored plane's shape: its samples and the bytes from one row to the next.
+    #[derive(Clone, Copy)]
+    struct Stored {
+        wide: usize,
+        tall: usize,
+        stride: usize,
     }
 
-    /// A plane with no two neighbours alike, rows padded to `stride` with a value a correct read never sees.
-    fn plane(wide: usize, tall: usize, stride: usize) -> Vec<u8> {
-        let mut y = vec![255u8; tall * stride];
-        for row in 0..tall {
-            for column in 0..wide {
-                y[row * stride + column] = ((row * 37 + column * 11 + (row * column) % 7) % 200) as u8;
-            }
+    impl Stored {
+        fn from(self, turn: Rotation, range: Range) -> LumaFrom {
+            LumaFrom { size: (n(self.wide as u32), n(self.tall as u32)), stride: n(self.stride as u32), turn, range }
         }
-        y
+
+        /// A plane with no two neighbours alike, rows padded to the stride with a value a correct read never sees.
+        fn plane(self) -> Vec<u8> {
+            let mut y = vec![255u8; self.tall * self.stride];
+            for (row, bytes) in y.chunks_exact_mut(self.stride).enumerate() {
+                for (column, sample) in bytes[..self.wide].iter_mut().enumerate() {
+                    *sample = ((row * 37 + column * 11 + (row * column) % 7) % 200) as u8;
+                }
+            }
+            y
+        }
     }
 
     fn reduced(from: LumaFrom, to: (u32, u32), y: &[u8]) -> Vec<u8> {
-        let mut plan = LumaPlan::new(from, (n(to.0), n(to.1))).expect("test: plan");
+        let mut plan = LumaPlan::new(from, (n(to.0), n(to.1))).unwrap_or_else(|refused| panic!("test: plan refused: {refused}"));
         let mut into = vec![0u8; plan.writes()];
-        reduce(&mut plan, y, &mut into).expect("test: reduce");
+        if let Err(refused) = reduce(&mut plan, y, &mut into) {
+            panic!("test: reduce refused: {refused}");
+        }
         into
     }
 
@@ -198,9 +212,10 @@ mod tests {
     // ratio every output sample must be the rounded mean of exactly its own block (rows first, then columns).
     #[test]
     fn at_a_whole_ratio_each_sample_is_the_mean_of_its_own_block() {
-        let (wide, tall, stride, by) = (64usize, 48usize, 80usize, 8usize);
-        let y = plane(wide, tall, stride);
-        let got = reduced(from(64, 48, 80, Rotation::R0, Range::Full), (8, 6), &y);
+        let stored = Stored { wide: 64, tall: 48, stride: 80 };
+        let (Stored { wide, tall, stride }, by) = (stored, 8usize);
+        let y = stored.plane();
+        let got = reduced(stored.from(Rotation::R0, Range::Full), (8, 6), &y);
         let mean = |sum: usize| ((sum * 2 + by) / (by * 2)) as u8;
         for row in 0..tall / by {
             for column in 0..wide / by {
@@ -215,14 +230,16 @@ mod tests {
     #[test]
     fn a_turned_plane_reduces_to_the_upright_pictures_bytes() {
         let (wide, tall) = (48usize, 32usize);
-        let upright = plane(wide, tall, wide);
-        let expected = reduced(from(48, 32, 48, Rotation::R0, Range::Full), (12, 8), &upright);
+        let whole = Stored { wide, tall, stride: wide };
+        let upright = whole.plane();
+        let expected = reduced(whole.from(Rotation::R0, Range::Full), (12, 8), &upright);
         // where the upright sample (x, y) is stored, and the stored size, for each turn (fit/frame.rs)
-        type Stored = fn(usize, usize, usize, usize) -> (usize, usize);
-        let turns: [(Rotation, bool, Stored); 3] = [
-            (Rotation::R90, true, |x, y, _, tall_stored| (y, tall_stored - 1 - x)),
-            (Rotation::R180, false, |x, y, wide_stored, tall_stored| (wide_stored - 1 - x, tall_stored - 1 - y)),
-            (Rotation::R270, true, |x, y, wide_stored, _| (wide_stored - 1 - y, x)),
+        // (upright x, upright y) and the stored (width, height) to the stored (x, y)
+        type Place = fn((usize, usize), (usize, usize)) -> (usize, usize);
+        let turns: [(Rotation, bool, Place); 3] = [
+            (Rotation::R90, true, |(x, y), (_, tall_stored)| (y, tall_stored - 1 - x)),
+            (Rotation::R180, false, |(x, y), (wide_stored, tall_stored)| (wide_stored - 1 - x, tall_stored - 1 - y)),
+            (Rotation::R270, true, |(x, y), (wide_stored, _)| (wide_stored - 1 - y, x)),
         ];
         for (turn, quarter, stored_at) in turns {
             let (wide_stored, tall_stored) = if quarter { (tall, wide) } else { (wide, tall) };
@@ -230,11 +247,11 @@ mod tests {
             let mut stored = vec![255u8; tall_stored * stride];
             for y in 0..tall {
                 for x in 0..wide {
-                    let (xs, ys) = stored_at(x, y, wide_stored, tall_stored);
+                    let (xs, ys) = stored_at((x, y), (wide_stored, tall_stored));
                     stored[ys * stride + xs] = upright[y * wide + x];
                 }
             }
-            let got = reduced(from(wide_stored as u32, tall_stored as u32, stride as u32, turn, Range::Full), (12, 8), &stored);
+            let got = reduced(Stored { wide: wide_stored, tall: tall_stored, stride }.from(turn, Range::Full), (12, 8), &stored);
             assert_eq!(got, expected, "{turn:?}");
         }
     }
@@ -243,24 +260,26 @@ mod tests {
     // darkening a flat picture (weights that do not sum to one).
     #[test]
     fn limited_range_spreads_to_full_and_a_flat_plane_stays_flat() {
+        const FLAT: Stored = Stored { wide: 100, tall: 70, stride: 100 };
         for (stored, full) in [(16u8, 0u8), (235, 255), (0, 0), (255, 255), (126, 128)] {
             let y = vec![stored; 100 * 70];
-            let got = reduced(from(100, 70, 100, Rotation::R0, Range::Limited), (33, 20), &y);
+            let got = reduced(FLAT.from(Rotation::R0, Range::Limited), (33, 20), &y);
             assert!(got.iter().all(|sample| *sample == full), "limited {stored} is full {full}, got {:?}", &got[..4]);
         }
-        let got = reduced(from(100, 70, 100, Rotation::R270, Range::Full), (20, 33), &vec![77u8; 100 * 70]);
+        let got = reduced(FLAT.from(Rotation::R270, Range::Full), (20, 33), &vec![77u8; 100 * 70]);
         assert!(got.iter().all(|sample| *sample == 77));
     }
 
     // what this catches: a short plane or a wrong destination read or written past its end instead of refused.
     #[test]
     fn a_short_plane_and_a_wrong_destination_are_refused_by_length() {
-        let mut plan = LumaPlan::new(from(64, 48, 80, Rotation::R0, Range::Full), (n(8), n(6))).expect("test: plan");
+        let padded = Stored { wide: 64, tall: 48, stride: 80 };
+        let Ok(mut plan) = LumaPlan::new(padded.from(Rotation::R0, Range::Full), (n(8), n(6))) else { panic!("test: plan refused") };
         assert_eq!(plan.reads(), 47 * 80 + 64);
         let (y, mut into) = (vec![0u8; plan.reads()], vec![0u8; 48]);
         assert_eq!(reduce(&mut plan, &y[..y.len() - 1], &mut into), Err(LumaRefused::YShort { holds: y.len() - 1, reads: y.len() }));
         assert_eq!(reduce(&mut plan, &y, &mut into[..47]), Err(LumaRefused::IntoLen { holds: 47, writes: 48 }));
         assert_eq!(reduce(&mut plan, &y, &mut into), Ok(()));
-        assert_eq!(LumaPlan::new(from(64, 48, 63, Rotation::R0, Range::Full), (n(8), n(6))).err(), Some(LumaRefused::StrideShort { stride: 63, width: 64 }));
+        assert_eq!(LumaPlan::new(Stored { stride: 63, ..padded }.from(Rotation::R0, Range::Full), (n(8), n(6))).err(), Some(LumaRefused::StrideShort { stride: 63, width: 64 }));
     }
 }

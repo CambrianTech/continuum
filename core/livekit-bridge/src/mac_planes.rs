@@ -198,8 +198,24 @@ mod tests {
         static kCFTypeDictionaryValueCallBacks: c_void;
     }
 
+    /// The pixel buffer a test asks for.
+    #[derive(Clone, Copy)]
+    struct Asked {
+        wide: usize,
+        tall: usize,
+        format: u32,
+    }
+
+    /// One byte of a plane.
+    #[derive(Clone, Copy)]
+    struct At {
+        plane: usize,
+        row: usize,
+        column: usize,
+    }
+
     /// A real pixel buffer backed by an IOSurface, as a hardware decoder hands one over.
-    fn surface(wide: usize, tall: usize, format: u32) -> *mut c_void {
+    fn surface(Asked { wide, tall, format }: Asked) -> *mut c_void {
         unsafe {
             let calls = (std::ptr::addr_of!(kCFTypeDictionaryKeyCallBacks).cast::<c_void>(), std::ptr::addr_of!(kCFTypeDictionaryValueCallBacks).cast::<c_void>());
             let empty = CFDictionaryCreate(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, calls.0, calls.1);
@@ -214,8 +230,8 @@ mod tests {
         }
     }
 
-    /// Write `value(plane, row, column)` into every byte of both planes through a writing lock.
-    fn fill(pixels: *mut c_void, value: fn(usize, usize, usize) -> u8) {
+    /// Write `value` of its place into every byte of both planes through a writing lock.
+    fn fill(pixels: *mut c_void, value: fn(At) -> u8) {
         unsafe {
             assert_eq!(CVPixelBufferLockBaseAddress(pixels, 0), 0);
             for plane in 0..2 {
@@ -223,7 +239,7 @@ mod tests {
                 let row_bytes = CVPixelBufferGetWidthOfPlane(pixels, plane) * (plane + 1);
                 for row in 0..CVPixelBufferGetHeightOfPlane(pixels, plane) {
                     for column in 0..row_bytes {
-                        *base.add(row * stride + column) = value(plane, row, column);
+                        *base.add(row * stride + column) = value(At { plane, row, column });
                     }
                 }
             }
@@ -236,9 +252,9 @@ mod tests {
     // slices must end at the last row's samples, and the facts must be the buffer's own.
     #[test]
     fn a_surface_backed_frames_planes_are_read_where_they_lie() {
-        let value: fn(usize, usize, usize) -> u8 = |plane, row, column| (plane * 101 + row * 7 + column * 3) as u8;
+        let value: fn(At) -> u8 = |At { plane, row, column }| (plane * 101 + row * 7 + column * 3) as u8;
         for (format, range) in [(NV12_LIMITED, Range::Limited), (NV12_FULL, Range::Full)] {
-            let pixels = surface(322, 182, format);
+            let pixels = surface(Asked { wide: 322, tall: 182, format });
             fill(pixels, value);
             unsafe { CVBufferSetAttachment(pixels, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, 1) };
             let seen = unsafe {
@@ -249,10 +265,10 @@ mod tests {
                     assert_eq!(planes.y.len(), 181 * planes.y_stride + 322);
                     assert_eq!(planes.cbcr.len(), 90 * planes.cbcr_stride + 322);
                     for (row, column) in [(0, 0), (0, 321), (91, 160), (181, 0), (181, 321)] {
-                        assert_eq!(planes.y[row * planes.y_stride + column], value(0, row, column), "luma {row},{column}");
+                        assert_eq!(planes.y[row * planes.y_stride + column], value(At { plane: 0, row, column }), "luma {row},{column}");
                     }
                     for (row, column) in [(0, 0), (0, 321), (45, 160), (90, 321)] {
-                        assert_eq!(planes.cbcr[row * planes.cbcr_stride + column], value(1, row, column), "chroma {row},{column}");
+                        assert_eq!(planes.cbcr[row * planes.cbcr_stride + column], value(At { plane: 1, row, column }), "chroma {row},{column}");
                     }
                     planes.y.len()
                 })
@@ -266,11 +282,11 @@ mod tests {
     // format this module cannot read, or no buffer at all, lent as planes instead of refused by name.
     #[test]
     fn an_unstated_matrix_is_marked_and_other_buffers_are_refused() {
-        let pixels = surface(64, 48, NV12_LIMITED);
+        let pixels = surface(Asked { wide: 64, tall: 48, format: NV12_LIMITED });
         let yuv = unsafe { planes_of(pixels, |planes| planes.yuv) };
         assert_eq!(yuv.ok().map(|yuv| (yuv.matrix, yuv.stated)), Some((Matrix::Bt601, Stated::CodecDefault)));
         unsafe { CFRelease(pixels) };
-        let bgra = surface(64, 48, u32::from_be_bytes(*b"BGRA"));
+        let bgra = surface(Asked { wide: 64, tall: 48, format: u32::from_be_bytes(*b"BGRA") });
         assert_eq!(unsafe { planes_of(bgra, |_| ()) }.err(), Some(PlanesRefused::Format(u32::from_be_bytes(*b"BGRA"))));
         unsafe { CFRelease(bgra) };
         assert_eq!(unsafe { planes_of(std::ptr::null_mut(), |_| ()) }.err(), Some(PlanesRefused::NotNative));
