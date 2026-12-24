@@ -399,6 +399,13 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub persona_id: Option<String>,
+    /// The external session this call continues (DRIVER-GATEWAY.md, "G2"): set only by the gateway, in process, once
+    /// a caller presented a session it is authorized for. Never read from a wire, so no remote body can name one; and
+    /// never beside `persona_id`, which a turn of a resident's carries (the engine refuses the pair).
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub external: Option<continuum_base::external_session::ExternalKey>,
     /// The bound this turn is owed on the wire, sized from the MEASURED work: the mind's
     /// expected occupancy (the uncached prompt at the box's measured prefill rate plus
     /// her last output at its decode rate) with headroom — `inference::turn_bound`.
@@ -444,6 +451,7 @@ impl TextGenerationRequest {
             room_id: None,
             purpose: None,
             persona_id: None,
+            external: None,
             turn_bound: None,
         }
     }

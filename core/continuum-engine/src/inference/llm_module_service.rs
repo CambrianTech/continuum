@@ -410,6 +410,7 @@ pub(super) async fn run_adapter_inference(
         fresh: None,
         tool_choice: None,
         response_format: None,
+        external: None,
         active_adapters: None,
         request_id: request.request_id,
         user_id: None,

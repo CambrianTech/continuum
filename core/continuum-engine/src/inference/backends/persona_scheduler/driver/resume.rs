@@ -58,6 +58,7 @@ impl Driver<'_, '_> {
         }
         her.parts_mut().genome = basis.applied(match turn.tenure() {
             Tenure::OneOff => basis::Holder::OneOff,
+            Tenure::External => basis::Holder::External,
             Tenure::Resident => basis::Holder::Resident(turn.id.0),
         });
         turn.spent.reused = from;

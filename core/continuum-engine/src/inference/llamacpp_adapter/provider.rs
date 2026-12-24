@@ -129,6 +129,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             room_id: None,
             purpose: Some("warmup".to_string()),
             persona_id: None,
+            external: None,
             turn_bound: None,
         };
         // A warm-up decode states no think term: the model's own default, as it always ran.
@@ -443,7 +444,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
-        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref()).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
+        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref(), request.external).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the

@@ -28,7 +28,7 @@ impl Driver<'_, '_> {
             request: turn.req.request,
             served: crate::inference::engine_turn::Served {
                 persona: turn.id.0,
-                one_off: turn.tenure() == Tenure::OneOff,
+                one_off: !turn.tenure().resident(),
                 prompt_tokens: turn.prompt.len() as u64,
                 reused_tokens: turn.spent.reused as u64,
                 shared_prefix_tokens: turn.spent.shared_prefix_tokens as u64,

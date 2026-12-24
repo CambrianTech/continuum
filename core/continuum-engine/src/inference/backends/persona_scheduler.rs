@@ -388,6 +388,17 @@ fn engine_started(engine: tokio::sync::mpsc::WeakUnboundedSender<Submission>) {
     ENGINES.started(engine);
 }
 
+#[cfg(test)]
+pub(in crate::inference::backends) use driver::limit_parked_room;
+
+/// Returns once every engine this process spawned and has since let go of has left: its contexts are freed and its
+/// store is released. A test that loaded a model waits here before it returns, because a process that exits while an
+/// engine thread is still freeing its context ends on a bus error in the backend's own shutdown.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn engines_left() -> Result<(), LastEnginePanicked> {
+    ENGINES.begin().after_leaving_engines()
+}
+
 /// What a stop's report adds about its turns' records: nothing when processed with no failed write.
 fn records_note(records: Records) -> String {
     match records {

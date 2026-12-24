@@ -8,7 +8,7 @@ description = "The persona engine's residency tier over the fork's native person
 metal = ["llama/metal"]
 # The raw-context accessor custody replays need to put foreign state on a stream. Never on the
 # production path.
-test-fixtures = []
+test-fixtures = ["dep:tokio"]
 
 [[example]]
 name = "persona_switch"
@@ -31,6 +31,7 @@ name = "checkpoint_handoff"
 required-features = ["test-fixtures"]
 
 [dependencies]
+tokio = { workspace = true, optional = true } # test-fixtures only: the channel a test hears capped relief on (kv_pager/limit.rs)
 continuum-base = { workspace = true } # probe!: a refused decode reports what the engine held
 continuum-persona-engine = { workspace = true }
 llama = { workspace = true }

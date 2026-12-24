@@ -138,11 +138,119 @@
         // the order the two completion events arrive in, never a stopwatch
         let finished = std::sync::atomic::AtomicU8::new(0);
         let rank = || finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let (long, short) = tokio::join!(async { (long.collect().await, rank()) }, async { (short.collect().await, rank()) });
+        let (long, short) = tokio::join!(async { (answered(long, "the long turn").await, rank()) }, async { (answered(short, "the short turn").await, rank()) });
         let ((long_answer, long_rank), (short_answer, short_rank)) = (long, short);
-        let (long_answer, short_answer) = (long_answer.expect("test: the long turn answers"), short_answer.expect("test: the short turn answers")); // expect: the test's own precondition
         eprintln!("long: {} tokens in {:?} (engine); short: {} tokens in {:?} (engine); finished first: {}", long_answer.facts.generated, long_answer.facts.elapsed, short_answer.facts.generated, short_answer.facts.elapsed, if short_rank < long_rank { "short" } else { "long" });
         assert!(short_rank < long_rank, "the short turn finished while the long one still decoded");
+    }
+
+    /// A turn's whole answer, or the test ends: every engine test here waits on a turn this way.
+    async fn answered(turn: super::TurnAnswer, what: &str) -> super::Answer {
+        match turn.collect().await {
+            Ok(answer) => answer,
+            Err(refused) => panic!("test: {what} did not answer: {refused}"), // the test's own precondition
+        }
+    }
+
+    // what this catches (DRIVER-GATEWAY.md "G2: an external session"): an external session's context dropped at the
+    // end of each call, so a driver that resends its conversation prefills all of it every time (the report agent on
+    // the M5, 2026-12-23: eight calls, zero reused tokens); a session reached by another principal using the same
+    // label; and a second call arriving while the first still runs writing over the first's context.
+    //     cargo test -p continuum-engine --features llama/metal --lib an_external_session -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a small chat GGUF: CONTINUUM_TEST_MODEL, or ~/.continuum/models/validators/qwen35-0.8b.gguf; run explicitly"]
+    async fn an_external_session_keeps_its_context_between_calls_and_only_for_its_own_key() {
+        use crate::inference::backends::persona_scheduler::TurnStream;
+        use continuum_base::external_session::{ExternalKey, Principal, SessionId};
+        let default = || dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"); // expect: the test's own precondition
+        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(default, std::path::PathBuf::from);
+        if !path.exists() {
+            eprintln!("SKIPPED: {} not present", path.display());
+            return;
+        }
+        // the engine keeps minds' blocks in the node's registered persona-blocks directory and refuses to start without
+        // one: this process registers a directory of its own, never the live node's
+        // kept, not removed at the test's end: the engine's thread outlives this function with the blocks mapped, and
+        // removing mapped files under it ends the process on a bus error; the OS clears its temporary directory
+        let home = tempfile::tempdir().expect("test: a directory").keep(); // expect: the test's own precondition
+        let blocks = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("persona-blocks", home);
+        continuum_kernel::system_resources::disk_reporters::install_tracked_dirs(vec![blocks]).await.expect("test: this process registers its own block directory"); // expect: the test's own precondition
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
+        let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(4096).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
+        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
+        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
+        let call = |stream: TurnStream, text: &'static str, tokens: usize| {
+            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            backend.submit_for_persona(allocation, stream, prompt, tokens, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
+        };
+        const HEAD: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\n";
+        const NEXT: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\nNoted.<|im_end|>\n<|im_start|>user\nNow give the tonnes per productive hour.<|im_end|>\n<|im_start|>assistant\n";
+        const CHANGED: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\nNoted.<|im_end|>\n<|im_start|>user\nWhich section mentions the conveyor? Answer with the section number only.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+        let (issuer, other) = (Principal::from_digest([1; 32]), Principal::from_digest([2; 32]));
+        let label = SessionId::from_digest([9; 32]);
+        let (session, same_label_elsewhere) = (TurnStream::External(ExternalKey::of(&issuer, &label)), TurnStream::External(ExternalKey::of(&other, &label)));
+
+        let first = answered(call(session, HEAD, 8), "the first call").await;
+        assert_eq!(first.facts.reused_tokens, 0, "a session's first call is a measured cold start");
+        let second = answered(call(session, NEXT, 8), "the second call").await;
+        eprintln!("first: prompt {} reused {}; second: prompt {} reused {}", first.facts.prompt_tokens, first.facts.reused_tokens, second.facts.prompt_tokens, second.facts.reused_tokens);
+        assert!(second.facts.reused_tokens > 0, "its next call prefills only past what the session already holds");
+        assert!(second.facts.reused_tokens <= first.facts.prompt_tokens, "and never claims more than the two prompts share");
+
+        let stranger = answered(call(same_label_elsewhere, NEXT, 8), "the other principal's call").await;
+        assert_eq!(stranger.facts.reused_tokens, 0, "the same label from another principal is another session: nothing of ours reaches it");
+
+        // one writer: a call that arrives while the session's own call is running runs beside it, cold, and the session
+        // is still whole for the call after both
+        let mut long = call(session, NEXT, 96);
+        long.until_first_token().await;
+        let overlapping = answered(call(session, NEXT, 8), "the overlapping call").await;
+        assert_eq!(overlapping.facts.reused_tokens, 0, "the overlapping call does not continue or write the session it overlaps");
+        answered(long, "the long call").await;
+        let after = answered(call(session, NEXT, 8), "the call after").await;
+        assert!(after.facts.reused_tokens >= second.facts.reused_tokens, "the session kept what its own call wrote: {} reused", after.facts.reused_tokens);
+
+        // a caller that goes away mid-answer: its turn ends at the engine's own next step, never by the session being
+        // torn from under it, and the session is whole for the calls after
+        let mut abandoned = call(session, NEXT, 96);
+        abandoned.until_first_token().await;
+        drop(abandoned);
+        answered(call(session, NEXT, 8), "the call beside the abandoned one").await;
+        let resumed = answered(call(session, NEXT, 8), "the call after the abandoned one").await;
+        assert!(resumed.facts.reused_tokens >= second.facts.reused_tokens, "an abandoned call leaves the session resumable: {} reused", resumed.facts.reused_tokens);
+
+        // memory pressure: with the room the pager plans parked minds into capped to nothing, the idle session's pages
+        // are let go by the pager's own relief (read back from the fork, never the plan). Nothing of hers is deleted,
+        // so with the cap lifted her next call still resumes, and a principal never seen starts cold.
+        // the mind last on the Core stays bound, and a bound mind is never let go: another session's call parks ours
+        answered(call(same_label_elsewhere, NEXT, 8), "the call that takes the Core").await;
+        let hers = continuum_persona_engine::persona::PersonaId(ExternalKey::of(&issuer, &label).id());
+        let (said, mut relieved) = tokio::sync::mpsc::unbounded_channel();
+        assert!(crate::inference::backends::persona_scheduler::limit_parked_room(&tokio::runtime::Handle::current(), Some((0, said))), "the node's pager runs here");
+        let pass = relieved.recv().await.expect("test: the pager says its capped pass"); // expect: the test's own precondition
+        eprintln!("capped pass: {pass:?}");
+        let continuum_persona_llama::kv_pager::Relieved::Measured { let_go } = pass else { panic!("test: this device views minds' pages, so relief measures") }; // the test's own precondition
+        let gave = let_go.iter().find(|(mind, _)| *mind == hers).map(|(_, bytes)| *bytes);
+        assert!(gave.is_some_and(|bytes| bytes > 0), "the idle session's pages were actually let go: {let_go:?}");
+        assert!(crate::inference::backends::persona_scheduler::limit_parked_room(&tokio::runtime::Handle::current(), None));
+        // reuse alone cannot catch a stale answer: the call after eviction asks something new after the shared prefix,
+        // greedy, and must write exactly what a caller with nothing held writes for the same prompt
+        let exact = |stream: TurnStream| {
+            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler"); // expect: the test's own precondition
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text: CHANGED, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            backend.submit_for_persona(allocation, stream, prompt, 16, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
+        };
+        let evicted = answered(exact(session), "the call after eviction").await;
+        let cold = answered(exact(TurnStream::External(ExternalKey::of(&Principal::from_digest([3; 32]), &label))), "a principal never seen").await;
+        eprintln!("after eviction: prompt {} reused {}; cold: reused {}; wrote {:?}", evicted.facts.prompt_tokens, evicted.facts.reused_tokens, cold.facts.reused_tokens, evicted.text);
+        assert_eq!(cold.facts.reused_tokens, 0, "eviction and return leave callers apart");
+        assert!(evicted.facts.reused_tokens > 0, "an evicted session still resumes from what it holds");
+        assert!(evicted.facts.prompt_tokens - evicted.facts.reused_tokens > 1, "and prefills the new tail: {} of {}", evicted.facts.reused_tokens, evicted.facts.prompt_tokens);
+        assert_eq!(evicted.ids, cold.ids, "what it writes from evicted-and-returned pages is what a cold caller writes");
+        drop(started);
+        drop(backend);
+        crate::inference::backends::persona_scheduler::engines_left().expect("test: the engine left cleanly"); // expect: the test's own precondition
     }
 
     /// L2's validator (IN-PROCESS-LEARNING.md): a resident learns between her turns through the

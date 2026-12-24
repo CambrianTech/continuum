@@ -30,6 +30,17 @@ pub(super) enum Seen {
     Waiting { unserved: Measured<u64>, slack: Slack },
     /// Off it: her hosting ended or she has nothing to do; her pages are the first to go.
     Off,
+    IdleExternal,
+}
+
+impl Seen {
+    pub(super) fn parked(demand: Option<Self>, standing: super::Standing) -> Self {
+        match (demand, standing) {
+            (Some(active @ Self::Waiting { .. }), _) => active,
+            (_, super::Standing::Resident) => Self::Off,
+            (_, super::Standing::External) => Self::IdleExternal,
+        }
+    }
 }
 
 /// Her expected reuse, most first. Frames since she stepped are her reuse: the Core visits minds in turn, so the mind it
@@ -51,6 +62,7 @@ pub(super) fn ranked(seen: &HashMap<PersonaId, Seen>) -> Vec<PersonaId> {
             None => (0, 0, Some(slack), mind), // no mind measured yet: every one is equally unknown, and slack orders them
         },
         Seen::Off => (1, 0, None, mind),
+        Seen::IdleExternal => (2, 0, None, mind),
     }).collect(); // cold: the sort key per parked mind, once a relief pass on the pager's worker
     minds.sort_by_key(|&(off, frames, slack, mind)| (off, frames, slack, mind.0));
     minds.into_iter().map(|(_, _, _, mind)| mind).collect() // cold: the ranked minds, once a relief pass
@@ -251,6 +263,23 @@ mod tests {
         let order = ranked(&seen);
         let at = |m| order.iter().position(|x| *x == m);
         assert!(at(served) < at(new) && at(new) < at(long) && at(long) < at(off), "{order:?}");
+    }
+
+    #[test]
+    fn only_idle_external_pages_yield_before_a_parked_resident() {
+        use super::super::Standing;
+        let (active, resident, idle) = (mind(), mind(), mind());
+        let seen = HashMap::from([
+            (active, Seen::parked(Some(waiting(10)), Standing::External)),
+            (resident, Seen::parked(None, Standing::Resident)),
+            (idle, Seen::parked(None, Standing::External)),
+        ]);
+        let order = ranked(&seen);
+        assert_eq!(order, vec![active, resident, idle]);
+        let held = HashMap::from([(active, pages(1, GB, true)), (resident, pages(1, GB, true)), (idle, pages(1, GB, true))]);
+        let relief = plan(&slots(&order, &held), 2 * GB);
+        assert_eq!(relief.let_go, HashMap::from([(idle, vec![PageRun { first: 0, count: 1 }])]));
+        assert!(plan(&slots(&order, &held), 3 * GB).let_go.is_empty());
     }
 
     // what this catches: an ask smaller than one page letting a page go (and a 0.9-3.3 GB mind before pages, 12-17)
