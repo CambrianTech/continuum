@@ -401,4 +401,4 @@ pub use platform::{
 // The Windows scheduler boundary fns: consumed by continuum-cli-lifecycle's maintenance tree
 // under the same cfg — they exist only where Task Scheduler does.
 #[cfg(windows)]
-pub use windows::{caller_sid, powershell, run_installer_script, task_report};
+pub use windows::{caller_sid, powershell, powershell_checked, run_installer_script, task_report, PowershellFailure};

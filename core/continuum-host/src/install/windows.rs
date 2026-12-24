@@ -39,10 +39,40 @@ pub fn is_elevated() -> bool {
 /// its own wall and the runner applies it once (card 77ec829d review item 4, Fable): a probe's
 /// thirty seconds and an install's ten minutes are different facts. `kill_on_drop` still bounds
 /// a dropped future; on expiry the child is killed and the wait ends with the timeout's word.
-pub async fn powershell(script: &str, limit: std::time::Duration) -> Result<String, String> {
+/// What the runner could not do, as facts rather than prose. Each caller renders these into its own
+/// words: install's below keeps today's verbatim for its existing callers; the teardown adapter
+/// classifies them into ConsentOutcome at the seam that saw the output (card db28fd39 review).
+#[derive(Debug)]
+pub enum PowershellFailure {
+    /// SystemRoot is unset — the shell's own directory cannot be named.
+    NoSystemRoot,
+    /// The child could not be spawned at all; the OS cause travels typed.
+    SpawnFailed(std::io::Error),
+    /// The stated wall passed before the child exited (kill_on_drop has killed it by now).
+    TimedOut,
+    /// Ran and exited non-zero: the exit code and its stderr are the facts.
+    ExitedNonZero { code: u32, stderr: String },
+}
+
+/// The seam's own words for its own failure, beside the type (the ArmError posture): install's
+/// wrapper renders these verbatim for its existing callers; teardown classifies the facts and never
+/// needs the prose.
+impl std::fmt::Display for PowershellFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSystemRoot => write!(f, "SystemRoot is unset"),
+            Self::SpawnFailed(cause) => write!(f, "cannot invoke Task Scheduler: {cause}"),
+            Self::TimedOut => write!(f, "Task Scheduler operation timed out"),
+            Self::ExitedNonZero { stderr, .. } => write!(f, "Task Scheduler operation failed: {}", plain_stderr(stderr)),
+        }
+    }
+}
+
+/// Run a script through Windows PowerShell 5.1 and answer with its stdout, or WHY it could not run.
+pub async fn powershell_checked(script: &str, limit: std::time::Duration) -> Result<String, PowershellFailure> {
     use base64::Engine;
     use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unset")?;
+    let root = std::env::var_os("SystemRoot").ok_or(PowershellFailure::NoSystemRoot)?;
     let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes); // -EncodedCommand is UTF-16LE base64 at this process boundary
@@ -60,17 +90,31 @@ pub async fn powershell(script: &str, limit: std::time::Duration) -> Result<Stri
     command.kill_on_drop(true);
     // The caller states its own wall and the runner applies it once (card 77ec829d review):
     // a probe's thirty seconds and an install's ten minutes are different facts.
-    let output = tokio::time::timeout(limit, command.output())
-        .await
-        .map_err(|_| "Task Scheduler operation timed out".to_string())?
-        .map_err(|e| format!("cannot invoke Task Scheduler: {e}"))?;
+    let output = match tokio::time::timeout(limit, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => return Err(PowershellFailure::SpawnFailed(e)),
+        Err(_) => return Err(PowershellFailure::TimedOut),
+    };
     if !output.status.success() {
-        return Err(format!(
-            "Task Scheduler operation failed: {}",
-            plain_stderr(&String::from_utf8_lossy(&output.stderr))
-        ));
+        return Err(PowershellFailure::ExitedNonZero {
+            // unwrap_or: no exit code means the child was killed or never started; 1 is powershell's
+            // generic failure and the stderr carried above is the truth.
+            code: output.status.code().unwrap_or(1) as u32,
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        });
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Today's words for today's callers: the runner's facts rendered exactly as they were before the
+/// typed failure existed (card db28fd39 review — a second consumer of the seam classifies, install
+/// keeps its prose).
+pub async fn powershell(script: &str, limit: std::time::Duration) -> Result<String, String> {
+    match powershell_checked(script, limit).await {
+        Ok(stdout) => Ok(stdout),
+        // The words live once, in the failure's Display — every arm rendered them verbatim before.
+        Err(failure) => Err(failure.to_string()),
+    }
 }
 
 /// Run a foreground install operation, keeping build progress on stdout and
