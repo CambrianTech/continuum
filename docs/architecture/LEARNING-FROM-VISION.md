@@ -1,7 +1,8 @@
 # Learning from vision: predict what she will see next, in her own latent space
 
 Status: design, 2026-12-24. Nothing here is built or measured. Owner: Cormac (learning side).
-The native vision path it reads from is Codex's (`VisualWalk`, #6540 and its native branch).
+The native vision path it reads from is Codex's `VisualWalk` (its native branch). #6540, merged
+as 21ffc8ff, is camera ingress only and provides none of what this needs.
 
 Joel, 2026-12-24: "Learning from vision", and the JEPA layer we planned "works with what we're
 doing for Vision". This is that layer, placed on the learning seam that already exists
@@ -37,9 +38,10 @@ encoder pass and no second copy.
 
 ## The objects
 
-Names are proposals until the native branch lands; each maps to a fact `VisualWalk` already
-reports (image rows, total rows, logical positions, per-chunk yield: for example 162 image
-rows in 207 physical rows over 63 logical positions).
+Names are proposals. `VisualWalk` today yields continuation or completion and `FrameCost`
+totals (for example 162 image rows in 207 physical rows over 63 logical positions). It has NO
+per-chunk mapping and retains NO feature block (Codex, 12-24). Everything below that depends on
+either is a requirement on the native side, listed at the end, not a description of it.
 
 ```rust
 /// How a frame became rows. Two targets compare only when this is equal.
@@ -53,13 +55,15 @@ pub struct VisualTransform {
 /// One frame's embeddings as she was shown them. Never a token id.
 pub struct VisualTarget {
     pub frame: ContentHash,          // the MediaFrame it came from
+    pub capture: CaptureSeq,         // ordered capture id on the track: the same pixels can recur
+    pub captured_at: CaptureTime,    // capture time, so a horizon is a duration, not a count
     pub source: VideoSource,         // room, call, participant, track
     pub transform: VisualTransform,
     pub chunk: ChunkIndex,           // which image chunk of the frame
     pub rows: Range<ImageRow>,       // image rows only, from VisualWalk's yield
     pub positions: Range<Pos>,       // her logical positions for those rows
     pub revision: TrackRevision,     // bumps on any transform change or a cut
-    pub embeddings: BlockHandle,     // borrowed from the block owner; never copied
+    pub embeddings: Lease<Block>,    // a live lease from the block owner; never a raw pointer
 }
 ```
 
@@ -68,16 +72,20 @@ Rules the types carry:
 1. **A target is frozen.** It is the projector output computed with the base and no gene of
    hers, and no gradient flows into it. Otherwise she could lower the loss by changing the
    target (representation collapse).
-2. **A target lives where the frame's rows already live.** The existing block owner holds the
-   embeddings for as long as it holds the frame's rows. The learner borrows the handle. If the
-   block is gone, the span is not offered; nothing re-encodes a frame to learn from it.
+2. **A target is held by a live lease, or it is unavailable.** Projector scratch may be recycled
+   before *t+h*. The learner holds an existing lease from the block owner on the feature block
+   and never a raw pointer. With no lease the pair is marked unavailable and counted; nothing
+   re-encodes a frame to learn from it. How many pairs survive to *t+h* (coverage), and what
+   holding the lease costs in bytes and time, are measured. The same holds for her hidden state
+   at *t*, which is the larger of the two.
 3. **A change of transform is a new revision.** A different encoder adapter, crop or precision
    makes old targets incomparable. They are refused, never reused (the plan's "verify
    invalidation" test).
 4. **A pair never crosses a cut.** Context frame and target frame share one `source` and one
-   `revision`. A track close, a re-open, or a scene cut ends the sequence.
+   `revision`, and are ordered by `capture`, never by content hash. A track close, a re-open, or
+   a scene cut ends the sequence.
 5. **The row mapping is read, never re-derived.** Which physical rows are image rows, and at
-   which logical positions, comes from `VisualWalk`'s own yield.
+   which logical positions, must come from `VisualWalk`. It does not report this per chunk yet.
 
 ## The lesson
 
@@ -107,8 +115,9 @@ compression artefact and a hard cut all produce error and teach nothing.
   (WORLD-MODELS-VS-EVENT-MIND.md, "What it should take from them"): the error must persist
   across consecutive pairs of the track, or two predictions must disagree, before a span has
   weight.
-- The perception buffer's own change signal (`perception_buffer.rs`, the luma signature) says
-  which tracks are static. A static track offers no spans.
+- Whether a static track is worth learning from is evaluated, not assumed: the validator
+  reports static and changing tracks separately. The perception buffer's change signal is a
+  luma signature and misses chroma-only changes, so it is not used to exclude anything here.
 - The error itself is published as a number per track (a probe), so falling surprise on a
   track is visible whether or not anything is learned from it.
 
@@ -119,8 +128,9 @@ argued here.
 
 Nothing trains in place until this passes. It runs on recorded tracks, with no live minds.
 
-**Data:** recorded frames of real call tracks (camera, screen share), split by track into
-train and held-out.
+**Data:** recorded real call tracks (camera, screen share). Split by whole RECORDING first, then
+by track, so no call appears on both sides. Three sets: train, a validation set used for every
+choice in this document, and a final test set read once, after tuning ends.
 
 **The predictor must beat three controls on held-out tracks:**
 
@@ -128,7 +138,7 @@ train and held-out.
 |---|---|---|
 | Persistence | frame *t+h* equals frame *t* | it learned change, not that scenes are mostly still |
 | Shuffled time | trained on the same frames in random order | it uses order, not appearance |
-| Retrieval | the nearest past frame of the same track | it generalises, not memorises |
+| Retrieval | the SUCCESSOR of the nearest past frame of the track, using only frames known by *t* | it generalises, not memorises |
 
 **Reported:** the error against each control on held-out tracks, per source kind, with the
 model, quantization, build SHA and time. On Qwen4, the model minds run on; a tiny fixture
@@ -179,15 +189,18 @@ The same rule applies upstream of learning, and today it is broken there (cards 
 3ecfbca2 from the review of #6540): the bridge converts I420 to RGB per pixel and JPEG-encodes
 each frame, and the core decodes it to rescale it. An encode whose only reader is our own
 decoder on the same machine is pure waste. The frame should cross as its native planes in a
-shared block, at the size minds read.
+shared block, at the size minds read: no JPEG round trip and no JSON on local inference. That
+transport is its own design (card 7cd141ef, Cormac with Codex on the typed boundary).
 
 ## What this needs from the native side
 
-1. The projector output per image chunk addressable as a block: handle, dimensions, dtype.
-   Not exposed today (Codex, 12-24: "No output handle yet").
-2. The per-chunk yield as a typed struct: image rows, physical rows, logical positions.
+1. The projector output per image chunk retained as a leasable block: dimensions, dtype, and a
+   lease whose lifetime can reach *t+h*. Not retained today.
+2. A per-chunk mapping as a typed struct: image rows, physical rows, logical positions. Not
+   reported today.
 3. Encoder, projector and precision identities, so `VisualTransform` compares real values.
 4. A track revision that bumps on transform change and on close or re-open.
+5. An ordered capture id and capture time per frame, carried from ingress.
 
 ## Open questions
 
@@ -200,8 +213,8 @@ shared block, at the size minds read.
   (EVENT-MIND.md, the embodied-call plan) and no code.
 - INTACT-Zero (roboparty.github.io/INTACT-Zero) reports a ~18M-parameter policy trained from
   scratch in simulation on 500-1,000 trajectories per task, running zero-shot on real robots
-  at ~5 ms on an RTX 5060. Its page states no architecture. It is evidence that small models
-  on latent targets can be enough, not a design to copy.
+  at ~5 ms on an RTX 5060. Its page states no architecture and no objective; "JEPA" appears
+  only in task names. It supports no claim about latent targets and none is drawn from it.
 
 ## Order
 
