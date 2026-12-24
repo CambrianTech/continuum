@@ -17,7 +17,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
-use super::image_ops::{scale_crop, scale_crop_image, CropRect, DestSize};
+use super::image_ops::{encode_png, scale_crop, scale_crop_image, CropRect, DestSize, ImageOpError};
 use super::plane_ops;
 use continuum_frame_block::Lease;
 
@@ -76,6 +76,17 @@ const RELEASED: &str = "the frame's planes were given back before this was asked
 /// `SharedCompute` returns `None` when a (scope, key) cell was cached as a different
 /// type; frame cells are keyed per result type, so that is a wiring bug: surface it as
 /// the cell's own typed `Err` rather than a panic.
+/// The frame held as planes, as an upright RGB picture.
+fn upright(lease: &Lease) -> Result<image::DynamicImage, ImageOpError> {
+    Ok(plane_ops::upright_rgb(lease)?)
+}
+
+/// A derivative as its cache cell holds it: the cell is shared by every reader as text, so the typed cause is
+/// worded here, once, and nowhere below.
+fn cached<T>(made: Result<T, ImageOpError>) -> Result<T, String> {
+    made.map_err(|cause| cause.to_string())
+}
+
 fn type_clash<T>(key: &str) -> Arc<Result<T, String>> {
     Arc::new(Err(format!("shared-compute cell '{key}' holds a different type")))
 }
@@ -143,13 +154,8 @@ impl MediaFrame {
             .get_or_compute(&self.content_hash, FULL_KEY, async move {
                 match source {
                     Source::Encoded(bytes) => Ok((bytes, mime)),
-                    Source::Planes(lease) => {
-                        let mut png = std::io::Cursor::new(Vec::new());
-                        plane_ops::upright_rgb(&lease)?
-                            .write_to(&mut png, image::ImageFormat::Png)
-                            .map_err(|e| format!("could not encode the frame as PNG: {e}"))?;
-                        Ok((Arc::new(png.into_inner()), "image/png".to_string()))
-                    }
+                    Source::Planes(lease) => cached(upright(&lease).and_then(|picture| encode_png(&picture)))
+                        .map(|png| (Arc::new(png), "image/png".to_string())),
                     Source::Released => Err(RELEASED.to_string()),
                 }
             })
@@ -235,8 +241,10 @@ impl MediaFrame {
         compute
             .get_or_compute(&self.content_hash, &key, async move {
                 match source {
-                    Source::Encoded(bytes) => scale_crop(&bytes, crop, dest),
-                    Source::Planes(lease) => scale_crop_image(plane_ops::upright_rgb(&lease)?, crop, dest),
+                    Source::Encoded(bytes) => cached(scale_crop(&bytes, crop, dest)),
+                    Source::Planes(lease) => {
+                        cached(upright(&lease).and_then(|picture| scale_crop_image(picture, crop, dest)))
+                    }
                     Source::Released => Err(RELEASED.to_string()),
                 }
             })
@@ -280,8 +288,12 @@ impl MediaFrame {
             .get_or_compute(&self.content_hash, SIGNATURE_KEY, async move {
                 use super::image_ops::{luma_signature, luma_signature_of, SIGNATURE_SIZE};
                 match source {
-                    Source::Encoded(bytes) => luma_signature(&bytes, SIGNATURE_SIZE),
-                    Source::Planes(lease) => luma_signature_of(&plane_ops::upright_luma(&lease)?, SIGNATURE_SIZE),
+                    Source::Encoded(bytes) => cached(luma_signature(&bytes, SIGNATURE_SIZE)),
+                    Source::Planes(lease) => cached(
+                        plane_ops::upright_luma(&lease)
+                            .map_err(ImageOpError::from)
+                            .and_then(|luma| luma_signature_of(&luma, SIGNATURE_SIZE)),
+                    ),
                     Source::Released => Err(RELEASED.to_string()),
                 }
             })

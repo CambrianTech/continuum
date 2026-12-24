@@ -37,7 +37,7 @@ pub struct LiveKitAgentManager {
     pub(super) pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
     /// Media-plane queue head. Replaced on every reconnect; the old pump thread
     /// exits when its receiver disconnects.
-    pub(super) media_tx: Mutex<Option<std::sync::mpsc::SyncSender<MediaFrame>>>,
+    pub(super) media_tx: MediaSlot,
     /// Outbound binary media channels: (call, user, kind) → channel, bound once
     /// via `OpenMediaOut` — identity leaves the frame path entirely.
     pub(super) out_channels: Mutex<std::collections::HashMap<(String, String, u8), u16>>,
@@ -49,10 +49,8 @@ pub struct LiveKitAgentManager {
     pub(super) enqueue_tally: Mutex<super::super::pump_tally::PumpTally>,
     /// Drop-side per-second tally (same rule: a summary, never a row per frame).
     pub(super) drop_tally: Mutex<super::super::pump_tally::PumpTally>,
-    /// Bridge socket path.
-    pub(super) bridge_socket_path: String,
-    /// LiveKit URL (for logging only — bridge has the actual connection).
-    pub(super) livekit_url: String,
+    /// Where the bridge listens, or why that is unknown (no continuum home): told at the first connect.
+    pub(super) bridge_socket_path: Result<String, String>,
     /// Request ID counter.
     pub(super) next_request_id: AtomicU64,
     /// Transcription buffer (populated by event handler).

@@ -10,11 +10,8 @@ use continuum_base::time::EpochMs;
 use continuum_bridge_protocol::{BridgeCommand, BridgeEvent, BridgeResponse};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-// Same framed media protocol on both platforms: Unix socket or Windows loopback.
-#[cfg(windows)]
-use std::net::TcpStream as UnixStream;
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
+// Same framed media protocol on both platforms: Unix socket or Windows loopback (`address`).
+use address::BridgeStream as UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
@@ -24,6 +21,9 @@ use crate::{clog_info, clog_warn};
 /// Re-export for compatibility.
 pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole};
 
+mod address;
+mod media_queue;
+use media_queue::{MediaQueue, MediaSlot, Offer, Queued};
 mod transcription_entry;
 pub use transcription_entry::*;
 mod live_kit_agent_manager;

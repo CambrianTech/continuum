@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn reader_loop(
     mut stream: UnixStream,
     pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
-    releases: std::sync::mpsc::Sender<MediaFrame>,
+    owed: MediaSlot,
 ) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
@@ -11,7 +11,7 @@ pub(super) fn reader_loop(
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut tracks = Tracks { bound: HashMap::new(), releases };
+    let mut tracks = Tracks { bound: HashMap::new(), owed };
 
     loop {
         let n = match stream.read(&mut buf) {
@@ -174,58 +174,64 @@ pub struct HumanAudioChunk {
 pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<HumanAudioChunk>> =
     std::sync::OnceLock::new();
 
-/// The inbound channels the bridge has bound, and where a finished frame's release goes back to it.
+/// The inbound channels the bridge has bound, and the queue what it is owed goes back on.
 struct Tracks {
     bound: HashMap<u16, PublishedTrack>,
-    releases: std::sync::mpsc::Sender<MediaFrame>,
+    owed: MediaSlot,
 }
 
 impl Tracks {
     /// Map the block a video track announced, if its binding is `wanted`, and tell the bridge the outcome.
     /// The answer is sent for every announcement: the bridge keeps the file's name until it has one.
+    /// `Ok(None)` is a binding that was not wanted; an error is a block that could not be mapped.
     ///
-    /// A frame's last holder gives it back through the release queue from wherever it drops; that only
-    /// enqueues. A send after the connection is gone has nobody to tell.
+    /// A frame's last holder gives it back from wherever it drops; that only enqueues.
     fn answer(
         &self,
         channel: u16,
         announced: continuum_bridge_protocol::MappedBlock,
         wanted: bool,
-    ) -> Result<continuum_frame_block::Reader, String> {
+    ) -> std::io::Result<Option<continuum_frame_block::Reader>> {
         let (source, generation) =
             (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(announced.generation));
         let opened = if wanted {
-            let releases = self.releases.clone();
+            let owed = Arc::clone(&self.owed);
             continuum_frame_block::Reader::open(
                 continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
                 move |release| {
                     let mut payload = Vec::new();
                     continuum_frame_block::header::encode_release_into(&mut payload, release);
-                    let _ = releases.send(MediaFrame::new(
-                        continuum_bridge_protocol::MediaKind::VideoBlockRelease,
-                        channel,
-                        None,
-                        payload,
-                        "frame-release",
-                    ));
+                    super::media_queue::owe(
+                        &owed,
+                        MediaFrame::new(
+                            continuum_bridge_protocol::MediaKind::VideoBlockRelease,
+                            channel,
+                            None,
+                            payload,
+                            "frame-release",
+                        ),
+                    );
                 },
             )
-            .map_err(|e| e.to_string())
+            .map(Some)
         } else {
-            Err("the binding was refused".to_string())
+            Ok(None)
         };
         let mut answer = Vec::new();
         continuum_frame_block::header::encode_mapped_into(
             &mut answer,
-            continuum_frame_block::Mapped { source, generation, mapped: opened.is_ok() },
+            continuum_frame_block::Mapped { source, generation, mapped: matches!(opened, Ok(Some(_))) },
         );
-        let _ = self.releases.send(MediaFrame::new(
-            continuum_bridge_protocol::MediaKind::VideoBlockMapped,
-            channel,
-            None,
-            answer,
-            "frame-block-mapped",
-        ));
+        super::media_queue::owe(
+            &self.owed,
+            MediaFrame::new(
+                continuum_bridge_protocol::MediaKind::VideoBlockMapped,
+                channel,
+                None,
+                answer,
+                "frame-block-mapped",
+            ),
+        );
         opened
     }
 }
@@ -316,13 +322,28 @@ fn handle_bridge_event(
             // One owner of a block's answer: every announcement that carries a block is answered, mapped or
             // not, whatever else is wrong with the binding, so the bridge never keeps a file nobody will read.
             let call = uuid::Uuid::parse_str(&call_id);
-            let block = block.map(|announced| tracks.answer(channel, announced, call.is_ok())).transpose();
-            let (Ok(call), Ok(block)) = (call, block) else {
+            let block = match block {
+                Some(announced) => tracks.answer(channel, announced, call.is_ok()),
+                None => Ok(None),
+            };
+            let rejected = match (&call, &block) {
+                (Err(bad_call), _) => Some(bad_call.to_string()),
+                (_, Err(unmapped)) => Some(unmapped.to_string()),
+                (Ok(_), Ok(_)) => None,
+            };
+            if let Some(why) = rejected {
                 // A malformed rebind must not route bytes through the previous channel.
                 tracks.bound.remove(&channel);
-                clog_warn!("Rejected media channel {channel}: an invalid call UUID, or a frame block that cannot be mapped");
+                continuum_base::probe!(
+                    class = "live.media_channel.rejected",
+                    channel = u64::from(channel),
+                    track_sid = track_sid.as_str(),
+                    why = why.as_str(),
+                    "a media channel was not bound: an invalid call id, or a frame block that could not be mapped"
+                );
                 return;
-            };
+            }
+            let (Ok(call), Ok(block)) = (call, block) else { return };
             // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
             // here are the LAST per-speaker identity allocations on this path.
@@ -513,8 +534,8 @@ mod tests {
     /// Announce a video track with `block` under `call_id` and return what the bridge is told, and whether the
     /// channel was bound.
     fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
-        let (releases, sent) = std::sync::mpsc::channel();
-        let mut tracks = Tracks { bound: HashMap::new(), releases };
+        let (queue, sent) = MediaQueue::new();
+        let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::new(Mutex::new(Some(queue))) };
         handle_bridge_event(
             BridgeEvent::MediaChannelOpened {
                 channel: 7,
@@ -530,8 +551,9 @@ mod tests {
             &mut tracks,
         );
         let answers = sent
-            .try_iter()
-            .filter(|frame: &MediaFrame| frame.header[5] == MediaKind::VideoBlockMapped as u8)
+            .drain()
+            .into_iter()
+            .filter(|frame| frame.header[5] == MediaKind::VideoBlockMapped as u8)
             .map(|frame| continuum_frame_block::header::parse_mapped(7, &frame.payload).unwrap())
             .collect();
         (answers, tracks.bound.contains_key(&7))

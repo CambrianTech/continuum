@@ -2,38 +2,20 @@ use super::*;
 
 impl LiveKitAgentManager {
     pub fn new() -> Self {
-        #[cfg(unix)]
-        let socket_dir = std::env::var("CONTINUUM_SOCKET_DIR").unwrap_or_else(|_| {
-            dirs::home_dir()
-                .map(|h| h.join(".continuum/sockets").to_string_lossy().to_string())
-                .unwrap_or_else(|| "/tmp".to_string())
-        });
-        #[cfg(unix)]
-        let bridge_socket_path = format!("{}/livekit-bridge.sock", socket_dir);
-        #[cfg(windows)]
-        let bridge_socket_path = continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS.to_string();
-        let livekit_url =
-            std::env::var("LIVEKIT_URL").unwrap_or_else(|_| "ws://localhost:7880".to_string());
-
         Self {
             writer: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
-            media_tx: Mutex::new(None),
+            media_tx: Arc::new(Mutex::new(None)),
             out_channels: Mutex::new(std::collections::HashMap::new()),
             next_out_channel: AtomicU64::new(1),
             media_dropped: Arc::new(AtomicU64::new(0)),
             enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
             drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
-            bridge_socket_path,
-            livekit_url,
+            bridge_socket_path: super::address::bridge_address(),
             next_request_id: AtomicU64::new(1),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
             reader_started: Mutex::new(false),
         }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.livekit_url
     }
 
     /// Ensure connected to bridge. Spawns reader thread on first connection.
@@ -43,13 +25,11 @@ impl LiveKitAgentManager {
             return Ok(());
         }
 
-        let stream = UnixStream::connect(&self.bridge_socket_path)
-            .map_err(|e| format!("Bridge not available at {}: {}", self.bridge_socket_path, e))?;
+        let address = self.bridge_socket_path.as_ref().map_err(Clone::clone)?;
+        let stream = UnixStream::connect(address)
+            .map_err(|e| format!("Bridge not available at {address}: {e}"))?;
 
-        clog_info!(
-            "🌉 Connected to livekit-bridge at {}",
-            self.bridge_socket_path
-        );
+        clog_info!("🌉 Connected to livekit-bridge at {address}");
 
         // Clone for reader thread
         let reader_stream = stream
@@ -63,16 +43,11 @@ impl LiveKitAgentManager {
         if !*started {
             *started = true;
             let pending = self.pending.clone();
-            // A frame's release goes back on its own queue: unbounded, so one is never dropped (a dropped
-            // release is a slot the bridge can never write again), and written by its own pump, so the
-            // holder that drops a frame only enqueues.
-            let (releases, release_rx) = std::sync::mpsc::channel::<MediaFrame>();
-            let release_writer = Arc::clone(&self.writer);
+            // What the reader owes the bridge (a frame's release, a block's answer) goes out on the live
+            // connection's one queue, by the one pump: the holder that drops a frame only enqueues.
+            let owed = Arc::clone(&self.media_tx);
             std::thread::spawn(move || {
-                media_pump_loop(release_rx, release_writer);
-            });
-            std::thread::spawn(move || {
-                reader_loop(reader_stream, pending, releases);
+                reader_loop(reader_stream, pending, owed);
             });
         }
         drop(started);
@@ -80,7 +55,7 @@ impl LiveKitAgentManager {
         // (Re)start the media pump for this connection. Replacing the sender
         // disconnects the previous pump's receiver, so the old thread exits on
         // its own — one live pump per connection, no generation bookkeeping.
-        let (tx, rx) = std::sync::mpsc::sync_channel::<MediaFrame>(MEDIA_QUEUE_DEPTH);
+        let (tx, rx) = MediaQueue::new();
         *self.media_tx.lock() = Some(tx);
         let pump_writer = Arc::clone(&self.writer);
         std::thread::spawn(move || {
@@ -149,8 +124,8 @@ impl LiveKitAgentManager {
         let item = MediaFrame::new(kind, channel, dims, payload, label);
         let frame_bytes = item.wire_len();
         let kind = label;
-        match tx.try_send(item) {
-            Ok(()) => {
+        match tx.offer(item) {
+            Offer::Queued => {
                 // One summary row per second, not one per frame (12 pumps ×
                 // 30 fps blinded the ledger — see pump_tally.rs).
                 let summary = self.enqueue_tally.lock().record(frame_bytes as u64, 0);
@@ -166,7 +141,7 @@ impl LiveKitAgentManager {
                 }
                 Ok(())
             }
-            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+            Offer::Full => {
                 let n = self.media_dropped.fetch_add(1, Ordering::Relaxed) + 1;
                 // One summary row per second, like enqueue/write — a saturated
                 // pump dropped 12,327 frames in eight minutes on 2026-09-05 and
@@ -190,9 +165,7 @@ impl LiveKitAgentManager {
                 }
                 Ok(())
             }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                Err("Media pump not running".to_string())
-            }
+            Offer::Closed => Err("Media pump not running".to_string()),
         }
     }
 
@@ -207,14 +180,14 @@ impl LiveKitAgentManager {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
 
         // Build envelope
-        let mut envelope =
-            serde_json::to_value(&command).map_err(|e| format!("Serialize error: {}", e))?;
+        let mut envelope = serde_json::to_value(&command) // wire protocol: the bridge socket's control envelope is JSON, and the request id is added to it as a field
+            .map_err(|e| format!("Serialize error: {}", e))?;
         let Some(fields) = envelope.as_object_mut() else {
             return Err("Serialize error: bridge command did not serialize to a JSON object".to_string());
         };
         fields.insert("request_id".to_string(), request_id.into());
-        let json_bytes =
-            serde_json::to_vec(&envelope).map_err(|e| format!("Serialize error: {}", e))?;
+        let json_bytes = serde_json::to_vec(&envelope) // wire protocol: the control envelope's bytes on the bridge socket
+            .map_err(|e| format!("Serialize error: {}", e))?;
         let frame = continuum_bridge_protocol::encode_frame(&json_bytes, binary);
 
         // Register pending request
@@ -274,7 +247,7 @@ impl LiveKitAgentManager {
             );
             Ok(())
         } else {
-            Err(resp.error.unwrap_or_else(|| "Bridge error".to_string()))
+            Err(refusal(resp))
         }
     }
 
@@ -288,7 +261,7 @@ impl LiveKitAgentManager {
             BridgeCommand::JoinRoom {
                 call_id: call_id.to_string(),
                 user_id: user_id.to_string(),
-                display_name: display_name.unwrap_or(user_id).to_string(),
+                display_name: display_name.unwrap_or(user_id).to_string(), // unwrap_or: a participant given no display name is shown by its id, which the room already shows
             },
             None,
         )?;
@@ -299,14 +272,14 @@ impl LiveKitAgentManager {
                     d.get("audio_track_sid")
                         .and_then(|s| s.as_str().map(|s| s.to_string()))
                 })
-                .unwrap_or_default();
+                .unwrap_or_default(); // unwrap_or_default: a join the bridge acknowledged without a track sid is still a join, and nothing in the tree reads the handle's sid
             Ok(AgentHandle {
                 call_id: call_id.to_string(),
                 user_id: user_id.to_string(),
                 audio_track_sid: sid,
             })
         } else {
-            Err(resp.error.unwrap_or_else(|| "Bridge error".to_string()))
+            Err(refusal(resp))
         }
     }
 
@@ -360,7 +333,7 @@ impl LiveKitAgentManager {
         // Name-anchored gender first so the voice matches the persona's NAME +
         // avatar ([[procedural-persona-genesis]]); id-hash only as a fallback.
         let gender = crate::live::avatar::selection::registered_gender(user_id)
-            .unwrap_or_else(|| gender_from_identity(user_id));
+            .unwrap_or_else(|| gender_from_identity(user_id)); // unwrap_or_else: a speaker with no registered avatar takes the gender its id hashes to, so its voice is the same every time
         let gender_str = match gender {
             AvatarGender::Male => "male",
             AvatarGender::Female => "female",
@@ -501,9 +474,9 @@ impl LiveKitAgentManager {
                     d.get("handle")
                         .and_then(|h| h.as_str().map(|s| s.to_string()))
                 })
-                .unwrap_or_else(|| format!("ambient-{}", call_id)))
+                .unwrap_or_else(|| format!("ambient-{}", call_id))) // unwrap_or_else: the bridge's ambient sink acks without a handle today (see inject_ambient); a call has one bed, named for the call
         } else {
-            Err(resp.error.unwrap_or_default())
+            Err(refusal(resp))
         }
     }
 
@@ -541,7 +514,7 @@ impl LiveKitAgentManager {
         if resp.success {
             Ok(())
         } else {
-            Err(resp.error.unwrap_or_default())
+            Err(refusal(resp))
         }
     }
 
@@ -556,7 +529,7 @@ impl LiveKitAgentManager {
         if resp.success {
             Ok(())
         } else {
-            Err(resp.error.unwrap_or_default())
+            Err(refusal(resp))
         }
     }
 
@@ -627,8 +600,13 @@ pub struct AgentHandle {
 
 // =============================================================================
 // Reader thread — receives responses + pushed events from bridge
+/// Why the bridge refused a command, in its words.
+fn refusal(resp: BridgeResponse) -> String {
+    resp.error.unwrap_or_else(|| "the bridge refused the command and gave no reason".to_string()) // unwrap_or_else: the protocol's error text is optional; a refusal without one is still reported as a refusal
+}
+
 // =============================================================================
-/// Media-plane pump: drain the bounded queue onto the shared socket writer.
+/// Media-plane pump: drain the connection's queue (`media_queue`) onto the shared socket writer.
 /// Runs on its own thread so a slow/stalled bridge back-pressures into DROPPED
 /// frames (counted at enqueue) instead of blocking speak turns or the Bevy
 /// render loop. Writes serialize through the SAME writer mutex as control
@@ -637,11 +615,11 @@ pub struct AgentHandle {
 /// or dropped (shutdown); a write error clears the shared writer so the next
 /// caller's `ensure_connected` reconnects and spawns a fresh pump.
 pub(super) fn media_pump_loop(
-    rx: std::sync::mpsc::Receiver<MediaFrame>,
+    rx: Queued,
     writer: Arc<Mutex<Option<UnixStream>>>,
 ) {
     let mut tally = super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1));
-    while let Ok(item) = rx.recv() {
+    while let Some(item) = rx.recv() {
         let start = std::time::Instant::now();
         let mut guard = writer.lock();
         match guard.as_mut() {
