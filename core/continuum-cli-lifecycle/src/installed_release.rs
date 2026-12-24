@@ -438,9 +438,14 @@ mod tests {
     #[test]
     fn active_receipt_requires_owned_exact_files_and_hash_closure() {
         let root = tempfile::tempdir().unwrap();
-        // the real directory: macOS keeps temp dirs under /var, a symlink, and a home below a
-        // redirected ancestor is refused (`unredirected`), which is the product working
-        let home = root.path().canonicalize().unwrap();
+        // macOS keeps temp dirs under /var, a symlink, and a home below a redirected ancestor is
+        // refused (`unredirected`), which is the product working: resolve it only there. Where
+        // nothing above it is redirected the path stays as given (on Windows the resolved form
+        // is verbatim, in which the '/' of the joins below is no separator).
+        let home = match unredirected(root.path()) {
+            Ok(()) => root.path().to_path_buf(),
+            Err(_) => root.path().canonicalize().unwrap(),
+        };
         let home = home.as_path();
         let slot = home.join("bin/service-a");
         let engine = home.join("bin/engine-a");
