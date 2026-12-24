@@ -25,8 +25,6 @@ pub struct Pricing {
     pub allowed: usize,
     /// What holding costs her, by the context held; `None` unpriced.
     pub hold: Option<continuum_sage::decide::cases::start::Holding>,
-    /// Her measured epoch life in acts; `None` before one was measured.
-    pub life: Option<f64>,
 }
 
 /// Her view priced for the cache decision, and the item behind each slot.
@@ -77,9 +75,10 @@ pub(super) fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
 impl<T: Block> View<T> {
     /// Her view priced for the cache decision, every block in `cost`: what it holds, what a collapse leaves of it, her
     /// measured chance of asking for it again at its age, whether it is her newest or her work in hand (never
-    /// collapsed but by `Fit`), and whether the engine holds it, against `pricing`.
+    /// collapsed but by `Fit`), and whether the engine holds it, against `pricing` and the acts she has held her view
+    /// as it was last laid down (her one clock, `crate::rereads`).
     pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Result<Cached, GrantMismatch> {
-        let Pricing { allowed, hold, life } = pricing;
+        let Pricing { allowed, hold } = pricing;
         let owned: Vec<(&str, Vec<Item<T>>)> = sources.iter().map(|source| (source.name(), source.items())).collect();
         let by_id: HashMap<SourceId, (&dyn Source<T>, &Item<T>, bool)> = sources
             .iter()
@@ -130,7 +129,9 @@ impl<T: Block> View<T> {
         // ones her view names and never cheaper than it is.
         let slot = |events: usize| Slot::try_from(events).ok().filter(|at| *at <= relaid_from);
         let resume = Resume::Checkpoints([slot(self.settled), slot(self.sent_events)].into_iter().flatten().collect()); // cold: two slots, once per priced decision
-        Ok(Cached { situation: Situation { items, now, hold, life, allowed: rung(allowed), relaid_from, resume }, slots })
+        // This act included: she holds her view through it whatever is decided.
+        let acts = rereads.epoch_acts() + 1;
+        Ok(Cached { situation: Situation { items, now, hold, acts, allowed: rung(allowed), relaid_from, resume }, slots })
     }
 
     /// Carry out a cache decision: a start that keeps every item of `sources` at the level her view holds it, each item
@@ -181,7 +182,7 @@ mod tests {
         }
         let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
         view.sent();
-        let unpriced = |allowed| Pricing { allowed, hold: None, life: None };
+        let unpriced = |allowed| Pricing { allowed, hold: None };
         let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000))?;
         let settled = cached.settled();
         assert_eq!(settled.action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
@@ -221,7 +222,7 @@ mod tests {
         assert!(view.chars() < summarized, "the collapse freed what it priced: {} of {summarized}", view.chars());
         assert_eq!(relaid.kept_blocks, 0, "the cut is at the lowered entry");
         // Priced again, nothing is left to lower: the decision cannot repeat.
-        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None, life: None })?;
+        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None })?;
         assert!(cached.lowers(&cached.settled().lowered).get(&b).is_none(), "an item at its pointer is not lowered again");
         Ok(())
     }
@@ -244,13 +245,13 @@ mod tests {
             view.advance(&[&results]);
             view.sent();
             let held = view.chars();
-            let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None, life: None })?;
+            let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None })?;
             let settled = cached.settled();
             let lowers = cached.lowers(&settled.lowered);
             view.relay(&crate::cost::Chars, &[&results], &lowers)?;
             assert_eq!((view.chars(), view.chars()), (held - settled.cost.frees as usize, settled.cost.holds as usize), "at {allowed}: her view holds what the decision predicted");
             // Laid down, it is what a re-lay lays down: decided again on the same sources, nothing is left to do.
-            let again = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None, life: None })?;
+            let again = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None })?;
             assert_eq!((again.situation.relaid(), again.situation.relaid_from as usize, again.settled().action), (again.situation.held(), again.situation.items.len(), Action::Keep), "at {allowed}: a second re-lay changes nothing");
             assert!(view.render().any(|text| text.len() == 1_000 && text.starts_with('c')), "at {allowed}: her newest is not lowered for room the old version gave back");
             let whole = view.render().any(|text| text.len() == 20_000);
@@ -278,7 +279,7 @@ mod tests {
         view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(key("results", "a"), Level::Summary)]))?;
         view.sent();
         let restored: View<String> = serde_json::from_str(&serde_json::to_string(&view)?)?; // boundary: disk format, the checkpoint a restored view reads back
-        let cached = restored.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 1_000_000, hold: None, life: None })?;
+        let cached = restored.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 1_000_000, hold: None })?;
         assert_eq!((cached.situation.relaid(), cached.situation.relaid_from as usize), (cached.situation.held(), cached.situation.items.len()));
         assert_eq!(cached.settled().action, Action::Keep);
         Ok(())
@@ -295,7 +296,7 @@ mod tests {
         view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(key("results", "a"), Level::Summary)]))?;
         view.sent();
         let held = view.chars();
-        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 80, hold: None, life: None })?;
+        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 80, hold: None })?;
         let settled = cached.settled();
         assert_eq!(settled.action, Action::Collapse { from: 0 });
         view.relay(&crate::cost::Chars, &[&results], &cached.lowers(&settled.lowered))?;
