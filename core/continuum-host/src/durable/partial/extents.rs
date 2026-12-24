@@ -1,6 +1,6 @@
-//! Which bytes of a partial are fenced: sorted, disjoint byte ranges, and the block they are kept in
-//! beside the file. The block is raw little-endian words behind the identity it was written for, so
-//! a block left by another revision of the same name covers nothing.
+//! Which bytes of a partial are fenced: sorted, disjoint byte ranges, and the record they are kept in
+//! beside the file. The record is raw little-endian words behind the identity it was written for and
+//! its state (open, or sealed for placement), so one left by another revision covers nothing.
 
 use std::io::{self, Read};
 use std::ops::Range;
@@ -11,8 +11,19 @@ use cap_std::fs::{Dir, OpenOptions};
 use super::Identity;
 
 const WORD: usize = std::mem::size_of::<u64>();
-/// The identity that heads the block: the digest, then the length.
-const HEAD: usize = 32 + WORD;
+/// What heads the record: the digest, the length, then the state word.
+const HEAD: usize = 32 + 2 * WORD;
+const OPEN: u64 = 0;
+const SEALED: u64 = 1;
+
+/// What the record beside a partial says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// Still being fetched: these ranges are fenced.
+    Open(Extents),
+    /// Whole and verified, and from here on possibly linked at its destination: never written again.
+    Sealed,
+}
 
 /// Byte ranges known to be on disk. Never empty ranges, never touching or overlapping ones.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -55,37 +66,13 @@ impl Extents {
         self.0.iter().map(|have| have.end - have.start).sum()
     }
 
-    /// The coverage kept for `identity` at `name` in `dir`. A block that is absent, written for
-    /// another identity, or not a valid set of ranges inside the file covers nothing: coverage is
-    /// only ever what a fence recorded, so the bytes it cannot vouch for are fetched again.
-    pub(super) fn read(dir: &Dir, name: &Path, identity: &Identity) -> io::Result<Self> {
-        let mut block = Vec::new();
-        match dir.open_with(name, OpenOptions::new().read(true)) {
-            Ok(mut file) => file.read_to_end(&mut block)?,
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(other) => return Err(other),
-        };
-        Ok(Self::of_block(&block, identity).unwrap_or_default()) // no valid record = nothing fenced: those bytes are fetched again
-    }
-
-    /// Replace the block at `name` in `dir` durably with this coverage.
+    /// Replace the record at `name` in `dir` durably with this coverage, still open.
     pub(super) fn store(&self, dir: &Dir, name: &Path, identity: &Identity) -> io::Result<()> {
-        let mut block = Vec::with_capacity(HEAD + self.0.len() * 2 * WORD);
-        block.extend_from_slice(&identity.sha256);
-        block.extend_from_slice(&identity.length.to_le_bytes());
-        for have in &self.0 {
-            block.extend_from_slice(&have.start.to_le_bytes());
-            block.extend_from_slice(&have.end.to_le_bytes());
-        }
-        let mut staging = super::super::Staging::new(dir)?;
-        staging.write_all(&block)?;
-        staging.replace(name)
+        store(dir, name, identity, OPEN, &self.0)
     }
 
-    fn of_block(block: &[u8], identity: &Identity) -> Option<Self> {
-        let (head, body) = block.split_at_checked(HEAD)?;
-        let (sha256, length) = head.split_at_checked(32)?;
-        if sha256 != identity.sha256 || word(length)? != identity.length || body.len() % (2 * WORD) != 0 {
+    fn of_body(body: &[u8], identity: &Identity) -> Option<Self> {
+        if !body.len().is_multiple_of(2 * WORD) {
             return None;
         }
         let mut kept = Vec::with_capacity(body.len() / (2 * WORD));
@@ -102,6 +89,54 @@ impl Extents {
         }
         Some(Self(kept))
     }
+}
+
+impl Kept {
+    /// What is kept for `identity` at `name` in `dir`. A record that is absent, written for another
+    /// identity, or not a valid set of ranges inside the file is open and covers nothing: coverage
+    /// is only ever what a fence recorded, so the bytes it cannot vouch for are fetched again.
+    pub(super) fn read(dir: &Dir, name: &Path, identity: &Identity) -> io::Result<Self> {
+        let mut record = Vec::new();
+        match dir.open_with(name, OpenOptions::new().read(true)) {
+            Ok(mut file) => file.read_to_end(&mut record)?,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Kept::Open(Extents::default())),
+            Err(other) => return Err(other),
+        };
+        Ok(Self::of_record(&record, identity).unwrap_or(Kept::Open(Extents::default()))) // no valid record = nothing fenced
+    }
+
+    /// Replace the record at `name` in `dir` durably with the seal.
+    pub(super) fn seal(dir: &Dir, name: &Path, identity: &Identity) -> io::Result<()> {
+        store(dir, name, identity, SEALED, &[])
+    }
+
+    fn of_record(record: &[u8], identity: &Identity) -> Option<Self> {
+        let (head, body) = record.split_at_checked(HEAD)?;
+        let (sha256, rest) = head.split_at_checked(32)?;
+        let (length, state) = rest.split_at_checked(WORD)?;
+        if sha256 != identity.sha256 || word(length)? != identity.length {
+            return None;
+        }
+        match word(state)? {
+            OPEN => Extents::of_body(body, identity).map(Kept::Open),
+            SEALED if body.is_empty() => Some(Kept::Sealed),
+            _ => None,
+        }
+    }
+}
+
+fn store(dir: &Dir, name: &Path, identity: &Identity, state: u64, ranges: &[Range<u64>]) -> io::Result<()> {
+    let mut record = Vec::with_capacity(HEAD + ranges.len() * 2 * WORD);
+    record.extend_from_slice(&identity.sha256);
+    record.extend_from_slice(&identity.length.to_le_bytes());
+    record.extend_from_slice(&state.to_le_bytes());
+    for have in ranges {
+        record.extend_from_slice(&have.start.to_le_bytes());
+        record.extend_from_slice(&have.end.to_le_bytes());
+    }
+    let mut staging = super::super::Staging::new(dir)?;
+    staging.write_all(&record)?;
+    staging.replace(name)
 }
 
 fn word(bytes: &[u8]) -> Option<u64> {

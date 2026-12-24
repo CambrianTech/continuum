@@ -7,8 +7,13 @@
 //! - **Coverage is what was fenced.** The file is sized whole at open and written at offsets, so its
 //!   length says nothing. A range counts only after [`Partial::fence`] synced the bytes and then
 //!   recorded the range beside them ([`Extents`]); bytes written and not fenced are fetched again.
-//! - **Verified before it has a name.** [`Partial::publish`] reads the whole file back, and only a
-//!   file whose sha256 is the identity's is placed. One that is not is forgotten.
+//! - **Verified before it has a name, sealed before it is linked.** [`Partial::publish`] reads the
+//!   whole file back, and only a file whose sha256 is the identity's goes on. It is then sealed in
+//!   its record, durably, BEFORE its bytes get their destination name, and a sealed partial is never
+//!   written or resized again: a crash anywhere in the placement leaves at worst a second name on
+//!   finished bytes, which the next life finishes placing, never a writable alias of a published file.
+//! - **Bytes that are not the ones fenced cover nothing.** A partial whose file is gone or is not
+//!   its identity's length starts over, whatever its record says.
 //! - **A live partial is never swept.** The writer holds a lock on the file; [`sweep`] removes the
 //!   partials nobody holds and nobody wants.
 //!
@@ -24,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 mod extents;
 pub use extents::Extents;
+use extents::Kept;
 
 #[cfg(test)]
 mod tests;
@@ -86,6 +92,8 @@ pub enum PartialError {
     Held,
     #[error("bytes {start}..{end} are not inside the file's {length} bytes")]
     OutOfBounds { start: u64, end: u64, length: u64 },
+    #[error("the partial is sealed: whole, verified and no longer written")]
+    Sealed,
     #[error("{missing} bytes are not fenced yet")]
     Incomplete { missing: u64 },
     #[error("the finished file's sha256 is not the one it was opened for; it was forgotten")]
@@ -98,7 +106,7 @@ pub struct Partial {
     dir: Dir,
     identity: Identity,
     file: File,
-    fenced: Extents,
+    kept: Kept,
 }
 
 impl Partial {
@@ -107,29 +115,37 @@ impl Partial {
     pub fn open(dir: &Dir, identity: Identity) -> Result<Self, PartialError> {
         let dir = dir.try_clone()?;
         let _directory = super::lock(&dir, Path::new(DIRECTORY_LOCK), true)?;
-        let file = dir
-            .open_with(identity.name(DATA_SUFFIX), OpenOptions::new().read(true).write(true).create(true).truncate(false))?
-            .into_std();
+        let (data, record) = (identity.name(DATA_SUFFIX), identity.name(EXTENTS_SUFFIX));
+        let file = dir.open_with(&data, OpenOptions::new().read(true).write(true).create(true).truncate(false))?.into_std();
         hold(&file)?.ok_or(PartialError::Held)?;
         if file.metadata()?.len() != identity.length {
+            // a new file, or not the bytes any fence vouched for: the record goes before the file
+            // is sized, so no cut leaves coverage (or a seal) over bytes it never described
+            absent_ok(dir.remove_file(&record))?;
             file.set_len(identity.length)?;
         }
-        let fenced = Extents::read(&dir, Path::new(&identity.name(EXTENTS_SUFFIX)), &identity)?;
-        Ok(Partial { dir, identity, file, fenced })
+        let kept = Kept::read(&dir, Path::new(&record), &identity)?;
+        Ok(Partial { dir, identity, file, kept })
     }
 
     pub fn identity(&self) -> Identity {
         self.identity
     }
 
-    /// What is still to fetch, in order.
+    /// What is still to fetch, in order. Nothing once sealed.
     pub fn missing(&self) -> Vec<Range<u64>> {
-        self.fenced.missing(self.identity.length)
+        match &self.kept {
+            Kept::Open(fenced) => fenced.missing(self.identity.length),
+            Kept::Sealed => Vec::new(),
+        }
     }
 
     /// Write `bytes` at `offset`. No cursor is consulted, so writers of disjoint ranges run at
     /// once. The bytes do not count until [`Partial::fence`] is given their range.
     pub fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<(), PartialError> {
+        if self.kept == Kept::Sealed {
+            return Err(PartialError::Sealed);
+        }
         self.inside(offset, bytes.len() as u64)?;
         Ok(crate::positioned::write_all_at(&self.file, bytes, offset)?)
     }
@@ -138,27 +154,70 @@ impl Partial {
     /// range every byte of which a returned [`Partial::write_at`] wrote.
     pub fn fence(&mut self, written: Range<u64>) -> Result<(), PartialError> {
         self.inside(written.start, written.end.saturating_sub(written.start))?;
+        let Kept::Open(fenced) = &mut self.kept else { return Err(PartialError::Sealed) };
         self.file.sync_data()?;
-        self.fenced.insert(written);
-        Ok(self.fenced.store(&self.dir, Path::new(&self.identity.name(EXTENTS_SUFFIX)), &self.identity)?)
+        fenced.insert(written);
+        Ok(fenced.store(&self.dir, Path::new(&self.identity.name(EXTENTS_SUFFIX)), &self.identity)?)
     }
 
     /// Place the whole, verified file at `name` in the same directory and forget the partial.
-    /// `AlreadyExists` (through [`PartialError::Io`]) when `name` is taken: never an overwrite, and
-    /// the partial is kept. A file whose sha256 is wrong is forgotten, so the next open starts clean.
-    pub fn publish(self, name: &Path) -> Result<(), PartialError> {
-        let missing = self.identity.length - self.fenced.covered();
-        if missing > 0 {
-            return Err(PartialError::Incomplete { missing });
+    /// `AlreadyExists` (through [`PartialError::Io`]) when another file has `name`: never an
+    /// overwrite, and the partial is kept, sealed. A file whose sha256 is wrong is forgotten, so
+    /// the next open starts clean. A partial an earlier life sealed, or already linked at `name`
+    /// before it died, is finished here.
+    pub fn publish(mut self, name: &Path) -> Result<(), PartialError> {
+        match self.seal() {
+            Ok(()) => {}
+            Err(PartialError::DigestMismatch) => {
+                self.forget()?;
+                return Err(PartialError::DigestMismatch);
+            }
+            Err(other) => return Err(other),
+        }
+        // From here the directory lock is the exclusion (openers and the sweeper both take it), and
+        // the writer's lock on the bytes is let go before they get their name: on Windows a locked
+        // file refuses every other handle's read, and the name's first reader must not meet that.
+        let _directory = super::lock(&self.dir, Path::new(DIRECTORY_LOCK), true)?;
+        self.file.unlock()?;
+        self.place(name)?;
+        let removed = remove(&self.dir, &self.identity);
+        drop(self.file);
+        Ok(removed?)
+    }
+
+    /// Verify the whole file and record, durably, that it is finished. After this no life writes it.
+    fn seal(&mut self) -> Result<(), PartialError> {
+        if let Kept::Open(fenced) = &self.kept {
+            let missing = self.identity.length - fenced.covered();
+            if missing > 0 {
+                return Err(PartialError::Incomplete { missing });
+            }
         }
         if self.sha256()? != self.identity.sha256 {
-            self.forget()?;
             return Err(PartialError::DigestMismatch);
         }
-        self.file.sync_all()?;
-        self.dir.hard_link(self.identity.name(DATA_SUFFIX), &self.dir, name)?;
-        super::os::sync_placed(&self.dir, name)?;
-        Ok(self.forget()?)
+        if self.kept != Kept::Sealed {
+            self.file.sync_all()?;
+            Kept::seal(&self.dir, Path::new(&self.identity.name(EXTENTS_SUFFIX)), &self.identity)?;
+            self.kept = Kept::Sealed;
+        }
+        Ok(())
+    }
+
+    /// Give the sealed bytes the name `name`. A `name` that is already this very file (a life that
+    /// died after linking it) is placed; any other file there refuses.
+    fn place(&self, name: &Path) -> io::Result<()> {
+        match self.dir.hard_link(self.identity.name(DATA_SUFFIX), &self.dir, name) {
+            Ok(()) => {}
+            Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
+                let there = self.dir.open_with(name, OpenOptions::new().read(true))?.into_std();
+                if crate::file_identity::of(&there)? != crate::file_identity::of(&self.file)? {
+                    return Err(taken);
+                }
+            }
+            Err(other) => return Err(other),
+        }
+        super::os::sync_placed(&self.dir, name)
     }
 
     fn inside(&self, start: u64, len: u64) -> Result<(), PartialError> {
@@ -183,8 +242,8 @@ impl Partial {
         Ok(hasher.finalize().into())
     }
 
-    /// Remove both names, coverage first: a crash between the two leaves bytes that cover nothing,
-    /// never coverage of bytes that are gone. The handle closes under the directory lock.
+    /// Remove both names with the handle closing under the directory lock, so no opener is left
+    /// holding a file that was just unlinked.
     fn forget(self) -> io::Result<()> {
         let _directory = super::lock(&self.dir, Path::new(DIRECTORY_LOCK), true)?;
         let removed = remove(&self.dir, &self.identity);
@@ -213,7 +272,7 @@ pub fn sweep(dir: &Dir, wanted: &[Identity]) -> io::Result<usize> {
     for identity in unwanted {
         let idle = match dir.open_with(identity.name(DATA_SUFFIX), OpenOptions::new().read(true).write(true)) {
             Ok(file) => hold(&file.into_std())?.is_some(),
-            // coverage whose bytes are already gone: a removal a crash interrupted
+            // a record whose bytes are already gone: a removal a crash interrupted
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => true,
             Err(other) => return Err(other),
         };
@@ -234,13 +293,17 @@ fn hold(file: &File) -> io::Result<Option<()>> {
     }
 }
 
+/// Remove a partial's names, the writable one first. A cut between the two leaves a record with
+/// no file, which the next open discards; the other order would leave a writable file with no
+/// record (so "covering nothing") that may already be linked at its destination.
 fn remove(dir: &Dir, identity: &Identity) -> io::Result<()> {
-    for suffix in [EXTENTS_SUFFIX, DATA_SUFFIX] {
-        match dir.remove_file(identity.name(suffix)) {
-            Ok(()) => {}
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-            Err(other) => return Err(other),
-        }
+    absent_ok(dir.remove_file(identity.name(DATA_SUFFIX)))?;
+    absent_ok(dir.remove_file(identity.name(EXTENTS_SUFFIX)))
+}
+
+fn absent_ok(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
-    Ok(())
 }
