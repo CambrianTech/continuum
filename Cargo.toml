@@ -21,6 +21,7 @@ members = [
     "core/continuum-base",
     "core/continuum-flow",
     "core/continuum-frame",
+    "core/continuum-frame-block",
     "core/continuum-contest",
     "core/continuum-sage",
     "core/continuum-blocks",
@@ -492,6 +493,7 @@ continuum-proving-types = { path = "core/continuum-proving-types" }
 continuum-rooms = { path = "core/continuum-rooms" }
 continuum-flow = { path = "core/continuum-flow" }
 continuum-frame = { path = "core/continuum-frame" }
+continuum-frame-block = { path = "core/continuum-frame-block" }
 continuum-contest = { path = "core/continuum-contest" }
 continuum-sage = { path = "core/continuum-sage" }
 continuum-saved-state = { path = "core/continuum-saved-state" }

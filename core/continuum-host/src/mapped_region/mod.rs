@@ -48,6 +48,19 @@ impl MappedRegion {
         Self::over(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?, len)
     }
 
+    /// Map `len` bytes of the file another holder made at `path`. Nothing is created and nothing is extended: a
+    /// missing file, or one shorter than `len`, is refused, since the lengths came from whoever wrote it.
+    pub fn open(path: &Path, len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
+        }
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        if file.metadata()?.len() < len as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the file is shorter than the region asked of it"));
+        }
+        Self::over(file, len)
+    }
+
     /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
     /// and it is gone when the region drops or the process dies, so a crash leaves nothing to sweep (the forms a
     /// block makes; UNIFIED-PAGING.md, "Blocks of blocks: a tree").
