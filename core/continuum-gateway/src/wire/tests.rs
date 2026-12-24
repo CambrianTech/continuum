@@ -309,3 +309,24 @@ fn forced_calls_require_an_unambiguous_target() {
     assert!(decode(json!([tool]), named("read")).is_ok());
     assert!(decode(json!([tool]), named("unknown")).is_err());
 }
+
+#[test]
+fn chat_carries_the_clients_thinking_choice() {
+    use continuum_engine::ai::types::{Think, ThinkBudget};
+    for stream in [false, true] {
+        let body = || json!({"model":"m","messages":[{"role":"user","content":"hi"}],"stream":stream});
+        for (value, expected) in [(json!(false), Think::Budget(ThinkBudget(0))), (json!(true), Think::ModelDefault), (Value::Null, Think::ModelDefault)] {
+            let mut request = body();
+            request["chat_template_kwargs"] = json!({"enable_thinking":value});
+            let call = Chat::decode(request).expect("valid thinking option");
+            assert_eq!(call.terms.think, expected);
+            assert_eq!(call.stream, stream);
+        }
+        assert_eq!(Chat::decode(body()).expect("default").terms.think, Think::ModelDefault);
+        for invalid in [json!(false), json!({"enable_thinking":"false"}), json!({"enable_thinking":0})] {
+            let mut request = body();
+            request["chat_template_kwargs"] = invalid;
+            assert!(Chat::decode(request).is_err());
+        }
+    }
+}

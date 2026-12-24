@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use continuum_engine::ai::adapter::{GenerationChunk, InferenceDevice};
-use continuum_engine::ai::{AIProviderAdapter, TextGenerationRequest, TextGenerationResponse};
+use continuum_engine::ai::{AIProviderAdapter, TextGenerationResponse};
 use continuum_engine::inference::need::with_urgency;
 
 /// Why a call could not be served, as the status an agent understands.
@@ -45,24 +45,18 @@ fn served_models_of(registry: &continuum_engine::ai::AdapterRegistry) -> Vec<Str
     models
 }
 
-/// An external client's request passes through with no think term of ours: the model's own
-/// default, the client's body deciding.
-pub(crate) fn passthrough() -> continuum_engine::ai::types::DispatchTerms {
-    continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault)
-}
-
 /// Generate the whole answer.
-pub(crate) async fn generate(adapter: &Arc<dyn AIProviderAdapter>, request: TextGenerationRequest) -> Result<TextGenerationResponse, RouteError> {
-    let need = crate::need::of(&request);
-    with_urgency(need, adapter.generate_under(request, passthrough())).await.map_err(|e| RouteError::Engine(e.to_string()))
+pub(crate) async fn generate(adapter: &Arc<dyn AIProviderAdapter>, call: crate::wire::Call) -> Result<TextGenerationResponse, RouteError> {
+    let need = crate::need::of(&call.request);
+    with_urgency(need, adapter.generate_under(call.request, call.terms)).await.map_err(|e| RouteError::Engine(e.to_string()))
 }
 
 /// Generate, sending each chunk to `sink` as the engine decodes it.
 pub(crate) async fn stream(
     adapter: &Arc<dyn AIProviderAdapter>,
-    request: TextGenerationRequest,
+    call: crate::wire::Call,
     sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
 ) -> Result<TextGenerationResponse, RouteError> {
-    let need = crate::need::of(&request);
-    with_urgency(need, adapter.generate_admitted(request, passthrough(), sink)).await.map_err(|e| RouteError::Engine(e.to_string()))
+    let need = crate::need::of(&call.request);
+    with_urgency(need, adapter.generate_admitted(call.request, call.terms, sink)).await.map_err(|e| RouteError::Engine(e.to_string()))
 }

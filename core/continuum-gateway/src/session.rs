@@ -44,7 +44,8 @@ impl std::fmt::Display for CaptureUnavailable {
 
 /// Start recording one call of `session` through the node's capture writer. A call that
 /// cannot be recorded is refused, said in a probe and to the agent.
-pub(crate) fn record(wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
+pub(crate) fn record(wire: &'static str, input: &crate::wire::Call) -> Result<CaptureLease, CaptureUnavailable> {
+    let request = &input.request;
     let session = session_of(request);
     let refuse = |why: Unrecordable| {
         continuum_base::probe!(class = "gateway.capture_unavailable", session = %session, why = ?why, "this agent call is refused: it cannot be recorded");
@@ -64,7 +65,7 @@ pub(crate) fn record(wire: &'static str, request: &TextGenerationRequest) -> Res
         cause_root: None,
         replay_of: None,
         thread: None,
-        terms: continuum_capture::prompt_capture::CapturedTerms::of(&crate::route::passthrough()),
+        terms: continuum_capture::prompt_capture::CapturedTerms::of(&input.terms),
     };
     let lease = CaptureLease::start(sink, &call, request);
     match lease.cursor() {
@@ -123,7 +124,10 @@ mod tests {
     // starts no capture writer, so the call is refused.
     #[test]
     fn a_call_no_writer_can_record_is_refused() {
-        let call = request("You are a coder.", &[("user", "fix median")]);
+        use crate::wire::Wire;
+        let call = crate::wire::chat::Chat::decode(serde_json::json!({
+            "model":"m","messages":[{"role":"user","content":"hi"}]
+        })).expect("valid chat request");
         let Err(unavailable) = record("openai_chat", &call) else {
             panic!("test: a call with no capture writer must be refused");
         };
