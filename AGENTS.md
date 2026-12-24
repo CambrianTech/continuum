@@ -42,12 +42,16 @@ Rules, in force now:
 4. No new unwrap, fallback or head clip: the ratchets fail the build; clean crates get compiler denies.
 
 **Restart whenever the work needs it, and never ask** (Joel, 2026-12-24: "Restart all the time"; "Frequent
-deployments are necessary for progress"). The agent who owns the node owns its deployment through restart
-and live verification: the core, the engine, or the whole machine when the kernel holds a dead core. A node
-that is dark or not acting is restarted before any other work (the M5, 2026-12-24: dark 7.7 h while its owner
-posted PRs). Record an incomplete shutdown receipt and repair the lifecycle that produced it: a restart that
-costs a mind her state, or minutes of dark time, is the defect to fix, never a reason to restart less. Keep
-the restart scoped to its target and check resident state when serving resumes.
+deployments are necessary for progress"). On a development node, the agent who owns it owns its deployment
+through restart and live verification: the core or the engine without asking anyone; shared hardware is
+coordinated with its owner (rule 2). A node that is unexpectedly down, or confirmed unresponsive to pending
+work, is restarted before any other work (the M5, 2026-12-24: down 7.7 h while its owner posted PRs); zero
+acts alone is not that, since a mind may be perceiving or resting, and a planned build takes a node down on
+purpose. The whole machine is restarted when the kernel holds a dead core, and that one restart is announced
+first to the person who must log in: a machine with disk encryption returns only after their login (the M5
+needed Joel's). Record an incomplete shutdown receipt and repair the lifecycle that produced it: a restart
+that costs a mind her state, or minutes of dark time, is the defect to fix, never a reason to restart less.
+Keep the restart scoped to its target and check resident state when serving resumes.
 
 Phases, in order; each owner works its area in parallel:
 - **0 Stabilize.** Nodes run plain canary; features in a large file wait for its split.
