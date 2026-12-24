@@ -264,6 +264,8 @@ pub fn frame_at(writer: &ClassWriter, generation: u64, entry: &Entry) -> io::Res
 #[derive(Debug, Clone)]
 pub struct CaptureRecord {
     pub owner: Uuid,
+    /// Whose record this is: it chooses the root the node's writer files it under.
+    pub origin: crate::origin::Origin,
     pub kind: FrameKind,
     pub header: Vec<u8>,
     pub runs: Vec<Arc<[u8]>>,
@@ -382,7 +384,7 @@ mod tests {
         let class = TrackedDir::new("captures-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = OpenLogs::default();
-        let record = |kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
+        let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
 
         logs.append(&class, &record(FrameKind::Submitted)).expect("test: the first frame");
         FAIL_NEXT_INDEX.with(|fail| fail.set(true));

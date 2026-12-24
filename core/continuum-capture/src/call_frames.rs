@@ -179,7 +179,7 @@ fn part<T: DeserializeOwned>(runs: &[&[u8]], at: usize) -> Result<T, FrameError>
 
 impl Submission<'_> {
     /// The record the writer appends for `owner`: runs [request without messages, replay, message...].
-    pub fn record(self, owner: Uuid, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
+    pub fn record(self, owner: Uuid, origin: crate::origin::Origin, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
         let rest = TextGenerationRequest { messages: Vec::new(), ..self.request.clone() };
         let mut runs = Vec::with_capacity(2 + self.request.messages.len());
         runs.push(run(&rest)?);
@@ -187,21 +187,21 @@ impl Submission<'_> {
         for message in &self.request.messages {
             runs.push(run(message)?);
         }
-        Ok(CaptureRecord { owner, kind: FrameKind::Submitted, header: rmp_serde::to_vec(&self.head)?, runs, captured_at_ms })
+        Ok(CaptureRecord { owner, origin, kind: FrameKind::Submitted, header: rmp_serde::to_vec(&self.head)?, runs, captured_at_ms })
     }
 }
 
 impl Ending<'_> {
     /// The record the writer appends for `owner`: runs [response, raw stream].
-    pub fn record(self, owner: Uuid, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
+    pub fn record(self, owner: Uuid, origin: crate::origin::Origin, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
         let runs = vec![run(&self.response)?, run(&self.wire)?];
-        Ok(CaptureRecord { owner, kind: FrameKind::Terminal, header: rmp_serde::to_vec(&self.head)?, runs, captured_at_ms })
+        Ok(CaptureRecord { owner, origin, kind: FrameKind::Terminal, header: rmp_serde::to_vec(&self.head)?, runs, captured_at_ms })
     }
 }
 
 impl IncompleteHead {
-    pub fn record(&self, owner: Uuid, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
-        Ok(CaptureRecord { owner, kind: FrameKind::Incomplete, header: rmp_serde::to_vec(self)?, runs: Vec::new(), captured_at_ms })
+    pub fn record(&self, owner: Uuid, origin: crate::origin::Origin, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
+        Ok(CaptureRecord { owner, origin, kind: FrameKind::Incomplete, header: rmp_serde::to_vec(self)?, runs: Vec::new(), captured_at_ms })
     }
 }
 
@@ -252,7 +252,7 @@ mod tests {
             terms: None,
         };
         let request = TextGenerationRequest::mint(Vec::new());
-        let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 1).expect("test: record");
+        let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), crate::origin::Origin::Node, 1).expect("test: record");
         let CallFrame::Submitted { head: read, .. } = decoded(record) else { panic!("test: a submission") };
         assert_eq!(read.thread, Some(thread), "the thread revision and every event it rendered, in order");
 
@@ -294,7 +294,7 @@ mod tests {
             thread: None,
             terms: None,
         };
-        let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 7).expect("test: record");
+        let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), crate::origin::Origin::Node, 7).expect("test: record");
         assert_eq!(record.runs.len(), 2 + 3, "the rest, the replay, one run per message");
         let CallFrame::Submitted { head: read_head, request: read_request, replay } = decoded(record) else { panic!("test: a submission") };
         assert_eq!(read_head, head);
@@ -303,7 +303,7 @@ mod tests {
 
         let wire = Wire { attempts: vec![vec!["data: {}".into()]], open_at_end: false };
         let ending = TerminalHead { key, status: CallStatus::Failed, elapsed_ms: 12, error: Some("parse refused".into()) };
-        let record = Ending { head: ending.clone(), response: None, wire: Some(&wire) }.record(Uuid::nil(), 8).expect("test: record");
+        let record = Ending { head: ending.clone(), response: None, wire: Some(&wire) }.record(Uuid::nil(), crate::origin::Origin::Node, 8).expect("test: record");
         let CallFrame::Terminal { head, response, wire: read_wire } = decoded(record) else { panic!("test: an end") };
         assert_eq!((head, response.is_none(), read_wire), (ending, true, Some(wire)));
 
@@ -324,7 +324,7 @@ mod tests {
             generated: None,
         };
         let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: continuum_engine::ai::RequestId::mint() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
-        let record = Ending { head: done, response: Some(&served), wire: None }.record(Uuid::nil(), 9).expect("test: record");
+        let record = Ending { head: done, response: Some(&served), wire: None }.record(Uuid::nil(), crate::origin::Origin::Node, 9).expect("test: record");
         let CallFrame::Terminal { response, wire, .. } = decoded(record) else { panic!("test: an end") };
         assert!(wire.is_none(), "an unwatched stream reads as absent");
         assert_eq!(serde_json::to_value(&response).expect("test: json"), serde_json::to_value(Some(&served)).expect("test: json"), "her response as given");

@@ -221,7 +221,7 @@ impl DecisionFrames {
             return;
         };
         match encode(Stamp { session: self.session, at }) {
-            Ok((header, body)) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind, header, runs: vec![body.into()], captured_at_ms: 0 }, slot),
+            Ok((header, body)) => self.delivery.deliver(CaptureRecord { owner: self.owner, origin: crate::origin::Origin::Node, kind, header, runs: vec![body.into()], captured_at_ms: 0 }, slot),
             Err(unwritten) => {
                 open.dropped += 1; // did not encode: lost, and counted; the unspent slot frees its place
                 continuum_base::probe!(class = "capture.decision.unwritten", owner = %self.owner, why = %unwritten, "a decision frame was not written: lost, and counted against its window");
@@ -264,7 +264,7 @@ impl DecisionFrames {
             return;
         };
         match rmp_serde::to_vec(&head) {
-            Ok(header) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind: FrameKind::DecisionWindow, header, runs: Vec::new(), captured_at_ms: 0 }, slot),
+            Ok(header) => self.delivery.deliver(CaptureRecord { owner: self.owner, origin: crate::origin::Origin::Node, kind: FrameKind::DecisionWindow, header, runs: Vec::new(), captured_at_ms: 0 }, slot),
             Err(_) => continuum_base::probe!(class = "capture.decision.window_unsealed", owner = %self.owner, index = head.index, "a recorded window's seal did not encode"),
         }
     }

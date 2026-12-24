@@ -360,7 +360,7 @@ mod tests {
         let class = TrackedDir::new("account-pool-test", dir.path().to_path_buf()).writer();
         let (account, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let (now, hour) = (EpochMs::now().millis(), 3_600_000);
-        let record = |owner, at| CaptureRecord { owner, kind: FrameKind::AccountRecord, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 256][..])], captured_at_ms: at };
+        let record = |owner, at| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind: FrameKind::AccountRecord, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 256][..])], captured_at_ms: at };
         let times = |owner| {
             let mut said = Vec::new();
             for generation in capture_log::generations(&class.owned_by(owner)).expect("test: generations") {
@@ -407,7 +407,7 @@ mod tests {
         let class = TrackedDir::new("account-pool-late-test", dir.path().to_path_buf()).writer();
         let (account, reordered) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let (now, hour) = (EpochMs::now().millis(), 3_600_000);
-        let record = move |owner, at| CaptureRecord { owner, kind: FrameKind::AccountRecord, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 256][..])], captured_at_ms: at };
+        let record = move |owner, at| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind: FrameKind::AccountRecord, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 256][..])], captured_at_ms: at };
         let times = |owner| {
             let mut said = Vec::new();
             for generation in capture_log::generations(&class.owned_by(owner)).expect("test: generations") {
@@ -488,7 +488,7 @@ mod tests {
         let class = TrackedDir::new("captures-pool-concurrent-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = crate::capture_log::OpenLogs::shared();
-        let record = crate::capture_log::CaptureRecord { owner, kind: FrameKind::Submitted, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 1024][..])], captured_at_ms: 1 };
+        let record = crate::capture_log::CaptureRecord { owner, origin: crate::origin::Origin::Node, kind: FrameKind::Submitted, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 1024][..])], captured_at_ms: 1 };
         logs.append(&class, &record).expect("test: a record");
 
         let pool = CapturesPool::new(&TrackedDir::new("captures-pool-concurrent-test", dir.path().to_path_buf()).writer());
@@ -527,7 +527,7 @@ mod tests {
         let class = TrackedDir::new("captures-pool-roll-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = crate::capture_log::OpenLogs::shared();
-        let record = || crate::capture_log::CaptureRecord { owner, kind: FrameKind::Submitted, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 1024][..])], captured_at_ms: 1 };
+        let record = || crate::capture_log::CaptureRecord { owner, origin: crate::origin::Origin::Node, kind: FrameKind::Submitted, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 1024][..])], captured_at_ms: 1 };
         logs.append(&class, &record()).expect("test: the running writer's first record");
 
         let pool = CapturesPool::new(&TrackedDir::new("captures-pool-roll-test", dir.path().to_path_buf()).writer());

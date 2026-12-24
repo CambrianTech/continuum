@@ -31,7 +31,7 @@ enum Block {
 }
 
 impl Wire for Anthropic {
-    const NAME: &'static str = "anthropic_messages";
+    const NAME: &'static str = continuum_capture::origin::DriverWire::AnthropicMessages.cause();
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
         let Required { model, max_tokens, messages, rest } = decode::fields(body)?;
