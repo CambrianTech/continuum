@@ -41,6 +41,11 @@ on:
       - 'tools/scripts/tests/publish-core-package.test.sh'
       - 'tools/scripts/ci-change-scope.cjs'
       - 'tools/scripts/tests/ci-change-scope.test.cjs'
+      # livekit-bridge is compiled by no other pull-request check (Cargo.toml by_nature: it has no tests),
+      # so a change to it or to its wire protocol first met a compiler after merge. These legs build it.
+      - 'core/livekit-bridge/**'
+      - 'core/livekit-protocol/**'
+      - 'core/continuum-frame-block/**'
   workflow_dispatch:
     inputs:
       build_key:
