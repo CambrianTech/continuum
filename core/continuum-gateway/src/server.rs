@@ -68,10 +68,9 @@ async fn dispatch<W: Wire>(abandoned: Signal, body: Value, external: Option<cont
     };
     // the wire names the call by its request: one id, in the driver's own prefix
     let id = format!("{}_{}", prefix::<W>(), call.request.request_id.as_uuid().simple());
-    let session = crate::session::session_of(&call.request);
     call.request.external = external;
     // Recorded or refused: an agent's call is never served outside the one capture.
-    let mut lease = match crate::session::record(session, W::NAME, &call.request) {
+    let mut lease = match crate::session::record(W::NAME, &call.request) {
         Ok(lease) => lease,
         Err(unavailable) => return capture_refused::<W>(&unavailable),
     };

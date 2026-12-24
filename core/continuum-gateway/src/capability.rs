@@ -115,6 +115,7 @@ mod tests {
         (headers, key)
     }
 
+    // what this catches: shared labels or a restarted issuer reviving another caller's context.
     #[test]
     fn identical_labels_do_not_cross_callers_or_issuers() {
         let issuer = Issuer::new().expect("issuer");
@@ -130,6 +131,7 @@ mod tests {
         assert!(issuer.admit(&headers).expect("second job").session != key);
     }
 
+    // what this catches: an unverified label granting reuse or ambiguous headers choosing a principal.
     #[test]
     fn anonymous_is_one_off_and_conflicting_credentials_are_refused() {
         let issuer = Issuer::new().expect("issuer");

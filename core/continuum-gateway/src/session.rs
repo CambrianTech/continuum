@@ -1,10 +1,5 @@
-//! Which session a call belongs to, and its capture.
-//!
-//! Until a session is seated as a mind (DRIVER-GATEWAY.md G2), its identity is its stable
-//! head: the system prompt and the first user turn, which an agent re-sends unchanged on
-//! every step of one session. Every call is recorded in the one capture the residents use
-//! (`continuum-capture`), keyed by that id, so the act inspector, replay and Dreaming read an
-//! agent's session exactly as they read a resident's acts.
+//! Capture follows the same identity as the engine. A one-off has its own
+//! request id, even when two agents send identical prompts.
 
 use std::sync::Arc;
 
@@ -13,18 +8,11 @@ use continuum_capture::prompt_capture::{CaptureLease, FramePromptCaptureSink, Pr
 use continuum_engine::ai::{TextGenerationRequest, TextGenerationResponse};
 use uuid::Uuid;
 
-/// The namespace driver session ids are derived in. Fixed forever: changing it would split
-/// every recorded session from its later calls.
-const DRIVER_SESSIONS: Uuid = Uuid::from_bytes(*b"driver-sessions!");
-
-/// The session a call belongs to: the same id for every step of one agent session.
-pub(crate) fn session_of(request: &TextGenerationRequest) -> Uuid {
-    let mut head = request.system_prompt.clone().unwrap_or_default(); // unwrap_or_default: an agent may send no system prompt
-    if let Some(first) = request.messages.iter().find(|m| m.role == "user") {
-        head.push('\u{1f}');
-        head.push_str(&crate::wire::plain_text(&first.content));
+fn session_of(request: &TextGenerationRequest) -> Uuid {
+    match request.external {
+        Some(key) => key.id(),
+        None => request.request_id.as_uuid(),
     }
-    Uuid::new_v5(&DRIVER_SESSIONS, head.as_bytes())
 }
 
 /// Why a call cannot be recorded.
@@ -56,7 +44,8 @@ impl std::fmt::Display for CaptureUnavailable {
 
 /// Start recording one call of `session` through the node's capture writer. A call that
 /// cannot be recorded is refused, said in a probe and to the agent.
-pub(crate) fn record(session: Uuid, wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
+pub(crate) fn record(wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
+    let session = session_of(request);
     let refuse = |why: Unrecordable| {
         continuum_base::probe!(class = "gateway.capture_unavailable", session = %session, why = ?why, "this agent call is refused: it cannot be recorded");
         CaptureUnavailable { session, why }
@@ -109,15 +98,24 @@ mod tests {
         }
     }
 
-    // what this catches: one agent session recorded as many (its later steps keep the same
-    // head and append), or two sessions merged (a different task is a different head).
+    // what this catches: identical prompts joining unrelated callers in replay, or a
+    // changed prompt splitting a continuing session from its engine identity.
     #[test]
-    fn every_step_of_a_session_is_one_session_and_another_task_is_another() {
-        let first = request("You are a coder.", &[("user", "fix median")]);
-        let later = request("You are a coder.", &[("user", "fix median"), ("assistant", "reading"), ("user", "[tool] ok")]);
-        let other = request("You are a coder.", &[("user", "add a mode() function")]);
-        assert_eq!(session_of(&first), session_of(&later));
+    fn capture_follows_the_engine_across_edits_and_isolates_one_offs() {
+        use continuum_base::external_session::{ExternalKey, Principal, SessionId};
+        let mut first = request("coder", &[("user", "fix median")]);
+        let mut other = request("coder", &[("user", "fix median")]);
+        assert_eq!(session_of(&first), first.request_id.as_uuid());
         assert_ne!(session_of(&first), session_of(&other));
+        let label = SessionId::from_digest([3; 32]);
+        let key = ExternalKey::of(&Principal::from_digest([1; 32]), &label);
+        first.external = Some(key);
+        other.external = Some(ExternalKey::of(&Principal::from_digest([2; 32]), &label));
+        assert_eq!(session_of(&first), key.id());
+        assert_ne!(session_of(&first), session_of(&other));
+        let mut edited = request("reviewer", &[("user", "check the result")]);
+        edited.external = Some(key);
+        assert_eq!(session_of(&first), session_of(&edited));
     }
 
     // what this catches: a call served unrecorded when nothing can record it (the probe-only
@@ -126,7 +124,7 @@ mod tests {
     #[test]
     fn a_call_no_writer_can_record_is_refused() {
         let call = request("You are a coder.", &[("user", "fix median")]);
-        let Err(unavailable) = record(session_of(&call), "openai_chat", &call) else {
+        let Err(unavailable) = record("openai_chat", &call) else {
             panic!("test: a call with no capture writer must be refused");
         };
         let refused = crate::server::capture_refused::<crate::wire::chat::Chat>(&unavailable);
