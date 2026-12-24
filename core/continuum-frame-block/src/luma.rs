@@ -275,6 +275,11 @@ impl<M: Mapping> LumaReader<M> {
         self.ring.layout
     }
 
+    /// Which binding of which source this ring is: the only notes it reads.
+    pub fn binding(&self) -> (SourceId, Generation) {
+        (self.source, self.generation)
+    }
+
     /// Hold the entry a note names and read it where it lies. `None` when the note is another ring's, or the
     /// slot is being written, or it holds a newer entry by now: the entry is gone, and the next note is newer.
     pub fn hold(&self, note: LumaNote) -> Option<LumaHeld<M>> {

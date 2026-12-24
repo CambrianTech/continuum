@@ -124,7 +124,7 @@ pub(super) fn reader_loop(
                         // or copied here.
                         continuum_bridge_protocol::MediaKind::VideoLuma => {
                             let noted = continuum_frame_block::header::parse_luma_note(channel, payload).map(|note| {
-                                *luma
+                                luma.is_some()
                                     && crate::media::luma_ring::rings().note(
                                         &crate::media::luma_ring::Publication { call: *call, track: track_sid.clone() },
                                         note,
@@ -239,7 +239,7 @@ impl Tracks {
                 geometry: continuum_frame::LumaGeometry { width, height, slots },
             })
             .map(|reader| {
-                track.luma = true;
+                track.luma = Some((source, generation));
                 crate::media::luma_ring::rings().open(
                     crate::media::luma_ring::Publication { call: track.call, track: track.track_sid.clone() },
                     crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second },
@@ -326,15 +326,15 @@ struct PublishedTrack {
     binding: InMediaBinding,
     /// A video track's mapped block. Leases keep it mapped after the track is gone.
     block: Option<continuum_frame_block::Reader>,
-    /// Whether the publication's luma ring is mapped and indexed (`media::luma_ring`).
-    luma: bool,
+    /// The binding of the publication's luma ring this track mapped and indexed (`media::luma_ring`), if any.
+    luma: Option<(continuum_frame::SourceId, continuum_frame::Generation)>,
 }
 
 impl Drop for PublishedTrack {
     fn drop(&mut self) {
-        if self.luma {
+        if let Some(binding) = self.luma {
             crate::media::luma_ring::rings()
-                .close(&crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() });
+                .close(&crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() }, binding);
         }
         if matches!(
             self.binding.kind,
@@ -451,7 +451,7 @@ fn handle_bridge_event(
                 PublishedTrack {
                     call,
                     block,
-                    luma: false,
+                    luma: None,
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,
