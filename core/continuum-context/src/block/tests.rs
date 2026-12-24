@@ -359,6 +359,10 @@ impl Regions for Mapped {
     fn opened(&self, mapping: continuum_blocks::MappedRegion) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
         Ok(continuum_blocks::Region::opened(continuum_blocks::TierKind::Ram, mapping))
     }
+
+    fn held(&self, bytes: usize) -> Result<continuum_blocks::Hold, continuum_blocks::RegionRefusal> {
+        Ok(continuum_blocks::Hold::of(continuum_blocks::TierKind::Ram, bytes, ()))
+    }
 }
 
 // what this catches: a file's spans scattered over the heap so its subtree cannot move as one, or forms lost or
