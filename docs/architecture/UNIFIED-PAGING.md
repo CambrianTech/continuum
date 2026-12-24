@@ -300,7 +300,10 @@ Measured on the M5, 2026-12-24 (worktree at canary 4ccee9945a plus this crate; f
 All five are the engine's bytes exactly (the hash of its floats, in `fit/proof.rs`), on both adapters. The Metal
 column is `cargo run --release -p continuum-pass --features test-fixtures,metal --bin pass-fit`, beside a serving core; each
 run views four regions, submits once and waits, so about a quarter of a millisecond of it is the submission and not
-the kernel, and a small frame gains little from the kernel alone. The CPU adapter is a reference written for
+the kernel, and a small frame gains little from the kernel alone. Timed by stage over the eight proof cases (M5,
+2026-12-24, 50 submissions each): the four region views take 20 to 23 us together, encoding 2 to 3 us, and commit
+plus the wait 280 to 650 us. The floor is the commit and the synchronous wait, so it falls by putting more work in
+one submission and by not waiting (a completion the pass publishes), not by keeping views. The CPU adapter is a reference written for
 clarity (9.7 ms on the first row), not a tuned path. What the device path removes is everything before this stage:
 today a frame reaches the projector through a PNG encode, two base64 round trips, two hashes, a blob written and
 read, and a PNG decode, about 6.6 ms of CPU for a frame this size in a separate bench before the resize begins, and
@@ -323,7 +326,7 @@ this branch: mean 0.32 to 0.49 of an 8-bit step, worst 3 to 4, from each side's 
 A turned surface is refused by name until a kernel turns it.
 
 Not built: a frame arriving as a device surface (`Backing::Device`, so a camera's or a renderer's texture is the
-block and its view is kept, not remade per run); the frame's other forms (luminance, edges, flow, a low mip that
+block with no copy in; the gain is the copy, since remaking a view per run measured 5 us); the frame's other forms (luminance, edges, flow, a low mip that
 finds what changed before any fit is made) as kernels on this parent; the fitted region handed to the engine's
 projector with no copy (the fork takes a bitmap today); the RGBA to NV12 kernel in
 `continuum-live/src/live/video/metal_gpu_convert.rs` moved onto this parent and out of its renderer plugin; a pass
