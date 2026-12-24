@@ -4,10 +4,6 @@ use super::*;
 /// anything that must react to an engine coming or going hears it instead of following the watch.
 pub const SERVING_TOPIC: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("serving/snapshot");
 
-/// Published serving state. One model, is it ready, on what `/v1` url. The
-/// daemon owns the `watch::Sender<ServingSnapshot>`; everything downstream
-/// (adapters, operators, a future grid allocator) reads it instead of probing
-/// the process directly.
 /// Why nothing is served: the typed fact a reader matches, and the sentence a person reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unserved {
@@ -25,6 +21,10 @@ pub enum NoModel {
     EveryModelRefused,
 }
 
+/// Published serving state. One model, is it ready, on what `/v1` url. The
+/// daemon owns the `watch::Sender<ServingSnapshot>`; everything downstream
+/// (adapters, operators, a future grid allocator) reads it instead of probing
+/// the process directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(
     export,
