@@ -438,7 +438,10 @@ mod tests {
     #[test]
     fn active_receipt_requires_owned_exact_files_and_hash_closure() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path();
+        // the real directory: macOS keeps temp dirs under /var, a symlink, and a home below a
+        // redirected ancestor is refused (`unredirected`), which is the product working
+        let home = root.path().canonicalize().unwrap();
+        let home = home.as_path();
         let slot = home.join("bin/service-a");
         let engine = home.join("bin/engine-a");
         std::fs::create_dir_all(&slot).unwrap();
