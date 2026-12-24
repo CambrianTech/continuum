@@ -1,13 +1,16 @@
 use super::*;
 
-pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>) {
+pub(super) fn reader_loop(
+    mut stream: UnixStream,
+    pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
+) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
 
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut in_channels: HashMap<u16, InMediaBinding> = HashMap::new();
+    let mut in_channels: HashMap<u16, PublishedTrack> = HashMap::new();
 
     loop {
         let n = match stream.read(&mut buf) {
@@ -40,15 +43,19 @@ pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64
                 continuum_bridge_protocol::parse_media_frame(&data[4..4 + frame_len])
             {
                 match in_channels.get_mut(&channel) {
-                    Some(binding) if binding.kind != kind => {
+                    Some(track) if track.binding.kind != kind => {
                         clog_warn!(
                             "🌉 media frame kind {:?} ≠ bound {:?} on ch {} — dropped",
                             kind,
-                            binding.kind,
+                            track.binding.kind,
                             channel
                         );
                     }
-                    Some(binding) => match kind {
+                    Some(PublishedTrack {
+                        binding,
+                        track_sid,
+                        call,
+                    }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
                             let samples: Vec<i16> = payload
@@ -83,10 +90,13 @@ pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64
                                 crate::media::perception_ingest::try_enqueue(
                                     crate::media::perception_ingest::IngestFrame {
                                         received_at_ms: EpochMs::now().millis(),
-                                        call_id: binding.call_id.to_string(),
-                                        speaker_id: binding.speaker_id.to_string(),
-                                        jpeg: jpeg.to_vec(),
-                                        mime: "image/jpeg".to_string(),
+                                        received: std::time::Instant::now(),
+                                        call_id: *call,
+                                        track_sid: track_sid.clone(),
+                                        speaker_id: binding.speaker_id.clone(),
+                                        update: crate::media::perception_ingest::VideoUpdate::Jpeg(
+                                            jpeg.to_vec(),
+                                        ),
                                     },
                                 );
                             }
@@ -143,6 +153,32 @@ pub struct HumanAudioChunk {
 pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<HumanAudioChunk>> =
     std::sync::OnceLock::new();
 
+// Loss of the transport tears down every binding through this same path.
+struct PublishedTrack {
+    call: uuid::Uuid,
+    track_sid: std::sync::Arc<str>,
+    binding: InMediaBinding,
+}
+
+impl Drop for PublishedTrack {
+    fn drop(&mut self) {
+        if matches!(
+            self.binding.kind,
+            continuum_bridge_protocol::MediaKind::VideoJpeg
+        ) {
+            use crate::media::perception_ingest::{try_enqueue, IngestFrame, VideoUpdate};
+            try_enqueue(IngestFrame {
+                received: std::time::Instant::now(),
+                call_id: self.call,
+                track_sid: self.track_sid.clone(),
+                speaker_id: self.binding.speaker_id.clone(),
+                received_at_ms: EpochMs::now().millis(),
+                update: VideoUpdate::Closed,
+            });
+        }
+    }
+}
+
 /// Install the channel the bridge reader forwards human audio through.
 pub fn install_human_audio_forwarder(tx: tokio::sync::mpsc::Sender<HumanAudioChunk>) {
     let _ = HUMAN_AUDIO_TX.set(tx);
@@ -172,22 +208,31 @@ impl AudioProcessor {
 }
 
 /// Handle a pushed event from the bridge.
-pub(super) fn handle_bridge_event(
+fn handle_bridge_event(
     event: BridgeEvent,
     binary: Option<&[u8]>,
     processors: &mut HashMap<String, AudioProcessor>,
-    in_channels: &mut HashMap<u16, InMediaBinding>,
+    in_channels: &mut HashMap<u16, PublishedTrack>,
 ) {
     match event {
+        BridgeEvent::MediaChannelClosed { channel } => {
+            in_channels.remove(&channel);
+        }
         BridgeEvent::MediaChannelOpened {
             channel,
             kind,
             call_id,
             speaker_id,
             speaker_name,
-            track_sid: _,
+            track_sid,
         } => {
-            // Identity binds ONCE per (speaker, kind); every subsequent frame
+            let Ok(call) = uuid::Uuid::parse_str(&call_id) else {
+                // A malformed rebind must not route bytes through the previous channel.
+                in_channels.remove(&channel);
+                clog_warn!("Rejected media channel {} with invalid call UUID", channel);
+                return;
+            };
+            // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
             // here are the LAST per-speaker identity allocations on this path.
             clog_info!(
@@ -199,12 +244,16 @@ pub(super) fn handle_bridge_event(
             );
             in_channels.insert(
                 channel,
-                InMediaBinding {
-                    kind,
-                    call_id: call_id.into(),
-                    speaker_id: speaker_id.into(),
-                    speaker_name: speaker_name.into(),
-                    frames: 0,
+                PublishedTrack {
+                    call,
+                    track_sid: track_sid.into(),
+                    binding: InMediaBinding {
+                        kind,
+                        call_id: call_id.into(),
+                        speaker_id: speaker_id.into(),
+                        speaker_name: speaker_name.into(),
+                        frames: 0,
+                    },
                 },
             );
         }
@@ -236,9 +285,9 @@ pub(super) fn handle_bridge_event(
 
             processor.frame_count += 1;
             if processor.frame_count == 1 || processor.frame_count % 3000 == 0 {
-                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max();
                 clog_info!(
-                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={}",
+                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={:?}",
                     processor.frame_count,
                     processor.speaker_name,
                     samples.len(),
@@ -314,56 +363,6 @@ pub(super) fn handle_bridge_event(
             );
             // Clean up all processors for this call
             processors.retain(|k, _| !k.starts_with(&format!("{}:", call_id)));
-        }
-        BridgeEvent::VideoFrame {
-            call_id,
-            speaker_id,
-            speaker_name,
-            width,
-            height,
-        } => {
-            if let Some(jpeg) = binary {
-                #[cfg(feature = "livekit-webrtc")]
-                {
-                    // When livekit-webrtc is enabled, VideoFrameCapture uses LiveKit directly.
-                    // The bridge path is for when livekit-webrtc is disabled. Mark the
-                    // bridge-path bindings as used so this cfg doesn't emit unused-variable
-                    // warnings (which also trip a rustc 1.94 annotate-snippets render ICE here).
-                    let _ = (&call_id, &speaker_id, &speaker_name, &width, &height, &jpeg);
-                }
-                #[cfg(not(feature = "livekit-webrtc"))]
-                {
-                    static FRAME_COUNT: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(0);
-                    let count = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
-                    if count == 0 || count % 60 == 0 {
-                        clog_info!(
-                            "👁 Video frame #{} from '{}': {}x{} ({}KB JPEG)",
-                            count,
-                            speaker_name,
-                            width,
-                            height,
-                            jpeg.len() / 1024
-                        );
-                    }
-                    // #192: hand the already-encoded frame to perception ingest — a
-                    // NON-BLOCKING post from this reader thread (no reactor here) onto
-                    // the drain's mpsc; a tokio task fans it out to each persona-viewer's
-                    // PerceptionBuffer. Drops silently until the drain is installed. This
-                    // is a COPY the bridge already made — the human display plane (the
-                    // LiveKit video track) is never touched, and perception samples it at
-                    // ~2 Hz regardless of the frame rate ([[perceive-the-room-as-it-is-now]]).
-                    crate::media::perception_ingest::try_enqueue(
-                        crate::media::perception_ingest::IngestFrame {
-                            received_at_ms: EpochMs::now().millis(),
-                            call_id,
-                            speaker_id,
-                            jpeg: jpeg.to_vec(),
-                            mime: "image/jpeg".to_string(),
-                        },
-                    );
-                }
-            }
         }
         BridgeEvent::AgentConnected {
             call_id, user_id, ..

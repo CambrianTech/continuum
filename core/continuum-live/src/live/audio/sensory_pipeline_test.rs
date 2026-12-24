@@ -474,23 +474,22 @@ mod tests {
         assert!(jpeg.len() > 100, "JPEG too small: {} bytes", jpeg.len());
         assert!(jpeg.len() < rgba.len(), "JPEG should be smaller than RGBA");
 
-        // Wrap in bridge event
-        let event = BridgeEvent::VideoFrame {
-            call_id: "test-call".to_string(),
-            speaker_id: "human-1".to_string(),
-            speaker_name: "Test Human".to_string(),
-            width,
-            height,
+        use continuum_bridge_protocol::{encode_video_payload_into, parse_video_payload, MediaKind};
+        let event = BridgeEvent::MediaChannelOpened {
+            channel: 7,
+            kind: MediaKind::VideoJpeg,
+            call_id: "test-call".into(),
+            speaker_id: "human-1".into(),
+            speaker_name: "Test Human".into(),
+            track_sid: "camera".into(),
         };
-
-        let json = serde_json::to_vec(&event).unwrap();
-        let frame = encode_frame(&json, Some(&jpeg));
-
-        // Decode
-        let len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
-        let (decoded_json, decoded_bin) = decode_frame(&frame[4..4 + len]);
+        let frame = encode_frame(&serde_json::to_vec(&event).unwrap(), None);
+        let (decoded_json, _) = decode_frame(&frame[4..]);
         let decoded_event: BridgeEvent = serde_json::from_slice(decoded_json).unwrap();
-        let decoded_jpeg = decoded_bin.unwrap();
+        let mut payload = Vec::new();
+        encode_video_payload_into(&mut payload, width as u16, height as u16, &jpeg);
+        let (w, h, decoded_jpeg) = parse_video_payload(&payload).unwrap();
+        assert_eq!((u32::from(w), u32::from(h)), (width, height));
 
         // Verify JPEG survived transport
         assert_eq!(decoded_jpeg, &jpeg[..], "JPEG corrupted in transport");
@@ -514,15 +513,15 @@ mod tests {
         assert!(px[1] > 200, "Green should be high, got {}", px[1]);
 
         match decoded_event {
-            BridgeEvent::VideoFrame {
+            BridgeEvent::MediaChannelOpened {
                 speaker_name,
-                width: w,
-                height: h,
+                track_sid,
+                channel: 7,
+                kind: MediaKind::VideoJpeg,
                 ..
             } => {
                 assert_eq!(speaker_name, "Test Human");
-                assert_eq!(w, width);
-                assert_eq!(h, height);
+                assert_eq!(track_sid, "camera");
             }
             _ => panic!("Wrong event type"),
         }

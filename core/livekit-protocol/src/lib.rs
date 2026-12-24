@@ -12,7 +12,10 @@
 //!
 //! This crate has ZERO heavy dependencies (no ort, no livekit, no webrtc-sys).
 //! Both sides depend on it for shared types only.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use serde::{Deserialize, Serialize};
 
@@ -167,18 +170,8 @@ pub enum BridgeEvent {
         sample_count: u32,
     },
 
-    /// Video frame from a human participant (for vision processing).
-    /// Binary payload: RGBA pixel data.
-    VideoFrame {
-        call_id: String,
-        speaker_id: String,
-        speaker_name: String,
-        width: u32,
-        height: u32,
-    },
-
     /// Bind a BRIDGE-assigned inbound media channel (binary plane,
-    /// 2026-09-01): after this, `(call_id, speaker_id, kind)`'s media arrives
+    /// 2026-09-01): after this, `(call_id, track_sid, kind)`'s media arrives
     /// as [`MEDIA_MAGIC`] binary frames on `channel` — identity once, then
     /// streaming. Replaces the per-frame `AudioFrame`/`VideoFrame` JSON
     /// envelopes for continuous media.
@@ -191,6 +184,9 @@ pub enum BridgeEvent {
         track_sid: String,
     },
 
+    /// Stop accepting frames from this channel and release its publication.
+    MediaChannelClosed { channel: u16 },
+
     /// Human participant connected to the LiveKit room.
     ParticipantJoined {
         call_id: String,
@@ -199,10 +195,7 @@ pub enum BridgeEvent {
     },
 
     /// Human participant disconnected from the LiveKit room.
-    ParticipantLeft {
-        call_id: String,
-        identity: String,
-    },
+    ParticipantLeft { call_id: String, identity: String },
 
     /// Agent successfully connected to room.
     AgentConnected {
@@ -219,15 +212,10 @@ pub enum BridgeEvent {
     },
 
     /// STT listener ready for a call.
-    ListenerReady {
-        call_id: String,
-    },
+    ListenerReady { call_id: String },
 
     /// LiveKit room closed/disconnected.
-    RoomDisconnected {
-        call_id: String,
-        reason: String,
-    },
+    RoomDisconnected { call_id: String, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -245,14 +233,10 @@ pub enum BridgeEvent {
     },
 
     /// Room snapshot response.
-    RoomSnapshot {
-        json: String,
-    },
+    RoomSnapshot { json: String },
 
     /// Participant snapshot response.
-    ParticipantSnapshot {
-        json: String,
-    },
+    ParticipantSnapshot { json: String },
 }
 
 // =============================================================================
