@@ -433,9 +433,9 @@ pub async fn provision_model(
         id: normalize_repo(repo),
         url: plan.url,
         source_kind: super::SourceKind::Direct,
-        size_bytes: Some(plan.size_bytes),
-        // the file is placed only if its bytes hash to the sha256 its pinned revision published
-        checksum: Some(String::from(plan.sha256)),
+        // the file is placed only if its bytes hash to the sha256 its pinned revision published,
+        // and a fetch killed mid-file resumes at what it never fenced
+        content: super::Content::Pinned(continuum_fetch::PartialIdentity { sha256: *plan.sha256.bytes(), length: plan.size_bytes }),
         license: None,
     };
     super::fetch_and_place(&spec, &dest, downloader, progress).await?;

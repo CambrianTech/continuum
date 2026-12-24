@@ -94,7 +94,10 @@ impl RateLimit {
 
     /// Ms the caller must still wait at `now_ms` (0 if clear) — for a probe / a sleep.
     pub fn remaining_wait_ms(&self, now_ms: u64) -> u64 {
-        self.wait_until_ms.map(|u| u.saturating_sub(now_ms)).unwrap_or(0)
+        match self.wait_until_ms {
+            Some(until) => until.saturating_sub(now_ms),
+            None => 0, // the host asked for no wait
+        }
     }
 }
 

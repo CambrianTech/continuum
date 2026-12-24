@@ -3271,7 +3271,10 @@ dependencies = [
 name = "continuum-fetch"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "bytes",
  "chrono",
+ "continuum-host",
  "futures-util",
  "reqwest",
  "sha2",

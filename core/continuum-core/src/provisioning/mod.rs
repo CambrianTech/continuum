@@ -64,6 +64,16 @@ pub enum SourceKind {
     Direct,
 }
 
+/// What a catalog knows of an artifact's bytes before fetching them. It decides how they are
+/// fetched: never an option read inside the downloader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    /// Its sha256 and length are published: fetched resumably and placed only when verified.
+    Pinned(continuum_fetch::PartialIdentity),
+    /// The host publishes no digest: it lands whole or not at all, and nothing verifies it.
+    Unpinned,
+}
+
 /// One downloadable artifact, projected from an `ArtifactSource`'s catalog. The
 /// single source of truth for "where does this come from + how do I verify it" —
 /// never a hardcoded local path (that's DERIVED via `disk_state`).
@@ -75,12 +85,8 @@ pub struct ArtifactSpec {
     pub url: String,
     /// How to fetch it.
     pub source_kind: SourceKind,
-    /// On-disk size in bytes, if known ahead of download — the cache budget input.
-    /// Often `None` until the file exists (HF file sizes need a HEAD; the quant
-    /// footprint is param-count-derivable for models — a later refinement).
-    pub size_bytes: Option<u64>,
-    /// Content checksum for verify-after-download, if the catalog pins one.
-    pub checksum: Option<String>,
+    /// What is known of its bytes before they are fetched.
+    pub content: Content,
     /// License identifier (e.g. "CC0").
     pub license: Option<String>,
 }

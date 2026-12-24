@@ -104,7 +104,7 @@ impl Provisioner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provisioning::{ArtifactKind, ArtifactSpec, DiskState, SourceKind};
+    use crate::provisioning::{ArtifactKind, ArtifactSpec, Content, DiskState, SourceKind};
     use std::path::PathBuf;
 
     /// A stand-in source with fully-controlled disk states, so the orchestrator's
@@ -124,8 +124,7 @@ mod tests {
                     id: id.clone(),
                     url: "http://x".into(),
                     source_kind: SourceKind::Direct,
-                    size_bytes: None,
-                    checksum: None,
+                    content: Content::Unpinned,
                     license: None,
                 })
                 .collect()

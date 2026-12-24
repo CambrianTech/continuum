@@ -1,7 +1,8 @@
 //! Verified fetch: one owner for bringing bytes from a host onto this node.
 //!
-//! - [`Downloader`]: streams a URL to a temporary file, hashes it as it lands, and places it
-//!   only when its sha256 matches; a resumable, verified download.
+//! - [`Downloader`]: a file whose sha256 and length are known lands in a partial that outlives
+//!   the process (a killed fetch resumes at its holes) and is placed only when verified; a file
+//!   the host publishes no digest for lands whole or not at all.
 //! - [`rate_limit`]: the host's own rate-limit headers read once (`Retry-After`,
 //!   `X-RateLimit-*`), so every caller waits exactly as told.
 //!
@@ -11,4 +12,5 @@
 pub mod downloader;
 pub mod rate_limit;
 
-pub use downloader::{DownloadError, Downloader, NoopProgress, ProgressSink};
+pub use continuum_host::durable::PartialIdentity;
+pub use downloader::{DownloadError, Downloader, Fetched, NoopProgress, ProgressSink, Whole};

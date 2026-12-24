@@ -1,16 +1,49 @@
-//! The `Downloader` — the ONE fetch primitive every artifact uses.
+//! The `Downloader`: the one way bytes come from a URL onto this node.
 //!
-//! Replaces the per-script curl/retry/extract copy-paste with one resumable,
-//! checksum-verified, crash-safe download. A 9 GB model survives an interrupt (resume
-//! via HTTP Range from the `.part`), a corrupt file is caught (sha256), and a partial
-//! never masquerades as complete (atomic `.part` → rename only after verify). Streams
-//! to disk + hashes in 1 MB chunks — never buffers the whole weight in RAM.
+//! Two verbs, chosen by what the caller knows, never by an option inside:
+//!
+//! - [`Downloader::whole`]: the caller knows the file's sha256 and length (a catalog entry). The
+//!   bytes land in a [`Partial`], which outlives this process: a fetch killed at 30 of 35 GB asks
+//!   next time only for the ranges it never fenced, and the file gets its name only when its
+//!   sha256 is the one asked for.
+//! - [`Downloader::unpinned`]: the host publishes no digest (an avatar, an archive). One body
+//!   into a staging file, placed when the body ended. Nothing is resumed, because without an
+//!   identity a kept tail cannot be told from another file's.
+//!
+//! The network side is async; every write, sync and hash runs on a blocking thread that receives
+//! the body's chunks as they arrived (by handle, never copied), so a slow disk holds the stream
+//! back and never the runtime.
 
+use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
+use continuum_host::confine::Dir;
+use continuum_host::durable::{Partial, PartialError, PartialIdentity, Staging};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+#[cfg(test)]
+mod tests;
+
+/// How many bytes are written between fences. A fence is one sync of the file and one small
+/// record, and it bounds what a kill costs: at most this much is fetched twice. Measured by
+/// `a_fence_costs_what_this_says` on IntelMac (x86_64, APFS SSD) 2026-12-24 22:24Z, 256 MiB
+/// written: fenced every 8 MiB the disk took 108 MiB/s, below a gigabit link's 119; every 32 MiB
+/// 350 MiB/s; every 128 MiB 751 MiB/s. 32 MiB keeps the disk ahead of a 2.5 Gbit link on the
+/// slowest disk we run and costs a killed fetch at most 32 MiB.
+const FENCE_EVERY: u64 = 32 << 20;
+
+/// How many chunks may wait for the disk before the stream is held back.
+const CHUNKS_AHEAD: usize = 8;
+
+/// How much of a file one hash read holds.
+const HASH_BLOCK: usize = 1 << 20;
+
+/// How often progress is reported: every this many bytes.
+const PROGRESS_EVERY: u64 = 4 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
@@ -24,39 +57,91 @@ pub enum DownloadError {
     Io {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
-    #[error("checksum mismatch for {url}: expected {expected}, got {actual}")]
-    Checksum {
-        url: String,
-        expected: String,
-        actual: String,
+    #[error("{name}: {source}")]
+    Partial {
+        name: PathBuf,
+        #[source]
+        source: PartialError,
     },
+    /// Asked for bytes `start..end`, the host answered with something else (a whole body, or
+    /// another range). Appending it would corrupt the file, so nothing of it is written.
+    #[error("{url} was asked for bytes {start}..{end} and answered {status} {answered:?}")]
+    RangeIgnored { url: String, start: u64, end: u64, status: u16, answered: Option<String> },
+    /// The body ended before the range did. What arrived is kept; the next fetch asks for the rest.
+    #[error("{url} ended {missing} bytes short of what was asked for")]
+    Short { url: String, missing: u64 },
+    /// The body went on past the range asked for.
+    #[error("{url} sent more than the {wanted} bytes asked for")]
+    Overrun { url: String, wanted: u64 },
+    #[error("the disk writer ended without an answer")]
+    WriterLost,
 }
 
-/// Receives download progress so a fetch is never a blind wait — the UI / bus / log
-/// gets "42% (3.8/9.0 GB)" instead of a frozen spinner. Called periodically (throttled)
-/// as bytes land; `total` is None when the server sends no Content-Length.
+/// Receives download progress so a fetch is never a blind wait. `total` is None when the host
+/// sends no length.
 pub trait ProgressSink: Send + Sync {
     fn on_progress(&self, downloaded: u64, total: Option<u64>);
 }
 
-/// The default — no feedback (for callers that don't want it).
+/// No feedback, for callers that want none.
 pub struct NoopProgress;
 impl ProgressSink for NoopProgress {
     fn on_progress(&self, _downloaded: u64, _total: Option<u64>) {}
 }
 
-/// One resumable, verified fetch primitive shared by every `ArtifactSource`.
+/// A file whose content is known before it is fetched.
+pub struct Whole<'a> {
+    pub url: &'a str,
+    /// The directory it lands in, held open.
+    pub dir: &'a Dir,
+    /// Its name there, one plain component.
+    pub name: &'a Path,
+    pub identity: PartialIdentity,
+}
+
+/// What a fetch did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fetched {
+    /// The file's length on disk.
+    pub bytes: u64,
+    /// How many of them came over the network in this call: 0 for a file already there.
+    pub over_network: u64,
+}
+
+/// One verified fetch primitive shared by every artifact source.
+#[derive(Default)]
 pub struct Downloader {
     client: reqwest::Client,
 }
 
-impl Default for Downloader {
-    fn default() -> Self {
-        Self {
-            client: reqwest::Client::new(),
+/// What the network side hands the disk side.
+enum Piece {
+    At(u64, Bytes),
+    /// Everything handed so far is to count.
+    Fence,
+}
+
+/// How far one fetch has come, as its progress sink is told.
+struct Arrived<'a> {
+    have: u64,
+    reported: u64,
+    total: Option<u64>,
+    sink: &'a dyn ProgressSink,
+}
+
+impl Arrived<'_> {
+    fn more(&mut self, bytes: u64) {
+        self.have += bytes;
+        if self.have - self.reported >= PROGRESS_EVERY {
+            self.say();
         }
+    }
+
+    fn say(&mut self) {
+        self.sink.on_progress(self.have, self.total);
+        self.reported = self.have;
     }
 }
 
@@ -65,275 +150,240 @@ impl Downloader {
         Self { client }
     }
 
-    /// Fetch `url` into `dest`. Idempotent + resumable + verified:
-    /// - if `dest` already exists and (when a checksum is given) verifies → cache hit,
-    ///   returns its size without touching the network;
-    /// - otherwise streams into `dest.part`, resuming from any partial via Range;
-    /// - verifies sha256 (if given) before committing;
-    /// - atomically renames `.part` → `dest` only on success.
-    /// Returns the on-disk byte count. Fails LOUD — never leaves a verified-wrong or
-    /// half-written file in `dest`.
-    pub async fn fetch(
-        &self,
-        url: &str,
-        dest: &Path,
-        expected_sha256: Option<&str>,
-    ) -> Result<u64, DownloadError> {
-        self.fetch_with_progress(url, dest, expected_sha256, &NoopProgress)
-            .await
+    /// Bring `ask` onto this node, verified. A file already at its name with the asked sha256 is
+    /// left alone and nothing is requested. Otherwise only the ranges no earlier life fenced are
+    /// asked for, and the file is placed when its sha256 is the identity's; a file of another
+    /// content at that name (an older revision) gives way only then.
+    pub async fn whole(&self, ask: Whole<'_>, progress: &dyn ProgressSink) -> Result<Fetched, DownloadError> {
+        let Whole { url, dir, name, identity } = ask;
+        let named = |source: PartialError| DownloadError::Partial { name: name.to_path_buf(), source };
+        let io_at = |source: io::Error| DownloadError::Io { path: name.to_path_buf(), source };
+
+        let (held, at) = (dir.try_clone().map_err(io_at)?, name.to_path_buf());
+        if blocking(move || is_already(&held, &at, &identity)).await?.map_err(io_at)? {
+            return Ok(Fetched { bytes: identity.length, over_network: 0 });
+        }
+
+        let held = dir.try_clone().map_err(io_at)?;
+        let partial = blocking(move || Partial::open(&held, identity)).await?.map_err(named)?;
+        let missing = partial.missing();
+        let before = identity.length - missing.iter().map(|range| range.end - range.start).sum::<u64>();
+        let mut arrived = Arrived { have: before, reported: before, total: Some(identity.length), sink: progress };
+        arrived.say();
+
+        let (pieces, arriving) = mpsc::channel(CHUNKS_AHEAD);
+        let writer = tokio::task::spawn_blocking(move || write_pieces(partial, arriving));
+        let mut failed = None;
+        for range in missing {
+            if let Err(error) = self.range_into(url, range, identity.length, &pieces, &mut arrived).await {
+                failed = Some(error);
+                break;
+            }
+        }
+        drop(pieces);
+        let partial = writer.await.map_err(|_| DownloadError::WriterLost)?.map_err(named)?;
+        if let Some(error) = failed {
+            return Err(error); // what arrived is fenced: the next call asks for the rest
+        }
+
+        let (held, at) = (dir.try_clone().map_err(io_at)?, name.to_path_buf());
+        blocking(move || {
+            // only now, with every byte fenced: a file of another content at the name gives way
+            match held.remove_file(&at) {
+                Ok(()) => {}
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                Err(other) => return Err(PartialError::Io(other)),
+            }
+            partial.publish(&at)
+        })
+        .await?
+        .map_err(named)?;
+        arrived.say();
+        Ok(Fetched { bytes: identity.length, over_network: arrived.have - before })
     }
 
-    /// As `fetch`, but emits periodic progress to `progress` (throttled to ~4 MiB) so a
-    /// big download shows feedback instead of a blind wait ([[never-blind-feedback-driven-iteration]]).
-    pub async fn fetch_with_progress(
+    /// Ask for `range` of a file `length` long and hand its bytes to the disk side as they arrive.
+    async fn range_into(
         &self,
         url: &str,
-        dest: &Path,
-        expected_sha256: Option<&str>,
-        progress: &dyn ProgressSink,
-    ) -> Result<u64, DownloadError> {
-        // Cache hit: present + (if a checksum is pinned) verifies.
-        if dest.exists() {
-            match expected_sha256 {
-                None => return Ok(file_len(dest).await),
-                Some(exp)
-                    if sha256_file(dest).await.ok().as_deref() == Some(&exp.to_lowercase()) =>
-                {
-                    return Ok(file_len(dest).await);
+        range: Range<u64>,
+        length: u64,
+        pieces: &mpsc::Sender<Piece>,
+        arrived: &mut Arrived<'_>,
+    ) -> Result<(), DownloadError> {
+        let http = |source: reqwest::Error| DownloadError::Http { url: url.to_owned(), source };
+        let whole = range == (0..length);
+        let mut request = self.client.get(url);
+        if !whole {
+            request = request.header(reqwest::header::RANGE, format!("bytes={}-{}", range.start, range.end - 1));
+        }
+        let response = request.send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
+        answers(url, &response, &range, whole)?;
+
+        let mut at = range.start;
+        let mut body = response.bytes_stream();
+        let mut ended = Ok(());
+        while let Some(chunk) = body.next().await {
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(source) => {
+                    ended = Err(http(source));
+                    break;
                 }
-                // present but wrong/unknown checksum → re-fetch over it.
-                Some(_) => {}
+            };
+            let len = chunk.len() as u64;
+            if at + len > range.end {
+                ended = Err(DownloadError::Overrun { url: url.to_owned(), wanted: range.end - range.start });
+                break;
             }
-        }
-
-        if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|source| DownloadError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
-        }
-
-        let part = part_path(dest);
-        let resume_from = file_len(&part).await;
-
-        let mut req = self.client.get(url);
-        if resume_from > 0 {
-            req = req.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
-        }
-        let resp = req
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|source| DownloadError::Http {
-                url: url.to_string(),
-                source,
-            })?;
-
-        // We can only APPEND to the partial if the server honored Range (206). A plain
-        // 200 means it sent the whole body from byte 0 → restart clean, or we'd corrupt.
-        let append = resume_from > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-
-        let mut opts = tokio::fs::OpenOptions::new();
-        opts.create(true).write(true);
-        if append {
-            opts.append(true);
-        } else {
-            opts.truncate(true);
-        }
-        let mut file = opts.open(&part).await.map_err(|source| DownloadError::Io {
-            path: part.clone(),
-            source,
-        })?;
-
-        // Total for progress: Content-Length is the REMAINING body, so add back the
-        // already-downloaded prefix on a resume (206).
-        let total = resp.content_length().map(|remaining| {
-            if append {
-                resume_from + remaining
-            } else {
-                remaining
+            if pieces.send(Piece::At(at, chunk)).await.is_err() {
+                return Err(DownloadError::WriterLost);
             }
-        });
-        let mut downloaded = if append { resume_from } else { 0 };
-        let mut last_emit = downloaded;
-
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|source| DownloadError::Http {
-                url: url.to_string(),
-                source,
-            })?;
-            file.write_all(&chunk)
-                .await
-                .map_err(|source| DownloadError::Io {
-                    path: part.clone(),
-                    source,
-                })?;
-            downloaded += chunk.len() as u64;
-            // Throttle to ~4 MiB so a 9 GB model gives ~2000 updates, not one per packet.
-            if downloaded - last_emit >= (4 << 20) {
-                progress.on_progress(downloaded, total);
-                last_emit = downloaded;
-            }
+            at += len;
+            arrived.more(len);
         }
-        progress.on_progress(downloaded, total); // final tick (100%)
-        file.sync_all().await.map_err(|source| DownloadError::Io {
-            path: part.clone(),
-            source,
-        })?;
-        drop(file);
-
-        if let Some(exp) = expected_sha256 {
-            let actual = sha256_file(&part)
-                .await
-                .map_err(|source| DownloadError::Io {
-                    path: part.clone(),
-                    source,
-                })?;
-            if actual != exp.to_lowercase() {
-                return Err(DownloadError::Checksum {
-                    url: url.to_string(),
-                    expected: exp.to_string(),
-                    actual,
-                });
-            }
+        if pieces.send(Piece::Fence).await.is_err() {
+            return Err(DownloadError::WriterLost);
         }
-
-        tokio::fs::rename(&part, dest)
-            .await
-            .map_err(|source| DownloadError::Io {
-                path: part.clone(),
-                source,
-            })?;
-        Ok(file_len(dest).await)
-    }
-}
-
-/// `<dest>.part` — the in-flight file; renamed to `dest` only after verify.
-fn part_path(dest: &Path) -> PathBuf {
-    let mut s = dest.as_os_str().to_os_string();
-    s.push(".part");
-    PathBuf::from(s)
-}
-
-/// File length in bytes, or 0 if it doesn't exist.
-async fn file_len(path: &Path) -> u64 {
-    tokio::fs::metadata(path)
-        .await
-        .map(|m| m.len())
-        .unwrap_or(0)
-}
-
-/// Stream-hash a file (1 MB chunks — safe for multi-GB weights). Lowercase hex.
-async fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
+        ended?;
+        match range.end - at {
+            0 => Ok(()),
+            missing => Err(DownloadError::Short { url: url.to_owned(), missing }),
         }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    // what this catches: the verify primitive is correct — sha256 of a known input
-    // matches the known digest. A wrong checksum in the catalog would otherwise let a
-    // corrupt weight through.
-    #[tokio::test]
-    async fn sha256_file_matches_known_digest() {
-        let dir = TempDir::new().unwrap();
-        let p = dir.path().join("f");
-        tokio::fs::write(&p, b"hello").await.unwrap();
-        // sha256("hello")
-        assert_eq!(
-            sha256_file(&p).await.unwrap(),
-            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-        );
     }
 
-    // what this catches: fetch is a cache-hit no-op when the file is already present +
-    // verifies — no network touched (a bad URL here would error if it dialed out).
-    #[tokio::test]
-    async fn fetch_is_cache_hit_when_present_and_verified() {
-        let dir = TempDir::new().unwrap();
-        let dest = dir.path().join("model.gguf");
-        tokio::fs::write(&dest, b"hello").await.unwrap();
-        let dl = Downloader::default();
-        let bytes = dl
-            .fetch(
-                "http://0.0.0.0:1/never-dialed",
-                &dest,
-                Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
-            )
-            .await
-            .expect("present+verified is a no-op, must not dial the network");
-        assert_eq!(bytes, 5);
-    }
-
-    // what this catches: part_path derivation is the sibling ".part", not a mangled name.
-    #[test]
-    fn part_path_is_dest_dot_part() {
-        assert_eq!(
-            part_path(Path::new("/m/x.gguf")),
-            PathBuf::from("/m/x.gguf.part")
-        );
-    }
-
-    // what this catches: LIVE — a real download emits progress (feedback, not a blind
-    // wait) and the final tick equals the total bytes. Network-gated + ignored by
-    // default; run explicitly: `cargo test -p continuum-core -- --ignored fetch_emits_progress`.
-    #[tokio::test]
-    #[ignore]
-    async fn fetch_emits_progress_live() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        struct Rec {
-            calls: AtomicU64,
-            last: AtomicU64,
+    /// Bring a file the host publishes no digest for to `dest`. A file already there is left
+    /// alone (nothing says it is not the one). Otherwise one body into a staging file beside it,
+    /// placed over `dest` when the body ended; a body that fails leaves nothing.
+    pub async fn unpinned(&self, url: &str, dest: &Path, progress: &dyn ProgressSink) -> Result<u64, DownloadError> {
+        let io_at = |source: io::Error| DownloadError::Io { path: dest.to_path_buf(), source };
+        let http = |source: reqwest::Error| DownloadError::Http { url: url.to_owned(), source };
+        if let Ok(there) = tokio::fs::metadata(dest).await {
+            return Ok(there.len());
         }
-        impl ProgressSink for Rec {
-            fn on_progress(&self, downloaded: u64, _total: Option<u64>) {
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                self.last.store(downloaded, Ordering::Relaxed);
-            }
-        }
-        let dir = TempDir::new().unwrap();
-        let dest = dir.path().join("base_female.zip");
-        let rec = Rec {
-            calls: AtomicU64::new(0),
-            last: AtomicU64::new(0),
+        let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().map(PathBuf::from)) else {
+            return Err(io_at(io::Error::new(io::ErrorKind::InvalidInput, "a destination needs a directory and a name")));
         };
-        let bytes = Downloader::default()
-            .fetch_with_progress(
-                "https://opengameart.org/sites/default/files/base_female.zip",
-                &dest,
-                None,
-                &rec,
-            )
-            .await
-            .expect("real download");
-        assert!(bytes > 1_000_000, "downloaded a real multi-MB file");
-        assert!(
-            rec.calls.load(Ordering::Relaxed) >= 1,
-            "progress was emitted"
-        );
-        assert_eq!(
-            rec.last.load(Ordering::Relaxed),
-            bytes,
-            "final progress == total bytes"
-        );
+        let dir = continuum_host::confine::open_root(parent).map_err(io_at)?;
+        let response = self.client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
+        let mut arrived = Arrived { have: 0, reported: 0, total: response.content_length(), sink: progress };
+
+        let (chunks, mut arriving) = mpsc::channel::<Bytes>(CHUNKS_AHEAD);
+        let writer = tokio::task::spawn_blocking(move || -> io::Result<Staging> {
+            let mut staging = Staging::new(&dir)?;
+            while let Some(chunk) = arriving.blocking_recv() {
+                staging.file().write_all(&chunk)?;
+            }
+            Ok(staging)
+        });
+        let mut body = response.bytes_stream();
+        let mut ended = Ok(());
+        while let Some(chunk) = body.next().await {
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(source) => {
+                    ended = Err(http(source));
+                    break;
+                }
+            };
+            let len = chunk.len() as u64;
+            if chunks.send(chunk).await.is_err() {
+                break; // the writer failed: its error is read below
+            }
+            arrived.more(len);
+        }
+        drop(chunks);
+        let staging = writer.await.map_err(|_| DownloadError::WriterLost)?.map_err(io_at)?;
+        ended?; // a staging file dropped unplaced is removed
+        if let Some(missing) = arrived.total.and_then(|total| total.checked_sub(arrived.have)).filter(|missing| *missing > 0) {
+            return Err(DownloadError::Short { url: url.to_owned(), missing });
+        }
+        blocking(move || staging.replace(&name)).await?.map_err(io_at)?;
+        arrived.say();
+        Ok(arrived.have)
     }
+}
+
+/// Whether the host answered the question asked: a ranged ask is answered 206 with that range's
+/// start, a whole ask by a whole body.
+fn answers(url: &str, response: &reqwest::Response, range: &Range<u64>, whole: bool) -> Result<(), DownloadError> {
+    let status = response.status();
+    let answered = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|value| value.to_str().ok());
+    let starts_here = answered
+        .and_then(|value| value.strip_prefix("bytes "))
+        .and_then(|span| span.split_once('-'))
+        .and_then(|(start, _)| start.parse::<u64>().ok())
+        == Some(range.start);
+    let right = match (whole, status) {
+        (true, reqwest::StatusCode::OK) => true,
+        (_, reqwest::StatusCode::PARTIAL_CONTENT) => starts_here,
+        _ => false,
+    };
+    if right {
+        return Ok(());
+    }
+    Err(DownloadError::RangeIgnored { url: url.to_owned(), start: range.start, end: range.end, status: status.as_u16(), answered: answered.map(str::to_owned) })
+}
+
+/// The disk side of [`Downloader::whole`]: write each piece where it belongs and fence what was
+/// written every [`FENCE_EVERY`] bytes and at each [`Piece::Fence`]. Returns the partial when the
+/// network side has no more.
+fn write_pieces(mut partial: Partial, mut arriving: mpsc::Receiver<Piece>) -> Result<Partial, PartialError> {
+    let mut unfenced: Option<Range<u64>> = None;
+    while let Some(piece) = arriving.blocking_recv() {
+        match piece {
+            Piece::At(offset, bytes) => {
+                partial.write_at(offset, &bytes)?;
+                let end = offset + bytes.len() as u64;
+                let written = match unfenced.take() {
+                    Some(open) if open.end == offset => open.start..end,
+                    Some(apart) => {
+                        partial.fence(apart)?;
+                        offset..end
+                    }
+                    None => offset..end,
+                };
+                if written.end - written.start >= FENCE_EVERY {
+                    partial.fence(written)?;
+                } else {
+                    unfenced = Some(written);
+                }
+            }
+            Piece::Fence => {
+                if let Some(written) = unfenced.take() {
+                    partial.fence(written)?;
+                }
+            }
+        }
+    }
+    if let Some(written) = unfenced {
+        partial.fence(written)?;
+    }
+    Ok(partial)
+}
+
+/// Whether `name` in `dir` is already the file `identity` describes.
+fn is_already(dir: &Dir, name: &Path, identity: &PartialIdentity) -> io::Result<bool> {
+    let mut file = match dir.open(name) {
+        Ok(file) => file.into_std(),
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(other) => return Err(other),
+    };
+    if file.metadata()?.len() != identity.length {
+        return Ok(false);
+    }
+    let mut hasher = Sha256::new();
+    let mut block = vec![0u8; HASH_BLOCK];
+    loop {
+        match file.read(&mut block)? {
+            0 => break,
+            n => hasher.update(&block[..n]),
+        }
+    }
+    Ok(<[u8; 32]>::from(hasher.finalize()) == identity.sha256)
+}
+
+/// Run file work off the async threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, DownloadError> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| DownloadError::WriterLost)
 }

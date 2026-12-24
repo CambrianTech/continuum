@@ -74,12 +74,7 @@ pub fn should_fetch_floor(
 
 /// Whether the live snapshot says the node has no serveable model.
 fn snapshot_has_no_candidate(snap: &ServingSnapshot) -> bool {
-    !snap.ready
-        && snap
-            .degraded_reason
-            .as_deref()
-            .map(reason_is_no_candidate)
-            .unwrap_or(false)
+    !snap.ready && snap.degraded_reason.as_deref().is_some_and(reason_is_no_candidate)
 }
 
 pub struct FloorFetchModule {
@@ -154,7 +149,7 @@ impl ServiceModule for FloorFetchModule {
                 in_flight,
                 rate_limit_wait_ms = wait_ms,
                 cooldown_elapsed,
-                reason = snap.degraded_reason.as_deref().unwrap_or(""),
+                reason = ?snap.degraded_reason,
                 "node has no serveable model but a fetch is not warranted this tick"
             );
             return Ok(());
@@ -207,11 +202,15 @@ async fn fetch_floor(
     let downloader = continuum_fetch::Downloader::new(client.clone());
     let progress = continuum_fetch::NoopProgress;
     let family = ModelFamily::coder();
+    let Some(floor) = family.ladder.first().copied() else {
+        continuum_base::probe!(class = "provisioning.floor_fetch.no_ladder", family = family.name, "the family names no model to fetch");
+        return;
+    };
 
     continuum_base::probe!(
         class = "provisioning.floor_fetch.started",
         family = family.name,
-        floor = family.ladder.first().copied().unwrap_or(""),
+        floor,
         total_gb = total_memory / 1_000_000_000,
         "no serveable model — climbing the coder ladder for the fitting floor"
     );
