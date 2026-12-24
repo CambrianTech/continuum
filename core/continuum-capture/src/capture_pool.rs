@@ -269,7 +269,7 @@ impl ResourcePool for CapturesPool {
         if let Some(append) = BEFORE_ROLL.with(|hook| hook.borrow_mut().take()) {
             append();
         }
-        let rolled = if eligible.is_empty() { 0 } else { capture_log::roll_owners(&eligible) };
+        let rolled = if eligible.is_empty() { 0 } else { capture_log::roll_owners(&self.class, &eligible) };
         // swept again, on a freshly frozen set with the horizons read after it: whatever a roll (this one or a
         // concurrent pool's) closed is weighed with every record it took before closing
         let freed = self.evict_closed(want_bytes, freed);
