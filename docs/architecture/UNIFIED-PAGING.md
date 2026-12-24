@@ -306,6 +306,22 @@ today a frame reaches the projector through a PNG encode, two base64 round trips
 read, and a PNG decode, about 6.6 ms of CPU for a frame this size in a separate bench before the resize begins, and
 every hop a copy.
 
+Every layout of the frame contract (`continuum-frame`) is read as it lies. Video arrives as luma with half-size
+chroma (NV12, I420) and is never made an RGB image at its own size: each plane is resampled across where it lies
+(chroma has half the samples, so half the work), and one kernel resamples them down, applies the surface's own
+matrix (`Yuv::to_rgb`, in fixed point) and normalizes. Chroma is resampled from where its siting puts it, also for
+a part that starts on an odd pixel. The engine reads packed colour only, so there is no engine result to equal;
+the planar fit is held to two things instead (`fit.rs` tests): every device makes the CPU reference's bits, and the
+result stays close to making colour first at the frame's size and fitting that (measured on the M5, 2026-12-24,
+this branch: mean 0.32 to 0.49 of an 8-bit step, worst 3 to 4, from each side's 8-bit working rows).
+
+| Frame to fitted, Metal, median of 50 beside a serving core, two runs | Packed colour | NV12 |
+|---|---|---|
+| 1280x720 to 896x504, bicubic | 0.55 to 0.64 ms | 0.65 to 0.70 ms |
+| 320x240 to 448x336 | 0.29 ms (bicubic) | 0.32 to 0.34 ms (bilinear) |
+
+A turned surface is refused by name until a kernel turns it.
+
 Not built: a frame arriving as a device surface (`Backing::Device`, so a camera's or a renderer's texture is the
 block and its view is kept, not remade per run); the frame's other forms (luminance, edges, flow, a low mip that
 finds what changed before any fit is made) as kernels on this parent; the fitted region handed to the engine's

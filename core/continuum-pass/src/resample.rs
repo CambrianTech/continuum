@@ -46,6 +46,27 @@ pub struct Axis {
     pub to: std::num::NonZeroU32,
 }
 
+/// The samples one axis of a plane offers a fitting, and where the part to fit lies among them. A plane at the
+/// fitted axis's own rate is [`Lattice::whole`]; a half-size chroma plane offers half as many samples, the part
+/// may start halfway into the first, and its samples may sit off their cells' centres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lattice {
+    /// How many samples the fitting may read.
+    pub samples: std::num::NonZeroU32,
+    /// Where the part starts and how long it is, in samples from the first.
+    pub start: f64,
+    pub length: f64,
+    /// A sample's centre from the centre of its own cell, in samples.
+    pub shift: f64,
+}
+
+impl Lattice {
+    /// A part that is exactly `samples` samples, each at its cell's centre.
+    pub fn whole(samples: std::num::NonZeroU32) -> Self {
+        Self { samples, start: 0.0, length: f64::from(samples.get()), shift: 0.0 }
+    }
+}
+
 /// One axis's table: `reach` weights per output sample, and per output sample the first input sample it
 /// reads and how many.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,8 +81,14 @@ pub struct Taps {
 
 impl Taps {
     pub fn new(axis: Axis, filter: Filter) -> Self {
-        let (from, to) = (axis.from.get(), axis.to.get());
-        let scale = f64::from(from) / f64::from(to);
+        Self::over(Lattice::whole(axis.from), axis.to, filter)
+    }
+
+    /// The table that makes `to` samples of the part `lattice` describes. For a whole lattice every step is the
+    /// reference's own, in its order: adding a start of zero or taking away a shift of zero changes no bit.
+    pub fn over(lattice: Lattice, to: std::num::NonZeroU32, filter: Filter) -> Self {
+        let (from, to) = (lattice.samples.get(), to.get());
+        let scale = lattice.length / f64::from(to);
         // shrinking widens the filter so it covers every input sample; growing keeps it sharp
         let stretch = scale.max(1.0);
         let support = filter.support() * stretch;
@@ -72,7 +99,8 @@ impl Taps {
         let mut weights = vec![0i32; to as usize * reach];
         let mut row = vec![0f64; reach];
         for (out, stored) in weights.chunks_exact_mut(reach).enumerate() {
-            let center = (out as f64 + 0.5) * scale;
+            // where the output sample lies among the input samples' centres
+            let center = lattice.start + (out as f64 + 0.5) * scale - lattice.shift;
             // f64 to i32 truncates toward zero, as the reference's casts do
             let first = ((center - support + 0.5) as i32).max(0);
             let count = ((center + support + 0.5) as i32).min(from as i32) - first; // from <= 65_536 in practice; a larger axis is refused by its caller's region length

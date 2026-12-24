@@ -167,7 +167,9 @@ impl<K: On<D>, D: Device> Pass<K, D> {
     pub fn compile(device: &D) -> Result<Self, Refused> {
         Ok(Self { compiled: device.compile(K::NAME, K::SOURCE)?, kernel: PhantomData })
     }
+}
 
+impl<K: Kernel, D: Device> Pass<K, D> {
     /// This kernel over `grid`, binding `slots` in order. Refused here, before any device is called, when the
     /// slots do not fit what the kernel declares.
     pub fn step<'a>(&'a self, slots: &'a [Slot], params: &'a K::Params, grid: Grid) -> Result<Step<'a, D>, Refused> {

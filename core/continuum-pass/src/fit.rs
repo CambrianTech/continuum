@@ -1,19 +1,21 @@
 //! [`Fit`]: a frame made ready for a vision projector, where the frame lies.
 //!
 //! A projector reads float samples at a size it chooses, resampled and normalized the way its reference image
-//! processor does. Made on the CPU that is a decode, a resize and a normalize per frame; here it is two kernels
-//! in one submission over the frame's own bytes: resample across, then resample down and normalize. A part of
-//! the frame ([`continuum_frame::Region`]) is an offset into it and costs nothing.
+//! processor does. Made on the CPU that is a decode, a resize and a normalize per frame; here it is a few
+//! kernels in one submission over the frame's own bytes: resample each plane across, then resample down, make
+//! colour where the layout is not already colour, and normalize. A part of the frame
+//! ([`continuum_frame::Region`]) is an offset into it and costs nothing.
 //!
 //! What a frame is comes from `continuum-frame`, the contract every producer and consumer shares: its
-//! [`Pixels`], its [`Rotation`] and the part of it to fit. This fit reads the one-plane layouts as they lie; a
-//! layout it has no kernel for yet is refused by name ([`FitRefused::Layout`]), never read as another.
+//! [`continuum_frame::Pixels`], its [`Rotation`] and the part of it to fit. Every layout of the contract is
+//! read as it lies: packed colour, and luma with half-size chroma in one plane or two ([`planes`]). A turned
+//! surface is refused by name ([`FitRefused::Turned`]) until a kernel turns it, never read as upright.
 //!
-//! The result is the engine's own, bit for bit: Pillow's two fixed-point passes ([`crate::resample`]), then
-//! `(sample / 255 - mean) / std` read from a table of the 256 values a sample can take, in the engine's layout
-//! (rows of interleaved red, green, blue floats).
+//! For packed colour the result is the engine's own, bit for bit: Pillow's two fixed-point passes
+//! ([`crate::resample`]), then `(sample / 255 - mean) / std` read from a table of the 256 values a sample can
+//! take, in the engine's layout (rows of interleaved red, green, blue floats).
 //!
-//! - [`Fit`]: the two kernels compiled for a device, once.
+//! - [`Fit`]: the kernels compiled for a device, once.
 //! - [`Fitting`]: one frame layout fitted to one target: its tables and its working rows, made once and reused
 //!   for every frame of that layout.
 
@@ -21,66 +23,19 @@ use std::num::NonZeroU32;
 
 use bytemuck::{Pod, Zeroable};
 use continuum_blocks::{Region, RegionRefusal, Regions};
-use continuum_frame::{Pixels, Rotation, SurfaceDesc};
+use continuum_frame::{Pixels, Rotation};
 
-use crate::resample::{Axis, Filter, Taps};
+use crate::resample::{Filter, Lattice, Taps};
 use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Slot};
 
+mod frame; // where a frame's planes lie, and the samples a part covers
+pub mod planes; // luma and chroma made colour at the projector's size
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
-/// Where red, green and blue lie in a pixel of a one-plane layout, and how many bytes a pixel is. `None` for a
-/// layout whose colour is spread over planes.
-pub(crate) fn plane(pixels: Pixels) -> Option<([u32; 3], u32)> {
-    match pixels {
-        Pixels::Rgba8 => Some(([0, 1, 2], 4)),
-        Pixels::Bgra8 => Some(([2, 1, 0], 4)),
-        Pixels::Nv12(_) | Pixels::I420(_) => None,
-    }
-}
-
-/// How a frame's bytes are laid out, and which part of it to fit.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Framed {
-    /// The surface's width and height, in pixels, as stored.
-    pub size: (NonZeroU32, NonZeroU32),
-    /// Bytes from one row's start to the next.
-    pub stride: NonZeroU32,
-    pub pixels: Pixels,
-    pub rotation: Rotation,
-    /// The part to fit. [`continuum_frame::Region::WHOLE`] is the frame.
-    pub part: continuum_frame::Region,
-}
-
-impl Framed {
-    /// `part` of a surface whose rows lie `stride` bytes apart.
-    pub fn of(surface: &SurfaceDesc, stride: NonZeroU32, part: continuum_frame::Region) -> Self {
-        Self { size: surface.size, stride, pixels: surface.pixels, rotation: surface.rotation, part }
-    }
-
-    /// The pixels the part covers: each edge at its nearest pixel boundary, and never less than one pixel. A
-    /// part made from pixel counts over the frame's size comes back as exactly those pixels.
-    fn covered(&self) -> Covered {
-        let edges = self.part.edges();
-        // an edge is 0 to 1 (`Region::new`), so each product is 0 to the extent
-        let at = |edge: f32, extent: NonZeroU32| (f64::from(edge) * f64::from(extent.get())).round() as u32;
-        let span = |low: f32, high: f32, extent: NonZeroU32| {
-            let from = at(low, extent).min(extent.get() - 1);
-            let until = at(high, extent).max(from + 1);
-            (from, NonZeroU32::MIN.saturating_add(until - from - 1))
-        };
-        let ((left, width), (top, height)) = (span(edges.left, edges.right, self.size.0), span(edges.top, edges.bottom, self.size.1));
-        Covered { left, top, width, height }
-    }
-}
-
-/// A part of a frame in its own pixels, from its top left.
-struct Covered {
-    left: u32,
-    top: u32,
-    width: NonZeroU32,
-    height: NonZeroU32,
-}
+pub use frame::{Framed, Plane};
+use frame::{halved, sited, Layout};
+use planes::{DownPlanes, PlaneParams};
 
 /// A projector's normalization.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,8 +53,18 @@ pub struct Target {
     pub norm: Norm,
 }
 
-/// Both kernels' parameters: where things are, in the units each kernel indexes by. Offsets into the tables
-/// count 32-bit words.
+/// Where one axis's taps are in the tables: how many weights each output sample stores, where their spans
+/// (first input sample and count, per output sample) start and where their weights start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+#[repr(C)]
+pub struct TapsAt {
+    pub reach: u32,
+    pub spans: u32,
+    pub weights: u32,
+}
+
+/// What [`Across`] and [`Down`] read: where things are, in the units each kernel indexes by. Offsets into the
+/// tables count 32-bit words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 #[repr(C)]
 pub struct FitParams {
@@ -112,22 +77,21 @@ pub struct FitParams {
     pub blue: u32,
     /// The fitted width, and the working rows' width.
     pub wide: u32,
-    /// The cropped height: how many working rows there are.
+    /// How many working rows this plane makes: the rows of it the part covers.
     pub rows: u32,
     /// The fitted height.
     pub tall: u32,
-    pub across_reach: u32,
-    pub across_spans: u32,
-    pub across_weights: u32,
-    pub down_reach: u32,
-    pub down_spans: u32,
-    pub down_weights: u32,
+    pub across: TapsAt,
+    pub down: TapsAt,
     /// The 3 x 256 normalized values a sample can take, as float bits.
     pub shades: u32,
-    pub unused: u32,
+    /// Bytes from the frame region's start to this plane's first row.
+    pub plane: u32,
+    /// The first working pixel this plane's rows are written from.
+    pub into: u32,
 }
 
-/// Resample the cropped frame across: `rows` working rows of `wide` four-byte pixels.
+/// Resample the part of one plane across: `rows` working rows of `wide` four-byte pixels.
 pub struct Across;
 
 impl Kernel for Across {
@@ -136,7 +100,7 @@ impl Kernel for Across {
     type Params = FitParams;
 }
 
-/// Resample the working rows down and normalize: `tall` rows of `wide` pixels of three floats.
+/// Resample packed colour's working rows down and normalize: `tall` rows of `wide` pixels of three floats.
 pub struct Down;
 
 impl Kernel for Down {
@@ -158,13 +122,99 @@ pub enum FitRefused {
     FittedShort { holds: usize, writes: usize },
     #[error("a fitting this large is not addressable")]
     TooLarge,
-    #[error("no fit kernel reads a {pixels:?} surface turned {rotation:?} yet")]
-    Layout { pixels: Pixels, rotation: Rotation },
+    #[error("a {pixels:?} surface was described by {given} planes")]
+    Planes { pixels: Pixels, given: usize },
+    #[error("no fit kernel turns a surface yet, and this one is turned {rotation:?}")]
+    Turned { rotation: Rotation },
+}
+
+/// The words every kernel of a fitting reads, built once: each table appended, its place returned.
+#[derive(Default)]
+struct Words(Vec<i32>);
+
+impl Words {
+    fn place(&mut self, words: impl IntoIterator<Item = i32>) -> Result<u32, FitRefused> {
+        let at = u32::try_from(self.0.len()).map_err(|_| FitRefused::TooLarge)?;
+        self.0.extend(words);
+        Ok(at)
+    }
+
+    /// One axis's taps, placed.
+    fn taps(&mut self, lattice: Lattice, to: NonZeroU32, filter: Filter) -> Result<TapsAt, FitRefused> {
+        let taps = Taps::over(lattice, to, filter);
+        Ok(TapsAt { reach: taps.reach, spans: self.place(taps.spans.iter().flatten().copied())?, weights: self.place(taps.weights.iter().copied())? })
+    }
+
+    /// The 3 x 256 values a sample can take once normalized, as float bits.
+    fn shades(&mut self, norm: Norm) -> Result<u32, FitRefused> {
+        self.place((0..3usize).flat_map(|channel| {
+            let (mean, std) = (norm.mean[channel], norm.std[channel]);
+            // the engine's own two steps, in its order, so each of the 256 values is its float exactly
+            (0..=255u8).map(move |sample| ((f32::from(sample) / 255.0 - mean) / std).to_bits() as i32)
+        }))
+    }
+}
+
+/// The part of one plane [`Across`] reads: where it starts in the plane's own pixels, how a pixel of it lies,
+/// and how many rows and samples of it the part covers.
+struct Reads {
+    plane: Plane,
+    left: u32,
+    top: u32,
+    pixel: u32,
+    order: [u32; 3],
+    samples: NonZeroU32,
+    rows: NonZeroU32,
+}
+
+impl Reads {
+    /// Its [`Across`] step: `taps` across it, its rows written from working pixel `into`.
+    fn across(&self, across: TapsAt, wide: u32, into: u64) -> Result<FitParams, FitRefused> {
+        let [red, green, blue] = self.order;
+        let into = u32::try_from(into).map_err(|_| FitRefused::TooLarge)?;
+        Ok(FitParams {
+            stride: self.plane.stride.get(),
+            left: self.left,
+            top: self.top,
+            pixel: self.pixel,
+            red,
+            green,
+            blue,
+            wide,
+            rows: self.rows.get(),
+            across,
+            plane: self.plane.offset,
+            into,
+            ..FitParams::zeroed()
+        })
+    }
+
+    /// The bytes of the frame's region it reads up to: its last row ends where its part does, not at the stride.
+    fn until(&self) -> u64 {
+        let last_row = u64::from(self.top) + u64::from(self.rows.get()) - 1;
+        let row_end = (u64::from(self.left) + u64::from(self.samples.get())) * u64::from(self.pixel);
+        u64::from(self.plane.offset) + last_row * u64::from(self.plane.stride.get()) + row_end
+    }
+}
+
+/// A fitting's steps, in the shape its layout runs them.
+enum Steps {
+    Packed(FitParams),
+    Planar(Box<Planar>),
+}
+
+/// A planar fitting's steps: luma, then U (with V beside it in each pixel when `v` is `None`), then V where it
+/// has its own plane, then all of them down into colour.
+struct Planar {
+    luma: FitParams,
+    u: FitParams,
+    v: Option<FitParams>,
+    down: PlaneParams,
 }
 
 /// One frame layout fitted to one target: made once, reused for every frame of that layout.
 pub struct Fitting {
-    params: FitParams,
+    steps: Steps,
     tables: Region,
     working: Region,
     reads: usize,
@@ -173,61 +223,66 @@ pub struct Fitting {
 
 impl Fitting {
     pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
-        let (Some(([red, green, blue], pixel)), Rotation::R0) = (plane(framed.pixels), framed.rotation) else {
-            return Err(FitRefused::Layout { pixels: framed.pixels, rotation: framed.rotation });
-        };
+        if framed.rotation != Rotation::R0 {
+            return Err(FitRefused::Turned { rotation: framed.rotation });
+        }
         let part = framed.covered();
-        let across = Taps::new(Axis { from: part.width, to: target.width }, target.filter);
-        let down = Taps::new(Axis { from: part.height, to: target.height }, target.filter);
-        // the tables, in words: each axis's spans then its weights, then the shades
-        let shades = (0..3usize).flat_map(|channel| {
-            let (mean, std) = (target.norm.mean[channel], target.norm.std[channel]);
-            // the engine's own two steps, in its order, so each of the 256 values is its float exactly
-            (0..=255u8).map(move |sample| ((f32::from(sample) / 255.0 - mean) / std).to_bits() as i32)
-        });
-        let words: Vec<i32> = [&across, &down]
-            .into_iter()
-            .flat_map(|taps| taps.spans.iter().flatten().chain(&taps.weights).copied())
-            .chain(shades)
-            .collect();
-        let at = |words_before: usize| u32::try_from(words_before).map_err(|_| FitRefused::TooLarge);
-        let across_weights = across.spans.len() * 2;
-        let down_spans = across_weights + across.weights.len();
-        let down_weights = down_spans + down.spans.len() * 2;
-        let (wide, rows, tall) = (target.width.get(), part.height.get(), target.height.get());
-        let params = FitParams {
-            stride: framed.stride.get(),
-            left: part.left,
-            top: part.top,
-            pixel,
-            red,
-            green,
-            blue,
-            wide,
-            rows,
-            tall,
-            across_reach: across.reach,
-            across_spans: 0,
-            across_weights: at(across_weights)?,
-            down_reach: down.reach,
-            down_spans: at(down_spans)?,
-            down_weights: at(down_weights)?,
-            shades: at(down_weights + down.weights.len())?,
-            unused: 0,
+        let (wide, tall) = (target.width.get(), target.height.get());
+        let mut words = Words::default();
+        let across = |words: &mut Words, lattice| words.taps(lattice, target.width, target.filter);
+        let (steps, working_rows, reads) = match framed.layout {
+            Layout::Packed { plane, order, pixel } => {
+                let colour = Reads { plane, left: part.left, top: part.top, pixel, order, samples: part.width, rows: part.height };
+                let taps = across(&mut words, Lattice::whole(part.width))?;
+                let down = words.taps(Lattice::whole(part.height), target.height, target.filter)?;
+                let params = FitParams { tall, down, shades: words.shades(target.norm)?, ..colour.across(taps, wide, 0)? };
+                (Steps::Packed(params), u64::from(part.height.get()), colour.until())
+            }
+            Layout::Planar { luma, u, v, yuv } => {
+                let (shift_across, shift_down) = sited(yuv.siting);
+                let ((left, chroma_across), (top, chroma_down)) = (halved(part.left, part.width, shift_across), halved(part.top, part.height, shift_down));
+                let (luma_rows, chroma_rows) = (u64::from(part.height.get()), u64::from(chroma_down.samples.get()));
+                let luma = Reads { plane: luma, left: part.left, top: part.top, pixel: 1, order: [0; 3], samples: part.width, rows: part.height };
+                // interleaved chroma is two-byte pixels, U then V; a plane each is one-byte pixels
+                let chroma = |plane, pixel, order| Reads { plane, left, top, pixel, order, samples: chroma_across.samples, rows: chroma_down.samples };
+                let (u, v) = match v {
+                    None => (chroma(u, 2, [0, 1, 0]), None),
+                    Some(v) => (chroma(u, 1, [0; 3]), Some(chroma(v, 1, [0; 3]))),
+                };
+                let luma_taps = across(&mut words, Lattice::whole(part.width))?;
+                let chroma_taps = across(&mut words, chroma_across)?;
+                let luma_down = words.taps(Lattice::whole(part.height), target.height, target.filter)?;
+                let chroma_down_taps = words.taps(chroma_down, target.height, target.filter)?;
+                let (u_rows, v_rows) = (u64::from(wide) * luma_rows, u64::from(wide) * (luma_rows + chroma_rows));
+                let steps = Planar {
+                    luma: luma.across(luma_taps, wide, 0)?,
+                    u: u.across(chroma_taps, wide, u_rows)?,
+                    v: v.as_ref().map(|v| v.across(chroma_taps, wide, v_rows)).transpose()?,
+                    down: PlaneParams {
+                        wide,
+                        tall,
+                        luma: luma_down,
+                        chroma: chroma_down_taps,
+                        u_rows: u32::try_from(u_rows).map_err(|_| FitRefused::TooLarge)?,
+                        v_rows: u32::try_from(if v.is_some() { v_rows } else { u_rows }).map_err(|_| FitRefused::TooLarge)?,
+                        v_channel: u32::from(v.is_none()),
+                        matrix: words.place(planes::matrix(yuv))?,
+                        shades: words.shades(target.norm)?,
+                    },
+                };
+                let planes = [Some(&luma), Some(&u), v.as_ref()];
+                let until = planes.into_iter().flatten().map(Reads::until).fold(0, u64::max);
+                (Steps::Planar(Box::new(steps)), luma_rows + chroma_rows * if v.is_some() { 2 } else { 1 }, until)
+            }
         };
-        let bytes = |cells: u64, each: u64| usize::try_from(cells * each).map_err(|_| FitRefused::TooLarge);
-        let mut tables = regions.region(words.len() * 4)?;
+        let bytes = |count: u64| usize::try_from(count).map_err(|_| FitRefused::TooLarge);
+        let mut tables = regions.region(words.0.len() * 4)?;
         // made once per layout, a few kilobytes
-        for (stored, word) in tables.as_mut_slice().chunks_exact_mut(4).zip(&words) {
+        for (stored, word) in tables.as_mut_slice().chunks_exact_mut(4).zip(&words.0) {
             stored.copy_from_slice(&word.to_ne_bytes());
         }
-        let working = regions.region(bytes(u64::from(wide) * u64::from(rows), 4)?)?;
-        // the last row it reads ends where its part does, not at the row's stride
-        let last_row = u64::from(part.top) + u64::from(rows) - 1;
-        let row_end = (u64::from(part.left) + u64::from(part.width.get())) * u64::from(pixel);
-        let reads = bytes(last_row * u64::from(framed.stride.get()) + row_end, 1)?;
-        let writes = bytes(u64::from(wide) * u64::from(tall), 12)?;
-        Ok(Self { params, tables, working, reads, writes })
+        let working = regions.region(bytes(u64::from(wide) * working_rows * 4)?)?;
+        Ok(Self { steps, tables, working, reads: bytes(reads)?, writes: bytes(u64::from(wide) * u64::from(tall) * 12)? })
     }
 
     /// How many bytes a fitted frame is: `height` rows of `width` pixels of three floats.
@@ -236,19 +291,33 @@ impl Fitting {
     }
 }
 
-/// The fit's two kernels, compiled for a device once.
+/// The fit's kernels, compiled for a device once.
 pub struct Fit<D: Device> {
     across: Pass<Across, D>,
     down: Pass<Down, D>,
+    down_planes: Pass<DownPlanes, D>,
 }
 
-impl<D: Device> Fit<D>
+/// A device with a source for every kernel of the fit.
+pub trait Fits: Device {
+    fn fit(&self) -> Result<Fit<Self>, Refused>;
+}
+
+impl<D: Device> Fits for D
 where
     Across: On<D>,
     Down: On<D>,
+    DownPlanes: On<D>,
 {
-    pub fn compile(device: &D) -> Result<Self, Refused> {
-        Ok(Self { across: Pass::compile(device)?, down: Pass::compile(device)? })
+    fn fit(&self) -> Result<Fit<Self>, Refused> {
+        Ok(Fit { across: Pass::compile(self)?, down: Pass::compile(self)?, down_planes: Pass::compile(self)? })
+    }
+}
+
+impl<D: Device> Fit<D> {
+    /// One plane's rows resampled across into the working rows.
+    fn plane<'a>(&'a self, slots: &'a [Slot], plane: &'a FitParams) -> Result<crate::Step<'a, D>, Refused> {
+        self.across.step(slots, plane, Grid { width: plane.wide, height: plane.rows })
     }
 
     /// Fit `frame` into `fitted`, both where they lie, as one submission.
@@ -259,36 +328,71 @@ where
         if fitted.len() < fitting.writes {
             return Err(FitRefused::FittedShort { holds: fitted.len(), writes: fitting.writes });
         }
-        let params = fitting.params;
         let scope = Scope { shared: &[frame, &fitting.tables], held: &[&mut fitting.working, fitted] };
         let (frame, tables, working, fitted) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0), Slot::Held(1));
-        let (across, down) = ([frame, tables, working], [working, tables, fitted]);
-        let steps = [
-            self.across.step(&across, &params, Grid { width: params.wide, height: params.rows })?,
-            self.down.step(&down, &params, Grid { width: params.wide, height: params.tall })?,
-        ];
-        Ok(device.run(&scope, &steps)?)
+        let (reads, makes) = ([frame, tables, working], [working, tables, fitted]);
+        let ran = match &fitting.steps {
+            Steps::Packed(colour) => device.run(&scope, &[self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]),
+            Steps::Planar(planar) => {
+                let Planar { luma, u, v, down } = &**planar;
+                let down = self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?;
+                match v {
+                    None => device.run(&scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, down]),
+                    Some(v) => device.run(&scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, self.plane(&reads, v)?, down]),
+                }
+            }
+        };
+        Ok(ran?)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::proof::{fitted, Case, CASES};
+    use super::proof::{fit_of, fitted, Case, Fittable, CASES};
     use super::*;
     use crate::Cpu;
     use continuum_blocks::fixtures::Pages;
     use continuum_blocks::TierKind;
+    use continuum_frame::{Matrix, Range, Siting, Stated, Yuv};
 
     const PAGES: Pages = Pages(TierKind::Unified);
+    const PLAIN: Norm = Norm { mean: [0.0; 3], std: [1.0; 3] };
 
-    fn proven<D: Device>(device: &D, case: &Case, runs: usize) -> proof::Fitted
-    where
-        Across: On<D>,
-        Down: On<D>,
-    {
-        match fitted(device, &PAGES, case, runs) {
+    fn proven(case: &Case) -> proof::Fitted {
+        match fitted(&Cpu, &PAGES, case, 1) {
             Ok(fitted) => fitted,
             Err(unproven) => panic!("test: {}: {unproven}", case.name),
+        }
+    }
+
+    fn size(width: u32, height: u32) -> (NonZeroU32, NonZeroU32) {
+        match NonZeroU32::new(width).zip(NonZeroU32::new(height)) {
+            Some(size) => size,
+            None => panic!("test: a zero size"),
+        }
+    }
+
+    /// A frame of one flat colour in a planar layout, fitted on the reference: the three floats of each pixel.
+    fn flat(pixels: Pixels, [luma, u, v]: [u8; 3]) -> Vec<[f32; 3]> {
+        let ((width, height), (stride, half)) = (size(18, 10), (size(32, 16).0, size(9, 5)));
+        let rows = |plane: u32, of: NonZeroU32| Plane { offset: plane * 512, stride: if plane == 0 { stride } else { of } };
+        let (planes, chroma): (Vec<Plane>, &[u8]) = match pixels {
+            Pixels::Nv12(_) => (vec![rows(0, stride), rows(1, stride)], &[u, v]),
+            _ => (vec![rows(0, stride), rows(1, half.0), rows(2, half.0)], &[u]),
+        };
+        let made = PAGES.region(2048).map(|mut frame| {
+            let bytes = frame.as_mut_slice();
+            bytes[..512].fill(luma);
+            bytes[512..1024].chunks_exact_mut(chroma.len()).for_each(|pixel| pixel.copy_from_slice(chroma));
+            bytes[1024..].fill(v);
+            frame
+        });
+        let framed = Framed::of(&proof::surface((width, height), pixels), &planes, continuum_frame::Region::WHOLE);
+        let target = Target { width: size(7, 5).0, height: size(7, 5).1, filter: Filter::Bicubic, norm: PLAIN };
+        let (Ok(frame), Ok(framed)) = (made, framed) else { panic!("test: setup refused") };
+        match fit_of(&Cpu, &PAGES, &Fittable { frame: &frame, framed, target }, 1) {
+            Ok(fitted) => fitted.bits.chunks_exact(3).map(|pixel| [pixel[0], pixel[1], pixel[2]].map(f32::from_bits)).collect(),
+            Err(unproven) => panic!("test: {pixels:?}: {unproven}"),
         }
     }
 
@@ -297,10 +401,9 @@ mod tests {
     #[test]
     fn a_crop_at_its_own_size_is_its_samples() {
         for pixels in [Pixels::Rgba8, Pixels::Bgra8] {
-            let plain = Norm { mean: [0.0; 3], std: [1.0; 3] };
-            let case = Case { name: "its own size", frame: [64, 32], pixels, crop: [5, 9, 16, 8], to: [16, 8], filter: Filter::Bicubic, norm: plain, engine: 0 };
+            let case = Case { name: "its own size", frame: [64, 32], pixels, crop: [5, 9, 16, 8], to: [16, 8], filter: Filter::Bicubic, norm: PLAIN, engine: None };
             let expected = (0..8u32).flat_map(|y| (0..16u32).flat_map(move |x| (0..3u32).map(move |c| (f32::from(proof::shade([x + 5, y + 9], c)) / 255.0).to_bits())));
-            assert!(proven(&Cpu, &case, 1).bits.into_iter().eq(expected), "{pixels:?}: the fitted crop is not the frame's own samples");
+            assert!(proven(&case).bits.into_iter().eq(expected), "{pixels:?}: the fitted crop is not the frame's own samples");
         }
     }
 
@@ -308,41 +411,148 @@ mod tests {
     // frame that is close but not the same is a different image to the model, with no error anywhere.
     #[test]
     fn the_reference_makes_the_engines_own_bytes() {
-        for case in &CASES {
-            assert_eq!(proven(&Cpu, case, 1).hash, case.engine, "{}: not the bytes the engine makes from this frame", case.name);
+        let engines: Vec<(&Case, u64)> = CASES.iter().filter_map(|case| case.engine.map(|engine| (case, engine))).collect();
+        assert_eq!(engines.len(), 5, "every packed case is held to the engine");
+        for (case, engine) in engines {
+            assert_eq!(proven(case).hash, engine, "{}: not the bytes the engine makes from this frame", case.name);
         }
     }
 
     // what this catches: a frame or a fitted region too short for the layout would be read or written past its
-    // end on the device, where nothing checks.
+    // end on the device, where nothing checks. A planar frame that holds its luma and ends before its chroma
+    // is short too: the length a fitting reads must reach its last plane.
     #[test]
     fn a_region_too_short_is_refused_before_the_device() {
-        let case = &CASES[0];
-        let Some((framed, target)) = case.layout() else { panic!("test: the case has a zero size") };
-        let made = Fit::compile(&Cpu).map(|fit| (fit, Fitting::new(&PAGES, framed, target), PAGES.region(4), PAGES.region(4), case.frame(&PAGES)));
-        let Ok((fit, Ok(mut fitting), Ok(short), Ok(mut small), Ok(source))) = made else { panic!("test: setup refused") };
-        assert!(matches!(fit.run(&Cpu, &short, &mut fitting, &mut small), Err(FitRefused::FrameShort { .. })));
-        assert!(matches!(fit.run(&Cpu, &source, &mut fitting, &mut small), Err(FitRefused::FittedShort { .. })));
-    }
-
-    // what this catches: a two-plane or turned surface read as upright RGBA would feed the model luma as colour
-    // or a sideways image, with no error anywhere. A layout without a kernel is refused by name.
-    #[test]
-    fn a_layout_without_a_kernel_is_refused_by_name() {
-        use continuum_frame::{Matrix, Range, Siting, Stated, Yuv};
-        let Some((framed, target)) = CASES[0].layout() else { panic!("test: the case has a zero size") };
-        let yuv = Yuv { matrix: Matrix::Bt709, range: Range::Limited, siting: Siting::Left, stated: Stated::Reported };
-        for unread in [Framed { pixels: Pixels::Nv12(yuv), ..framed }, Framed { rotation: Rotation::R90, ..framed }] {
-            assert!(matches!(Fitting::new(&PAGES, unread, target), Err(FitRefused::Layout { .. })), "{unread:?} was fitted");
+        for case in [&CASES[0], &CASES[5]] {
+            let made = (Cpu.fit(), case.layout().map(|(framed, target)| Fitting::new(&PAGES, framed, target)), PAGES.region(4), case.frame(&PAGES));
+            let (Ok(fit), Ok(Ok(mut fitting)), Ok(mut small), Ok(source)) = made else { panic!("test: setup refused") };
+            // a packed frame of four bytes; a planar one that ends where its last plane starts
+            let ends = match case.planes().as_slice() {
+                [.., _, (last, ..)] => last.offset as usize,
+                _ => 4,
+            };
+            let Ok(short) = PAGES.region(ends) else { panic!("test: setup refused") };
+            assert!(matches!(fit.run(&Cpu, &short, &mut fitting, &mut small), Err(FitRefused::FrameShort { .. })), "{}", case.name);
+            assert!(matches!(fit.run(&Cpu, &source, &mut fitting, &mut small), Err(FitRefused::FittedShort { .. })), "{}", case.name);
         }
     }
 
+    // what this catches: a turned surface read as upright feeds the model a sideways image, and a layout
+    // described by the wrong number of planes reads luma as colour; neither raises an error anywhere else.
+    #[test]
+    fn a_turned_surface_or_a_wrong_plane_count_is_refused_by_name() {
+        let Ok((framed, target)) = CASES[0].layout() else { panic!("test: the case has a zero size") };
+        let turned = Fitting::new(&PAGES, Framed { rotation: Rotation::R90, ..framed }, target);
+        assert!(matches!(turned, Err(FitRefused::Turned { rotation: Rotation::R90 })));
+        let one = [Plane { offset: 0, stride: size(64, 1).0 }];
+        let yuv = Yuv { matrix: Matrix::Bt709, range: Range::Limited, siting: Siting::Left, stated: Stated::Reported };
+        for pixels in [Pixels::Nv12(yuv), Pixels::I420(yuv)] {
+            let lying = Framed::of(&proof::surface(framed.size, pixels), &one, framed.part);
+            assert!(matches!(lying, Err(FitRefused::Planes { given: 1, .. })), "{pixels:?} was described by one plane");
+        }
+    }
+
+    // what this catches: a range or matrix mix-up, the commonest colour bug (limited-range video read as full
+    // comes out washed), and a constant or rounding error in the fixed-point matrix. Grey has no chroma, so
+    // each standard's black, white and mid grey must come out as exactly that grey, in either planar layout.
+    #[test]
+    fn grey_video_is_exactly_grey_in_every_standard() {
+        for matrix in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020] {
+            for (range, greys) in [(Range::Limited, [(16, 0), (235, 255), (125, 127)]), (Range::Full, [(0, 0), (255, 255), (127, 127)])] {
+                let yuv = Yuv { matrix, range, siting: Siting::Center, stated: Stated::Reported };
+                for (pixels, (luma, grey)) in [Pixels::Nv12(yuv), Pixels::I420(yuv)].into_iter().flat_map(|pixels| greys.map(|grey| (pixels, grey))) {
+                    let expected = f32::from(grey as u8) / 255.0; // 0 to 255
+                    assert!(flat(pixels, [luma, 128, 128]).iter().all(|pixel| *pixel == [expected; 3]), "{pixels:?}: luma {luma} is not grey {grey}");
+                }
+            }
+        }
+    }
+
+    // what this catches: U and V swapped, or the wrong plane or byte read as chroma. BT.709's published
+    // limited-range codes for pure red, green and blue must each come out as that primary, to the one code
+    // step an 8-bit code is rounded by, in both planar layouts.
+    #[test]
+    fn each_primary_comes_out_as_itself() {
+        let yuv = Yuv { matrix: Matrix::Bt709, range: Range::Limited, siting: Siting::Left, stated: Stated::Reported };
+        for (code, primary) in [([63, 102, 240], [1.0, 0.0, 0.0]), ([173, 42, 26], [0.0, 1.0, 0.0]), ([32, 240, 118], [0.0, 0.0, 1.0])] {
+            for pixels in [Pixels::Nv12(yuv), Pixels::I420(yuv)] {
+                let near = |pixel: &[f32; 3]| pixel.iter().zip(primary).all(|(got, want): (&f32, f32)| (got - want).abs() < 0.012);
+                assert!(flat(pixels, code).iter().all(near), "{pixels:?}: {code:?} is not {primary:?}");
+            }
+        }
+    }
+
+    // what this catches: chroma shifted against luma, which fringes every coloured edge: a siting ignored, or
+    // the half-size samples of an odd part taken from the wrong place. A filter that resamples reproduces a
+    // straight ramp exactly, so a chroma ramp across (or down) a part that starts on an odd pixel must come
+    // out as the ramp's value where each fitted pixel's centre lies, by the standard's own siting.
+    #[test]
+    fn chroma_lies_where_its_siting_puts_it() {
+        let ((width, height), stride) = (size(64, 48), size(64, 1).0);
+        let part = continuum_frame::Region::new(continuum_frame::Edges { left: 5.0 / 64.0, top: 3.0 / 48.0, right: 45.0 / 64.0, bottom: 33.0 / 48.0 });
+        let target = Target { width: size(20, 15).0, height: size(20, 15).1, filter: Filter::Bicubic, norm: PLAIN };
+        // where a chroma sample's centre lies in luma pixels, across and down, less twice its index
+        let sitings = [(Siting::Center, [1.0, 1.0]), (Siting::Left, [0.5, 1.0]), (Siting::TopLeft, [0.5, 0.5])];
+        for ((siting, centre), axis) in sitings.into_iter().flat_map(|siting| [0usize, 1].map(|axis| (siting, axis))) {
+            let yuv = Yuv { matrix: Matrix::Bt601, range: Range::Full, siting, stated: Stated::Reported };
+            let ramp = |at: [usize; 2]| 68.0 + 4.0 * at[axis] as f64;
+            let made = PAGES.region(64 * 48 + 64 * 24).map(|mut frame| {
+                let (luma, chroma) = frame.as_mut_slice().split_at_mut(64 * 48);
+                luma.fill(128);
+                for (y, row) in chroma.chunks_exact_mut(64).take(24).enumerate() {
+                    row.chunks_exact_mut(2).enumerate().for_each(|(x, pixel)| pixel.copy_from_slice(&[ramp([x, y]) as u8, 128])); // 68 to 192
+                }
+                frame
+            });
+            let planes = [Plane { offset: 0, stride }, Plane { offset: 64 * 48, stride }];
+            let (Ok(frame), Ok(part)) = (made, part) else { panic!("test: setup refused") };
+            let framed = Framed::of(&proof::surface((width, height), Pixels::Nv12(yuv)), &planes, part).map_err(proof::Unproven::from);
+            let fitted = framed.and_then(|framed| fit_of(&Cpu, &PAGES, &Fittable { frame: &frame, framed, target }, 1));
+            let Ok(fitted) = fitted else { panic!("test: {siting:?}: not fitted") };
+            let blue = yuv.to_rgb()[2].map(f64::from);
+            // the pixels whose taps all lie inside the part
+            let inner = (3..12usize).flat_map(|y| (3..17usize).map(move |x| [x, y]));
+            let off: Vec<f64> = inner.map(|at| {
+                // a fitted pixel's centre in luma pixels along the ramp's axis, then in chroma samples
+                let luma_at = [5.0, 3.0][axis] + (at[axis] as f64 + 0.5) * 2.0;
+                let u = 68.0 + 4.0 * (luma_at - centre[axis]) / 2.0;
+                let expected = (blue[0] * 128.0 + blue[1] * u + blue[2] * 128.0) / 255.0 + blue[3];
+                (f64::from(f32::from_bits(fitted.bits[(at[1] * 20 + at[0]) * 3 + 2])) - expected).abs() * 255.0
+            }).collect();
+            let mean = off.iter().sum::<f64>() / off.len() as f64;
+            // a quarter of a chroma sample off is 1.8 steps of blue here; rounding alone is under one
+            assert!(mean < 0.8, "{siting:?}, ramp along axis {axis}: blue is {mean:.2} steps from where its siting puts it");
+        }
+    }
+
+    // what this catches: the planar fit drifting from the picture. Fitting each plane at its own size and
+    // making colour last must stay close to making colour first at the frame's size and fitting that, the
+    // long way a decoder that hands out RGB takes. They differ by rounding, by where colour is clamped and by
+    // how chroma is spread (the long way repeats each chroma sample over its cell; this fit resamples it).
+    // BOUNDS is what the reference makes of the planar cases (M5, 2026-12-24): under half an 8-bit step on
+    // average, four at worst, from each side's 8-bit working rows; the reference is integer, so any host agrees.
+    #[test]
+    fn the_planar_fit_stays_close_to_colour_made_the_long_way() {
+        let measured: Vec<(&str, f64, f64)> = CASES.iter().filter(|case| case.engine.is_none()).map(|case| {
+            let plain = Case { norm: PLAIN, ..*case };
+            let (Some(Ok((framed, long_way))), Ok(target)) = (plain.long_way(&PAGES), plain.target()) else { panic!("test: {}: setup refused", case.name) };
+            let Ok(reference) = fit_of(&Cpu, &PAGES, &Fittable { frame: &long_way, framed, target }, 1) else { panic!("test: {}: the long way was not fitted", case.name) };
+            let steps: Vec<f64> = proven(&plain).bits.iter().zip(&reference.bits).map(|(a, b)| f64::from((f32::from_bits(*a) - f32::from_bits(*b)).abs()) * 255.0).collect();
+            (case.name, steps.iter().sum::<f64>() / steps.len() as f64, steps.iter().copied().fold(0.0, f64::max))
+        }).collect();
+        let within = measured.iter().zip(BOUNDS).all(|((_, mean, worst), (mean_bound, worst_bound))| *mean <= mean_bound && *worst <= worst_bound);
+        assert!(within && measured.len() == BOUNDS.len(), "mean and worst steps from the long way {measured:.3?}, over {BOUNDS:?}");
+    }
+
+    /// Mean and worst 8-bit steps between the planar fit and the long way, per planar case in order.
+    const BOUNDS: [(f64, f64); 3] = [(0.42, 4.1), (0.32, 3.1), (0.49, 3.1)]; // a worst of four steps is 4.000001 in floats
+
     // what this catches: a device kernel drifting from the reference by even one bit, in any of the shapes a
-    // frame arrives in (shrunk, grown, cropped, either channel order, either filter).
+    // frame arrives in (shrunk, grown, cropped, either channel order, either filter, packed or planar).
     #[test]
     fn every_device_this_node_has_fits_every_case_to_the_references_bits() {
         for case in &CASES {
-            let reference = proven(&Cpu, case, 1).bits;
+            let reference = proven(case).bits;
             for (device, made) in proof::on_every_device(&PAGES, case, 2) {
                 let Ok(made) = made else { panic!("test: {}: {device} did not fit it", case.name) };
                 let differing = reference.iter().zip(&made.bits).filter(|(a, b)| a != b).count();

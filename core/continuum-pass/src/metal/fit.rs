@@ -1,6 +1,7 @@
 //! The fit's kernels in Metal.
 
 use super::Metal;
+use crate::fit::planes::DownPlanes;
 use crate::fit::{Across, Down};
 use crate::On;
 
@@ -11,5 +12,9 @@ impl On<Metal> for Across {
 }
 
 impl On<Metal> for Down {
+    const SOURCE: &'static str = SOURCE;
+}
+
+impl On<Metal> for DownPlanes {
     const SOURCE: &'static str = SOURCE;
 }
