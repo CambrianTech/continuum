@@ -20,6 +20,7 @@ members = [
     "core/continuum-gateway",
     "core/continuum-base",
     "core/continuum-flow",
+    "core/continuum-frame",
     "core/continuum-contest",
     "core/continuum-sage",
     "core/continuum-blocks",
@@ -491,6 +492,7 @@ continuum-process = { path = "core/continuum-process" }
 continuum-prompt = { path = "core/continuum-prompt" }
 continuum-rooms = { path = "core/continuum-rooms" }
 continuum-flow = { path = "core/continuum-flow" }
+continuum-frame = { path = "core/continuum-frame" }
 continuum-contest = { path = "core/continuum-contest" }
 continuum-sage = { path = "core/continuum-sage" }
 continuum-saved-state = { path = "core/continuum-saved-state" }
