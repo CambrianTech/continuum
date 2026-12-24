@@ -15,7 +15,7 @@
 //! - `members` is floor up: a crate is listed after every sibling it is built on ([`floor_up`]).
 //!
 //! What it found when written (2026-12-24, all 62 manifests): eight crates declared metal, cuda and vulkan
-//! only to pass them along, with five forwards missing from the chain; the root declared a SQLite version no
+//! only to pass them along, with 23 of the forwards this rule requires missing; the root declared a SQLite version no
 //! crate used while the kernel wrote its own; two crates bound `metal` or `objc` and called neither.
 //!
 //! Manifests are read with [`crate::crate_policy`]'s reader: std only, like the rest of this crate.
