@@ -31,6 +31,7 @@ mod voice_response_field_responder_ids;
 pub use voice_response_field_responder_ids::*;
 mod voice_module;
 pub mod perception;
+pub mod rooms;
 
 #[cfg(test)]
 mod tests;

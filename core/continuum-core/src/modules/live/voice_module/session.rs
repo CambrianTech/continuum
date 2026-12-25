@@ -47,22 +47,23 @@ impl VoiceModule {
         // Idempotency: skip if this call (keyed by the CANONICAL id) is already
         // registered. Browser refresh triggers a re-join which calls
         // register-session again — with a fresh client-minted session_id but the
-        // same room. Without this guard, we spawn duplicate STT listeners and
-        // agent batches, causing the reconnect churn cycle (agents connect → old
-        // ones get evicted by LiveKit → new ones reconnect → repeat).
-        {
-            let mut sessions = self.state.active_sessions.lock();
-            if !sessions.insert(call_id.to_string()) {
-                log_info!(
-                    "module",
-                    "voice_register_session",
-                    "Call {} already active — skipping duplicate registration",
-                    continuum_base::shown_text::shown_text(&call_id)
-                );
-                return Ok(CommandResult::Json(
-                    serde_json::json!({ "registered": true, "already_active": true, "call_id": call_id }),
-                ));
-            }
+        // same room. Without this guard, we spawn duplicate agent batches, causing
+        // the reconnect churn cycle (agents connect → old ones get evicted by
+        // LiveKit → new ones reconnect → repeat).
+        let already_active = !self.state.active_sessions.lock().insert(call_id.to_string());
+        if already_active {
+            // The call's listener room is asked for again all the same: a room its server ended is not
+            // joined again until its session says it is still wanted (`modules/live/rooms`).
+            self.state.livekit_manager.session_changed(call_id);
+            log_info!(
+                "module",
+                "voice_register_session",
+                "Call {} already active — skipping duplicate registration",
+                continuum_base::shown_text::shown_text(&call_id)
+            );
+            return Ok(CommandResult::Json(
+                serde_json::json!({ "registered": true, "already_active": true, "call_id": call_id }),
+            ));
         }
 
         // Extract AI participant info BEFORE register_session consumes the vec
@@ -87,33 +88,25 @@ impl VoiceModule {
         }
 
         // Registered UNDER the room id — the session key IS the airc room (#193).
+        // A call that did not register is not a session: it is not left marked as one, where it would be
+        // owed a listener room and refuse every later registration as a duplicate.
         self.state
             .voice_service
-            .register_session(call_id, room_id, participants)?;
+            .register_session(call_id, room_id, participants)
+            .inspect_err(|_| drop(self.state.active_sessions.lock().remove(call_id)))?;
 
         // Track session for resource lifecycle (idle timeout unloading)
         self.state.resource_lifecycle.on_session_start();
 
-        // CRITICAL: STT listener MUST connect first, before agents.
-        // With 20+ agents all connecting simultaneously, LiveKit gets overwhelmed
-        // (DTLS timeouts, pc_state failures). The STT listener is the most important
-        // participant — without it, no speech → text → no AI responses.
-        let livekit_manager = self.state.livekit_manager.clone();
-        let listener_call_id = call_id.to_string();
+        // The STT listener goes first, before agents: with 20+ agents connecting at once LiveKit is
+        // overwhelmed (DTLS timeouts, pc_state failures), and without the listener there is no speech → text
+        // → no AI responses. The session is the want; `modules/live/rooms` asks the bridge for the room now,
+        // and again whenever the bridge loses it.
+        self.state.livekit_manager.session_changed(call_id);
         let ambient_manager = self.state.livekit_manager.clone();
         let ambient_call_id = call_id.to_string();
 
         tokio::spawn(async move {
-            // Phase 1: STT listener (highest priority — enables transcription)
-            if let Err(e) = livekit_manager.join_as_listener(&listener_call_id).await {
-                log_error!(
-                    "module",
-                    "voice_register_session",
-                    "Failed to spawn STT listener for call {}: {}",
-                    continuum_base::shown_text::shown_text(&listener_call_id),
-                    e
-                );
-            }
             // Give STT listener time to establish WebRTC connection
             tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
 
@@ -247,8 +240,8 @@ impl VoiceModule {
             .remove_agents_for_call(&call_id)
             .await;
 
-        // Remove the STT listener room
-        self.state.livekit_manager.remove_listener(&call_id).await;
+        // The call is no session now, so its listener room is owed a leave: `modules/live/rooms` asks for it.
+        self.state.livekit_manager.session_changed(&call_id);
 
         // Track session end for resource lifecycle (triggers idle timeout).
         // Avatar models and audio adapters unload after the idle timeout

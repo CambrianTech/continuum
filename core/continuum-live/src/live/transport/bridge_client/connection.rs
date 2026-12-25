@@ -18,10 +18,15 @@ pub(super) struct Connection {
     /// Outbound binary media channels: (call, user, kind) -> channel, bound once by `OpenMediaOut`.
     out_channels: Mutex<HashMap<(String, String, u8), u16>>,
     next_out_channel: AtomicU64,
+    /// What this connection's bridge has said of each call's listener room: written from its events, in the
+    /// order they came, and by its answer to a stop.
+    pub(super) rooms: Mutex<Heard>,
+    /// Said when what the bridge is owed may have changed. The manager's, shared with each connection it opens.
+    pub(super) changed: Arc<Changed>,
 }
 
 impl Connection {
-    fn over(writer: Option<UnixStream>) -> (Arc<Self>, Queued) {
+    fn over(writer: Option<UnixStream>, changed: Arc<Changed>) -> (Arc<Self>, Queued) {
         let (queue, queued) = MediaQueue::new(super::media_queue::MEDIA_STALE_AFTER);
         let connection = Self {
             writer: Mutex::new(writer),
@@ -30,16 +35,18 @@ impl Connection {
             next_request_id: AtomicU64::new(1),
             out_channels: Mutex::new(HashMap::new()),
             next_out_channel: AtomicU64::new(1),
+            rooms: Mutex::default(),
+            changed,
         };
         (Arc::new(connection), queued)
     }
 
     /// Connect, then start the pump and the reader, in that order: the queue exists before the first event can
     /// owe the bridge an answer.
-    pub(super) fn open(address: &Endpoint<'_>) -> std::io::Result<Arc<Self>> {
+    pub(super) fn open(address: &Endpoint<'_>, changed: Arc<Changed>) -> std::io::Result<Arc<Self>> {
         let stream = continuum_host::helper_stream::connect(address)?;
         let reader_stream = stream.try_clone()?;
-        let (connection, queued) = Self::over(Some(stream));
+        let (connection, queued) = Self::over(Some(stream), changed);
         let pump = Arc::clone(&connection);
         std::thread::spawn(move || media_pump_loop(&queued, &pump));
         let reader = Arc::clone(&connection);
@@ -53,17 +60,21 @@ impl Connection {
     /// A connection with no socket, and its queue's far end: what the reader's handlers queue is read there.
     #[cfg(test)]
     pub(super) fn unconnected() -> (Arc<Self>, Queued) {
-        Self::over(None)
+        Self::over(None, Arc::default())
     }
 
     pub(super) fn alive(&self) -> bool {
         self.writer.lock().is_some()
     }
 
-    /// End this connection: close its socket (the reader's read fails and it stops), stop its pump, and fail
-    /// every command still waiting on it. Safe to call from either thread, and twice.
+    /// End this connection: close its socket (the reader's read fails and it stops), stop its pump, fail every
+    /// command still waiting on it, and say that what the bridge is owed changed (its rooms went with it).
+    /// Safe to call from either thread, and twice.
     pub(super) fn end(&self) {
-        if let Some(stream) = self.writer.lock().take() {
+        // Taken in a statement of its own: the writer is free again before anything below runs.
+        let open = self.writer.lock().take();
+        let ended_here = open.is_some();
+        if let Some(stream) = open {
             match stream.shutdown(std::net::Shutdown::Both) {
                 // a peer that already closed the socket refuses the shutdown; it is closed either way
                 Ok(()) | Err(_) => {}
@@ -80,6 +91,9 @@ impl Connection {
                 join_refused: None,
             });
             request.signal.notify_all();
+        }
+        if ended_here {
+            self.changed.say();
         }
     }
 

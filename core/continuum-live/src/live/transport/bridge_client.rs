@@ -7,7 +7,7 @@
 //! (audio frames from human participants for VAD/STT processing).
 
 use continuum_base::time::EpochMs;
-use continuum_bridge_protocol::{BridgeCommand, BridgeEvent, BridgeResponse};
+use continuum_bridge_protocol::{BridgeCommand, BridgeEvent, BridgeResponse, JoinRefused, RoomEnd};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 // Same framed media protocol on every host: a Unix socket, or a Windows loopback port (the host crate's adapter).
@@ -23,6 +23,9 @@ pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole};
 
 mod connection;
 use connection::{refusal, Connection};
+mod listener_rooms;
+use listener_rooms::{Changed, Heard};
+pub use listener_rooms::{HearerTaken, Refused, Rooms, Step};
 mod media_queue;
 use media_queue::{MediaQueue, Offer, Queued, Taken};
 mod transcription_entry;

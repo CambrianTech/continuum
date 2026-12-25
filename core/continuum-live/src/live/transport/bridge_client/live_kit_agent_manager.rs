@@ -10,6 +10,7 @@ impl LiveKitAgentManager {
             bridge_socket_path: continuum_base::home::continuum_home()
                 .map(|home| home.join("sockets").join("livekit-bridge.sock")),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
+            changed: Arc::default(),
         }
     }
 
@@ -23,10 +24,13 @@ impl LiveKitAgentManager {
             socket: self.bridge_socket_path.as_ref().map_err(Clone::clone)?,
             loopback: continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS,
         };
-        let opened =
-            Connection::open(&address).map_err(|e| format!("Bridge not available at {address}: {e}"))?;
+        let opened = Connection::open(&address, Arc::clone(&self.changed))
+            .map_err(|e| format!("Bridge not available at {address}: {e}"))?;
         clog_info!("🌉 Connected to livekit-bridge at {address}");
         *current = Some(Arc::clone(&opened));
+        drop(current);
+        // The bridge behind a new connection is in no room: every wanted one is owed on it.
+        self.changed.say();
         Ok(opened)
     }
 
@@ -106,21 +110,59 @@ impl LiveKitAgentManager {
     // Public API — matches original LiveKitAgentManager interface
     // =========================================================================
 
-    pub async fn join_as_listener(&self, call_id: &str) -> Result<(), String> {
-        let resp = self.send_command(
-            BridgeCommand::StartListener {
-                call_id: call_id.to_string(),
-            },
-            None,
-        )?;
-        if resp.success {
-            clog_info!(
-                "🎤 STT listener started via bridge for {}",
-                continuum_base::shown_text::shown_text(&call_id)
-            );
-            Ok(())
-        } else {
-            Err(refusal(resp))
+    /// Hear every change in what the bridge is owed for its listener rooms. One hearer: the rooms' asker.
+    pub fn hear_rooms_changed(&self, hearer: impl Fn() + Send + Sync + 'static) -> Result<(), HearerTaken> {
+        self.changed.hear(hearer)
+    }
+
+    /// `call`'s session was registered or ended. Registered, its listener room is asked for, whatever ended
+    /// its last one; ended, the room it has is left.
+    pub fn session_changed(&self, call: &str) {
+        if let Some(live) = self.connection.lock().as_ref() {
+            live.rooms.lock().session_changed(call);
+        }
+        self.changed.say();
+    }
+
+    /// What the bridge is owed for the calls in `wanted`. With no live connection no bridge has said anything,
+    /// and every wanted room is owed.
+    pub fn owed(&self, wanted: &std::collections::HashSet<String>) -> Vec<Step> {
+        match self.connection.lock().as_ref().filter(|connection| connection.alive()) {
+            Some(live) => live.rooms.lock().owed(wanted),
+            None => Heard::default().owed(wanted),
+        }
+    }
+
+    /// Ask the bridge for `step` and wait for its answer. A step the bridge did writes nothing here: the bridge
+    /// says `ListenerReady` for a room it is in and `RoomDisconnected` for every room it is out of, and the
+    /// reader writes what a bridge says in the order it came, so a room that ends as it is joined is not left
+    /// marked as held, and a room joined as its last one closes is not taken for closed.
+    pub fn settle(&self, step: &Step) -> Result<(), Refused> {
+        let connection = self.connected().map_err(Refused::NoBridge)?;
+        let command = match step {
+            Step::Join(call) => BridgeCommand::StartListener { call_id: call.clone() },
+            Step::Leave(call) => BridgeCommand::StopListener { call_id: call.clone() },
+        };
+        let answer = connection.command(command, None);
+        // Read after the answer: a connection that ended under the command has no bridge left to ask again.
+        let bridge_gone = !connection.alive();
+        match answer {
+            Ok(response) if response.success => Ok(()),
+            Ok(response) => {
+                let refused = response.join_refused;
+                let why = refusal(response);
+                Err(match refused {
+                    Some(JoinRefused::Unavailable { after }) => Refused::Unavailable { why, after },
+                    Some(JoinRefused::Rejected) => Refused::Rejected(why),
+                    None if bridge_gone => Refused::NoBridge(why),
+                    // refused with no kind given by a bridge that is still there: not asked again as it was
+                    None => Refused::Rejected(why),
+                })
+            }
+            Err(why) if bridge_gone => Err(Refused::NoBridge(why)),
+            // No answer in the time a command waits, from a bridge that is still there. It names no wait of its
+            // own: the asker waits no less than the try took, which is that time, measured.
+            Err(why) => Err(Refused::Unavailable { why, after: std::time::Duration::ZERO }),
         }
     }
 
@@ -169,15 +211,6 @@ impl LiveKitAgentManager {
     pub async fn remove_agents_for_call(&self, call_id: &str) {
         let _ = self.send_command(
             BridgeCommand::LeaveAllAgents {
-                call_id: call_id.to_string(),
-            },
-            None,
-        );
-    }
-
-    pub async fn remove_listener(&self, call_id: &str) {
-        let _ = self.send_command(
-            BridgeCommand::StopListener {
                 call_id: call_id.to_string(),
             },
             None,

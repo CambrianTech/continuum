@@ -555,17 +555,20 @@ fn handle_bridge_event(
             let key = format!("{}:{}", call_id, identity);
             processors.remove(&key);
         }
-        BridgeEvent::ListenerReady { call_id, .. } => {
+        BridgeEvent::ListenerReady { call_id, join } => {
             clog_info!(
                 "🎤 Bridge: STT listener ready for call {}",
                 continuum_base::shown_text::shown_text(&call_id)
             );
+            tracks.owed.rooms.lock().ready(&call_id, join);
+            // Said for a ready too: a call that ended while its join was on its way is owed a leave.
+            tracks.owed.changed.say();
         }
         BridgeEvent::RoomDisconnected {
             call_id,
+            join,
             end,
             reason,
-            ..
         } => {
             clog_warn!(
                 "🌉 Bridge: room {:?} for call {}: {}",
@@ -573,8 +576,23 @@ fn handle_bridge_event(
                 continuum_base::shown_text::shown_text(&call_id),
                 reason
             );
-            // Clean up all processors for this call
-            processors.retain(|k, _| !k.starts_with(&format!("{}:", call_id)));
+            // The end of an earlier room of this call, said after its next one was ready, ends nothing here:
+            // the call's processors are hearing the room it has now.
+            let ended_its_room = tracks.owed.rooms.lock().ended(&call_id, join, end);
+            if ended_its_room {
+                // Clean up all processors for this call
+                processors.retain(|k, _| !k.starts_with(&format!("{}:", call_id)));
+                if matches!(end, RoomEnd::Replaced | RoomEnd::Ended) {
+                    continuum_base::probe!(
+                        class = "live.rooms.over",
+                        call = call_id.as_str(),
+                        end = ?end,
+                        reason = reason.as_str(),
+                        "a listener room ended in a way joining again does not answer: asked for again when its session is registered again"
+                    );
+                }
+                tracks.owed.changed.say();
+            }
         }
         BridgeEvent::AgentConnected {
             call_id, user_id, ..
@@ -630,11 +648,16 @@ mod tests {
     use super::*;
     use continuum_bridge_protocol::{MappedBlock, MediaKind};
 
+    /// The reader's state over `connection`, its blocks claimed from pages of RAM.
+    fn reading(connection: Arc<Connection>) -> Tracks {
+        Tracks { bound: HashMap::new(), owed: connection, regions: || Ok(Box::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) }
+    }
+
     /// Announce a video track with `block` under `call_id` and return what the bridge is told, and whether the
     /// channel was bound.
     fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
         let (connection, sent) = Connection::unconnected();
-        let mut tracks = Tracks { bound: HashMap::new(), owed: connection, regions: || Ok(Box::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) };
+        let mut tracks = reading(connection);
         handle_bridge_event(
             BridgeEvent::MediaChannelOpened {
                 channel: 7,
@@ -680,5 +703,26 @@ mod tests {
         assert_eq!(announce(&call, block(&path)), (answer(true), true));
         assert_eq!(announce(&call, block(&dir.path().join("gone.frames"))), (answer(false), false));
         assert_eq!(announce("not a call", block(&path)), (answer(false), false));
+    }
+
+    // what this catches: the bridge's own word about a listener room not reaching what it is owed (a room it
+    // lost stays marked as held and is never asked for again), or reaching it with nobody told (asked for
+    // only at the next change of something else).
+    #[test]
+    fn what_a_bridge_says_of_a_listener_room_changes_what_it_is_owed_and_is_said() {
+        let (connection, _sent) = Connection::unconnected();
+        let said = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&said);
+        connection.changed.hear(move || drop(count.fetch_add(1, Ordering::Relaxed))).unwrap();
+        let mut tracks = reading(Arc::clone(&connection));
+        let mut hear = |event| handle_bridge_event(event, None, &mut HashMap::new(), &mut tracks);
+        let wanted: std::collections::HashSet<String> = ["call".to_string()].into();
+
+        let join = continuum_bridge_protocol::ListenerJoin(1);
+        hear(BridgeEvent::ListenerReady { call_id: "call".into(), join });
+        assert_eq!(connection.rooms.lock().owed(&wanted), vec![]);
+        hear(BridgeEvent::RoomDisconnected { call_id: "call".into(), join, end: RoomEnd::Lost, reason: "UnknownReason".into() });
+        assert_eq!(connection.rooms.lock().owed(&wanted), vec![Step::Join("call".into())]);
+        assert_eq!(said.load(Ordering::Relaxed), 2);
     }
 }
