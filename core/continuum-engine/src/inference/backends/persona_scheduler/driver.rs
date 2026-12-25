@@ -50,8 +50,6 @@ pub(super) enum TurnError {
     NoneActive,
     #[error(transparent)]
     ContinuationLost(super::ContinuationLost),
-    #[error("only her genes' identity was kept (she was resumed from disk): her prefix cannot be prefilled under them")]
-    GenesNotHeld,
     #[error("her history is longer than a context position holds")]
     TooLong,
     #[error("nothing was decoded for her turn")]
