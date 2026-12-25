@@ -240,9 +240,10 @@ impl AgentManager {
         livekit_url: String,
         audio_tx: mpsc::UnboundedSender<EventWithPayload>,
         media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
+        cameras: crate::camera::Cameras,
     ) -> Self {
         Self {
-            cameras: Default::default(),
+            cameras,
             agents: RwLock::new(HashMap::new()),
             listeners: Arc::default(),
             livekit_url,

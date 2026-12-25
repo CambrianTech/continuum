@@ -37,6 +37,9 @@ continuum-frame-block.workspace = true
 continuum-pass.workspace = true
 continuum-base.workspace = true
 tempfile.workspace = true
+# A bridge's frame names live in its own directory under a lease; the next bridge removes a gone one's
+continuum-blocks.workspace = true
+uuid.workspace = true
 
 # Logging
 tracing = { workspace = true }

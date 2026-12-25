@@ -278,6 +278,16 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "training-demand",
             "bounded by one file per persona with parked examples",
         ),
+        // The bridge's frame names. No pool takes from it: a name removed before the core maps it is a camera
+        // that never shows, and the bytes of a block in use belong to no name at all (it is removed at the
+        // answer). Its owner is the bridge's lease: each bridge names frames only in its own directory, and a
+        // bridge that is gone has its directory removed by the next one to start.
+        (
+            "frame-blocks",
+            "livekit-bridge `Cameras::join` over `continuum_blocks::Instance`: a gone bridge's directory is \
+             removed by the next bridge to start; a running one holds only the names the core has not answered. \
+             Card 4a72b19d: Windows cannot remove a mapped file's name, so there a name lasts as long as its bridge",
+        ),
         (
             "training-rate",
             "one file per node, one row per (base, chunk) ever trained; nothing to evict",

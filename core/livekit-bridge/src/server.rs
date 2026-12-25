@@ -20,6 +20,11 @@ use tracing::{error, info, warn};
 
 /// Run the bridge IPC server.
 pub async fn run(socket_path: &str, livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    // Its place for frame names comes first: a bridge that can name no frame can show no camera, so it does
+    // not listen as if it could.
+    let frames = continuum_base::home::frames_under(&continuum_base::home::continuum_home()?);
+    let (cameras, gone) = crate::camera::Cameras::join(&frames)
+        .map_err(|e| format!("frame names under {}: {e}", frames.display()))?;
     #[cfg(unix)]
     let _ = std::fs::remove_file(socket_path);
     #[cfg(windows)]
@@ -30,7 +35,14 @@ pub async fn run(socket_path: &str, livekit_url: &str) -> Result<(), Box<dyn std
         }
     }
     let listener = UnixListener::bind(socket_path)?;
-    info!("🌉 Bridge IPC listening on {}", socket_path);
+    info!(
+        "🌉 Bridge IPC listening on {}; frame names under {}: {} gone bridges' removed ({} bytes), {} left for the next start",
+        socket_path,
+        frames.display(),
+        gone.instances,
+        gone.bytes,
+        gone.skipped
+    );
 
     // Event channel — AgentManager sends events here, we forward to core
     let (event_tx, event_rx) = mpsc::unbounded_channel::<EventWithPayload>();
@@ -43,6 +55,7 @@ pub async fn run(socket_path: &str, livekit_url: &str) -> Result<(), Box<dyn std
         livekit_url.to_string(),
         event_tx,
         media_tx,
+        cameras,
     ));
 
     let rt = tokio::runtime::Handle::current();

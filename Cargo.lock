@@ -7282,6 +7282,7 @@ name = "livekit-bridge"
 version = "0.1.0"
 dependencies = [
  "continuum-base",
+ "continuum-blocks",
  "continuum-bridge-protocol",
  "continuum-frame",
  "continuum-frame-block",
@@ -7297,6 +7298,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

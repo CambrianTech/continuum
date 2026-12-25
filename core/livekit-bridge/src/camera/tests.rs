@@ -17,10 +17,10 @@ fn receive(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<u8> {
 fn camera_preserves_native_planes_until_last_reader_releases() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (ack, mut replies) = mpsc::unbounded_channel();
-    let routes = Cameras::default();
-    routes.workers.lock().insert(7, ack);
     let dir = tempfile::tempdir().unwrap();
-    let mut camera = fixture(tx, &routes, &dir);
+    let (routes, _) = Cameras::join(dir.path()).unwrap();
+    routes.workers.lock().insert(7, ack);
+    let mut camera = fixture(tx, &routes);
     let mut image = I420Buffer::with_strides(65, 33, 80, 40, 40);
     let (y, u, v) = image.data_mut();
     y.fill(71);
@@ -152,14 +152,10 @@ fn camera_preserves_native_planes_until_last_reader_releases() {
     assert_eq!(third.plane(0).unwrap()[0], 92);
     assert_eq!(sixth.plane(1).unwrap()[31], 38);
     drop((reader, next, last, third, fifth, sixth, seventh));
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(routes.dir()).unwrap().count(), 0);
 }
 
-fn fixture(
-    tx: mpsc::UnboundedSender<Outbound>,
-    routes: &Cameras,
-    dir: &tempfile::TempDir,
-) -> Camera {
+fn fixture(tx: mpsc::UnboundedSender<Outbound>, routes: &Cameras) -> Camera {
     Camera {
         channel: 7,
         track: Track {
@@ -172,7 +168,6 @@ fn fixture(
         routes: routes.clone(),
         luma: None,
         block: None,
-        dir: dir.path().to_owned(),
         probe: FrameProbe::default(),
     }
 }
@@ -182,9 +177,9 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
     use continuum_frame::LumaEntry;
     use continuum_frame_block::luma::{AnnouncedLuma, LumaReader};
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let routes = Cameras::default();
     let dir = tempfile::tempdir().unwrap();
-    let mut camera = fixture(tx, &routes, &dir);
+    let (routes, _) = Cameras::join(dir.path()).unwrap();
+    let mut camera = fixture(tx, &routes);
     let image = I420Buffer::with_strides(320, 180, 352, 176, 176);
     let stamp = Stamp {
         seq: CaptureSeq(1),
@@ -265,9 +260,9 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
 fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() {
     use continuum_frame_block::luma::{AnnouncedLuma, LumaReader};
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let routes = Cameras::default();
     let dir = tempfile::tempdir().unwrap();
-    let mut camera = fixture(tx, &routes, &dir);
+    let (routes, _) = Cameras::join(dir.path()).unwrap();
+    let mut camera = fixture(tx, &routes);
     let mut image = I420Buffer::with_strides(320, 180, 352, 176, 176);
     let mut reader = None;
     for n in 1..=5 {
@@ -321,4 +316,41 @@ fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() {
         assert_eq!(hold.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 80 * 45]);
         assert!(rx.try_recv().is_err());
     }
+}
+
+// what this catches (Fable's review of #6560, note 4): a bridge that died between announcing a name and the
+// core's answer leaving that name in sockets/frames for good (nothing removed it: `pending` died with the
+// bridge), or a starting bridge removing the names of one that still runs beside it.
+#[test]
+fn a_gone_bridges_names_go_with_the_next_to_start_and_a_running_bridges_stay() {
+    let (tx, _core) = mpsc::unbounded_channel();
+    let root = tempfile::tempdir().unwrap();
+    let (running, _) = Cameras::join(root.path()).unwrap();
+    let (gone, _) = Cameras::join(root.path()).unwrap();
+    // each announces a block the core has not answered
+    let image = I420Buffer::with_strides(64, 32, 64, 32, 32);
+    let stamp = Stamp {
+        seq: CaptureSeq(1),
+        at: 1,
+        rotation: VideoRotation::VideoRotation0,
+    };
+    let mut theirs = fixture(tx.clone(), &running);
+    theirs.capture(&image, stamp, Sample::Full).unwrap();
+    let mut left = fixture(tx, &gone);
+    left.capture(&image, stamp, Sample::Full).unwrap();
+    let names = |of: &Cameras| std::fs::read_dir(of.dir()).map(|names| names.count()).unwrap_or(0);
+    assert_eq!((names(&running), names(&gone)), (1, 1));
+    // it dies: no destructor runs, so its lease is released and its name stays
+    let dead = gone.dir().to_owned();
+    for (_, name) in gone.pending.lock().drain() {
+        let _ = name.keep();
+    }
+    drop((left, gone));
+    assert_eq!(std::fs::read_dir(&dead).unwrap().count(), 1, "the dead bridge's name is still there");
+    let (_next, found) = Cameras::join(root.path()).unwrap();
+    assert_eq!((found.instances, found.skipped), (1, 0));
+    assert!(found.bytes > 0, "what it held is counted: {found:?}");
+    assert!(!dead.exists(), "the next bridge to start removed it");
+    assert_eq!(names(&running), 1, "the bridge that still runs keeps its name");
+    drop(theirs);
 }

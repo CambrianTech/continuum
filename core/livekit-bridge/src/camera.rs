@@ -3,6 +3,7 @@
 mod cadence;
 mod luma;
 use crate::frame_probe::FrameProbe;
+use continuum_blocks::{Instance, Reclaimed};
 use continuum_bridge_protocol::{BridgeEvent, MappedBlock, MediaKind};
 use continuum_frame::{
     CaptureSeq, CaptureTime, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated,
@@ -22,6 +23,7 @@ use std::{
     collections::HashMap,
     io,
     num::NonZeroU32,
+    path::Path,
     sync::{
         atomic::{AtomicU32, Ordering},
         Arc,
@@ -45,10 +47,14 @@ struct MappingKey {
     form: Form,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Cameras {
     workers: Arc<Mutex<HashMap<u16, mpsc::UnboundedSender<Feedback>>>>,
     pending: Arc<Mutex<HashMap<MappingKey, tempfile::TempDir>>>,
+    /// This bridge's own directory under the frames root, held by an OS lease for as long as it runs. Every
+    /// name is made there, so the names of a bridge that died before the core answered are the next bridge's
+    /// to remove, and a running bridge's are never another's.
+    place: Arc<Instance>,
 }
 enum Feedback {
     Released(Release),
@@ -56,6 +62,22 @@ enum Feedback {
 }
 
 impl Cameras {
+    /// This run of the bridge joins `root` under a lease of its own, and removes what bridges that are gone
+    /// left there: the names they announced and the core never answered (`pending` died with them).
+    pub fn join(root: &Path) -> io::Result<(Self, Reclaimed)> {
+        let (place, gone) = Instance::join(root, &uuid::Uuid::new_v4().simple().to_string())?;
+        let cameras = Self {
+            workers: Arc::default(),
+            pending: Arc::default(),
+            place: Arc::new(place),
+        };
+        Ok((cameras, gone))
+    }
+
+    fn dir(&self) -> &Path {
+        self.place.dir()
+    }
+
     // A track can disappear before core even sees Open. Keep the name alive
     // independently of its writer until that particular mapping is resolved.
     pub fn mapped(&self, form: Form, channel: u16, payload: &[u8]) {
@@ -147,7 +169,6 @@ struct Camera {
     routes: Cameras,
     luma: Option<luma::Ring>,
     block: Option<(Layout, Writer)>,
-    dir: std::path::PathBuf,
     probe: FrameProbe,
 }
 impl Drop for Camera {
@@ -197,7 +218,7 @@ impl Camera {
             .map_err(|_| io::Error::other("camera generation exhausted"))?;
         let generation = (last + 1).max(epoch);
         // One head, one held by inference, one writable.
-        let name = tempfile::tempdir_in(&self.dir)?;
+        let name = tempfile::tempdir_in(self.routes.dir())?;
         let w = Writer::create(NewBlock {
             path: name.path().join(generation.to_string()),
             source: SourceId(self.channel.into()),
@@ -436,20 +457,6 @@ pub(crate) async fn forward(
     track: Track,
 ) {
     let channel = tx.id();
-    let dir = continuum_base::home::continuum_home()
-        .map_err(io::Error::other)
-        .and_then(|home| {
-            let root = home.join("sockets/frames");
-            std::fs::create_dir_all(&root)?;
-            Ok(root)
-        });
-    let dir = match dir {
-        Ok(d) => d,
-        Err(e) => {
-            warn!(channel, "camera storage: {e}");
-            return;
-        }
-    };
     let (release, mut released) = mpsc::unbounded_channel();
     match routes.workers.lock().entry(channel) {
         std::collections::hash_map::Entry::Vacant(v) => {
@@ -467,7 +474,6 @@ pub(crate) async fn forward(
         routes,
         luma: None,
         block: None,
-        dir,
         probe: FrameProbe::default(),
     };
     let mut video = std::pin::pin!(NativeVideoStream::new(video.rtc_track()));
