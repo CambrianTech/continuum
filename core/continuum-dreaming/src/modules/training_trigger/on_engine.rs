@@ -218,6 +218,7 @@ fn said_kind(said: &Said) -> &'static str {
             SeatState::Quarantined { .. } => "quarantined",
             SeatState::Demoted { .. } => "demoted",
         },
+        Said::Walked { .. } => "walked",
         Said::Step { outcome, .. } => match outcome {
             StepOutcome::Learned { .. } => "learned",
             StepOutcome::Unchanged => "unchanged",
@@ -258,7 +259,7 @@ fn progress_of(said: &Said) -> (Option<u64>, Option<f64>) {
 /// The seat a `said` is about.
 fn seat_of(said: &Said) -> SeatId {
     match said {
-        Said::Seat { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
+        Said::Seat { seat, .. } | Said::Walked { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
     }
 }
 

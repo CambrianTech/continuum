@@ -15,13 +15,18 @@
     // that is refused fails here with its own reason: a test waiting for Ready alone waited forever on a refusal (the M5,
     // 2026-12-25, ten minutes dark).
     async fn serving(path: &std::path::Path, window: u32, streams: std::num::NonZeroU32) -> (Serving, GenerationAllocation, crate::inference::backends::persona_scheduler::Started) {
+        serving_as(LlamaCppConfig { model_path: path.to_path_buf(), ..Default::default() }, window, streams).await
+    }
+
+    /// The engine production starts for `config` (its minds learn as they serve when it names an in-work policy).
+    async fn serving_as(config: LlamaCppConfig, window: u32, streams: std::num::NonZeroU32) -> (Serving, GenerationAllocation, crate::inference::backends::persona_scheduler::Started) {
         use crate::resources::{capacity::{CapacitySource, MockCapacitySource}, daemon::{DaemonConfig, ResourceDaemon}, lease::ResourceKind};
         crate::system_resources::disk_reporters::prepare_writer_fixture().await;
         if ResourceDaemon::global().is_none() {
             let sources = [ResourceKind::Vram, ResourceKind::Ram].map(|kind| std::sync::Arc::new(MockCapacitySource::new(kind, 16 << 30)) as std::sync::Arc<dyn CapacitySource>);
             ResourceDaemon::set_global(ResourceDaemon::start(sources.into(), Vec::new(), DaemonConfig::default()));
         }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path.to_path_buf(), ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
+        let backend = LlamaCppBackend::load(config).expect("test: the model loads"); // expect: the test's own precondition
         let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(window).expect("test: nonzero"), streams); // expect: the test's own precondition
         let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
         let settled = started.state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone(); // expect: the test's own precondition
@@ -373,15 +378,30 @@
             }
         }
 
+        /// The next thing the engine said that is not a walk's cost (`Said::Walked`, read by `next_walked`).
         async fn next(heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>) -> Said {
+            loop {
+                match next_said(heard).await {
+                    Said::Walked { .. } => {}
+                    said => return said,
+                }
+            }
+        }
+
+        async fn next_said(heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>) -> Said {
             Arc::unwrap_or_clone(tokio::time::timeout(std::time::Duration::from_secs(120), heard.recv()).await.expect("test: the engine says within 120 s").expect("test: the stream is open"))
         }
 
         fn lesson() -> Lesson {
+            lesson_answering("Topeka.")
+        }
+
+        /// Her lesson with `answer` as the reply it teaches.
+        fn lesson_answering(answer: &str) -> Lesson {
             Lesson {
                 // her framing is the system message her prompt carries: with none, the template adds its own default
-                // and the lesson would share one token with what she holds (so it would learn on its own stream, never her cache)
-                messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
+                // and the lesson would share one token with what she holds
+                messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": answer})],
                 tools: None,
             }
         }
@@ -406,7 +426,7 @@
                 backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
             };
             let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
-            turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
+            asked(&backend, allocation, her, prompt).await;
 
             let seat = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: "validator".into(), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
@@ -575,6 +595,131 @@
             }
         }
 
+        // what this catches (the M5, 2026-12-25 18:07Z and 18:32Z: one lesson held the Core 241.7 s and 246.3 s, a turn
+        // waiting 265.6 s behind it): a walk that cannot leave the Core between its units, or one that learns another
+        // step when it does. On a Core with fewer streams than minds, her reply of several tiles learns three steps alone, then three
+        // more on a fresh shadow of the same seed while two minds never stop asking: their turns
+        // move the lesson's sequence out and its next unit binds it back, on whichever stream is free. The walk says it ran in more than one
+        // visit, the other mind was answered while it was open, and each step's loss is the lone walk's: the second
+        // and third losses are read after the earlier updates, so equal losses are equal updates.
+        // The engine is the one production starts, its minds learning as they serve, and the other mind's turns are
+        // what she lived (each appended to her last generation), so her rows are ones in-work learning labels (the
+        // M5, 2026-12-25 19:04Z, acf45af96f: a labelled step between two units reselected the context's shadow under
+        // the open walk; found by reading, before any walk ran).
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "runs on real weights (test_model); run explicitly"]
+        async fn a_walk_pauses_for_every_turn_and_learns_the_step_it_learns_alone() {
+            let in_work = crate::inference::learning::InWorkPolicy { rank: 4, alpha: 8.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, optimizer: llama::Optimizer::AdamW { learning_rate: 1e-4, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 } };
+            let config = LlamaCppConfig { model_path: test_model(), in_work: Some(in_work), ..Default::default() };
+            // two streams and four minds (her, two others, the lesson's own stream), as a node with fewer streams than
+            // minds runs: a turn takes the stream the lesson left, and the lesson returns on the other one
+            // (the M5, 2026-12-25 19:22Z, bd744bcdcd: rebind=OtherSequence under an open reply that still named its
+            // first sequence; "inconsistent sequence positions", the seat quarantined. One stream never showed it.)
+            let (backend, allocation, _started) = serving_as(config, 8192, std::num::NonZeroU32::new(2).expect("test: nonzero")).await; // expect: a nonzero literal
+            let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+            let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero"))); // expect: a nonzero literal
+            let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero")); // expect: a nonzero literal
+            let (her, other, third) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+            let hers = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
+            let theirs = RIVERS;
+            asked(&backend, allocation, her, hers).await;
+            let first = asked(&backend, allocation, other, theirs).await;
+            // her answers are two tokens, so her turns are mostly the rows she lived: prefill between the walk's units
+            let follows = |generation| Ask { who: other, text: super::PromptText::After { generation, tail: "<|im_end|>\n<|im_start|>user\nAnd lakes?<|im_end|>\n<|im_start|>assistant\n" }, most: 2 };
+            let long = || lesson_answering("Topeka is the capital of Kansas. It sits on the Kansas River in Shawnee County, in the northeast of the state, and has been the capital since statehood in 1861.");
+            let port: &dyn LearnPort = &*backend;
+            let tile = std::num::NonZeroU32::new(8).expect("test: nonzero"); // expect: a nonzero literal
+            // three steps of the long lesson on a fresh shadow of one seed, in tiles of eight rows: each step's loss and
+            // what its walk cost
+            async fn three(port: &dyn LearnPort, heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>, taught: Taught<'_>) -> Vec<(f64, crate::inference::learning::Walked)> {
+                let Seating { seat, within, .. } = seated(port, heard, taught.mind, (taught.lesson)()).await;
+                let mut steps = Vec::new();
+                while steps.len() < 3 {
+                    let step = StepId(uuid::Uuid::new_v4());
+                    assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: (taught.lesson)(), within, tile: taught.tile, admission: Box::new(Open) })).is_ok());
+                    let mut cost = None;
+                    loop {
+                        match next_said(heard).await {
+                            Said::Walked { walked, .. } => cost = Some(walked),
+                            Said::Step { outcome: StepOutcome::Learned { loss, .. }, .. } => {
+                                steps.push((loss.expect("test: a learned step reports its loss"), cost.expect("test: a walk says its cost before its outcome"))); // expect: the test's own precondition
+                                break;
+                            }
+                            // a turn waited between two batches of its context: told again
+                            Said::Step { outcome: StepOutcome::Unchanged, .. } => break,
+                            other => panic!("expected Walked then Learned, heard {other:?}"),
+                        }
+                    }
+                }
+                assert!(port.tell(Learning::Release { seat }).is_ok());
+                assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Released, .. }));
+                steps
+            }
+            let taught = || Taught { mind: her, lesson: &long, tile };
+            let alone = three(port, &mut heard, taught()).await;
+            let learning = std::sync::atomic::AtomicBool::new(true);
+            let asks = async {
+                let (mut turns, mut last) = (0, first);
+                while learning.load(Ordering::SeqCst) {
+                    last = put(&backend, allocation, follows(last)).await;
+                    asked(&backend, allocation, her, hers).await;
+                    asked(&backend, allocation, third, theirs).await;
+                    turns += 3;
+                }
+                turns
+            };
+            let beside = async {
+                let steps = three(port, &mut heard, taught()).await;
+                learning.store(false, Ordering::SeqCst);
+                steps
+            };
+            let (answered, beside) = tokio::join!(asks, beside);
+            assert!(alone.iter().all(|(_, walked)| walked.units > 3), "her reply walks in several units: {alone:?}");
+            assert!(answered > 0, "the other mind was answered while the seat learned");
+            assert!(beside.iter().any(|(_, walked)| walked.visits > 1 && walked.beside > 0), "turns stepped between a walk's units: {beside:?}");
+            assert!(alone.iter().all(|(_, walked)| walked.beside == 0), "no turn steps beside a walk alone: {alone:?}");
+            for ((lone, _), (shared, _)) in alone.iter().zip(&beside) {
+                assert!((lone - shared).abs() <= 1e-4 * lone.abs(), "the same step beside turns as alone: {alone:?} against {beside:?}");
+            }
+            // what this catches (Cormac on #6591 at 666c2d718f): a Release told while the walk is parked with its
+            // stream out drained it and then bound it. Native code had ended the reply at the drain, the next step
+            // failed, and the context was quarantined: no seat learned again until the engine restarted. Each round
+            // tells a lesson to an idle engine (its walk opens), three minds ask at once on the two streams (the
+            // walk parks and its stream is taken), and its seat's Release is told once one of them is answered;
+            // rounds go on until one walk was cancelled with its stream out (Refused: nothing applied). Then a fresh
+            // seat learns the lone walk's three steps. (A Release told with the lesson cancels it bound: Unchanged.)
+            let (mut away, mut ends) = (false, Vec::new());
+            for _ in 0..16 {
+                let Seating { seat, within, .. } = seated(port, &mut heard, her, long()).await;
+                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step: StepId(uuid::Uuid::new_v4()), lesson: long(), within, tile, admission: Box::new(Open) })).is_ok());
+                let first_answered = async {
+                    asked(&backend, allocation, other, theirs).await;
+                    assert!(port.tell(Learning::Release { seat }).is_ok());
+                };
+                let asks = async { tokio::join!(first_answered, asked(&backend, allocation, her, hers), asked(&backend, allocation, third, theirs)) };
+                let released = async {
+                    loop {
+                        match next_said(&mut heard).await {
+                            Said::Seat { state: SeatState::Released, .. } => break,
+                            Said::Walked { .. } => {}
+                            Said::Step { outcome, .. } => ends.push(outcome),
+                            other => panic!("a released walk ends and its seat is released, heard {other:?}"),
+                        }
+                    }
+                };
+                tokio::join!(asks, released);
+                away = ends.iter().any(|outcome| matches!(outcome, StepOutcome::Refused { .. }));
+                if away {
+                    break;
+                }
+            }
+            assert!(away, "a Release found a walk parked with its stream out: {ends:?}");
+            let after = three(port, &mut heard, taught()).await;
+            for ((lone, _), (later, _)) in alone.iter().zip(&after) {
+                assert!((lone - later).abs() <= 1e-4 * lone.abs(), "a seat learns after a walk was released parked: {alone:?} against {after:?}");
+            }
+        }
+
         /// What a shadow learns: whose, how many steps (each must say Learned), and where its generation
         /// is saved, when it is.
         struct Learns<'a> {
@@ -583,19 +728,64 @@
             into: Option<&'a std::path::Path>,
         }
 
-        /// A fresh shadow seated, learned and saved as `learns` says, then released.
-        async fn learned(port: &dyn LearnPort, heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>, learns: Learns<'_>) {
-            let Learns { mind, steps, into } = learns;
+        const RIVERS: &str = "<|im_start|>user\nTell me about rivers.<|im_end|>\n<|im_start|>assistant\n";
+
+        /// One resident's whole turn on `text`, asked as her room asks it with no genes worn, and answered.
+        async fn asked(backend: &Serving, allocation: GenerationAllocation, who: uuid::Uuid, text: &str) -> crate::ai::RequestId {
+            put(backend, allocation, Ask { who, text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, most: 48 }).await
+        }
+
+        /// A turn a test asks: whose, its prompt, and the most tokens she answers in.
+        struct Ask<'a> {
+            who: uuid::Uuid,
+            text: super::PromptText<'a>,
+            most: usize,
+        }
+
+        /// One turn of a resident in her room, answered: the request it was, for the turn that follows it.
+        async fn put(backend: &Serving, allocation: GenerationAllocation, ask: Ask<'_>) -> crate::ai::RequestId {
+            let Ask { who, text, most } = ask;
+            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
+            let request = crate::ai::RequestId::mint();
+            let prompt = TurnPrompt { text, urgency: continuum_sage::component::Urgency::Want, request };
+            let stream = crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil()));
+            let turn = backend.submit_for_persona(allocation, stream, prompt, most, sampler, &[], Vec::new()).expect("test: the turn submits"); // expect: the test's own precondition
+            turn.collect().await.expect("test: the turn is answered"); // expect: the test's own precondition
+            request
+        }
+
+        /// Whose lesson a walk teaches, and the rows a tile of its reply learns at once.
+        struct Taught<'a> {
+            mind: uuid::Uuid,
+            lesson: &'a dyn Fn() -> Lesson,
+            tile: std::num::NonZeroU32,
+        }
+
+        /// A fresh shadow of one seed measured for `sized_for`, loaded and seated for `mind`.
+        async fn seated(port: &dyn LearnPort, heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>, mind: uuid::Uuid, sized_for: Lesson) -> Seating {
             let seat = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: format!("shadow-{}", seat.0), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
             let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             let Said::Seat { state: SeatState::Loaded { lesson_rows: within, price, .. }, .. } = next(heard).await else { panic!("expected Loaded") };
-            let tile = price.tile;
             assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted::default()) })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }));
+            Seating { seat, within, tile: price.tile }
+        }
+
+        /// A seat a test seated: the lesson rows it was measured for and the tile it was priced at.
+        struct Seating {
+            seat: SeatId,
+            within: std::num::NonZeroU32,
+            tile: std::num::NonZeroU32,
+        }
+
+        /// A fresh shadow seated, learned and saved as `learns` says, then released.
+        async fn learned(port: &dyn LearnPort, heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>, learns: Learns<'_>) {
+            let Learns { mind, steps, into } = learns;
+            let Seating { seat, within, tile } = seated(port, heard, mind, lesson()).await;
             for _ in 0..steps {
                 let step = StepId(uuid::Uuid::new_v4());
                 assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
