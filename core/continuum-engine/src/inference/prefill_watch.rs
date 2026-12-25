@@ -5,7 +5,7 @@
 //! "no room … parked" on a refusal resumed six minutes earlier — zero completions was a long cold prefill, and
 //! nothing said so).
 //!
-//! Custody is the turn's request lifetime (Cormac on #6580): every progress row names the `RequestId` that marked
+//! Custody is the turn's request lifetime (Codex on #6580): every progress row names the `RequestId` that marked
 //! it, and ONE clear — [`note_ended`] — removes an entry only when the ending request is the one that marked it.
 //! Both terminal events call it: a decode landing (driver/prefill_rate.rs) clears hers earlier, and every admitted
 //! turn leaves through `Driver::end` (driver/ending.rs), which ends her watch there — a cancelled or replaced
@@ -81,7 +81,7 @@ fn in_flight_at(persona: Uuid, now_ms: u64) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
-    // Every timestamp is injected (Cormac on #6580): a test that reads the clock after marking can fail on a 1 ms
+    // Every timestamp is injected (Codex on #6580): a test that reads the clock after marking can fail on a 1 ms
     // tick between the two reads.
     const T0: u64 = 1_700_000_000_000;
 
@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(in_flight_at(persona, T0), None, "decode landed: nothing in flight");
     }
 
-    // what this catches (Cormac on #6580): a cancelled prefill must stop being named at once — waiting for the bulk
+    // what this catches (Codex on #6580): a cancelled prefill must stop being named at once — waiting for the bulk
     // budget would label her next window's stall with the dead turn's progress until an unrelated timeout.
     #[test]
     fn a_cancelled_prefill_stops_being_named_at_once() {
