@@ -117,4 +117,52 @@ mod tests {
         drop(tracks);
         closed(2).await;
     }
+
+    // what this catches: a track started again while it has a forwarder (a camera back from a mute, a
+    // resubscribe after a full reconnect) keeping both, so the old one holds its block and its channel for the
+    // life of the room and the core never hears that channel close.
+    #[tokio::test]
+    async fn a_track_started_again_ends_the_forwarder_it_had() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tracks = Subscriptions::default();
+        let forwarder = |id: u16| {
+            let queue = tx.clone();
+            let channel = Channel::new(id, queue);
+            async move {
+                channel
+                    .send(Outbound::Payload(MediaKind::VideoBlock, id, vec![0]))
+                    .unwrap();
+                std::future::pending::<()>().await;
+                drop(channel);
+            }
+        };
+        tracks.start("camera", forwarder(1));
+        assert!(matches!(rx.recv().await, Some(Outbound::Payload(_, 1, _))));
+        tracks.start("camera", forwarder(2));
+        // The first one's close and the second one's first frame: two tasks on one queue, either order.
+        let (mut first_closed, mut second_sent) = (false, false);
+        for _ in 0..2 {
+            match rx.recv().await {
+                Some(Outbound::Control(bytes)) => {
+                    assert!(matches!(
+                        serde_json::from_slice(&bytes[4..]).unwrap(),
+                        BridgeEvent::MediaChannelClosed { channel: 1 }
+                    ));
+                    first_closed = true;
+                }
+                Some(Outbound::Payload(_, 2, _)) => second_sent = true,
+                _ => panic!("neither the first forwarder's close nor the second one's frame"),
+            }
+        }
+        assert!(first_closed && second_sent);
+        assert_eq!(tracks.0.len(), 1, "one forwarder for the track");
+        drop(tracks);
+        let Some(Outbound::Control(bytes)) = rx.recv().await else {
+            panic!("the forwarder left did not close")
+        };
+        assert!(matches!(
+            serde_json::from_slice(&bytes[4..]).unwrap(),
+            BridgeEvent::MediaChannelClosed { channel: 2 }
+        ));
+    }
 }

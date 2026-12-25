@@ -221,7 +221,8 @@ type AgentKey = (String, String);
 pub struct AgentManager {
     pub(crate) cameras: crate::camera::Cameras,
     agents: RwLock<HashMap<AgentKey, Arc<Agent>>>,
-    listeners: RwLock<HashMap<String, Arc<Room>>>,
+    /// Each call's listener room. A room's own loop lets go of it when the room ends (`start_listener`).
+    listeners: Arc<crate::listeners::Listeners<Room>>,
     livekit_url: String,
     /// Channel to send CONTROL events back to core (JSON plane).
     audio_tx: mpsc::UnboundedSender<EventWithPayload>,
@@ -242,7 +243,7 @@ impl AgentManager {
         Self {
             cameras: Default::default(),
             agents: RwLock::new(HashMap::new()),
-            listeners: RwLock::new(HashMap::new()),
+            listeners: Arc::default(),
             livekit_url,
             audio_tx,
             media_tx,
@@ -340,15 +341,12 @@ impl AgentManager {
     /// Start STT listener — subscribes to human audio tracks and streams
     /// raw PCM back to core via the audio_tx channel.
     pub async fn start_listener(&self, call_id: &str) -> Result<(), String> {
-        {
-            let listeners = self.listeners.read().await;
-            if listeners.contains_key(call_id) {
-                info!(
-                    "🎤 STT listener already active for {}",
-                    &call_id[..8.min(call_id.len())]
-                );
-                return Ok(());
-            }
+        if self.listeners.holds(call_id).await {
+            info!(
+                "🎤 STT listener already active for {}",
+                &call_id[..8.min(call_id.len())]
+            );
+            return Ok(());
         }
 
         let listener_id = format!("stt-{}", &call_id[..8.min(call_id.len())]);
@@ -365,10 +363,7 @@ impl AgentManager {
             &call_id[..8.min(call_id.len())]
         );
 
-        self.listeners
-            .write()
-            .await
-            .insert(call_id.to_string(), Arc::new(room));
+        let serving = self.listeners.admit(call_id, room).await;
 
         // Notify core that listener is ready
         let _ = self.audio_tx.send(EventWithPayload {
@@ -379,6 +374,7 @@ impl AgentManager {
         });
 
         let audio_tx = self.audio_tx.clone();
+        let listeners = Arc::clone(&self.listeners);
         let call_id_owned = call_id.to_string();
         let mut forwarders = Forwarders {
             call_id: call_id.to_string(),
@@ -398,6 +394,23 @@ impl AgentManager {
                     } => forwarders.start(track, &publication, &participant),
                     RoomEvent::TrackUnsubscribed { publication, .. } => {
                         forwarders.running.stop(&publication.sid());
+                    }
+                    // A camera turned off is a mute: the publication stays and its frames stop. Its forwarder
+                    // ends, so its channel closes and the core stops showing its last frame as now; a new one
+                    // starts when the camera is back.
+                    RoomEvent::TrackMuted {
+                        publication: TrackPublication::Remote(publication),
+                        ..
+                    } if publication.kind() == TrackKind::Video => {
+                        forwarders.running.stop(&publication.sid());
+                    }
+                    RoomEvent::TrackUnmuted {
+                        participant: Participant::Remote(participant),
+                        publication: TrackPublication::Remote(publication),
+                    } if publication.kind() == TrackKind::Video => {
+                        if let Some(track) = publication.track() {
+                            forwarders.start(track, &publication, &participant);
+                        }
                     }
                     RoomEvent::ParticipantConnected(p) => {
                         let meta = ParticipantMetadata::from_json(&p.metadata());
@@ -430,6 +443,8 @@ impl AgentManager {
                     }
                     RoomEvent::Disconnected { reason } => {
                         info!("🎤 STT listener disconnected: {:?}", reason);
+                        // Let go before saying so: a StartListener the core sends on hearing it joins anew.
+                        listeners.release(&call_id_owned, &serving).await;
                         let _ = audio_tx.send(EventWithPayload {
                             event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
                                 call_id: call_id_owned.clone(),
@@ -449,7 +464,7 @@ impl AgentManager {
 
     /// Stop STT listener for a call.
     pub async fn stop_listener(&self, call_id: &str) {
-        if let Some(room) = self.listeners.write().await.remove(call_id) {
+        if let Some(room) = self.listeners.take(call_id).await {
             info!(
                 "🎤 Stopping STT listener for {}",
                 &call_id[..8.min(call_id.len())]
