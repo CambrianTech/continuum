@@ -12,8 +12,9 @@
 //! The sites, read from tokens (a call broken over two lines is one site; a string, a comment and
 //! a `use` are none):
 //! - **base64**: one of the crate's engines used (a method called on it, the engine lent to a
-//!   call, or its full path written), under the name the crate gives it, the prelude's, or the
-//!   one a `use .. as` gave it here; an engine built by hand; the crate's old free functions;
+//!   call, or its path through `general_purpose` written), under the name the crate gives it,
+//!   the prelude's, or the one a `use .. as` gave it or its module here; an engine built by
+//!   hand; the crate's old free functions;
 //! - **an image codec**: the `image` crate's readers and writers of an encoded image, a format's
 //!   encoder or decoder built, and the engine binding's decode of an encoded image (`mtmd`'s
 //!   bitmap from a buffer or a file).
@@ -96,7 +97,7 @@ impl Shape for EncodedInsideTheNode {
 
 /// Every encoder entered in `code`, whoever's file it is.
 fn encoders(code: &[Token]) -> Vec<Site> {
-    let aliases = engine_aliases(code);
+    let renamed = Renamed::of(code);
     let mut out = Vec::new();
     let mut at = 0;
     while at < code.len() {
@@ -105,7 +106,7 @@ fn encoders(code: &[Token]) -> Vec<Site> {
             continue;
         }
         if code[at].kind == Kind::Ident {
-            if base64_used(code, at, &aliases) {
+            if base64_used(code, at, &renamed) {
                 out.push(Site { line: code[at].line, what: BASE64 });
             } else if image_codec(code, at) {
                 out.push(Site { line: code[at].line, what: IMAGE_CODEC });
@@ -129,24 +130,40 @@ const ENGINES: &[&str] = &["STANDARD", "STANDARD_NO_PAD", "URL_SAFE", "URL_SAFE_
 /// The same engines by the names `base64::prelude` gives them: no other crate's.
 const PRELUDE_ENGINES: &[&str] = &["BASE64_STANDARD", "BASE64_STANDARD_NO_PAD", "BASE64_URL_SAFE", "BASE64_URL_SAFE_NO_PAD"];
 
-/// The names this text's `use` items give the engines (`STANDARD as B64`).
-fn engine_aliases<'a>(code: &[Token<'a>]) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < code.len() {
-        let Some(end) = use_end(code, at) else {
-            at += 1;
-            continue;
-        };
-        for named in at..end {
-            let engine = ENGINES.contains(&code[named].text) || PRELUDE_ENGINES.contains(&code[named].text);
-            if engine && code.get(named + 1).is_some_and(|t| t.is_ident("as")) {
-                out.extend(code.get(named + 2).filter(|alias| alias.kind == Kind::Ident && alias.text != "_").map(|alias| alias.text));
+/// The module the engines live in: a short engine name reached through a path is base64's only
+/// when this is the path's last module.
+const ENGINE_MODULE: &str = "general_purpose";
+
+/// The names this text's `use` items give base64's engines (`STANDARD as B64`) and their module
+/// (`general_purpose as gp`).
+#[derive(Default)]
+struct Renamed<'a> {
+    engines: Vec<&'a str>,
+    modules: Vec<&'a str>,
+}
+
+impl<'a> Renamed<'a> {
+    fn of(code: &[Token<'a>]) -> Self {
+        let mut out = Self::default();
+        let mut at = 0;
+        while at < code.len() {
+            let Some(end) = use_end(code, at) else {
+                at += 1;
+                continue;
+            };
+            for named in at..end {
+                let name = code[named].text;
+                let given = code.get(named + 1).filter(|t| t.is_ident("as")).and_then(|_| code.get(named + 2)).filter(|t| t.kind == Kind::Ident && t.text != "_");
+                match given {
+                    Some(alias) if ENGINES.contains(&name) || PRELUDE_ENGINES.contains(&name) => out.engines.push(alias.text),
+                    Some(alias) if name == ENGINE_MODULE => out.modules.push(alias.text),
+                    _ => {}
+                }
             }
+            at = end;
         }
-        at = end;
+        out
     }
-    out
 }
 
 /// The token after `::` when a path continues past the token at `at`.
@@ -154,21 +171,25 @@ fn path_after<'c, 'a>(code: &'c [Token<'a>], at: usize) -> Option<&'c Token<'a>>
     (code.get(at + 1).is_some_and(|t| t.is(':')) && code.get(at + 2).is_some_and(|t| t.is(':'))).then(|| code.get(at + 3)).flatten()
 }
 
-/// Whether the token at `at` is reached through `module::`.
-fn path_before(code: &[Token], at: usize, module: &str) -> bool {
-    at >= 3 && code[at - 1].is(':') && code[at - 2].is(':') && code[at - 3].is_ident(module)
+/// The module the token at `at` is reached through (`module::token`), when it is reached through one.
+fn path_before<'c, 'a>(code: &'c [Token<'a>], at: usize) -> Option<&'c Token<'a>> {
+    (at >= 3 && code[at - 1].is(':') && code[at - 2].is(':')).then(|| &code[at - 3])
 }
 
 /// Whether the identifier at `at` is base64 at work. A short engine name is also what another
-/// crate could call a constant of its own, so it counts where it is used as an engine: a method
-/// called on it, the engine lent to a call, or its full path written.
-fn base64_used(code: &[Token], at: usize, aliases: &[&str]) -> bool {
+/// crate could call a constant of its own (`Quality::STANDARD.bits()`, review 2efd7dd4). So one
+/// reached through a path counts only when that path's last module is base64's, and a bare one
+/// counts where it is used as an engine: a method called on it, or the engine lent to a call.
+fn base64_used(code: &[Token], at: usize, renamed: &Renamed) -> bool {
     let name = code[at].text;
     if PRELUDE_ENGINES.contains(&name) {
         return true;
     }
-    if ENGINES.contains(&name) || aliases.contains(&name) {
-        return code.get(at + 1).is_some_and(|t| t.is('.')) || (at >= 1 && code[at - 1].is('&')) || path_before(code, at, "general_purpose");
+    if ENGINES.contains(&name) || renamed.engines.contains(&name) {
+        return match path_before(code, at) {
+            Some(module) => module.is_ident(ENGINE_MODULE) || renamed.modules.contains(&module.text),
+            None => code.get(at + 1).is_some_and(|t| t.is('.')) || (at >= 1 && code[at - 1].is('&')),
+        };
     }
     let then = path_after(code, at);
     let old_free_function = name == "base64"
@@ -239,6 +260,7 @@ mod tests {
         assert_eq!(found("fn f(b: &[u8]) -> String { Engine::encode(&URL_SAFE_NO_PAD, b) }"), [BASE64]);
         assert_eq!(found("use base64::prelude::*;\nfn f(b: &[u8]) -> String { BASE64_STANDARD.encode(b) }"), [BASE64]);
         assert_eq!(found("use base64::{engine::general_purpose::STANDARD as B64, Engine as _};\nfn f(b: &[u8]) -> String { B64.encode(b) }"), [BASE64]);
+        assert_eq!(found("use base64::engine::general_purpose as gp;\nfn f(b: &[u8]) -> String { gp::STANDARD.encode(b) }"), [BASE64]);
         assert_eq!(found("fn f(b: &[u8]) -> String { base64::encode(b) }"), [BASE64]);
         assert_eq!(found("const MINE: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, PAD);"), [BASE64]);
     }
@@ -261,6 +283,7 @@ mod tests {
         assert!(found("use base64::engine::general_purpose::STANDARD;\nuse base64::Engine;").is_empty(), "an import encodes nothing");
         assert!(found("use image::{codecs::png::PngEncoder, ImageFormat, ImageReader};").is_empty(), "an import decodes nothing");
         assert!(found("const STANDARD: Tier = Tier::Middle;\nfn f(t: Tier) -> bool { t == STANDARD }").is_empty(), "another crate's constant");
+        assert!(found("fn f() -> u8 { Quality::STANDARD.bits() }\nfn g() -> &'static Tier { &Tier::STANDARD }").is_empty(), "another type's constant, by its path");
         assert!(found("fn guess_format(name: &str) -> Format { Format::of(name) }\nfn g() { guess_format(\"a\"); }").is_empty(), "a function of one's own");
         assert!(found("fn f(w: &mut W, block: &Block) { block.write_to(w); }").is_empty(), "a write that names no image format");
         assert!(found("fn mime(f: ImageFormat) -> &'static str { match f { ImageFormat::Png => \"image/png\", _ => \"\" } }").is_empty(), "a format named, nothing coded");
