@@ -212,23 +212,22 @@ pub(super) fn releases(job: &Job, seat: SeatId) -> bool {
     matches!(job, Job::Told(Told::Release { seat: released }) if *released == seat)
 }
 
-/// What the Core holds when learning could take it between two steps: the turns admitted (stepping, waiting their
-/// turn, or asleep for room), whether a request is arriving, and whether the lane owes learning a step.
+/// What the Core holds when learning could take it between two steps: the minds waiting on it (every turn admitted,
+/// stepping, waiting its turn or asleep for room, and a request arriving), and whether the lane owes learning a step.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Beside {
-    pub(super) turns: usize,
-    pub(super) arriving: bool,
+    pub(super) minds: usize,
     pub(super) owed: bool,
 }
 
 /// How long learning takes the Core for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Takes {
-    /// Turns are here or arriving and the lane owes learning nothing: they step.
+    /// Minds wait and the lane owes learning nothing: they step.
     Nothing,
-    /// Beside turns, paid by the lane's share: one unit of the walk, then the turns.
+    /// Beside minds, paid by the lane's share: one unit of the walk, then the minds.
     OneUnit,
-    /// No turn and none arriving: units until a request arrives.
+    /// No mind waits: units until a request arrives.
     UntilAsked,
 }
 
@@ -236,10 +235,10 @@ impl Beside {
     /// A turn counts whatever it waits for. One asleep for room waits for the room an open walk's stream may hold, and
     /// the room is given up only when the thread comes back from the walk.
     pub(super) fn takes(self) -> Takes {
-        match (self.turns == 0 && !self.arriving, self.owed) {
-            (true, _) => Takes::UntilAsked,
-            (false, true) => Takes::OneUnit,
-            (false, false) => Takes::Nothing,
+        match (self.minds, self.owed) {
+            (0, _) => Takes::UntilAsked,
+            (_, true) => Takes::OneUnit,
+            (_, false) => Takes::Nothing,
         }
     }
 }
@@ -254,13 +253,12 @@ mod tests {
     // when the lane owes it.
     #[test]
     fn a_turn_present_bounds_learning_to_the_unit_the_lane_owes() {
-        let core = |turns, arriving, owed| Beside { turns, arriving, owed }.takes();
-        assert_eq!(core(0, false, false), Takes::UntilAsked, "an idle Core learns until asked");
-        assert_eq!(core(0, false, true), Takes::UntilAsked);
-        assert_eq!(core(1, false, true), Takes::OneUnit, "one turn, even asleep for room, is a turn waiting");
-        assert_eq!(core(1, false, false), Takes::Nothing, "unpaid learning waits for the turn");
-        assert_eq!(core(0, true, true), Takes::OneUnit, "a request arriving is admitted after one unit");
-        assert_eq!(core(0, true, false), Takes::Nothing);
-        assert_eq!(core(4, true, true), Takes::OneUnit);
+        let core = |minds, owed| Beside { minds, owed }.takes();
+        assert_eq!(core(0, false), Takes::UntilAsked, "an idle Core learns until asked");
+        assert_eq!(core(0, true), Takes::UntilAsked);
+        assert_eq!(core(1, true), Takes::OneUnit, "one mind, even asleep for room or only arriving, is a mind waiting");
+        assert_eq!(core(1, false), Takes::Nothing, "unpaid learning waits for her");
+        assert_eq!(core(5, true), Takes::OneUnit);
+        assert_eq!(core(5, false), Takes::Nothing);
     }
 }

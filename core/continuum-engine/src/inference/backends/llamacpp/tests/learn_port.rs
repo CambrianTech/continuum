@@ -276,14 +276,14 @@ async fn a_seat_learns_beside_minds_who_never_stop_generating() {
         let prompt = TurnPrompt { text, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
         backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 64, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
     };
-    turn(one).collect().await.expect("test: her first turn answers"); // expect: the test's own precondition
+    answered(turn(one), "her first turn").await;
     let learning = std::sync::atomic::AtomicBool::new(true);
     let goes_on = |who: uuid::Uuid| {
         let (turn, learning) = (&turn, &learning);
         async move {
             let mut answered = 0;
             while learning.load(Ordering::SeqCst) {
-                turn(who).collect().await.expect("test: she answers beside the seat"); // expect: the test's own precondition
+                super::answered(turn(who), "her turn beside the seat").await;
                 answered += 1;
             }
             answered

@@ -501,7 +501,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // Learning between two steps, as `walk::Beside::takes` decides: until a request arrives on a Core with no turn,
         // one unit of the lesson's walk beside turns once the lane's share has paid for it (`LaneCore::learning_owed`).
         // The walk stays open for its next visit (`walk`): nothing it did is lost.
-        let takes = walk::Beside { turns: turns.len(), arriving: !requests.is_empty(), owed: driver.lane.learning_owed() }.takes();
+        let takes = walk::Beside { minds: turns.len() + usize::from(!requests.is_empty()), owed: driver.lane.learning_owed() }.takes();
         if !holding && driver.learning.waiting() && takes != walk::Takes::Nothing {
             busy.begin(Doing::Learning);
             driver.learn_next(&mut || requests.is_empty(), takes == walk::Takes::OneUnit);
