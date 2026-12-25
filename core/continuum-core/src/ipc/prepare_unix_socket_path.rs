@@ -74,8 +74,6 @@ pub(super) fn addressed_elsewhere(command: &str) -> Option<crate::routing::Comma
 #[allow(dead_code)]
 pub(super) struct ServerState {
     pub(super) voice_service: Arc<crate::live::session::voice_service::VoiceService>,
-    /// Per-persona channel registries + state — DashMap: hot-path ops are &mut self.
-    pub(super) channel_registries: Arc<DashMap<Uuid, (ChannelRegistry, PersonaState)>>,
     /// Server-side audio buffer pool for handle-based synthesis.
     pub(super) audio_pool: Arc<crate::live::audio::buffer::AudioBufferPool>,
     /// Tokio runtime handle for async operations from IPC threads.
@@ -108,7 +106,6 @@ impl ServerState {
         rt_handle: tokio::runtime::Handle,
         memory_manager: Arc<crate::memory::PersonaMemoryManager>,
         runtime: Arc<Runtime>,
-        channel_registries: Arc<DashMap<Uuid, (ChannelRegistry, PersonaState)>>,
         voice_service: Arc<crate::live::session::voice_service::VoiceService>,
         audio_pool: Arc<crate::live::audio::buffer::AudioBufferPool>,
         file_engines: Arc<DashMap<String, FileEngine>>,
@@ -119,7 +116,6 @@ impl ServerState {
     ) -> Self {
         Self {
             voice_service,
-            channel_registries,
             audio_pool,
             rt_handle,
             memory_manager,
@@ -256,12 +252,9 @@ pub(super) fn send_provide_call_frame<S: Write>(
 }
 
 /// Hand one response to the client's writer thread. A send fails only when the writer has gone
-/// (the client disconnected or its socket failed), so the response has no one to reach: said in
-/// the log, never silently dropped.
+/// (the client disconnected or its socket failed), so the response has no one to reach.
 fn hand_to_writer(tx: &std::sync::mpsc::Sender<Outbound>, outbound: Outbound) {
-    if tx.send(outbound).is_err() {
-        log_debug!("ipc", "server", "a response was ready after its client's writer had gone (the client disconnected)");
-    }
+    let _ = tx.send(outbound);
 }
 
 /// Handle a single IPC client connection with concurrent request processing.
@@ -286,7 +279,6 @@ pub(super) fn handle_client<S: IpcStream>(
     caller: Option<crate::routing::CallerIdentity>,
 ) -> std::io::Result<()> {
     let peer_addr = stream.peer_addr_str();
-    log_debug!("ipc", "server", "Client connected: {}", peer_addr);
 
     let reader = BufReader::new(stream.try_clone_stream()?);
 
@@ -443,7 +435,6 @@ pub(super) fn handle_client<S: IpcStream>(
                         return;
                     }
                 }
-                let rss_before = current_rss_mb();
                 // Thread the caller so the typed object path sees the REMOTE identity
                 // (composition then propagates remote-not-owner — no escalation).
                 // A PEER- OR ROOM-ADDRESSED COMMAND GOES TO THE EXECUTOR, which owns the
@@ -465,8 +456,6 @@ pub(super) fn handle_client<S: IpcStream>(
                             .await
                     }
                 };
-                let rss_after = current_rss_mb();
-                log_command_rss_delta(cmd, rss_before, rss_after);
 
                 match result {
                     Some(Ok(CommandResult::Json(value))) => {
@@ -550,16 +539,8 @@ pub(super) fn handle_client<S: IpcStream>(
     // connection (aborting an already-finished task is a harmless no-op). Fire-and-poll (#86)
     // jobs are untouched: their command task already returned the handle, so nothing here holds
     // them — only an abandoned BLOCKING request is cancelled, freeing its lane and CPU.
-    let aborted = inflight.iter().filter(|h| !h.is_finished()).count();
     for h in &inflight {
         h.abort();
-    }
-    if aborted > 0 {
-        log_debug!(
-            "ipc",
-            "server",
-            "aborted {aborted} in-flight handler(s) for disconnected client: {peer_addr}"
-        );
     }
 
     // Unregister any `Provided` capabilities this connection offered (an eye-node
@@ -572,12 +553,6 @@ pub(super) fn handle_client<S: IpcStream>(
                 .provider_registry
                 .unregister_matching(commands, provider);
         }
-        log_debug!(
-            "ipc",
-            "server",
-            "unregistered {} provider binding(s) for disconnected eye-node: {peer_addr}",
-            my_registrations.len()
-        );
     }
     // Drop this connection's provider Arcs BEFORE joining the writer: each held a
     // clone of `tx`, so the writer's channel would never close (deadlock) while
@@ -592,7 +567,6 @@ pub(super) fn handle_client<S: IpcStream>(
         log_error!("ipc", "server", "the writer thread for {} panicked; its last responses may not have been sent", peer_addr);
     }
 
-    log_debug!("ipc", "server", "Client disconnected: {}", peer_addr);
     Ok(())
 }
 

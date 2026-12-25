@@ -65,6 +65,12 @@ pub enum EmissionStop {
     /// landed shape, the peak takes the turn verbatim, and growth comes only from turns
     /// she ends on her own or from a cut inside the answer.
     ThinkBudgetHit { allowance: u32 },
+    /// The model stopped on its own and said NOTHING: no text and no call (it may have thought).
+    /// Not a sample of her need: pushed into the need ring as an answer of 0 it taught the need
+    /// down, and a run of them shrank her output room to its floor (the M5, 2026-11-29 18:25Z:
+    /// 18 of Atlas's 19 turns stopped after 2-70 tokens with no text, and her measured need fell
+    /// to reasoning 13 + answer 1). The peak takes it verbatim, as for the cuts above.
+    Unanswered { at_think_budget: bool },
 }
 
 impl EmissionStop {
@@ -76,7 +82,8 @@ impl EmissionStop {
     /// and the hour line's counter ([`Self::counted`]) all read it.
     pub fn classify(hit_cap: bool, answered: bool) -> Self {
         match (hit_cap, answered) {
-            (false, _) => Self::Landed,
+            (false, true) => Self::Landed,
+            (false, false) => Self::Unanswered { at_think_budget: false },
             (true, false) => Self::CutMidThought,
             (true, true) => Self::CutMidAnswer,
         }
@@ -93,6 +100,11 @@ impl EmissionStop {
         allowance: u32,
     ) -> Self {
         match reasoning_budget {
+            // A think that reached its budget and then said nothing is no evidence of her need
+            // either way (Codex on #6325: as ThinkBudgetHit its reasoning entered the cut ring).
+            Some(budget) if !hit_cap && budget > 0 && reasoning_tokens >= budget && !answered => {
+                Self::Unanswered { at_think_budget: true }
+            }
             Some(budget) if !hit_cap && budget > 0 && reasoning_tokens >= budget => {
                 Self::ThinkBudgetHit { allowance }
             }
@@ -110,8 +122,9 @@ impl EmissionStop {
             Self::CutMidThought => Stop::CutThink,
             Self::ThinkBudgetHit { .. } => Stop::ThinkBudget,
             Self::Landed if answered => Stop::Landed,
-            Self::Landed if reasoned => Stop::ThinkEnded,
-            Self::Landed => Stop::Empty,
+            Self::Unanswered { at_think_budget: true } => Stop::ThinkBudget,
+            Self::Landed | Self::Unanswered { .. } if reasoned => Stop::ThinkEnded,
+            Self::Landed | Self::Unanswered { .. } => Stop::Empty,
         }
     }
 }
@@ -178,7 +191,7 @@ pub fn reasoning_answer_split(output_tokens: u32, reasoning_chars: usize, answer
 /// plain-text projection, so counting it alone turns thinking + tools into a
 /// think-only sample. Do not count Text parts again: they mirror that projection.
 pub fn answer_payload_bytes(text: &str, parts: Option<&[ContentPart]>) -> usize {
-    parts.unwrap_or_default().iter().fold(text.len(), |bytes, part| {
+    parts.into_iter().flatten().fold(text.len(), |bytes, part| {
         match part {
             ContentPart::ToolUse { name, input, .. } => {
                 bytes.saturating_add(name.len()).saturating_add(input.to_string().len())

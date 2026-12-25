@@ -88,6 +88,10 @@ use crate::cognition::result_store::reopen::Reopen;
 pub(crate) type ContextView =
     continuum_context::view::View<crate::cognition::context_streams::ContextMessage>;
 
+/// Her views, one per activity she is in (THE-WHOLE-MIND.md §7, "Focus"): each its own FIFO, never
+/// a share of another's.
+pub(crate) type ActivityViews = std::collections::HashMap<continuum_persona_engine::protocol::ActivityId, ContextView>;
+
 
 
 /// Borrowed provenance already carried by the result ring. Displaying a result
@@ -199,10 +203,9 @@ pub struct WorkingMemory {
     /// until re-pinned: her view retires each one's notice instead of showing an ended
     /// condition until its next turnover. Bounded by the pin keys in use (a handful).
     ended_pins: Mutex<Vec<String>>,
-    /// The card the restored checkpoint said her hands were rooted at, until her first
-    /// held-card turn reads the board and either confirms the hold or tells her it is
-    /// gone (`[claim]`). Set by `restore`, taken once by the turn; `None` otherwise.
-    restored_acting_card: Mutex<Option<uuid::Uuid>>,
+    /// What her restored checkpoint believed about the card she was working and what the board
+    /// has said since (`claim_belief`).
+    claim_belief: Mutex<claim_belief::ClaimBelief>,
     /// This mind's live served context window, in tokens — the source of every re-injection
     /// bound below. `0` = not yet known (cold boot / mid-relaunch), which means NO clipping:
     /// the deliberation guard still trims the assembled prompt to the real `n_ctx`, so an
@@ -260,7 +263,7 @@ pub struct WorkingMemory {
     /// kept here so it is checkpointed with the rest of her volatile mind: restored after a
     /// restart it renders the same bytes, and the engine's saved page for them still matches,
     /// where a view rebuilt from scratch cost every resident one cold turn per deploy.
-    view: Mutex<Option<ContextView>>,
+    views: Mutex<ActivityViews>,
     /// Each retained receipt's DEPENDENCIES: the per-call results its saved text shows as
     /// pointers, keyed by the receipt ([`receipt_key`]). They belong to the receipt, not to the
     /// entry that carried its acts: while the receipt is in the ring or collapsed to a pointer,
@@ -285,6 +288,11 @@ pub struct WorkingMemory {
     /// What holding context costs her acts, per engine and model ([`act_times`]): checkpointed so
     /// a restart keeps the price her allocation holds its window at.
     act_times: Mutex<act_times::ActTimes>,
+    /// The tool set her head holds across her view's turnovers ([`held_tools`]): checkpointed beside her views,
+    /// taken once by the act that resumes it.
+    held_tools: Mutex<Option<held_tools::HeldTools>>,
+    /// The text that head was sent with ([`held_tools::SentHead`]).
+    sent_head: Mutex<Option<held_tools::SentHead>>,
     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
     /// reads and adopts the head at each epoch turnover ([`super::tool_head`]).
     tool_head: Arc<super::tool_head::ToolHead>,
@@ -327,7 +335,7 @@ pub enum WmKind {
 /// EXCLUDES engrams (already durable in sqlite) and dispatched handles (the
 /// checkpoint cannot establish whether their operations are still in flight).
 /// What the BOARD says became of a card her checkpoint believed she held — the input to
-/// [`WorkingMemory::note_claim_gone`], decided by the caller from the holder projection
+/// [`WorkingMemory::board_answered`], decided by the caller from the holder projection
 /// (`card_holder`), never from an owner field alone (Astra on #4315: an expired claim
 /// still names its last holder, so `owner` is history, not authority; and a card the
 /// caller cannot see is UNKNOWN, not vacant).
@@ -337,6 +345,10 @@ pub enum ClaimGone {
     HeldBy { peer: uuid::Uuid, expires_at_ms: Option<u64> },
     /// The last lease (hers or anyone's) expired and nobody holds it; open to claim.
     Lapsed { expired_at_ms: Option<u64> },
+    /// Her own lease expired and, at this read, the card still carried her claim: the board renews that claim
+    /// for its owner in any state short of Merged or Closed (airc's owner-resume rule, card 4fee35cf).
+    /// Eligible to renew when read; not a renewal, and not a card she holds.
+    LapsedHers { expired_at_ms: Option<u64>, state: &'static str },
     /// The card left the claimable states (Review / Merged / Closed) — its life advanced.
     MovedOn { state: &'static str },
     /// No board she stands in shows the card; nothing may be inferred.
@@ -408,7 +420,7 @@ pub struct VolatileSnapshot {
     /// adoption's validation (`persona_workspace::checkpoint_adoption`). It goes when adoption's
     /// writes move onto their disk class handle (ONE-BUDGET row 5, card 2b326931; then adoption reads
     /// `actions`): the one shape is `actions`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "before_action_log::retained")]
     pub recent_results: Vec<(u64, Option<Uuid>, String, String, Option<String>)>,
     /// Her state at the seam — the whole held card, her ledger, what was staged, what tore
     /// the life (card 49b5e806, Kimi 2026-09-26). Stamped by `save_volatile`, which knows
@@ -424,10 +436,10 @@ pub struct VolatileSnapshot {
     /// as `entries` of kind `Thought`; a restore moves those into the log.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "thought_log::readable")]
     pub thoughts: Vec<ThoughtRecord>,
-    /// Her context view ([`WorkingMemory`]'s `view`), derived: absent, or no longer decodable
-    /// (`derived::or_none`), her first act after the restore starts a new one.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
-    pub(crate) context_view: Option<ContextView>,
+    /// Her views by activity ([`WorkingMemory`]'s `views`), derived: an activity with none, or one
+    /// no longer decodable (`derived::or_empty`), starts a new view at her first act there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "derived::or_empty")]
+    pub(crate) context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
     /// Each retained receipt's per-call dependencies ([`WorkingMemory`]'s `receipt_children`),
     /// so a restart keeps what a restored receipt points at reachable. Empty on snapshots
     /// written before this field.
@@ -443,6 +455,18 @@ pub struct VolatileSnapshot {
     /// decode are dropped (`derived::or_empty`) and never fail the checkpoint they ride in.
     #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty", deserialize_with = "derived::or_empty")]
     pub act_times: act_times::ActTimes,
+    /// Her head's held tool set ([`held_tools`]). Derived (her head is chosen afresh without it): one that no longer
+    /// decodes (written before its menu's verbs were held) is dropped and never fails the checkpoint it rides in.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    pub held_tools: Option<held_tools::HeldTools>,
+    /// The text her held head was sent with. `None` when no head was held, or the build that wrote this did not keep it:
+    /// her first act then keeps what it renders.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    pub sent_head: Option<held_tools::SentHead>,
+    /// Her private part (what she did and thought in her mind room), sealed under her key, in this
+    /// same file. `None` when she held nothing private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_private: Option<SealedPrivate>,
 }
 
 impl VolatileSnapshot {
@@ -482,9 +506,13 @@ impl VolatileSnapshot {
         }
     }
 
-    /// Her actions as records, as the checkpoint carries them.
+    /// Her actions as records, as the checkpoint carries them; one from before the action log
+    /// gives its retained results ([`before_action_log`]).
     pub(crate) fn action_records(&self) -> Vec<action_log::ActionRecord> {
-        self.actions.clone()
+        match self.actions.is_empty() {
+            true => before_action_log::records(&self.recent_results),
+            false => self.actions.clone(),
+        }
     }
 
     /// Every saved result this checkpoint still reaches; the persisted twin of what working
@@ -608,23 +636,35 @@ pub struct WmEntry {
     /// opened every work turn with "my context is confused").
     #[serde(default)]
     pub scope: Option<String>,
+    /// The room she made it in: in her mind room it is hers alone (CONTINUUM-ENGINE 5.1). `None` for an
+    /// entry of no room, and for one checkpointed before rooms were kept: shared, truly, since her
+    /// private thinking ran on a cycle of its own whose memory was never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Uuid>,
 }
 
 
 mod derived;
 mod action_log;
+mod before_action_log;
 mod archive;
 mod history;
 mod in_hand;
 pub use in_hand::{ActSeq, ThoughtOccurrence};
 pub mod act_times;
+pub mod held_tools;
 mod collapsed_receipt;
 pub(crate) use collapsed_receipt::CollapsedReceipt;
+mod claim_belief;
+pub use claim_belief::{BoardSays, ClaimSaid};
 mod continuity;
 mod ledger;
 mod perception;
 pub(crate) use perception::ActRendering;
 mod residency;
+mod private_part;
+pub(crate) use private_part::PrivatePart;
+pub use private_part::SealedPrivate;
 mod thought_log;
 
 pub use action_log::{ActOutputRefusal, ActRef};

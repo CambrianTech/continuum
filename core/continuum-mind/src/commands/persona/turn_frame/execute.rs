@@ -302,14 +302,23 @@ fn settle_step_to_json(
         SettleStep::CapacityRefused {
             error,
             replay_input,
-        } => serde_json::json!({
-            "outcome": "capacityRefused", "requiredTokens": error.required_tokens,
-            "budgetTokens": error.budget_tokens, "replayInput": replay_input,
-        }),
+        } => match &error.cause {
+            crate::cognition::workspace::CapacityCause::NoPlace { bytes } => serde_json::json!({
+                "outcome": "capacityRefused", "noPlaceBytes": bytes, "replayInput": replay_input,
+            }),
+            crate::cognition::workspace::CapacityCause::Window(tokens) => serde_json::json!({
+                "outcome": "capacityRefused", "requiredTokens": tokens.required_tokens,
+                "budgetTokens": tokens.budget_tokens, "replayInput": replay_input,
+            }),
+            crate::cognition::workspace::CapacityCause::OutputRoom(short) => serde_json::json!({
+                "outcome": "capacityRefused", "requiredTokens": short.needed,
+                "budgetTokens": short.window, "replayInput": replay_input,
+            }),
+        },
         SettleStep::DeferredBeforeDispatch => serde_json::json!({
             "outcome": "deferredBeforeDispatch",
         }),
-        SettleStep::Passed { reason } => serde_json::json!({
+        SettleStep::Passed { reason, .. } => serde_json::json!({
             "outcome": "passed", "reason": reason,
         }),
         // The model call FAILED — surface it LOUD and NAMED, never as a serene
@@ -496,7 +505,7 @@ mod tests {
         assert_eq!(spoke["metrics"]["tokensPerSecond"], 14.0);
 
         // No metrics ⇒ no metrics key (never a fabricated zero-cost row).
-        let passed = settle_step_to_json(&SettleStep::Passed { reason: None }, None);
+        let passed = settle_step_to_json(&SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her }, None);
         assert_eq!(passed["outcome"], "passed");
         assert!(
             passed.get("metrics").is_none(),

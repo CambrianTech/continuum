@@ -178,10 +178,9 @@ pub enum DeclinedEviction {
     /// A live cargo build holds the target-dir lock. THIS IS THE GUARD WORKING,
     /// and until now it was indistinguishable from the guard never running.
     BuildHoldsRootLock,
-    /// A live cargo build holds `debug/.cargo-lock`. Same as above, one level in.
-    BuildHoldsDebugLock,
-    /// Release incremental state belongs to the release profile's build lock.
-    BuildHoldsReleaseLock,
+    /// A live cargo build holds this profile's `.cargo-lock`: the same, one level in. The whole
+    /// tree stands down, whichever profile is building.
+    BuildHoldsProfileLock { profile: PathBuf },
     /// The deletion owner cannot establish an unredirected path inside its root.
     UnsafePath(String),
     CitizenBusy(String),
@@ -211,10 +210,9 @@ impl DeclinedEviction {
         match self {
             Self::NoSuchDirectory => 0,
             Self::BuildHoldsRootLock => 1,
-            Self::BuildHoldsDebugLock => 2,
+            Self::BuildHoldsProfileLock { .. } => 2,
             Self::LockUnavailable(_) => 3,
             Self::ProfileInUse { .. } => 4,
-            Self::BuildHoldsReleaseLock => 5,
             Self::UnsafePath(_) => 6,
             Self::ActiveArtifact { .. } => 7,
             Self::ReleaseInputsRetained { .. } => 8,
@@ -234,11 +232,10 @@ impl DeclinedEviction {
                 "a live cargo build holds the target-dir lock — standing down, the \
                  build's cache is safe"
             }
-            Self::BuildHoldsDebugLock => {
-                "a live cargo build holds debug/.cargo-lock — standing down, the \
+            Self::BuildHoldsProfileLock { .. } => {
+                "a live cargo build holds a profile's .cargo-lock — standing down, the \
                  build's cache is safe"
             }
-            Self::BuildHoldsReleaseLock => "a live cargo build holds release/.cargo-lock — standing down",
             Self::UnsafePath(_) => "a cache path is redirected or unverifiable — refusing reclamation",
             Self::CitizenBusy(_) => "citizen-owned build residue waits for hands and node quiescence",
             Self::ProfileInUse { .. } => {
@@ -290,7 +287,7 @@ pub struct CargoTargetPool {
     /// ladder short of its want (`u64::MAX` before any). Never a cached permission: it only defers
     /// the next full pass (locks, content reads, the process table) until the measurement owner
     /// observes the root again (card b958bed4).
-    pub(super) settled_at: std::sync::atomic::AtomicU64,
+    pub(super) settled: crate::system_resources::settled::Settled,
     /// The kernel's one process-table read, at most once per pass; a seam so a test can count
     /// the reads repeated passes make.
     pub(super) process_table: fn() -> crate::system_resources::process_tree::ProcessTable,
@@ -351,15 +348,23 @@ impl CargoTargetPool {
     }
 
     pub(super) fn budget_for_volume(&self, volume: Option<&crate::system_resources::drives::DriveInfo>) -> u64 {
-        volume.map(|volume| cargo_target_budget_bytes(volume.total_bytes)).unwrap_or(self.budget_bytes)
+        match volume {
+            Some(volume) => cargo_target_budget_bytes(volume.total_bytes),
+            // the volume was not measured: the budget this pool was built with stands
+            None => self.budget_bytes,
+        }
     }
 
     pub(super) fn pressure_for_volume(&self, volume: Option<&crate::system_resources::drives::DriveInfo>) -> f64 {
         let own = self.tracked.bytes() as f64 / self.budget_for_volume(volume).max(1) as f64;
-        let volume = volume.filter(|volume| volume.total_bytes > 0)
-            .map(|volume| volume.total_bytes.saturating_sub(volume.available_bytes) as f64 / volume.total_bytes as f64)
-            .unwrap_or(0.0);
-        cache_pool_pressure(own, volume)
+        match volume.filter(|volume| volume.total_bytes > 0) {
+            Some(volume) => cache_pool_pressure(
+                own,
+                volume.total_bytes.saturating_sub(volume.available_bytes) as f64 / volume.total_bytes as f64,
+            ),
+            // an unmeasured volume claims no pressure: the pool's own fill decides
+            None => own,
+        }
     }
 
     pub fn new(tracked: Arc<TrackedDir>, budget_bytes: u64) -> Self {
@@ -375,7 +380,7 @@ impl CargoTargetPool {
             decline_repeats: std::sync::atomic::AtomicU32::new(0),
             last_eviction_ms: std::sync::atomic::AtomicU64::new(0),
             fast_gaps: std::sync::atomic::AtomicU32::new(0),
-            settled_at: std::sync::atomic::AtomicU64::new(u64::MAX),
+            settled: crate::system_resources::settled::Settled::open(),
             process_table: crate::system_resources::process_tree::ProcessTable::read,
             process_alive: |who| !crate::system_resources::process_tree::still_present(&[who]).is_empty(),
             profile_images: parking_lot::Mutex::new(Vec::new()),
@@ -413,16 +418,16 @@ impl CargoTargetPool {
         };
         let speak = repeats == 0 || repeats.is_power_of_two() && repeats % 8 == 0;
         if speak {
-            crate::clog_warn!(
-                "💾 {} eviction DECLINED ({:?}{}): {}",
-                self.tier,
-                reason,
-                if repeats > 0 {
-                    format!(", unchanged for {repeats} attempts")
-                } else {
-                    String::new()
-                },
-                reason.why()
+            // A decline is a fact relief's receipt depends on: probed, not only logged. On the M5
+            // (2026-12-15) every cargo pool relief asked gave 0 bytes on a full disk, and the log
+            // lines naming why were the writes the full disk refused.
+            continuum_base::probe!(
+                class = "disk.cargo.declined",
+                tier = %self.tier,
+                reason = ?reason,
+                repeats = repeats,
+                why = %reason.why(),
+                "a cargo pool declined to evict"
             );
         }
         0
@@ -488,18 +493,6 @@ impl CargoTargetPool {
         );
     }
 
-    /// The rungs, freed in order. Profile rungs preserve their custody and
-    /// installation inputs — see [`Self::free_rung`].
-    pub(super) fn ladder(root: &Path) -> [PathBuf; 5] {
-        [
-            root.join("debug/incremental"),
-            root.join("release/incremental"),
-            root.join("tests"),
-            root.join("debug"),
-            root.join("release"),
-        ]
-    }
-
     /// Inspect every existing component under the owned root without following
     /// redirects. Cargo's locks exclude cooperating writers during this check
     /// and removal; they are not a security boundary against a hostile OS user.
@@ -508,7 +501,7 @@ impl CargoTargetPool {
         let mut current = root.to_path_buf();
         let check = |path: &Path| -> Result<std::fs::Metadata, String> {
             let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-            if Self::is_redirect(&metadata) { return Err(format!("redirected cache path: {}", path.display())); }
+            if continuum_host::redirect::is_redirect(&metadata) { return Err(format!("redirected cache path: {}", path.display())); }
             Ok(metadata)
         };
         let mut metadata = check(&current)?;
@@ -525,17 +518,6 @@ impl CargoTargetPool {
         Ok(metadata)
     }
 
-    /// A symlink, or on Windows a reparse point (junction): an entry that names another
-    /// place. One definition for the root check and the tree walk.
-    pub(super) fn is_redirect(metadata: &std::fs::Metadata) -> bool {
-        let redirected = metadata.file_type().is_symlink();
-        #[cfg(windows)]
-        let redirected = {
-            use std::os::windows::fs::MetadataExt;
-            redirected || metadata.file_attributes() & 0x400 != 0
-        };
-        redirected
-    }
 
     /// The rung itself must be physical (its whole chain is checked); BELOW it, a link
     /// is a leaf the removal unlinks and never follows, so it is no reason to refuse the
@@ -555,7 +537,7 @@ impl CargoTargetPool {
 
     pub(super) fn validate_below(path: &Path) -> Result<(), String> {
         let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-        if !Self::is_redirect(&metadata) && metadata.is_dir() {
+        if !continuum_host::redirect::is_redirect(&metadata) && metadata.is_dir() {
             for entry in std::fs::read_dir(path).map_err(|error| error.to_string())? {
                 Self::validate_below(&entry.map_err(|error| error.to_string())?.path())?;
             }
@@ -568,7 +550,7 @@ impl CargoTargetPool {
     pub(super) fn unlink_redirect(path: &Path, root: &Path) {
         let Some(parent) = path.parent() else { return };
         if path == root || Self::owned_metadata(parent, root).is_err() { return; }
-        if std::fs::symlink_metadata(path).is_ok_and(|metadata| Self::is_redirect(&metadata))
+        if std::fs::symlink_metadata(path).is_ok_and(|metadata| continuum_host::redirect::is_redirect(&metadata))
             && std::fs::remove_file(path).is_err()
         {
             let _ = std::fs::remove_dir(path);

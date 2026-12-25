@@ -19,10 +19,11 @@ use crate::ai::types::ToolCall;
     async fn a_losing_faculty_keeps_its_receipt_even_though_attention_dropped_its_bid() {
         use crate::ai::provenance::GenerationReceipt;
 
+        let (req_loud, req_quiet) = (crate::ai::RequestId::mint(), crate::ai::RequestId::mint());
         let mut loud = Contribution::context(FacultyId::Recall, "loud", 0.9, "wins attention");
-        loud.receipts = vec![GenerationReceipt::faulted("req-loud", "served after retry")];
+        loud.receipts = vec![GenerationReceipt::faulted(req_loud, "served after retry")];
         let mut quiet = Contribution::context(FacultyId::WorldModel, "quiet", 0.1, "loses attention");
-        quiet.receipts = vec![GenerationReceipt::faulted("req-quiet", "lane refused the model")];
+        quiet.receipts = vec![GenerationReceipt::faulted(req_quiet, "lane refused the model")];
 
         let faculties: Vec<Arc<dyn Faculty>> = vec![
             Arc::new(FixedFaculty(loud)),
@@ -31,17 +32,17 @@ use crate::ai::types::ToolCall;
         let ws = cycle(faculties).run("burst").await;
         assert_eq!(ws.broadcast.len(), 2, "attention forwards every bid");
 
-        let ids: Vec<&str> = ws
+        let ids: Vec<crate::ai::RequestId> = ws
             .generation_receipts()
-            .map(|r| r.submitted_request_id.as_str())
+            .map(|r| r.submitted_request_id)
             .collect();
         assert!(
-            ids.contains(&"req-quiet"),
+            ids.contains(&req_quiet),
             "the quieter faculty's receipt survives — provenance is not subject to \
              attention; got {ids:?}"
         );
         assert!(
-            ids.contains(&"req-loud"),
+            ids.contains(&req_loud),
             "the surviving faculty's receipt is kept too; got {ids:?}"
         );
     }
@@ -93,7 +94,7 @@ use crate::ai::types::ToolCall;
                 "the no-cause constructor is for fixtures and must say so"
             );
             assert_eq!(
-                Burst::from("a raw string".to_string()).cause,
+                Burst::from("a raw string").cause,
                 Cause::Synthetic,
                 "a raw string arrives through no channel at all"
             );
@@ -188,8 +189,8 @@ use crate::ai::types::ToolCall;
         );
 
         c.page_in(vec![ActiveAdapterRequest {
-            name: "coder-0p5b".to_string(),
-            path: "/genes/coder.gguf".to_string(),
+            name: "coder-0p5b".into(),
+            path: "/genes/coder.gguf".into(),
             domain: String::new(),
             scale: 0.8,
         }]);
@@ -292,7 +293,7 @@ use crate::ai::types::ToolCall;
 
         let adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter> =
             Arc::new(HeuristicInferenceAdapter::new());
-        let default_id = adapter.default_model().to_string();
+        let default_id = adapter.default_model();
         assert!(
             !default_id.is_empty(),
             "fixture adapter must carry a default model"
@@ -304,7 +305,7 @@ use crate::ai::types::ToolCall;
         let (model, ctx) = c.model_loadout().expect("a bound cycle reports a loadout");
         assert_eq!(
             model.as_deref(),
-            Some(default_id.as_str()),
+            Some(default_id),
             "a None binding id resolves to the adapter's default — the served model"
         );
         assert_eq!(ctx, 20_224);
@@ -435,7 +436,7 @@ use crate::ai::types::ToolCall;
         // Custom tags pass through untouched (sentinel-forged faculties).
         assert_eq!(
             FacultyId::from_kebab("sentinel-x"),
-            FacultyId::Custom("sentinel-x".to_string())
+            FacultyId::Custom("sentinel-x".into())
         );
     }
 
@@ -465,8 +466,7 @@ use crate::ai::types::ToolCall;
             ))),
         ];
         let ws = cycle(faculties).run("the consolidated thread").await;
-        let order: Vec<&str> = ws.broadcast.iter().map(|c| c.content.as_str()).collect();
-        assert_eq!(order, ["high", "mid", "low"], "every bid, highest ML salience first: the view sizes each");
+        assert!(ws.broadcast.iter().map(|c| c.content.as_str()).eq(["high", "mid", "low"]), "every bid, highest ML salience first: the view sizes each");
     }
 
     // what this catches: ACTING-ORGANISM step 1 — the mind can express "I want to
@@ -479,13 +479,13 @@ use crate::ai::types::ToolCall;
     #[tokio::test]
     async fn deliberation_can_emit_an_act_decision() {
         let call = ToolCall {
-            id: "toolu_run_1".to_string(),
-            name: "code/run".to_string(),
+            id: "toolu_run_1".into(),
+            name: "code/run".into(),
             input: serde_json::json!({ "lang": "rust", "code": "fn main() { println!(\"{}\", (0..5).sum::<i32>()); }" }),
         };
         let act = Decision::Act {
             calls: vec![call.clone()],
-            intent: "run my solution to see what it actually prints".to_string(),
+            intent: "run my solution to see what it actually prints".into(),
             origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
         };
         let faculties: Vec<Arc<dyn Faculty>> = vec![Arc::new(FixedFaculty(Contribution::verdict(
@@ -631,28 +631,29 @@ use crate::ai::types::ToolCall;
     #[tokio::test]
     async fn the_decision_generation_is_the_winning_verdicts_served_receipt() {
         use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
-        let receipt = |id: &str, outcome: GenerationOutcome| GenerationReceipt {
-            submitted_request_id: id.into(),
+        let receipt = |id: crate::ai::RequestId, outcome: GenerationOutcome| GenerationReceipt {
+            submitted_request_id: id,
             outcome,
             capture: None,
             genes: Vec::new(),
             gene_scales: Vec::new(),
             allocation: None,
         };
-        let served = || GenerationOutcome::Served { model: "m".into(), provider: "p".into(), provider_request_id: None };
+        let served = || GenerationOutcome::Served { model: "m".into(), provider: "p".into() };
         let faulted = || GenerationOutcome::Faulted { detail: "lane refused".into(), model: None, provider: None };
         let mut verdict = Contribution::verdict(Decision::Speak { text: "done".into() }, 0.8, "decided");
-        verdict.receipts = vec![receipt("decided", served()), receipt("retry-fault", faulted())];
+        let decided = crate::ai::RequestId::mint();
+        verdict.receipts = vec![receipt(decided, served()), receipt(crate::ai::RequestId::mint(), faulted())];
         verdict.receipts.swap(0, 1); // the fault came first, the retry served
         let mut context = Contribution::context(FacultyId::Recall, "context", 0.4, "recalled");
-        context.receipts = vec![receipt("other-faculty", served())];
+        context.receipts = vec![receipt(crate::ai::RequestId::mint(), served())];
         let faculties: Vec<Arc<dyn Faculty>> =
             vec![Arc::new(FixedFaculty(verdict)), Arc::new(FixedFaculty(context))];
         let ws = cycle(faculties).run("decide").await;
-        assert_eq!(ws.decision_generation().as_deref(), Some("decided"));
+        assert_eq!(ws.decision_generation(), Some(decided));
 
         let mut all_faulted = Contribution::verdict(Decision::Speak { text: "x".into() }, 0.8, "faulted");
-        all_faulted.receipts = vec![receipt("only-fault", faulted())];
+        all_faulted.receipts = vec![receipt(crate::ai::RequestId::mint(), faulted())];
         let ws = cycle(vec![Arc::new(FixedFaculty(all_faulted))]).run("decide").await;
         assert_eq!(ws.decision_generation(), None, "a decision with no served generation carries none");
     }
@@ -880,7 +881,7 @@ use crate::ai::types::ToolCall;
             0.5,
             "recall",
         );
-        let candidates = vec![roster, doctrine, result.clone(), recall.clone()];
+        let candidates = vec![roster, doctrine, result.clone(), recall];
 
         // Fresh ask: fuller grounding — every bid survives, exactly like the blind
         // salience floor.

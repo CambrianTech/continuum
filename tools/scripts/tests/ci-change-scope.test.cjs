@@ -11,8 +11,9 @@ const select = (...paths) => {
 
 // Tested crates a kernel change does not reach: the floor (base, host, git, service, saved-state) and
 // the leaves that depend on nothing in the workspace (the codec continuum-context, the flow
-// continuum-flow, the proving ground's types continuum-proving-types, selection's floor continuum-contest).
-const BELOW_KERNEL = ['continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay'];
+// continuum-flow, the proving ground's types continuum-proving-types, selection's floor continuum-contest, a
+// frame's surface descriptors continuum-frame).
+const BELOW_KERNEL = ['continuum-frame', 'continuum-frame-block', 'continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-pass', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay'];
 // continuum-sage is under the kernel (the kernel's disk relief is a SAGE component); step-replay reads captures
 // on continuum-base alone: neither depends on the kernel or the CLI lifecycle.
 
@@ -143,7 +144,8 @@ test('a crate-local change runs that crate and every crate that depends on it', 
   assert.deepEqual(scope(['core/continuum-hands/src/lib.rs']), crates('continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-live/src/lib.rs']), crates('continuum-live', 'continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-perception/src/lib.rs']), crates('continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  assert.deepEqual(scope(['core/continuum-genome/src/lib.rs']), crates('continuum-genome', 'continuum-store', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
+  // capture's S5 replay frames lessons with genome's learn_messages (a dev-dependency), so capture and the crates on it run too.
+  assert.deepEqual(scope(['core/continuum-genome/src/lib.rs']), crates('continuum-genome', 'continuum-store', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-memory/src/lib.rs']), crates('continuum-memory', 'continuum-embedding', 'continuum-store', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-experience/src/lib.rs']), crates('continuum-experience', 'continuum-rooms', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-cognition/src/lib.rs']), crates('continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
@@ -156,7 +158,7 @@ test('a crate-local change runs that crate and every crate that depends on it', 
   const aboveFloor = TESTED_CRATES.filter(n => !BELOW_KERNEL.includes(n));
   assert.deepEqual(scope(['core/continuum-kernel/src/lib.rs']), { crates: aboveFloor, cli: false });
   // A floor change runs the floor crate and every crate built on it.
-  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-base', 'continuum-service', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
+  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-frame', 'continuum-base', 'continuum-service', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
   // continuum-git is used by hands (a citizen's git) and core (the deploy tree): both run, and every crate above hands.
   assert.deepEqual(scope(['core/continuum-git/src/index_lock.rs']), crates('continuum-git', 'continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   // Untested crates reach the tested ones through the graph: llama -> engine -> ...

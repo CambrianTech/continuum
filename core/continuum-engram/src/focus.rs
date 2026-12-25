@@ -1,8 +1,7 @@
 //! Self-determined attention allocation — the persona's steering wheel.
 //!
-//! Distinct from persona's `PersonaState`'s `attention`,
-//! which is *capacity* (depletes with work, recovers with rest — an economy the
-//! substrate computes). `FocusState` is *allocation*: HOW the persona chooses to
+//! Nothing in the substrate counts her attention down or rests it: there is no
+//! capacity economy. `FocusState` is *allocation*: HOW the persona chooses to
 //! spend the attention she has. A single self-set scalar of focus, a sticky
 //! thread cursor, and time-boxed mutes. She tunes it sparsely ("choose your own
 //! adventure" — not every turn); the substrate rides the chosen level between her

@@ -115,14 +115,10 @@ impl PersonaInbox {
         drop(heap);
 
         messages.sort_by_key(|message| message.timestamp);
-        let oldest_timestamp = messages
-            .first()
-            .map(|message| message.timestamp)
-            .unwrap_or(0);
-        let newest_timestamp = messages
-            .last()
-            .map(|message| message.timestamp)
-            .unwrap_or(0);
+        // The anchor is in the frame, so its time bounds the fold: no empty case to stand in for.
+        let (oldest_timestamp, newest_timestamp) = messages
+            .iter()
+            .fold((anchor_timestamp, anchor_timestamp), |(oldest, newest), message| (oldest.min(message.timestamp), newest.max(message.timestamp)));
 
         Some(PersonaInboxFrame {
             persona_id: self.persona_id,
@@ -134,7 +130,7 @@ impl PersonaInbox {
                 oldest_timestamp,
                 newest_timestamp,
                 frame_span_ms: newest_timestamp.saturating_sub(oldest_timestamp),
-                drain_duration_us: u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
+                drain_duration_us: start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
             },
             messages,
         })
@@ -292,6 +288,39 @@ mod tests {
 
         assert!(inbox.drain_frame(100, 0).is_none());
         assert_eq!(inbox.len(), 1);
+    }
+
+    // what this catches: a load or tiredness gate between arrival and her frame. The deleted
+    // `PersonaState` refused every message under priority 0.8 once 21 were pending; here 24
+    // ordinary messages arrive interleaved with 6 urgent ones across two rooms, and every one
+    // must reach a frame exactly once, the urgent ones first.
+    #[test]
+    fn many_ordinary_messages_among_urgent_ones_all_reach_a_frame() {
+        let inbox = PersonaInbox::new(Uuid::new_v4());
+        let rooms = [Uuid::new_v4(), Uuid::new_v4()];
+        let mut sent = std::collections::HashSet::new();
+        let mut urgent = std::collections::HashSet::new();
+        for at in 0..30u64 {
+            let is_urgent = at % 5 == 0;
+            let arrived = message(rooms[(at % 2) as usize], "said", 1_000 + at, if is_urgent { 0.95 } else { 0.2 }, None);
+            sent.insert(arrived.id);
+            if is_urgent {
+                urgent.insert(arrived.id);
+            }
+            inbox.enqueue(arrived);
+        }
+        assert_eq!(inbox.len(), 30);
+
+        let mut reached = Vec::new();
+        while let Some(frame) = inbox.drain_frame(1_000, 8) {
+            let urgent_waiting = urgent.iter().filter(|id| !reached.contains(*id)).count();
+            let urgent_here = frame.messages.iter().filter(|m| urgent.contains(&m.id)).count();
+            assert!(urgent_waiting == 0 || urgent_here > 0, "a frame of ordinary messages went ahead of a waiting urgent one");
+            reached.extend(frame.messages.iter().map(|m| m.id));
+        }
+        assert_eq!(reached.len(), 30, "a message was lost or delivered twice");
+        assert_eq!(reached.iter().copied().collect::<std::collections::HashSet<_>>(), sent);
+        assert!(inbox.is_empty());
     }
 
     #[test]

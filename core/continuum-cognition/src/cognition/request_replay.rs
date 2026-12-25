@@ -277,6 +277,12 @@ fn prepare(
     }
     let prompt_capture::CapturedCall { head, mut request, response } = prompt_capture::decode(detail).map_err(|refusal| CommandError::Invalid(refusal.to_string()))?;
     let context_window = head.context_window;
+    let terms = head.terms.ok_or_else(|| {
+        CommandError::Invalid("this call was captured before its dispatch terms were recorded: a replay would guess her think and whether it continues her turn".into())
+    })?;
+    if terms.after.is_some() && matches!(p.identity, ReplayIdentity::Isolated) {
+        return Err(CommandError::Invalid("this call continues a generation of hers (its messages are only her turn's tail): only her own mind holds it, replay it as resident".into()));
+    }
     let input_comparison = compare_input(&mut request, p)?;
     let original = response.as_ref().map(ReplayOutcome::from);
     // An implicit provider default is only reproducible when the terminal receipt
@@ -301,7 +307,7 @@ fn prepare(
     }
     let replay = Uuid::new_v4();
     let room = Uuid::new_v4();
-    let request_id = Uuid::new_v4().to_string();
+    let request_id = crate::ai::RequestId::mint();
     // The capture is always owned by the fresh replay identity, so a replay never enters her
     // history or learning. The engine serves it as a stranger (cold) or as her own mind (warm).
     let served_as = match p.identity {
@@ -310,7 +316,7 @@ fn prepare(
     };
     request.persona_id = Some(served_as.to_string());
     request.room_id = Some(room.to_string());
-    request.request_id = Some(request_id.clone());
+    request.request_id = request_id;
     request.provider = Some(p.provider.clone());
     request.purpose = Some("cognition/replay-request".into());
     let provenance = Provenance { input_comparison, model_from_response, persona, cursor: p.selected.clone(), identity: p.identity };
@@ -326,6 +332,7 @@ fn prepare(
             cause_root: None,
             replay_of: Some(provenance.source()),
             thread: None,
+            terms,
         },
         original,
         original_max_tokens,
@@ -395,10 +402,8 @@ async fn execute(
         })?
         .to_string();
     let replay_max_tokens = request.max_tokens;
-    // No faculty invocation, tool executor, memory writer or learning update.
-    // A capture keeps no think term yet, so a replay states the model's own default, as it always
-    // resent (measured per-purpose think budgets: card, owner Fable).
-    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+    // No faculty invocation, tool executor, memory writer or learning update. The terms are the captured call's.
+    let terms = call.terms.terms();
     let response = adapter.generate_under(request, terms).await.map_err(|e| e.to_string());
     match response {
         Ok(response) => {
@@ -439,12 +444,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("capture directory");
         let persona = Uuid::new_v4();
         let room = Uuid::new_v4();
+        let original = crate::ai::RequestId::mint();
         let request = TextGenerationRequest {
             model: Some("captured-model".into()),
             provider: Some("original-provider".into()),
             persona_id: Some(persona.to_string()),
             room_id: Some(room.to_string()),
-            request_id: Some("original-request".into()),
+            request_id: original,
             system_prompt: Some("Original identity and instructions".into()),
             messages: vec![ChatMessage::text(
                 "user",
@@ -464,10 +470,10 @@ mod tests {
                     "required":["mode"], "definitions":{"Mode":{"type":"string","enum":["append"]}}
                 })).unwrap(),
             }].into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let call = PromptCall {
-            request_id: "original-request".into(),
+            request_id: original,
             persona_id: persona,
             room_id: room,
             cycle_id: Some(37),
@@ -476,6 +482,7 @@ mod tests {
             cause_root: None,
             replay_of: None,
             thread: None,
+            terms: crate::cognition::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None },
         };
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let mut capture = CaptureLease::start(Arc::new(sink), &call, &request);
@@ -651,7 +658,7 @@ mod tests {
             provider: "explicit-provider".into(),
             usage: crate::ai::UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "provider-response".into(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls: Some(vec![crate::ai::ToolCall {
                 id: "proposed-write".into(),
@@ -662,6 +669,7 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
         // Actual Kimi captures leave request.model null and report the serving
         // model only at completion. Replay must pin that receipt and expose it.

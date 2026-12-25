@@ -72,6 +72,32 @@ fn temp_dir(tag: &str) -> PathBuf {
     ))
 }
 
+/// A real process named `llama-server` that lives until it is killed: this test binary, copied under that name, running
+/// only [`a_stand_in_engine_lives_until_killed`]. Never a copied system binary: macOS kills a copied Apple binary at
+/// exec (it loses its platform signature: `/bin/sh` and `/bin/sleep` exit 137, the M5 2026-12-16, card 19f04cfd), and a
+/// multi-call coreutils exits when its copy is named llama-server. The test binary is the build's own, on every host.
+#[cfg(unix)]
+fn stand_in_engine(dir: &std::path::Path) -> std::process::Child {
+    let program = dir.join("llama-server");
+    std::fs::copy(std::env::current_exe().expect("test: its own binary"), &program).expect("test: a process named llama-server");
+    // libtest names a test by its module path without the crate
+    let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+    std::process::Command::new(&program)
+        .args(["--exact", &format!("{module}::a_stand_in_engine_lives_until_killed"), "--ignored", "--test-threads=1", "--quiet"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("test: spawn")
+}
+
+// what this catches: nothing on its own; it is the body of [`stand_in_engine`]'s process, run only by name.
+#[test]
+#[ignore = "the stand-in engine's body: runs only when stand_in_engine names it"]
+fn a_stand_in_engine_lives_until_killed() {
+    loop {
+        std::thread::park();
+    }
+}
+
 fn rec(pid: u32, port: u16, role: LaneRole) -> LaneRecord {
     LaneRecord {
         pid,
@@ -552,14 +578,7 @@ async fn the_live_lane_watch_publishes_only_the_verified_incarnation() {
     }
     std::fs::create_dir_all(&dir).expect("test: dir");
     let pidfile = dir.join("lane.pid");
-    let program = dir.join("llama-server");
-    // /bin/sh, not /bin/sleep: a multi-call coreutils (one binary dispatching on its name) exits at once when its
-    // copy is named llama-server, and the loop keeps the shell itself alive (no exec into a child image)
-    std::fs::copy("/bin/sh", &program).expect("test: a process named llama-server");
-    let mut child = std::process::Command::new(&program)
-        .args(["-c", "while :; do sleep 1; done"])
-        .spawn()
-        .expect("test: spawn");
+    let mut child = stand_in_engine(&dir);
     let pid = child.id();
     let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
     let live = LiveLane::new();
@@ -619,12 +638,7 @@ fn an_exit_watch_whose_waiter_never_runs_stops_being_trusted() {
     }
     std::fs::create_dir_all(&dir).expect("test: dir");
     let pidfile = dir.join("lane.pid");
-    let program = dir.join("llama-server");
-    std::fs::copy("/bin/sh", &program).expect("test: a process named llama-server");
-    let mut child = std::process::Command::new(&program)
-        .args(["-c", "while :; do sleep 1; done"])
-        .spawn()
-        .expect("test: spawn");
+    let mut child = stand_in_engine(&dir);
     let pid = child.id();
     let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
     std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
@@ -676,12 +690,7 @@ async fn an_unobservable_exit_watch_is_armed_once_and_never_trusted() {
     }
     std::fs::create_dir_all(&dir).expect("test: dir");
     let pidfile = dir.join("lane.pid");
-    let program = dir.join("llama-server");
-    std::fs::copy("/bin/sh", &program).expect("test: a process named llama-server");
-    let mut child = std::process::Command::new(&program)
-        .args(["-c", "while :; do sleep 1; done"])
-        .spawn()
-        .expect("test: spawn");
+    let mut child = stand_in_engine(&dir);
     let pid = child.id();
     let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
     std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");

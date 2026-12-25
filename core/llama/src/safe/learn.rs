@@ -29,6 +29,11 @@ mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod shadow;
 pub use shadow::{FreshGeometry, ShadowMeasure};
+mod lesson;
+mod walk;
+pub use walk::{WalkUnit, Walked, Walking};
+mod storage;
+pub use storage::{Demoted, Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
 
 use super::*;
 
@@ -71,6 +76,8 @@ pub struct Shadow {
     /// Recompute each layer's intermediates in the backward pass instead of keeping them all.
     pub recompute: bool,
     pub walk: Walk,
+    /// Where its optimizer state lives: her gene's block (`storage.rs`); `None`: native code allocates it.
+    pub storage: Option<OptimizerStore>,
 }
 
 /// The target after one reply token.
@@ -82,7 +89,7 @@ pub enum Label {
 }
 
 impl Label {
-    fn native(self) -> i32 {
+    pub(super) fn native(self) -> i32 {
         match self {
             Self::Target(token) => token,
             Self::Unlabelled => -1,
@@ -448,6 +455,18 @@ pub struct LearnRun<'l, 'c, 'm> {
 }
 
 impl LearnRun<'_, '_, '_> {
+    /// Learn the reply through the exact walk in tiles of `rows` (the fork's `llama_opt_learn_tile`): each tile's
+    /// forward, then the reverses last to first with gradients carried into the earlier tiles, one optimizer update,
+    /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
+    /// the first step.
+    pub fn tile(&mut self, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
+        if unsafe { sys::llama_opt_learn_tile(self.learner.ctx.as_ptr(), rows.get()) } {
+            Ok(())
+        } else {
+            Err(self.learner.refusal("learn_tile"))
+        }
+    }
+
     /// One chunk: a gradient chunk or the stable restoration. After the run ended, its end again:
     /// native code is never stepped past a terminal status.
     pub fn step(&mut self) -> Result<Progress, LearnRefusal> {
@@ -467,21 +486,6 @@ impl LearnRun<'_, '_, '_> {
         if self.learner.accounting().is_some() {
             self.drain();
         }
-    }
-
-    /// One indivisible graph node: the finest quantum, for a turn that cannot wait a whole chunk.
-    pub fn graph_step(&mut self) -> Result<Progress, LearnRefusal> {
-        if let Some(ended) = self.state.ended() {
-            return ended;
-        }
-        let status = unsafe { sys::llama_opt_learn_graph_step(self.learner.ctx.as_ptr()) };
-        self.reconciled();
-        self.observe(status, "learn_graph_step")
-    }
-
-    /// Whether a further gradient chunk remains (restoration needs no new grant).
-    pub fn needs_gradient(&mut self) -> bool {
-        unsafe { sys::llama_opt_learn_needs_gradient(self.learner.ctx.as_ptr()) }
     }
 
     /// Stop admitting gradient chunks; later steps only restore the served tail. Steps already
@@ -688,6 +692,8 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
         static_admission_data: data,
         workspace_admission: Some(workspace_admitted),
         workspace_admission_data: data,
+        static_storage: None,
+        static_storage_data: std::ptr::null_mut(),
     }
 }
 

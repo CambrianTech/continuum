@@ -231,6 +231,12 @@ impl Motion {
         &self.rereads
     }
 
+    /// The chance `source` renders identically at the next start (`1 - q`): what a checkpoint after it is worth.
+    /// None for a source no start or act has measured, whose next rendering nothing predicts.
+    pub(crate) fn survives(&self, source: &str) -> Option<f64> {
+        self.change(source).map(|(q, _)| (1.0 - q).clamp(0.0, 1.0))
+    }
+
     pub(crate) fn rereads_mut(&mut self) -> &mut crate::rereads::Rereads {
         &mut self.rereads
     }
@@ -281,7 +287,7 @@ mod tests {
             motion.act_saw("tasks", act % 2 == 1);
         }
         motion.close_epoch();
-        motion.started_in(["tasks", "kanban", "wall", "doctrine"].map(String::from).to_vec());
+        motion.started_in(Vec::from(["tasks", "kanban", "wall", "doctrine"].map(String::from)));
         let units = [unit("fresh", 900), unit("kanban", 3_000), unit("tasks", 3_000), unit("wall", 3_000), unit("doctrine", 100)];
         let order = motion.rank(&units);
         assert_eq!(names(&units, &order), ["doctrine", "wall", "tasks", "kanban", "fresh"]);

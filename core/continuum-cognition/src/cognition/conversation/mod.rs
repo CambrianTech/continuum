@@ -24,10 +24,6 @@ pub mod transcript_reader;
 pub mod types;
 pub mod workspace_turns;
 
-/// In-process inbox depth between the pump and the loop. A turn in progress
-/// can leave the loop away for minutes; 8k events is hours of a busy room.
-pub const INBOX_CAPACITY: usize = 8_192;
-
 /// Events paged per room per catch-up tick.
 pub const CATCH_UP_PAGE: usize = 32;
 
@@ -119,16 +115,15 @@ pub trait PersonaConversation: Send + Sync {
     /// rather than entering a degraded path.
     async fn prime(&mut self) -> Result<(), String>;
 
-    /// Highest lamport observed in transcript history before live
-    /// subscription. Used to ignore messages that arrived BEFORE the
-    /// persona attached — avoids replying to ancient chat just
-    /// because a restart loaded them through `page_recent`.
-    async fn high_water_mark(&self, limit: usize) -> Result<u64, String>;
+    /// The newest lamport in her rooms' transcripts: their tip, read from the transcript's own
+    /// index, never by paging history. Used to ignore messages that arrived BEFORE the persona
+    /// attached — avoids replying to ancient chat just because a restart loaded them.
+    async fn high_water_mark(&self) -> Result<u64, String>;
 
     /// The cutoff established by successful priming. Live conversations freeze
     /// this at attach, so starting the loop does not issue another fallible RPC.
-    async fn initial_water_mark(&self, limit: usize) -> Result<u64, String> {
-        self.high_water_mark(limit).await
+    async fn initial_water_mark(&self) -> Result<u64, String> {
+        self.high_water_mark().await
     }
 
 
@@ -171,13 +166,40 @@ pub trait PersonaConversation: Send + Sync {
     }
 }
 
+/// Identifies one installed deadline through delivery and acknowledgment.
+/// Replacing the plan at the same time creates a distinct installation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeadlineId(Uuid);
+
+impl DeadlineId {
+    pub fn installed() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
 /// Why she is being woken. The activity rides on the wake; no room is implied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wake {
     /// An activity's delta is loud enough for her dial.
     Perceive { activity: Uuid, salience: salience::Salience },
     /// The time she expected something by has passed.
-    Continuation,
+    Continuation { plan: DeadlineId },
     /// First wake after a restart: continue what she was doing.
     Resume,
+    /// Her own time: nothing calls her and her world moved since her last turn began (or she has
+    /// not had one in this life). Not an instruction; the turn is the same one every wake runs.
+    Own,
+}
+
+impl Wake {
+    /// Public route only. Activity identity and salience stay with the mind.
+    pub fn route(offered: Option<&Self>) -> &'static str {
+        match offered {
+            Some(Self::Resume) => "resume",
+            Some(Self::Continuation { .. }) => "continuation",
+            Some(Self::Perceive { .. }) => "perceive",
+            Some(Self::Own) => "own",
+            None => "none",
+        }
+    }
 }

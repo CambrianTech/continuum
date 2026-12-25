@@ -2,11 +2,8 @@ use super::*;
 
 impl WorkspaceCycle {
 
-    /// The full cognitive tick. [`TurnFraming`] is set on the [`Workspace`] so the
-    /// deliberation faculty knows whether to offer the silence escape (see
-    /// [`Workspace::directed_at_self`]) and whether to frame the turn as the
-    /// persona's own time (see [`Workspace::self_initiated`]); everything else is
-    /// identical across framings. Attention also preserves resource priority.
+    /// The full cognitive tick. [`TurnFraming`] is set on the [`Workspace`]: its attention is
+    /// resource priority, and what she is told is identical across framings (law 9).
     pub(super) async fn run_inner(
         &self,
         burst: Burst,
@@ -34,6 +31,8 @@ impl WorkspaceCycle {
             )).await,
             None => burst.room.as_uuid(),
         };
+        // Her genes, if her turn site asked: composed against what the blocks of this activity's stream hold.
+        self.compose_genes(activity_room_id).await;
         let room_affordances = self.room_affordances_for(activity_room_id);
         // Her held work, read once for the tick: her surface and her view both follow it
         // (STATE-DRIVEN-SURFACE.md). No body or a failed read carries none.
@@ -44,9 +43,7 @@ impl WorkspaceCycle {
         let mut ws = Workspace::from_burst(burst)
             .with_cycle(cycle)
             .with_attention(framing.attention)
-            .self_initiated(framing.self_initiated)
             .workspace_deliverable(framing.workspace_deliverable)
-            .initiative(framing.initiative)
             .room_affordances(room_affordances)
             .held_work(held.unwrap_or_default()) // unwrap_or_default: no read this tick carries no held work, never a fabricated board
             // #169: hand this turn the live streaming sink if the caller set one

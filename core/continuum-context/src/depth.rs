@@ -45,8 +45,8 @@ pub(crate) fn collapsible<T: crate::epoch::Block>(items: &[crate::source::Item<T
         // Her work in hand is never collapsible: a start keeps it whole beside her newest.
         .filter(|item| !item.in_hand)
         .filter_map(|item| {
-            let whole = crate::cost::whole(item, cost);
-            let pointer = item.pointer().map_or(0, |pointer| cost.block(pointer)); // map_or: an item that leaves when collapsed costs nothing as a pointer
+            let whole = item.whole_cost(cost);
+            let pointer = item.pointer_cost(cost);
             let age = rereads.age(item.id());
             (whole > pointer).then(|| Collapsible { whole, saves: whole - pointer, age, hazard: rereads.hazard(age) })
         })
@@ -74,6 +74,49 @@ pub struct Room {
     pub growable: usize,
     /// What one act appended in her last epoch; `None` before one was measured.
     pub per_act: Option<usize>,
+    /// What holding costs her every act.
+    pub hold: Hold,
+}
+
+/// What one held token costs one of her acts, in prefill tokens (the unit a collapse's re-reads and
+/// misses are priced in): her working memory is a cache, and holding has a price (CONTINUUM-ENGINE
+/// section 6, "Her working memory is a cache"). Without it a 1M window held a 400k-token result she
+/// had stopped reading for 25 acts (Aiko, the M5, 2026-12-13).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hold {
+    /// Her act time is not measured: holding has no cost term.
+    Unpriced,
+    /// Prefill tokens one held token costs per act: `seconds_per_held_token / prefill seconds per token`.
+    PerAct(f64),
+}
+
+impl Hold {
+    /// The hold price of her act at `context` held tokens when each act appends `appended` (her measured tail), from her
+    /// measured act-time lines ([`crate::price::ActTime::seconds_per_held_token`]): unpriced while either is unmeasured.
+    pub fn of(price: &crate::price::ContextPrice, context: usize, appended: Option<usize>) -> Self {
+        match Self::by_context(price, appended).and_then(|holding| holding.at(context as u64)) {
+            Some(rate) => Self::PerAct(rate),
+            None => Self::Unpriced,
+        }
+    }
+
+    /// The same price as her lines give it at any context: what a decision that changes the context prices each cut
+    /// with (`continuum_sage::decide::cases::start`). `None` while her act time or her tail is unmeasured.
+    pub fn by_context(price: &crate::price::ContextPrice, appended: Option<usize>) -> Option<continuum_sage::decide::cases::start::Holding> {
+        let (crate::price::ContextPrice::Measured(time), Some(appended)) = (price, appended) else {
+            return None;
+        };
+        let per_token_s = time.seconds_per_held_token(appended as f64)?;
+        Some(continuum_sage::decide::cases::start::Holding { per_token_s, prefill_intercept_s: time.prefill.intercept, prefill_slope_s: time.prefill.slope })
+    }
+
+    /// What holding `tokens` costs one act, in prefill tokens.
+    pub fn of_tokens(self, tokens: f64) -> f64 {
+        match self {
+            Self::Unpriced => 0.0,
+            Self::PerAct(rate) => rate * tokens,
+        }
+    }
 }
 
 /// The depth a start should collapse to.
@@ -117,7 +160,7 @@ pub fn choose(room: Room, growing: &[Growing<'_>]) -> Depth {
         if !measured.iter().any(|m| *m) {
             return Depth::Unmeasured;
         }
-        match walk(room.growable as f64, g, growing, &measured) {
+        match walk(room, g, growing, &measured) {
             Ok(chosen) => return Depth::Chosen(chosen),
             Err(undecided) => measured[undecided] = false,
         }
@@ -126,7 +169,8 @@ pub fn choose(room: Room, growing: &[Growing<'_>]) -> Depth {
 
 /// One walk over the `measured` sources' items, youngest first; `Err` names a source that reached
 /// an Unmeasured age while still keeping items.
-fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Chosen, usize> {
+fn walk(room: Room, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Chosen, usize> {
+    let w = room.growable as f64;
     let kept_log: f64 = growing.iter().map(|source| source.logged as f64).sum();
     // A measured source starts at its floor with its newest item whole; the rest keep their share.
     let base: Vec<f64> = growing
@@ -151,7 +195,8 @@ fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Ch
         let hazard = item.hazard.per_act();
         let keep = !closed[index] && s + saves + g <= w && {
             let Some(hazard) = hazard else { return Err(index) };
-            let saving = miss(s + saves) - miss(s);
+            // Collapsing saves the turnover misses a smaller start buys AND what holding it costs every act.
+            let saving = miss(s + saves) - miss(s) + room.hold.of_tokens(saves);
             let cost = hazard * whole * (1.0 + (s - kept_log).max(0.0) / (w - s));
             cost > saving
         };
@@ -187,7 +232,7 @@ mod tests {
     }
 
     fn room() -> Room {
-        Room { growable: 60_000, per_act: Some(2_000) }
+        Room { growable: 60_000, per_act: Some(2_000), hold: Hold::Unpriced }
     }
 
     // what this catches: the miss-only depth that collapses everything older than her newest. An
@@ -209,6 +254,19 @@ mod tests {
             panic!("measured");
         };
         assert_eq!((chosen.kept, chosen.collapsed), (0, 2));
+    }
+
+    // what this catches: holding priced at nothing, so a big item she never re-reads is kept whole
+    // because the window has room (Aiko, the M5, 2026-12-13). With a hold price the same item, at a
+    // re-read rate that keeps it unpriced, collapses.
+    #[test]
+    fn a_held_item_she_rarely_re_reads_collapses_once_holding_has_a_price() {
+        let wide = Room { growable: 1_000_000, per_act: Some(2_000), hold: Hold::Unpriced };
+        let items = [item(3, 400_000, 1.0, 100.0)];
+        let Depth::Chosen(chosen) = choose(wide, &[source(&items, 500_000)]) else { panic!("measured") };
+        assert_eq!((chosen.kept, chosen.collapsed), (1, 0), "unpriced, a wide window keeps it");
+        let Depth::Chosen(chosen) = choose(Room { hold: Hold::PerAct(0.066), ..wide }, &[source(&items, 500_000)]) else { panic!("measured") };
+        assert_eq!((chosen.kept, chosen.collapsed), (0, 1), "priced, holding 400k costs more than re-reading it");
     }
 
     // what this catches: a guessed rate standing in for none. An unmeasured age the walk reaches

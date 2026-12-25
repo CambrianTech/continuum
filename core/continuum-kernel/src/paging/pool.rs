@@ -170,6 +170,28 @@ pub struct ResourcePoolEntry {
     pub access_count: u64,
 }
 
+/// How a pool's eviction spends its time, in the order relief asks: its own deletes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FreesBy {
+    /// It deletes files it owns: it answers in the time of the deletes.
+    OwnFiles,
+    /// It waits on a drain another process runs, whose time is not its own (`airc work cleanup` reads each
+    /// card's pull request from GitHub).
+    Drain,
+}
+
+/// Whether the bytes a pool frees can be made again. A volume's pressure takes remakeable bytes first and
+/// leaves the rest until it is critical: a volume filled by something else is no reason to lose a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// Everything it frees is made again from what stays (build output, a checkout git can recreate).
+    Remade,
+    /// What it frees exists nowhere else (a capture, a decision record, a log).
+    Record,
+    /// It has not said. Treated as a record.
+    Unknown,
+}
+
 /// Shared control surface every memory/storage tier should expose.
 ///
 /// This intentionally sits above the concrete [`PagedResourcePool`]
@@ -197,6 +219,18 @@ pub trait ResourcePool: Send + Sync {
     /// the pool's own budget; `None` for memory and device pools.
     fn root(&self) -> Option<std::path::PathBuf> {
         None
+    }
+
+    /// Whether what this pool frees can be made again. Unsaid is [`Recovery::Unknown`]: disk relief does not
+    /// take it for a volume that is only High.
+    fn recovery(&self) -> Recovery {
+        Recovery::Unknown
+    }
+
+    /// What this pool's eviction spends its time on. Disk relief's pass asks only pools that delete their own files;
+    /// a drain runs apart from it (`disk_relief::drains`), so nothing waits behind minutes of another process's work.
+    fn frees_by(&self) -> FreesBy {
+        FreesBy::OwnFiles
     }
 
     /// Current pressure ratio in `0.0..1.0+` (over-budget ⇒ >1.0).

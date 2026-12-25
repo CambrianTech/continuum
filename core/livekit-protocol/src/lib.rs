@@ -12,7 +12,10 @@
 //!
 //! This crate has ZERO heavy dependencies (no ort, no livekit, no webrtc-sys).
 //! Both sides depend on it for shared types only.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use serde::{Deserialize, Serialize};
 
@@ -167,18 +170,8 @@ pub enum BridgeEvent {
         sample_count: u32,
     },
 
-    /// Video frame from a human participant (for vision processing).
-    /// Binary payload: RGBA pixel data.
-    VideoFrame {
-        call_id: String,
-        speaker_id: String,
-        speaker_name: String,
-        width: u32,
-        height: u32,
-    },
-
     /// Bind a BRIDGE-assigned inbound media channel (binary plane,
-    /// 2026-09-01): after this, `(call_id, speaker_id, kind)`'s media arrives
+    /// 2026-09-01): after this, `(call_id, track_sid, kind)`'s media arrives
     /// as [`MEDIA_MAGIC`] binary frames on `channel` — identity once, then
     /// streaming. Replaces the per-frame `AudioFrame`/`VideoFrame` JSON
     /// envelopes for continuous media.
@@ -189,7 +182,18 @@ pub enum BridgeEvent {
         speaker_id: String,
         speaker_name: String,
         track_sid: String,
+        /// The mapped block a video track's frames are written into; absent for audio.
+        block: Option<MappedBlock>,
     },
+
+    /// A video channel's ring of recent low-resolution luma (`continuum-frame-block::luma`): a second, small
+    /// mapped block of the same publication, written a few times a second whether or not a full frame is sent.
+    /// Each entry written is named by a [`MediaKind::VideoLuma`] note on `channel`; the core answers this
+    /// announcement with [`MediaKind::VideoLumaMapped`].
+    LumaRingOpened { channel: u16, ring: LumaRing },
+
+    /// Stop accepting frames from this channel and release its publication.
+    MediaChannelClosed { channel: u16 },
 
     /// Human participant connected to the LiveKit room.
     ParticipantJoined {
@@ -199,10 +203,7 @@ pub enum BridgeEvent {
     },
 
     /// Human participant disconnected from the LiveKit room.
-    ParticipantLeft {
-        call_id: String,
-        identity: String,
-    },
+    ParticipantLeft { call_id: String, identity: String },
 
     /// Agent successfully connected to room.
     AgentConnected {
@@ -219,15 +220,10 @@ pub enum BridgeEvent {
     },
 
     /// STT listener ready for a call.
-    ListenerReady {
-        call_id: String,
-    },
+    ListenerReady { call_id: String },
 
     /// LiveKit room closed/disconnected.
-    RoomDisconnected {
-        call_id: String,
-        reason: String,
-    },
+    RoomDisconnected { call_id: String, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -245,14 +241,10 @@ pub enum BridgeEvent {
     },
 
     /// Room snapshot response.
-    RoomSnapshot {
-        json: String,
-    },
+    RoomSnapshot { json: String },
 
     /// Participant snapshot response.
-    ParticipantSnapshot {
-        json: String,
-    },
+    ParticipantSnapshot { json: String },
 }
 
 // =============================================================================
@@ -292,11 +284,36 @@ pub struct BridgeResponse {
 //   [len: u32 LE] [0xB1] [kind: u8] [channel: u16 LE] [payload…]
 //     kind 1 = AUDIO_PCM:  payload = i16 LE mono PCM at the core rate (16k)
 //     kind 2 = VIDEO_RGBA: payload = [w: u16 LE][h: u16 LE][rgba bytes]
-//     kind 3 = VIDEO_JPEG: payload = [w: u16 LE][h: u16 LE][jpeg bytes]
+//     kind 3 = VIDEO_BLOCK: payload = a frame's fixed header (continuum-frame-block); its planes are in the mapped block
+//     kind 4 = VIDEO_BLOCK_RELEASE: payload = the frame and slot the core gives back (continuum-frame-block)
+//     kind 5 = VIDEO_BLOCK_MAPPED: payload = the binding's generation and whether the core mapped its block
 //
 // Channel id spaces are PER-DIRECTION (each sender assigns its own ids and
 // announces the binding), so no negotiation and no races. Receivers hold a
 // tiny channel→binding map and touch no strings on the frame path.
+
+/// The file a video track's frames live in, named once when the track is bound: the bridge writes planes into
+/// it and the core maps it to read them. `generation` is this binding's; every frame and release carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappedBlock {
+    pub path: String,
+    pub len: u64,
+    pub generation: u32,
+}
+
+/// The file a video track's ring of recent low-resolution luma lives in, and its shape: every entry is
+/// `width` x `height` bytes of Y, tight rows, upright and full range; the ring holds `slots` of them and is
+/// written about `per_second` times a second, so it spans about `slots / per_second` seconds. The file's length
+/// is each side's own layout of this shape (`continuum_frame::LumaLayout`). `generation` is this binding's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LumaRing {
+    pub path: String,
+    pub generation: u32,
+    pub width: u16,
+    pub height: u16,
+    pub slots: u16,
+    pub per_second: u8,
+}
 
 /// First byte of a binary media frame. JSON frames start with `{` (0x7B).
 pub const MEDIA_MAGIC: u8 = 0xB1;
@@ -307,7 +324,17 @@ pub const MEDIA_MAGIC: u8 = 0xB1;
 pub enum MediaKind {
     AudioPcm = 1,
     VideoRgba = 2,
-    VideoJpeg = 3,
+    /// A frame whose planes the bridge wrote into the track's mapped block (`continuum-frame-block`).
+    VideoBlock = 3,
+    /// The core's last reader of a block frame is done; its slot may be written again (`continuum-frame-block`).
+    VideoBlockRelease = 4,
+    /// The core's answer to a video track's block announcement: it mapped the block, or could not. Until this
+    /// arrives the bridge keeps the block's file name; after it, the name is not needed (`continuum-frame-block`).
+    VideoBlockMapped = 5,
+    /// The bridge wrote one entry of the channel's luma ring: which slot, which capture. No pixels.
+    VideoLuma = 6,
+    /// The core's answer to a luma ring's announcement, as [`Self::VideoBlockMapped`] is to a block's.
+    VideoLumaMapped = 7,
 }
 
 impl MediaKind {
@@ -315,7 +342,11 @@ impl MediaKind {
         match b {
             1 => Some(Self::AudioPcm),
             2 => Some(Self::VideoRgba),
-            3 => Some(Self::VideoJpeg),
+            3 => Some(Self::VideoBlock),
+            4 => Some(Self::VideoBlockRelease),
+            5 => Some(Self::VideoBlockMapped),
+            6 => Some(Self::VideoLuma),
+            7 => Some(Self::VideoLumaMapped),
             _ => None,
         }
     }
@@ -346,7 +377,7 @@ pub fn parse_media_frame(frame: &[u8]) -> Option<(MediaKind, u16, &[u8])> {
     Some((kind, channel, &frame[4..]))
 }
 
-/// Prepend a `[w][h]` dimension header to a video payload (RGBA or JPEG).
+/// Prepend a `[w][h]` dimension header to an RGBA video payload.
 pub fn encode_video_payload_into(buf: &mut Vec<u8>, width: u16, height: u16, pixels: &[u8]) {
     buf.clear();
     buf.reserve(4 + pixels.len());

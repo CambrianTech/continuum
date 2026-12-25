@@ -17,14 +17,25 @@ pub(super) const OWNED: &[&str] = &[
         // Owner: CitizenWorkspacePool — dormant, non-resident WORKSPACES only, and
         // only after complete verified preservation. Memory is never evicted.
         "citizens",
-        // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
-        "worktrees",
+        // Owner: continuum-capture's CapturesPool over this class (registered in pressure_broker_wiring), closed
+        // generations oldest first, never one an open log appends to. The decision logs are evidence a decider is judged
+        // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
+        // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
+        "decisions",
+        // Owner: continuum-capture's CapturesPool over this class (registered in pressure_broker_wiring), the same rule
+        // as a mind's prompt captures: closed generations oldest first, never one an open log appends to. A driver's
+        // session is cold after a restart by contract (its capability dies with the gateway process), so nothing here
+        // is owed to a later call.
+        "external-captures",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
         // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,
         // 2026-11-24, while relief wanted 74 GB and freed 67 KB).
         "airc-worktrees",
         "genome-models",
         "logs",
+        // Owner: the `module-logs` FilesystemTierPool (pressure_broker_wiring), oldest first, through
+        // `logger::evict_unless_open`: a log this process is writing is never deleted.
+        "module-logs",
         "probes",
         // Owner: perception::eye_reaper. A profile whose browser is gone is dead
         // weight the instant the browser dies, so eviction is not age-based — the
@@ -49,6 +60,11 @@ pub(super) const OWNED: &[&str] = &[
 
 /// Classes whose eviction is deferred, each with the reason and the task that owns it.
 pub(super) const DEFERRED: &[(&str, &str)] = &[
+    // Hand-made development worktrees. No pool takes anything from them: a path, an idle timestamp and a
+    // `.gitignore` line are not a record of who owns a directory or whether it can be made again (Codex on #6533:
+    // an ignored `.private/` of notes, a resident's `.airc/` in her card checkout). Card 8f4d85b9 owns it: a
+    // lifecycle owner that creates a disposable worktree with a custody record and is its only remover.
+    ("worktrees", "card 8f4d85b9: a worktree lifecycle owner with a custody record; until then nothing is evicted"),
         // CONTINUUM-ENGINE 4.16 (restore is the norm). Deferred, not owned: a mind's file is her
         // only copy across a restart, so no age- or size-based pool may delete it (Codex on
         // 2990b44831). Its owner is the persona engine's manifest: one generation per mind,
@@ -56,13 +72,21 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         (
             "persona-blocks",
             "persona engine manifest (continuum-engine persona_scheduler::preserve): remove the files \
-             of minds the published manifest does not name; never a file the manifest names",
+             of minds the published manifest does not name; never a file the manifest names. What lasts \
+             only one process (live KV, a seat's optimizer block) is under live/<instance>, reclaimed with \
+             an instance whose lease no running core holds",
         ),
         // Registered by card 75dd8bfe. Each writer now bounds its own files per persona
         // (prompt captures: two 64 MiB segments; workspace traces: 2 x MAX_LOG_BYTES), but
         // the class total scales with persona count, so the broker needs an owner it can
         // lower. Deferred, not owned, until that pool exists: a live sink's file must
         // never be deleted beneath it.
+        (
+            "evidence",
+            "fable, PR of fable/boards-on-sage: weighed, not evicted: a finding's only receipts, several agents', kept by \
+             hand. Its owner needs each folder's agent and the card it proves, then evicts what a closed card no longer \
+             needs; never a blind oldest-first",
+        ),
         (
             "fixtures",
             "6fc44bda: FixturesPool — evict rotated capture generations (*.jsonl.1, \
@@ -134,13 +158,6 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "a5d4c876/#155: age-based sweep — every run is a re-creatable measurement \
              (expert-activation traces, coverage curves); the K3 predictor memories hold \
              the conclusions. Owner when built: a capped appender like the log pool",
-        ),
-        (
-            "eval-captures",
-            "#155: age-based sweep — every file is a re-creatable diagnostic (kv-diag \
-             snapshots); writers are \
-             opt-in and quiet by default, so the class grows only while an operator is \
-             actively hunting. Owner when built: a capped appender like the log pool",
         ),
         // Measured 2026-09-06 (M5, the day the disk hit zero): 33 workspace copies of the
         // repo (12 resident citizens, 21 dormant), 7–20 GB EACH, none of it hers: a 7.6 GB
@@ -254,18 +271,25 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         (
             "state",
             "8a983e31: the decode knee, prefill rate and lane footprint files still written here \
-             by hand move onto the saved-state contract with their observers (controller card); \
-             bf0574a4: each kind's pre-envelope upgrade (adopt_bare) is removed once no node \
-             reports state.load.upgraded over a deploy cycle. Bounded meanwhile by one file per key",
+             by hand move onto the saved-state contract with their observers (controller card). \
+             Bounded meanwhile by one file per key",
         ),
         (
             "training-demand",
-            "bf0574a4: the pre-envelope upgrade leaves once no node reports state.load.upgraded \
-             over a deploy cycle; bounded by one file per persona with parked examples",
+            "bounded by one file per persona with parked examples",
         ),
         (
             "training-rate",
-            "bf0574a4: one file per node, one row per (base, chunk) ever trained; nothing to \
-             evict, only the upgrade seam to retire",
+            "one file per node, one row per (base, chunk) ever trained; nothing to evict",
+        ),
+        // The deploy consumer's detached worktree at `<home>/cache/deploy-checkout`: ONE fixed path,
+        // refreshed in place. A tip change removes the stale tree (`git worktree remove --force`)
+        // before recreating it at the new tip, so nothing accumulates to sweep; re-creatable by
+        // construction if pressure ever clears this class (the consumer rebuilds it on its next pass).
+        (
+            "deploy-checkout",
+            "31ac055d: one fixed worktree path refreshed in place — a tip change removes the stale \
+             tree before recreating it, so no accumulation exists and no sweep is owed; re-creatable \
+             by construction if pressure ever clears this class",
         ),
 ];

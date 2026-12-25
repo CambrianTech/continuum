@@ -11,7 +11,7 @@
 //!
 //! Pure comparison plus one small per-persona record of the previous request's messages.
 
-use continuum_engine::ai::types::TextGenerationRequest;
+use continuum_engine::ai::types::{RequestId, TextGenerationRequest};
 use std::sync::LazyLock;
 
 /// A request as the prefix comparison reads it: the system prompt, then each message
@@ -95,7 +95,7 @@ fn fingerprint(req: &TextGenerationRequest) -> Vec<String> {
 }
 
 /// The request in flight per persona, staged before it is sent: its id and fingerprint.
-static PENDING: LazyLock<dashmap::DashMap<uuid::Uuid, (String, Vec<String>)>> = LazyLock::new(dashmap::DashMap::new);
+static PENDING: LazyLock<dashmap::DashMap<uuid::Uuid, (RequestId, Vec<String>)>> = LazyLock::new(dashmap::DashMap::new);
 
 /// The persona's last request that the engine ANSWERED WITH TIMINGS: its fingerprint and the
 /// engine's own token count for it (`cache_n + prompt_n`). Committed only on such an answer,
@@ -171,8 +171,8 @@ pub(crate) fn split_reuse(extends_previous: bool, previous_prompt_tokens: Option
 /// Stage the request about to be sent. An earlier request of this persona that never settled
 /// (it failed, or returned without timings) leaves the engine's slot state unknown, so the
 /// committed record is dropped and this request's split says nothing.
-pub fn stage_reuse(persona: uuid::Uuid, request_id: &str, req: &TextGenerationRequest) {
-    if PENDING.insert(persona, (request_id.to_string(), fingerprint(req))).is_some() {
+pub fn stage_reuse(persona: uuid::Uuid, request_id: RequestId, req: &TextGenerationRequest) {
+    if PENDING.insert(persona, (request_id, fingerprint(req))).is_some() {
         COMMITTED.remove(&persona);
     }
 }
@@ -180,10 +180,10 @@ pub fn stage_reuse(persona: uuid::Uuid, request_id: &str, req: &TextGenerationRe
 /// Settle the request once it completed: `timing` is the engine's `(cache_n, prompt_n)`, or
 /// `None` for a failure or a provider without timings. Probes the split, then commits this
 /// request as the one the next is compared with, only when the engine answered with timings.
-pub fn settle_reuse(persona: uuid::Uuid, request_id: &str, timing: Option<(u32, u32)>) {
+pub fn settle_reuse(persona: uuid::Uuid, request_id: RequestId, timing: Option<(u32, u32)>) {
     // Only THIS request's staging is taken: a late completion of an older request must not
     // erase a newer one staged since (Codex on #4487).
-    let Some((_, (_, now))) = PENDING.remove_if(&persona, |_, (staged_id, _)| staged_id == request_id) else {
+    let Some((_, (_, now))) = PENDING.remove_if(&persona, |_, (staged_id, _)| *staged_id == request_id) else {
         return;
     };
     let Some((cached, prefill)) = timing else {
@@ -195,7 +195,7 @@ pub fn settle_reuse(persona: uuid::Uuid, request_id: &str, timing: Option<(u32, 
         Some(ReuseSplit::Candidate { reusable, cached, gap }) => continuum_base::probe!(
             class = "delib.prompt.reuse_split",
             persona = %persona,
-            request = request_id,
+            request = %request_id,
             kind = "candidate",
             reusable = u64::from(reusable),
             cached = u64::from(cached),
@@ -211,7 +211,7 @@ pub fn settle_reuse(persona: uuid::Uuid, request_id: &str, timing: Option<(u32, 
             continuum_base::probe!(
                 class = "delib.prompt.reuse_split",
                 persona = %persona,
-                request = request_id,
+                request = %request_id,
                 kind = "prompt_changed",
                 cached = u64::from(cached),
                 prefill = u64::from(prefill),
@@ -292,20 +292,21 @@ mod tests {
         // a timed A, an untimed B, then C: C must not be compared with A's token count
         let persona = uuid::Uuid::new_v4();
         let req = |text: &str| {
-            let mut r = TextGenerationRequest::default();
+            let mut r = TextGenerationRequest::mint(Vec::new());
             r.messages = vec![continuum_engine::ai::types::ChatMessage::text("user", text)];
             r
         };
-        stage_reuse(persona, "a", &req("one"));
-        settle_reuse(persona, "a", Some((0, 100)));
+        let (a, b, c, d) = (RequestId::mint(), RequestId::mint(), RequestId::mint(), RequestId::mint());
+        stage_reuse(persona, a, &req("one"));
+        settle_reuse(persona, a, Some((0, 100)));
         assert!(COMMITTED.contains_key(&persona), "an answered request is committed");
-        stage_reuse(persona, "b", &req("two"));
-        settle_reuse(persona, "b", None);
+        stage_reuse(persona, b, &req("two"));
+        settle_reuse(persona, b, None);
         assert!(!COMMITTED.contains_key(&persona), "an untimed attempt drops the record");
-        stage_reuse(persona, "c", &req("three"));
-        stage_reuse(persona, "d", &req("four"));
+        stage_reuse(persona, c, &req("three"));
+        stage_reuse(persona, d, &req("four"));
         assert!(!COMMITTED.contains_key(&persona), "a request that never settled leaves nothing to compare");
-        settle_reuse(persona, "c", Some((0, 10)));
+        settle_reuse(persona, c, Some((0, 10)));
         assert!(PENDING.contains_key(&persona), "a late completion of c must not erase d, staged since");
     }
 
@@ -333,7 +334,7 @@ mod tests {
     #[test]
     fn a_changed_tool_surface_is_a_prompt_change_at_the_system_turn() {
         use continuum_engine::ai::types::{ChatMessage, NativeToolSpec};
-        let mut a = TextGenerationRequest::default();
+        let mut a = TextGenerationRequest::mint(Vec::new());
         a.system_prompt = Some("you are Kimi".into());
         a.messages = vec![ChatMessage::text("user", "fix the bug")];
         let mut b = a.clone();

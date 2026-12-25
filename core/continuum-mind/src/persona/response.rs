@@ -203,6 +203,7 @@ pub fn build_messages_with_media(
             role: m.role,
             content: MessageContent::Text(m.content),
             name: None,
+            generated: None,
         })
         .collect();
 

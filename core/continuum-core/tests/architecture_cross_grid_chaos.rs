@@ -159,12 +159,13 @@ fn build_text_request() -> TextGenerationRequest {
             role: "user".to_string(),
             content: MessageContent::Text("ping into the void".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: Some("chaos test — silent peer".to_string()),
         model: Some("nonexistent-but-routable".to_string()),
         temperature: Some(0.7),
         max_tokens: Some(16),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     }
 }
 
@@ -326,13 +327,14 @@ async fn transport_remains_callable_after_peer_timeout() {
             estimated_cost: None,
         },
         response_time_ms: 1,
-        request_id: "chaos-recovery-req".to_string(),
+        request_id: continuum_engine::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         routing: None,
         error: None,
         reasoning: None,
         timing: None,
+        generated: None,
     };
 
     let subscribed_reply = Arc::new(Notify::new());

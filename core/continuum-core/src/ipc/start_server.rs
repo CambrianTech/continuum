@@ -17,7 +17,7 @@ mod foundation_modules;
 mod inference_modules;
 mod listeners;
 mod live_call;
-mod memory_guard;
+mod rss_peak;
 mod model_registry_boot;
 mod persona_host_reconciler;
 mod persona_hosting;
@@ -106,9 +106,7 @@ pub fn start_server(
     // The trainer resolves every submission's base on the same live catalog `models/*` mutates, so a
     // model pulled after boot is learnable at once (card 2948758f).
     let trainer_models = Arc::clone(&model_catalog);
-    let cognition_modules::CognitionHandles {
-        channel_registries,
-    } = cognition_modules::register_cognition_and_memory_modules(
+    cognition_modules::register_cognition_and_memory_modules(
         &runtime,
         &gpu_manager,
         &memory_manager,
@@ -211,15 +209,6 @@ pub fn start_server(
         // failed. Reaching here means `--mode=inference-only` — the
         // operator explicitly opted into degraded operation. Single
         // info-level line tells them what's missing without scaring.
-        tracing::info!(
-            mode = boot_mode.label(),
-            discovery_kind = discovery.kind(),
-            "PersonaInstanceManagerModule not registered (--mode=inference-only, AIRC \
-             discovery {}). Substrate continues for inference / embedding / forge / \
-             cargo / code. Resolve AIRC and re-launch in --mode=full-citizen to host \
-             personas.",
-            discovery.kind()
-        );
     }
 
     rehome_reconciler::spawn_rehome_reconciler(&rt_handle, &serving_daemon);
@@ -278,7 +267,6 @@ pub fn start_server(
         rt_handle,
         memory_manager,
         runtime,
-        channel_registries,
         call_plane.voice_service,
         audio_pool,
         file_engines,
@@ -288,7 +276,6 @@ pub fn start_server(
         Arc::clone(&executor),
     ));
 
-    log_info!("ipc", "server", "IPC server ready");
 
     // A second, TCP ingress only where the primary endpoint is not already TCP.
     if !continuum_host::core_ipc::PRIMARY_IS_TCP {
@@ -304,7 +291,7 @@ pub fn start_server(
         &persona_bootstrap_room_name,
     )
     .map_err(std::io::Error::other)?;
-    memory_guard::spawn_memory_guard(&state);
+    rss_peak::spawn_rss_peak(&state, &pressure_monitor);
 
     accept_loop::serve_connections(state, listener)
 }

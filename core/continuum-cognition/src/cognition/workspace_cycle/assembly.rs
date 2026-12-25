@@ -44,10 +44,11 @@ impl WorkspaceCycle {
             .fetch_add(u64::from(m.prefill_tokens), Ordering::Relaxed)
             + u64::from(m.prefill_tokens);
         let lifetime = cached + prefill;
-        // The hour's prefix reuse, on the citizen-health line (card c119ace7): the same
-        // two numbers, folded once here — the one writer — so the receipt a human reads
-        // in the org room carries "prefix reuse NN%" without a probe query.
-        crate::cognition::health_ledger::note_generation(m.cached_tokens, m.prefill_tokens);
+        // the same split, per turn, for the prefill knee's median (card e370a673); the hour's prefix reuse is the run's
+        // account (engine/turn), never a second counter here
+        if m.cached_tokens > 0 || m.prefill_tokens > 0 {
+            continuum_engine::inference::prefill_knee::note_turn(m.cached_tokens, m.prefill_tokens);
+        }
         continuum_base::probe!(
             class = "serving.kv.reuse",
             turn_cached = m.cached_tokens,
@@ -276,12 +277,31 @@ impl WorkspaceCycle {
         self.genome.page_in(Arc::default());
     }
 
-    /// Her genes for this turn, composed from `need` (what her mind is on) and proposed: applied
-    /// now when it is what her blocks hold or she holds none, else held until her view's next start
-    /// (`genome_slot`). The one turn-site seam: every turn that runs her mind calls this. An
-    /// unreadable genome proposes nothing and she keeps the genes she has.
-    pub async fn compose_genes(&self, persona: Uuid, agent_name: &str, need: &str) {
-        let Some(composed) = crate::genome::composer::compose(persona, need).await else {
+    /// What this turn asks of her genes: chosen by the line her mind is on, or kept when nothing was said. The one
+    /// turn-site seam: every turn that runs her mind calls this, and her turn's first tick answers it
+    /// ([`Self::compose_genes`]).
+    pub fn ask_genes(&self, asked: super::super::genome_slot::Asked) {
+        self.genome.ask(asked);
+    }
+
+    /// Her genes for the turn that asked ([`Self::ask_genes`]; a tick no turn site asked changes nothing), for her
+    /// activity in `activity_room`, whose stream this turn continues. Chosen by a line, they are composed and
+    /// proposed: applied now when that is what the stream's blocks hold or they hold none, else held until her
+    /// view's next start (`genome_slot`). Kept, her request carries what those blocks hold, so a turn in one
+    /// activity never carries another's genes to blocks the engine would then clear. An unreadable genome
+    /// proposes nothing and she keeps the genes she has.
+    pub(super) async fn compose_genes(&self, activity_room: Uuid) {
+        use super::super::genome_slot::Asked;
+        let (Some(asked), Some(body)) = (self.genome.asked(), self.acting()) else {
+            return;
+        };
+        let blocks = continuum_base::mind_room::Stream::of(body.persona_id, activity_room);
+        let line = match asked {
+            Asked::By(line) => line,
+            Asked::Kept => return self.genome.keep(crate::genome::composer::held(blocks).await),
+        };
+        let agent_name = &body.persona_name;
+        let Some(composed) = crate::genome::composer::compose(blocks, &line).await else {
             return;
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
@@ -479,11 +499,8 @@ impl WorkspaceCycle {
             .await
     }
 
-    /// The live persona path passes `attention`/`self_initiated` here so the
-    /// deliberation faculty's system prompt reflects whether a question was put
-    /// TO her (suppress the silence escape) and whether this is her own
-    /// heartbeat. The room rides ON the burst — one statement of the activity,
-    /// no separate parameter to drift from the rendered header (#425).
+    /// The live persona path passes `attention` here: the turn's lane priority. The room rides
+    /// ON the burst — one statement of the activity, no separate parameter to drift from the rendered header (#425).
     pub async fn run_framed(&self, burst: Burst, framing: TurnFraming) -> Workspace {
         // Fresh-context default: a bare framed tick is a fresh ask (fuller
         // grounding). The act→observe driver calls [`run_situated`] with

@@ -29,3 +29,32 @@ pub(super) fn footprint(pid: u32) -> Option<u64> {
     let swap = kib("VmSwap:").unwrap_or(0); // unwrap_or: a status with no VmSwap line has nothing swapped
     Some((anon + swap) * 1024)
 }
+
+/// `/proc/<pid>/smaps`: each mapping's header (`start-end perms offset major:minor inode path`, the
+/// device in hex) followed by its `Rss:` in KiB. A mapping with inode 0 is anonymous. The device is
+/// encoded as `st_dev` is (`makedev`), so the key equals `MetadataExt::dev`.
+pub(super) fn mapped(pid: u32) -> Option<Vec<(super::FileIdentity, u64)>> {
+    let smaps = std::fs::read_to_string(format!("/proc/{pid}/smaps")).ok()?;
+    let mut files = Vec::new();
+    let mut current: Option<super::FileIdentity> = None;
+    for line in smaps.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(first) = fields.next() else { continue };
+        if first.contains('-') && !first.ends_with(':') {
+            // a header: perms, offset, then the device and the inode
+            let device = fields.nth(2)?;
+            let inode: u64 = fields.next()?.parse().ok()?;
+            let (major, minor) = device.split_once(':')?;
+            let (major, minor) = (u32::from_str_radix(major, 16).ok()?, u32::from_str_radix(minor, 16).ok()?);
+            current = (inode != 0).then_some(super::FileIdentity { volume: libc::makedev(major, minor), index: inode });
+        } else if first == "Rss:" {
+            if let Some(file) = current {
+                let kib: u64 = fields.next()?.parse().ok()?;
+                if kib != 0 {
+                    files.push((file, kib * 1024));
+                }
+            }
+        }
+    }
+    Some(files)
+}

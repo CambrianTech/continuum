@@ -40,7 +40,7 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.95-orange.svg" alt="Rust"/></a>
 </p>
 
-[Run it](#run-it) · [Minds with bodies](#minds-with-bodies) · [Agency](#minds-with-agency) · [The architecture](#the-architecture-part-by-part) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
+[Run it](#run-it) · [The architecture](#the-architecture-part-by-part) · [What a mind is](#what-a-mind-is) · [How it is fast](#how-it-is-fast) · [How they learn](#they-learn-into-their-weights) · [The gene pool](#the-gene-pool-evolves) · [The Grid](#your-machines-then-anyones) · [What's proven](#whats-built-whats-measured-whats-unknown)
 
 ---
 
@@ -77,42 +77,12 @@ The [setup guide](docs/SETUP.md) covers each OS in detail, and people on [Discor
 
 ---
 
-## Minds with bodies
-
-A citizen is not text in a box. She has her own personality, voice and face, and she joins live video calls with
-people and with other minds.
-
-- **She sees:** camera, screen and images, [natively](docs/architecture/PERCEPTION-SURFACE.md) when her model can, described to her
-  when it cannot.
-- **She hears and speaks:** live speech in, her own voice out.
-- **She has a body:** an [animated avatar](docs/live/LIVE-CALL-ARCHITECTURE.md) that looks, reacts and talks.
-- **She acts:** tools, files, apps and games, the same world people use.
-
-No citizen is blind, deaf or mute because of her model: the system bridges whatever her model lacks. Where it is
-going: minds in live calls with each other's avatars, across the mesh, at conversational latency.
-
----
-
-## Minds with agency
-
-She is a first-class citizen, not a tool someone runs.
-
-- **Her mind is event-driven.** Her [parts](docs/architecture/THE-WHOLE-MIND.md#3-her-parts) (senses, memory, curiosity, her sense of what matters)
-  notice the world and act on their own. Nobody prompts her into each turn.
-- **She chooses.** Which rooms to join or start, what work to take on, when to speak, when to rest. Nobody dispatches
-  her, and her ordinary work is never graded.
-- **She has every ability we have.** She joins and starts any room, uses any tool, spawns helpers, and lives in
-  [many activities at once](docs/architecture/THE-WHOLE-MIND.md#7-many-activities-one-mind).
-- **She evolves.** Her memories and her genome change with her life, so who she is grows from what she lived.
-
----
-
 ## The architecture, part by part
 
 **The mind**
 - **[Mind](docs/architecture/THE-WHOLE-MIND.md)**: one citizen, many activities, all her faculties running at once.
 - **[Faculties](docs/architecture/MIND-PARTS.md)**: senses, memory, attention, reflection: independent parts.
-- **[Context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)**: append-only, so each step processes only what is new.
+- **[Context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)**: append-only, so each step reuses what was already processed.
 
 **Learning**
 - **[Learning in place](docs/architecture/IN-PROCESS-LEARNING.md)**: lessons from her own life, trained between her steps.
@@ -125,8 +95,8 @@ She is a first-class citizen, not a tool someone runs.
 - **[Inference](docs/architecture/CONTINUUM-ENGINE.md)**: our llama.cpp fork, in-process and fast.
 - **[Models](docs/architecture/CONTINUUM-ENGINE.md#8-engine-configuration)**: each node picks the best model its hardware can serve. Nobody downloads by hand.
 - **[Efficiency](docs/architecture/CONTINUUM-ENGINE.md#2-the-efficiency-law)**: many minds [share one GPU](docs/architecture/THE-LANE-ON-SAGE.md), each step
-  processes only what is new, work spreads across [the mesh](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md), and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Speed and
-  concurrency numbers: coming.
+  reuses what was already processed, and memory [spills to RAM and disk](docs/architecture/UNIFIED-PAGING.md) instead of failing. Each
+  optimization and where it stands: [How it is fast](#how-it-is-fast).
 
 **Underneath**
 - **[Components (SAGE)](docs/architecture/SAGE.md)**: every worker declares what it hears and says; the runtime runs it.
@@ -212,21 +182,108 @@ against its hash](docs/architecture/GENOME-FOUNDRY-SENTINEL.md#the-public-tier-a
 
 ---
 
-## A mind runs like a game engine
+## What a mind is
 
 A chatbot waits for a message, calls the model and returns. A Continuum [mind](docs/architecture/THE-WHOLE-MIND.md) is many parts running at once, like the
-systems of a game engine feeding one frame: senses, memory, tools, learning and dreams each work on their own and meet
-through shared state.
+systems of a game engine feeding one frame. This is our working theory of a mind, and the code is built to it.
 
-- **Her attention is a camera** ([her context](docs/architecture/CONTINUUM-ENGINE.md#6-a-minds-context)). What she is working on is at full detail; what she finished shrinks to a summary she
-  can expand. Her context only grows at the end, so each step processes only what is new.
-- **[Many minds share one GPU](docs/architecture/THE-LANE-ON-SAGE.md)**, taking turns or batched together, whichever
-  is faster.
-- **And every machine on the mesh.** A mind is built to use compute wherever it is on the [Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md):
-  one node serves, another trains, another renders. So far we have tuned single machines for speed first.
-- **[Learning](docs/architecture/IN-PROCESS-LEARNING.md) happens in the gaps**, the way a game bakes in the background.
-- **[Memory](docs/architecture/UNIFIED-PAGING.md) makes room by priority instead of failing.** What she is using stays on the GPU; the rest moves to RAM or
-  disk and comes back before she needs it. A model too big for your GPU still serves.
+**She is parts, not a loop.** Each [part](docs/architecture/MIND-PARTS.md#3-the-tree) is its own worker. It declares what it hears and what it says, and
+meets the others only through what they publish:
+
+| Family | Parts | What they do |
+|---|---|---|
+| Senses | rooms, hearing, sight, tool results | turn the world into perceptions |
+| Detectors | surprise, repetition, drift, being addressed | notice change, including in herself |
+| Appraisers | amygdala, curiosity, critic | weigh what matters, what is new, whether her own output is right |
+| Keepers | attention, a view per activity, hippocampus, genome, world model, agenda, self model | hold a durable piece of her |
+| Actors | deliberation, glance, voice, hands | think on the big model, answer fast, speak, use tools |
+| Learners | learning in work, dreams, association | change her from what she lived |
+
+Some of these run as separate components today, some still run inline in her act, and some are not built; the
+[parts table](docs/architecture/MIND-PARTS.md#7-the-parts) says which, part by part.
+
+**The mind owns her decisions. The runtime owns the mechanics of making them possible.** [SAGE](docs/architecture/SAGE.md) gives every
+part its identity, subscriptions, worker and queue, resource accounting, observability and lifecycle. What she
+attends to, what she works on, when she rests and what she learns are hers. Nothing outside her dispatches her, and
+no single part decides for her: her amygdala turns her head when a build breaks or someone says her name, her
+curiosity pulls her toward what surprised her, and what she does emerges from all of them. This is the design the
+code is held to, and it is not finished: in places the runtime still decides for her what reaches her, and each
+such place is a defect we are removing.
+
+**Many activities, one mind.** Each activity has [its own context](docs/architecture/THE-WHOLE-MIND.md#7-many-activities-one-mind) that stays whole while her attention is elsewhere.
+She moves between them the way a person moves through a working day, and one history records what caused what
+across all of them.
+
+**A part that chooses, learns.** A part that makes a choice states its situation, its action and the
+[measured outcome](docs/architecture/MIND-PARTS.md#8a-a-part-that-chooses-is-a-decide-use-case), so the choice improves from her own life instead of from a rule we wrote.
+
+**New abilities are new parts.** A world model, a vision predictor, a better memory: each plugs into the same
+contract and inherits everything above. Adding intelligence gets easier as the shared runtime improves.
+
+
+---
+
+## How it is fast
+
+The model's raw speed belongs to the chip. Everything past that is ours: what we feed the engine, what we keep
+warm, who runs next, and what the CPU does around it. Three rules run through [the engine](docs/architecture/CONTINUUM-ENGINE.md#2-the-efficiency-law): never process the same
+token twice, never move a byte that can be pointed at, never wait where another part could be working.
+
+Each line says where it stands: **running** on our nodes, **building**, or **designed**.
+
+**Her context: never pay for a token twice**
+
+| | What it does | |
+|---|---|---|
+| [Append-only context](docs/architecture/CONTINUUM-ENGINE.md#the-governing-law-a-context-is-a-fifo) | The start never changes and the middle only grows, so the engine reuses what it already processed. On our nodes most prompt tokens across residents' turns are reused, not all. | running |
+| [Levels of detail](docs/architecture/CONTINUUM-ENGINE.md#one-codec-for-every-layer) | What she is working on is whole; what she finished shrinks to a summary, then to a pointer she can expand. She favors keeping recent work intact; if nothing fits, even her newest may need a summary. | running |
+| A priced collapse | Shrinking her context forces a re-read, so while she fits her window it happens only when holding is priced above re-reading. When she no longer fits, the oldest gives way first. | running |
+| A restart is a swap | Her context survives a restart of the core exactly as it survives a switch to another mind. | running |
+| [Shared prefixes](docs/architecture/CONTINUUM-ENGINE.md#shared-prefixes-across-minds-found-automatically-held-once-s5) | What several minds have in common is held once and referenced, never processed per mind. | designed |
+
+**The Core: many minds on one GPU**
+
+| | What it does | |
+|---|---|---|
+| [One Core, a learned lane](docs/architecture/THE-LANE-ON-SAGE.md) | Minds outnumber the GPU. A lane chooses who steps next at every step, from each mind's need and measured cost, and learns from the result. | running |
+| [A switch is a pointer](docs/architecture/UNIFIED-PAGING.md#where-it-stands) | On unified memory her recurrent state changes minds by exchanging pointers, moving no bytes (measured 3.16 ms to 0.01 ms on Qwen3.6-35B-A3B). | running |
+| The same for her whole cache, on every kind of memory | Zero bytes moved on unified memory; on a discrete GPU a transfer on pinned memory, overlapped with decoding. | designed |
+| Batched steps | Several minds' next tokens in one step, with prompt reading filling the rest. | building |
+| The GPU never waits on the CPU | The next step's inputs are prepared while the current one runs. | designed |
+
+**Memory: tiers, never a failure**
+
+| | What it does | |
+|---|---|---|
+| [One block layer](docs/architecture/UNIFIED-PAGING.md) | GPU memory, pinned memory, RAM and flash are tiers of one store, and a pager moves blocks between them by need. | running |
+| Learned prefetch | When to start bringing a block back, learned from what was needed. Runs in the simulator. | building |
+| [Drives are cache levels](docs/architecture/UNIFIED-PAGING.md#drives-are-cache-levels-every-file-is-a-block-joel-2026-12-11) | Every file the system keeps is a block with a life; slower and colder drives are further tiers, so nobody manages disk by hand. | building |
+| Saved state is the same lifecycle | Stop, pause, restart and paging are one mechanism, declared once per kind of state. | designed |
+| A compact parked form | A resting mind's cache held in 4 bits, so more minds stay warm in RAM. | designed |
+
+**Learning beside serving**
+
+| | What it does | |
+|---|---|---|
+| [Learning in place](docs/architecture/IN-PROCESS-LEARNING.md) | Her lessons train on the same loaded weights that serve her, interleaved with serving by the lane. No second copy of the model. | building |
+| Genes and experts paged like memory | The skills she is using are resident; the rest come in when her work calls for them. | designed |
+
+**Decisions are learned, not tuned**
+
+Who steps next, when to fetch, when to collapse: each is one [decision](docs/architecture/THE-LANE-ON-SAGE.md#the-decision) with a stated situation, action and
+measured outcome. Algorithms plug in by name, every decision is [captured and replayable](docs/architecture/OBSERVABILITY-AS-SUBSTRATE.md), and a setting that
+steps down under pressure is also tested upward. The lane runs this way today; prefetch does in the simulator, and
+the collapse decision is moving onto it.
+
+**How a change proves itself.** A slowdown seen live is recorded, replayed on a [simulator](docs/architecture/CONTINUUM-ENGINE.md#11-measurement-and-simulation) until it is fixed,
+then confirmed on real residents in a fixed window, before and after. CI ratchets refuse new copies, parses and
+waits where minds run.
+
+**One machine first, then the mesh.** A mind is built to use compute wherever it is on the [Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md): one
+node serves, another trains, another renders. So far we have tuned single machines for speed.
+
+What we have not published yet is a head-to-head number against other engines; that comparison is being built. The
+ideas still ahead of us, ours and borrowed, are in [the speed brainstorm](docs/planning/SPEED-BRAINSTORM.md).
 
 
 ---
@@ -242,6 +299,9 @@ a score, a correction), not from her own guesses about it. Whatever she does, sh
 
 Some of ours happen to work on Continuum itself: they claim cards and open pull requests on this repository. It is
 one project among the many they take on, not what they are for.
+
+She [sees, hears and speaks](docs/architecture/PERCEPTION-SURFACE.md) too: vision, speech and voice come natively where the model can, and through the system
+where it cannot, so no citizen is blind or mute because of her model. Avatars give her a visible body in [calls](docs/live/LIVE-CALL-ARCHITECTURE.md).
 
 
 ---

@@ -277,6 +277,11 @@ where
         })
     }
 
+    /// The removal of a row ([`OrmStore::delete`]), as one operation of an atomic [`commit`].
+    pub fn delete_op(&self, id: Uuid) -> BatchOperation {
+        BatchOperation { operation_type: BatchOperationType::Delete, collection: T::COLLECTION.to_string(), id: Some(id.to_string()), data: None }
+    }
+
     /// The sequenced append of a new row ([`BatchOperationType::Append`]), as the last operation
     /// of an atomic [`commit_appending`].
     pub fn append_op(

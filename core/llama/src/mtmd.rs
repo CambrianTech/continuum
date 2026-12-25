@@ -13,7 +13,7 @@
 //! Typical use (matching mtmd-cli.cpp):
 //!
 //! ```ignore
-//! let model = Model::load("qwen2-vl-7b.gguf", ModelParams::default())?;
+//! let model = Model::load("qwen2-vl-7b.gguf", ModelParams::all_layers(llama::Purpose::Serves))?;
 //! let mut lctx = model.new_context(ContextParams::default())?;
 //! let mtmd = MtmdContext::from_file("mmproj-qwen2-vl.gguf", &model)?;
 //! let eval = MtmdEvalParams { n_past: llama::Pos::ZERO, n_batch: 512, seq_id: 0, logits_last: true };

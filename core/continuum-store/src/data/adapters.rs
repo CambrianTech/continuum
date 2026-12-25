@@ -5,7 +5,7 @@ impl DataState {
     /// Get or create adapter for the given caller handle.
     ///
     /// Two-step resolution:
-    ///   1. `resolve_handle(handle)` → opaque backend connection string
+    ///   1. `resolve_handle(handle)` → this state's pinned binding for the handle (first resolution wins; card 20b8245a)
     ///   2. Route connection string to concrete adapter (SQLite only). Adapters are cached keyed by connection string so two
     ///      handles resolving to the same backend share one pool.
     pub(crate) async fn get_adapter(
@@ -20,6 +20,7 @@ impl DataState {
         &self,
         handle: &str,
     ) -> Result<(String, Arc<dyn StorageAdapter>), String> {
+        // `resolve_handle` returns this state's binding — pinned at first resolution (cards e29b2b80/b52c14ed); the pin lives in the resolver itself so no site can bypass it (card 20b8245a).
         let connection_string = self.resolve_handle(handle)?;
         let adapter = self.adapter_for_backend(handle, connection_string.clone()).await?;
         Ok((connection_string, adapter))

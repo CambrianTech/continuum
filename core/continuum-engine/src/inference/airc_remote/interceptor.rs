@@ -165,9 +165,9 @@ impl CommandInterceptor for AircInterceptor {
                 // object let the envelope's integer `requestId` land in the request's own
                 // `requestId: String` (measured 2026-09-06, IntelMac's cross-node probe).
                 let text_request: TextGenerationRequest = <crate::runtime::command_envelope::CommandRequest<
-                    TextGenerationRequest,
+                    crate::inference::handle_module::GenerateParams,
                 > as serde::Deserialize>::deserialize(params)
-                .map(|envelope| envelope.params)
+                .map(|envelope| envelope.params.request)
                     .map_err(|e| {
                         format!(
                             "aircPeer '{AIRC_ROUTED_GENERATE}' params aren't a \

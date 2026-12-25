@@ -1,0 +1,18 @@
+[package]
+name = "continuum-frame-block"
+version = "0.1.0"
+edition = "2021"
+description = "One mapped block of frame slots shared by two processes (NATIVE-FRAME-TRANSPORT.md): the producer writes a decoder's planes into a slot once, a fixed header names them, and the consumer reads them where they were written under a lease whose last drop gives the slot back. Owns the header, the slot table and the lease; no decoder, no socket."
+
+[dependencies]
+continuum-frame = { workspace = true }
+continuum-host = { workspace = true }
+thiserror = { workspace = true }
+tempfile = { workspace = true, optional = true } # fixture: the block's temporary directory
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[features]
+# A real block in a temporary directory for tests in this crate's dependents; never in a release.
+test-fixtures = ["dep:tempfile"]

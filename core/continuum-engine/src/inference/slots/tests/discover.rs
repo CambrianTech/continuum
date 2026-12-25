@@ -129,3 +129,18 @@ async fn an_admission_racing_the_ledger_adoption_restores_her_page() -> Result<(
     assert!(Arc::ptr_eq(&second, &pool), "one pool per root");
     Ok(())
 }
+
+// what this catches (CI 2026-12-24, job 159177864588, turn_admission/tests.rs:183 "two lanes reserve no scratch
+// slot"): a fixture asking a two-slot pool at a freshly bound port was served an earlier fixture's larger pool,
+// because the process-wide directory keeps the first pool per root and the OS reuses ports. `fresh_pool` gives a
+// just-bound address its own pool; `ensure_pool` still returns the installed one (a late discovery).
+#[test]
+fn a_fixture_at_a_reused_address_gets_its_own_pool() {
+    let dir = SlotDirectory { endpoints: dashmap::DashMap::new() };
+    let earlier = dir.ensure_pool("http://127.0.0.1:49152", 4);
+    assert!(earlier.scratch_slot().is_some(), "the earlier fixture's pool reserves a scratch slot");
+    assert!(Arc::ptr_eq(&earlier, &dir.ensure_pool("http://127.0.0.1:49152", 2)), "first writer wins: the hazard");
+    let now = dir.fresh_pool("http://127.0.0.1:49152/", 2);
+    assert_eq!((now.n_slots(), now.scratch_slot()), (2, None));
+    assert!(Arc::ptr_eq(&now, &dir.ensure_pool("http://127.0.0.1:49152", 8)), "and it is the installed pool from then on");
+}

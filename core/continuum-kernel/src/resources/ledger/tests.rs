@@ -261,6 +261,32 @@
         assert_eq!(ledger.room_beside_others("serving", ResourceKind::Vram), capacity - 2 * embed_floor, "its own bytes never count against it");
     }
 
+    // what this catches (the M5 on f14fa0611e, 2026-12-25 00:21-00:50Z; `continuum resources/board` at 00:46Z): the
+    // embed lane's context leases refused 450 times in 30 minutes at 0 available, inside the floor its residency
+    // reserves, so recall judged no memory. A seat's workspace lease had taken the law's offer while the host held
+    // 39.8 GB; the host then reached 61.3 GB (minds' contexts resident) and the pool read less than was charged.
+    // Floors first (`place` ledger, room.rs): the lane's lease is granted from what the workspace keeps past its one
+    // row, and a consumer with no floor is still refused.
+    #[test]
+    fn the_embed_floor_is_room_while_a_workspace_holds_past_its_own() {
+        const WORKSPACE: u64 = 10_148_517_624; // resources.grow.offered, 00:20:41Z
+        let (weights, window, context) = (633_205_056, 352_387_328, 83_256_000); // embed.residency.reserved; embed.vram.refused
+        let mut l = ResourceLeaseLedger::new();
+        l.set_capacity(ResourceKind::Vram, 55_662_788_608);
+        l.set_capacity(ResourceKind::Ram, 68_719_476_736);
+        l.set_backing(ResourceKind::Vram, Some(ResourceKind::Ram));
+        l.set_physical_used(ResourceKind::Ram, 39_797_000_000);
+        l.reserve("embed", ResourceKind::Vram, weights + window);
+        l.set_measured("embed", vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: weights, detail: "weights".into() }], obs(1));
+        l.acquire(&req("learning:her:workspace", ResourceKind::Vram, WORKSPACE, ReclaimPolicy::Pinned), "workspace".into(), 0).expect("test: it fits the host at 39.8 GB");
+        l.make_elastic("workspace", Elastic { floor: 2_428_455, want: WORKSPACE, priority: 3 }).expect("test: the lease is held");
+        l.set_physical_used(ResourceKind::Ram, 61_282_000_000);
+        assert_eq!(l.available(ResourceKind::Vram), 0, "fixture: the pool reads less than is charged");
+        assert_eq!(l.available_for("vision", ResourceKind::Vram), 0, "a consumer with no floor is refused");
+        assert_eq!(l.available_for("embed", ResourceKind::Vram), window, "the embed lane's floor is its room");
+        l.acquire(&req("embed", ResourceKind::Vram, context, ReclaimPolicy::Pinned), "context".into(), 0).expect("test: a context inside the floor is leased");
+    }
+
     #[test]
     fn reservation_floor_blocks_grant_and_reclaim_below_it() {
         let mut ledger = ResourceLeaseLedger::new();
@@ -338,10 +364,10 @@
     #[test]
     fn renew_extends_active_rejects_expired() {
         let mut ledger = ResourceLeaseLedger::new();
-        ledger.set_capacity(ResourceKind::Disk, 1_000);
+        ledger.set_capacity(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 1_000);
         ledger
             .acquire(
-                &req("serving", ResourceKind::Disk, 500, ReclaimPolicy::Graceful),
+                &req("serving", ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 500, ReclaimPolicy::Graceful),
                 "d1".into(),
                 0,
             )

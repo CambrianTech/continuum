@@ -2,15 +2,9 @@
 
 use super::*;
 
-/// Slow liveness HEARTBEAT cadence (#175 self-heal): reconcile ticks between decode
-/// smoke-probes of the LIVE lane. The reconcile fast-path trusts the published `ready`
-/// snapshot and never re-probes a child it owns ([`crate::inference::llama_server`] —
-/// "trusted thereafter, no per-tick decode load"), so a Metal-GPU-OOM-POISONED backend —
-/// which answers every control-plane read (`/health`, `/v1/models`, `/props`) with 200
-/// while every `llama_decode` 500s (`kIOGPUCommandBufferCallbackErrorOutOfMemory`) — stays
-/// `ready:true` FOREVER and the persona substrate is bricked until a human reboots. This
-/// heartbeat re-verifies the actual COMPUTE path on a cadence far slower than [`TICK`], so
-/// it costs one tiny generation per minute, not one per tick.
+/// Reconcile ticks between health observations. An in-process lane publishes its own work
+/// and progress. A quiet external process requires a compute check because its control
+/// endpoint can still respond after the device has failed.
 pub(super) const HEALTH_PROBE_EVERY_TICKS: u64 = 12; // 12 × 5s ≈ 60s
 
 /// Consecutive failed heartbeats before the lane is declared WEDGED and flipped
@@ -220,6 +214,28 @@ impl ServingDaemonModule {
                 "sustained real-turn failures (smoke probe may still pass)",
             );
             return None;
+        }
+        // The driver publishes each step and the work it is currently doing. Overrun owns
+        // long steps, wedge_flag owns device faults. Observing neither submits nor seats a turn.
+        use crate::inference::llama_server::Heartbeat;
+        match self.server.heartbeat() {
+            Heartbeat::External => {}
+            Heartbeat::Unpublished => return None,
+            Heartbeat::Published { incarnation, work, progress } => {
+                let now = std::time::Instant::now();
+                continuum_base::probe!(
+                    class = "serving.health.observed",
+                    incarnation = incarnation.get(),
+                    doing = ?work.doing,
+                    last_work = ?progress.map(|step| step.work),
+                    overrun = ?work.longest.map(|_| work.outlasted(now).is_some()),
+                    last_rows = ?progress.map(|step| step.rows.get()),
+                    work_age_ms = ?now.checked_duration_since(work.since).map(|age| age.as_millis()),
+                    progress_age_ms = ?progress.and_then(|step| now.checked_duration_since(step.at)).map(|age| age.as_millis()),
+                    "engine observation from its own work and progress"
+                );
+                return None;
+            }
         }
         // DELIVERY BEATS PROBING. `decode_smoke_ok` is a real multi-token generation through
         // the LIVE slots, so it competes for the same slots as actual work. A lane saturated by
@@ -546,7 +562,7 @@ impl ServingDaemonModule {
             &self.force_relaunch,
             &self.serving_tx,
             self.bus.get(),
-            "a slot reported impossible progress (>1.0)",
+            "the live engine reported it cannot serve (a slot's impossible progress, or its device failed)",
         );
     }
 }

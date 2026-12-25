@@ -91,6 +91,32 @@ pub enum Checks {
     Unknown,
 }
 
+/// Why a revision's checks could not be read at all: never a [`Checks`], so a fault is never taken
+/// for Unknown (wait) or Red (failed), and its caller can match which one it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChecksFault {
+    /// The checkout has no GitHub origin to read the revision from.
+    NoOrigin { checkout: std::path::PathBuf },
+    /// Called outside the async runtime: the reads have nothing to run on.
+    NoRuntime,
+    /// The GitHub budget could not be read for this call (its file, not the network).
+    Budget { args: String, why: std::io::ErrorKind },
+    /// The blocking task that read the checks ended before answering.
+    Task { panicked: bool },
+}
+
+impl std::fmt::Display for ChecksFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoOrigin { checkout } => write!(f, "checkout {} has no github origin", checkout.display()),
+            Self::NoRuntime => f.write_str("revision checks need the async runtime"),
+            Self::Budget { args, why } => write!(f, "the GitHub budget is unreadable for `gh {args}`: {why}"),
+            Self::Task { panicked: true } => f.write_str("the revision-check task panicked"),
+            Self::Task { panicked: false } => f.write_str("the revision-check task was cancelled"),
+        }
+    }
+}
+
 /// The seam between the DECISION (this module) and the ACTION (the supervisor, card
 /// 82af11f5). When [`decide`] returns [`DeployVerdict::Deploy`] the `ServiceModule`
 /// records one of these; the supervisor consumes it and performs the build + swap +
@@ -131,7 +157,7 @@ pub enum DeployVerdict {
     /// A hold is active; carries the reason and whether it is stale (warn).
     Held { reason: String, stale: bool },
     /// A build/reboot is already in flight (a deploy claim blocks). `deployable_tip` is the
-    /// tip that would deploy right now if nothing were in flight (green, clean tree): the
+    /// tip that would deploy right now if nothing were in flight (green checks): the
     /// REQUEST stays current on it while the actuation waits, so a consumer waiting on CI
     /// for a superseded tip can see the request move. (Without this the M5 waited two hours
     /// on a cancelled build while three green tips went by, 2026-10-04.) `None` = the tip is
@@ -143,8 +169,6 @@ pub enum DeployVerdict {
     RefuseRed,
     /// The tip's checks are unknown (source reachable but no verdict) — wait.
     ChecksUnknown,
-    /// The deploy tree has uncommitted changes — the deploy tree is the deploy tree.
-    RefuseDirty,
 }
 
 /// Everything one tick knows, already gathered off the hot path (the `ServiceModule`
@@ -164,14 +188,14 @@ pub struct TickInputs {
     pub checks: Checks,
     pub hold: Option<Hold>,
     pub build_in_flight: bool,
-    pub tree_dirty: bool,
     pub now_ms: u64,
 }
 
 /// The pure decision — the guards of `track-canary.sh`, in the same order, as one
 /// testable function. The order is deliberate: source/liveness before hold before
-/// in-flight before checks before tree, so the probe names the FIRST reason that
-/// applies, and a red tip is refused before a dirty tree is even consulted.
+/// in-flight before checks, so the probe names the FIRST reason that applies. The
+/// main tree's dirt is no longer a guard at all: the consumer builds from its own
+/// worktree, so an operator's edits there protect nothing (review of #6365).
 pub fn decide(inp: &TickInputs) -> DeployVerdict {
     let Some(tip) = inp.tip_sha.as_deref() else {
         return DeployVerdict::SourceUnavailable {
@@ -196,7 +220,7 @@ pub fn decide(inp: &TickInputs) -> DeployVerdict {
         }
     }
     if inp.build_in_flight {
-        let deployable = matches!(inp.checks, Checks::Green) && !inp.tree_dirty;
+        let deployable = matches!(inp.checks, Checks::Green);
         return DeployVerdict::BuildInFlight {
             deployable_tip: deployable.then(|| tip.to_string()),
         };
@@ -206,9 +230,6 @@ pub fn decide(inp: &TickInputs) -> DeployVerdict {
         Checks::Red => return DeployVerdict::RefuseRed,
         Checks::Unknown => return DeployVerdict::ChecksUnknown,
         Checks::Green => {}
-    }
-    if inp.tree_dirty {
-        return DeployVerdict::RefuseDirty;
     }
     DeployVerdict::Deploy {
         tip_sha: tip.to_string(),
@@ -392,15 +413,15 @@ mod tests {
             checks: Checks::Green,
             hold: None,
             build_in_flight: false,
-            tree_dirty: false,
             now_ms: NOW,
         }
     }
 
     // what this catches: the full guard ladder of track-canary.sh, ported so the Rust
     // owner makes the identical decision on every platform (the shell owner did not exist
-    // on Windows at all). Order matters — a red tip is refused before a dirty tree, and a
-    // hold beats an in-flight build.
+    // on Windows at all). Order matters — a red tip is refused before any deploy, and a hold
+    // beats an in-flight build. (No rung refuses on this tree's dirt anymore: #6365 moved
+    // deploys to their own worktree; card 61ba12dc deleted the shell guard.)
     #[test]
     fn the_guard_ladder_matches_the_shell_owner_in_order() {
         assert_eq!(
@@ -427,10 +448,9 @@ mod tests {
         let mut i = base();
         i.tip_sha = Some("aaaaaaaaa111deadbeef".into());
         assert_eq!(decide(&i), DeployVerdict::UpToDate);
-        // A red tip is refused BEFORE a dirty tree is consulted.
+        // A red tip is refused before the request acts on it.
         let mut i = base();
         i.checks = Checks::Red;
-        i.tree_dirty = true;
         assert_eq!(decide(&i), DeployVerdict::RefuseRed);
         // Pending / unknown wait (unknown != red — gh unreachable never reads as failure).
         let mut i = base();
@@ -440,20 +460,12 @@ mod tests {
         i.checks = Checks::Unknown;
         assert_eq!(decide(&i), DeployVerdict::ChecksUnknown);
         // A build in flight blocks (before checks), and names the tip that would deploy
-        // otherwise so the request can follow it; a pending or dirty tip names nothing.
+        // otherwise so the request can follow it; a pending tip names nothing.
         let mut i = base();
         i.build_in_flight = true;
         assert_eq!(decide(&i), DeployVerdict::BuildInFlight { deployable_tip: Some(base().tip_sha.expect("base has a tip")) });
         i.checks = Checks::Pending;
         assert_eq!(decide(&i), DeployVerdict::BuildInFlight { deployable_tip: None });
-        let mut i = base();
-        i.build_in_flight = true;
-        i.tree_dirty = true;
-        assert_eq!(decide(&i), DeployVerdict::BuildInFlight { deployable_tip: None });
-        // Green but dirty tree → refuse (the deploy tree is the deploy tree).
-        let mut i = base();
-        i.tree_dirty = true;
-        assert_eq!(decide(&i), DeployVerdict::RefuseDirty);
     }
 
     // what this catches (card ee76c0df / the unbounded-hold class): a hold expires on its

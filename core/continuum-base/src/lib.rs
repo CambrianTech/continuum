@@ -7,8 +7,10 @@
 pub mod audio_constants;
 pub mod capture;
 pub mod config_env;
+pub mod external_session;
 pub mod population;
 pub mod home;
+pub mod mind_room;
 pub mod id_resolve;
 pub mod non_empty_list;
 pub mod non_empty_text;
@@ -16,6 +18,7 @@ pub mod probe;
 pub mod probed;
 pub mod probe_writes;
 pub mod repo_id;
+pub mod refusal_key;
 pub mod reserved_rooms;
 pub mod secrets;
 pub mod shell_portable;

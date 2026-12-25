@@ -7,13 +7,11 @@ publish = false
 build = "../continuum-core/build.rs"
 description = "A mind's rooms and cards: card holders, the handoff record, the room directory and roster, the mind room, presence glyphs, the bounded room ledger. A leaf of the cognition crate tree (docs/architecture/COGNITION-CRATE-TREE.md)."
 
-[features]
-# Test-only helpers other crates' tests use (BoundedRoomLedger::get); never in a production link.
-test-fixtures = []
-
 [dependencies]
+parking_lot.workspace = true
 continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
+continuum-host = { workspace = true }
 continuum-experience = { workspace = true }
 continuum-positron = { workspace = true }
 continuum-cli-lifecycle = { workspace = true }
@@ -27,3 +25,7 @@ serde_json.workspace = true
 sha2 = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true
+
+[features]
+# Test-only helpers other crates' tests use (BoundedRoomLedger::get); never in a production link.
+test-fixtures = []

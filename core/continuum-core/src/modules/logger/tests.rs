@@ -64,7 +64,6 @@
             let tmp = tempfile::tempdir().unwrap();
             let failures: WriteFailures = Arc::new(AtomicU64::new(0));
             let cache: FileCache = Default::default();
-            let headers: HeaderTracker = Default::default();
             let payload = WriteLogPayload {
                 category: "test".into(),
                 level: LogLevel::Warn,
@@ -86,7 +85,6 @@
                 &blocked.to_string_lossy(),
                 tmp.path(),
                 &cache,
-                &headers,
                 &failures,
             );
             assert!(
@@ -109,7 +107,6 @@
                 &ok_dir.to_string_lossy(),
                 tmp.path(),
                 &cache,
-                &headers,
                 &failures,
             );
             assert!(good, "a writable destination must still work");
@@ -122,7 +119,7 @@
             // THE POINT: the REAL `shutdown()` on a REAL module holding that count is not
             // clean. Reading `stop_outcome` directly, as the earlier version did, would
             // have stayed green if `shutdown` stopped delegating to it.
-            let (log_tx, _rx) = mpsc::sync_channel::<WriteLogPayload>(8);
+            let (log_tx, _rx) = mpsc::channel::<WriteLogPayload>();
             let state = Arc::new(LoggerCommandState {
                 log_tx,
                 file_cache: cache.clone(),
@@ -151,7 +148,7 @@
         // delegation inverts.
         #[tokio::test]
         async fn a_module_that_wrote_everything_stops_clean() {
-            let (log_tx, _rx) = mpsc::sync_channel::<WriteLogPayload>(8);
+            let (log_tx, _rx) = mpsc::channel::<WriteLogPayload>();
             let state = Arc::new(LoggerCommandState {
                 log_tx,
                 file_cache: Default::default(),

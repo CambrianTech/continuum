@@ -60,6 +60,9 @@ use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, Mo
 use crate::sdk_codegen::DynCommand;
 
 mod durable;
+/// The disk class the engine writes generations into and the trainer writes their manifests into (kept: her learned
+/// state, `disk_reporters::standard`).
+pub(crate) const ENGINE_TRAIN: &str = "engine-train";
 pub mod trainer;
 /// The engine-train cleaner: a component that releases shadows nothing holds, on its own worker.
 pub mod cleaner;
@@ -368,9 +371,13 @@ impl ServiceModule for TrainingTriggerModule {
 
     /// Stop admitting passes and report the learning operations still running: a step in flight
     /// is counted, never reported as drained.
+    /// Admit nothing new and wait for every learning operation still running, so the save that follows checkpoints
+    /// what they learned. Was a count without a wait (the M5, 2026-12-06: `drain Incomplete { in_flight: 1 }` on a
+    /// stop whose join then finished after the save).
     async fn drain(&self) -> Result<u32, String> {
-        let in_flight = shutdown_step("drain.stop_admitting", self.state.stop_admitting()).await;
-        u32::try_from(in_flight).map_err(|_| format!("{in_flight} learning operations in flight do not fit the drain count"))
+        shutdown_step("drain.stop_admitting", self.state.stop_admitting()).await;
+        self.state.join_operations().await?;
+        Ok(0)
     }
 
     /// Checkpoint every seat on the node engine that holds progress and is between lessons: its

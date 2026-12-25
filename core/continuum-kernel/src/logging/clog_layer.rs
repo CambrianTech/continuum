@@ -68,10 +68,11 @@ impl<S: Subscriber, K: ClogSink> Layer<S> for ClogLayer<K> {
     }
 }
 
-/// The fmt layer's filter: the operator's `EnvFilter`, minus every clog event (those go to
-/// their category file instead). Decided once per callsite, so it costs nothing per event.
+/// The fmt layer's filter: the operator's `EnvFilter`, minus every clog event (those go to their category file
+/// instead) and every probe and timing span (those go to the probe ledger, once; formatting each again as text doubled
+/// the cost of every probe). Decided once per callsite, so it costs nothing per event.
 pub fn fmt_layer_filter<S: Subscriber>(env_filter: EnvFilter) -> impl Filter<S> {
-    filter_fn(|meta: &Metadata<'_>| meta.target() != CLOG_TARGET).and(env_filter)
+    filter_fn(|meta: &Metadata<'_>| meta.target() != CLOG_TARGET && meta.fields().field("probe_class").is_none()).and(env_filter)
 }
 
 #[derive(Default)]

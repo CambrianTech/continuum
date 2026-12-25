@@ -131,6 +131,12 @@ impl<K: Clone + Eq + Hash + Send + Sync, V: ByteSized + Send + Sync> ShedLru<K, 
         self.len() == 0
     }
 
+    /// Every entry held now, by handle (no value is copied and none is marked used): what a cache
+    /// that persists itself writes out. Taken under the lock once, so it is one consistent picture.
+    pub fn entries(&self) -> Vec<(K, Arc<V>)> {
+        self.state.lock().entries.iter().map(|(key, entry)| (key.clone(), Arc::clone(&entry.value))).collect()
+    }
+
     /// Bytes held now (summed at read time, so values that grow after insert are counted).
     pub fn bytes(&self) -> u64 {
         self.state
@@ -215,14 +221,7 @@ impl<K: Clone + Eq + Hash + Send + Sync, V: ByteSized + Send + Sync> MemoryRepor
             return;
         };
         if share > 0 {
-            let freed = self.shed(share);
-            continuum_base::probe!(
-                class = "memory.shed_lru.shed",
-                cache = self.name,
-                share = share,
-                freed = freed,
-                "a rebuildable cache gave back its share of the host's memory deficit at its priority"
-            );
+            self.shed(share);
         }
     }
 }

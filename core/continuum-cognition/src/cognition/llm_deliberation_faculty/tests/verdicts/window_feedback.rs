@@ -228,9 +228,7 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
         for tick in 0..3 {
             registry.record_emission_in_memory(
                 persona,
-                834,
-                0,
-                crate::cognition::working_set::EmissionStop::Landed,
+                crate::cognition::working_set::MeasuredEmission::new(834, 0, crate::cognition::working_set::EmissionStop::Landed),
                 tick,
             );
         }
@@ -238,7 +236,7 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
                 .with_context_window(window)
                 .with_tools(vec![read_tool()])
-                .with_working_memory(wm.clone())
+                .with_working_memory(wm)
                 .with_working_set(registry)
                 .with_prompt_capture(Arc::new(FramePromptCaptureSink::at(home.path(), persona)));
         let mut turns: Vec<_> = (0..160)
@@ -320,8 +318,8 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             assert_eq!(outcome.receipts.len(), seen.len());
             for (receipt, request) in outcome.receipts.iter().zip(seen.iter()) {
                 assert_eq!(
-                    Some(&receipt.submitted_request_id),
-                    request.request_id.as_ref()
+                    receipt.submitted_request_id,
+                    request.request_id
                 );
             }
             assert!(matches!(
@@ -440,6 +438,7 @@ async fn provider_context_feedback_faults_when_required_input_cannot_fit() {
     ws.now_ms = Some(1_000);
     let outcome = faculty.contribute(&ws).await.expect("fault contribution");
     assert!(outcome.fault.is_none());
+    assert!(wm.held_tools().is_none(), "the locally fitted head never reached a successful generation");
     assert!(outcome.capacity_refusal.is_some());
     assert_eq!(
         outcome.receipts.len(),
@@ -676,7 +675,7 @@ async fn a_refusal_never_shrinks_her_window_for_the_acts_after_it() {
     adapter.rejections.lock().expect("fixture rejection queue").push_back(
         crate::ai::inference_error::InferenceError::ContextExceeded { requested: 9_000, available: 8_192 },
     );
-    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter)
         .with_context_window(window)
         .with_working_memory(Arc::new(crate::cognition::working_memory::WorkingMemory::new(8)))
         .with_working_set(crate::cognition::working_set::WorkingSetRegistry::new());
