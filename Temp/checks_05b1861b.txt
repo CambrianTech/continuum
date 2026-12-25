@@ -1,0 +1,37 @@
+Select existing checks	pass	11s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245581854	
+WIP	pass	1s	https://github.com/marketplace/wip	
+cargo check windows-msvc (lib + tests)	pass	2s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682636	
+cargo test -p continuum-core --lib	pass	3s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160253699740	
+label-pr	pass	45s	https://github.com/CambrianTech/continuum/actions/runs/51832884577/job/160245581267	
+lib tests continuum-academy	pass	13m21s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682293	
+lib tests continuum-capture	pass	13m5s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682380	
+lib tests continuum-cognition	pass	15m43s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682286	
+lib tests continuum-core	pass	20m25s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682340	
+lib tests continuum-dreaming	pass	19m15s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682292	
+lib tests continuum-embedding	pass	11m53s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682393	
+lib tests continuum-engine	pass	17m13s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682289	
+lib tests continuum-engram	pass	13m46s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682378	
+lib tests continuum-experience	pass	7m32s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682357	
+lib tests continuum-gateway	pass	10m47s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682325	
+lib tests continuum-genome	pass	12m9s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682332	
+lib tests continuum-grid	pass	13m22s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682398	
+lib tests continuum-grounding	pass	6m21s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682353	
+lib tests continuum-hands	pass	13m48s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682299	
+lib tests continuum-kernel	pass	7m0s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682323	
+lib tests continuum-live	pass	11m20s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682387	
+lib tests continuum-memory	pass	14m12s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682383	
+lib tests continuum-mind	pass	19m8s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682312	
+lib tests continuum-models	pass	12m42s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682365	
+lib tests continuum-perception	pass	11m5s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682327	
+lib tests continuum-process	pass	5m8s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682294	
+lib tests continuum-prompt	pass	11m25s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682481	
+lib tests continuum-rooms	pass	6m3s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682391	
+lib tests continuum-sentinel	pass	12m0s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682302	
+lib tests continuum-serving	pass	17m19s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682404	
+lib tests continuum-store	pass	13m42s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682354	
+Windows core compilation and custody	skipping	0	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245683638	
+Windows standalone installer and lifecycle	skipping	0	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245683347	
+source-hygiene ratchets (fast)	pass	1m50s	https://github.com/CambrianTech/continuum/actions/runs/51832884649/job/160245581703	
+CLI installed-release handoff regressions	skipping	0	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245683537	
+lib tests continuum-vitals	pass	11m43s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160245682372	
+ts-rs binding drift detector	pass	2s	https://github.com/CambrianTech/continuum/actions/runs/51832884611/job/160253756609	
