@@ -201,7 +201,12 @@ Each probe is a counter published through `probe!`, read on a live call.
   5090, at one and at four viewers.
 - GPU memory per shared surface is charged once however many minds view it.
 - A source-hygiene ratchet: no image codec and no base64 call on a per-frame path inside the
-  node.
+  node. It is `encoded_inside_the_node` (`core/source-hygiene/src/shapes/`): a base64 engine
+  used or an image codec entered is a site, unless its file is named there as an edge of the
+  node with the wire it speaks; the count only falls, and every run prints it per crate. The
+  gate is met when no site is left on a frame's way to a model: `continuum-live`'s `media/`,
+  the producers that fill the request's image (`continuum-cognition`, `continuum-perception`,
+  the `vision` commands), the engine's adapter and the `llama` binding's `mtmd`.
 
 ## Order
 
