@@ -418,18 +418,11 @@ where
         self.tier.detach(mind)
     }
 
-    /// What an attached `shadow`'s optimizer and a lesson of up to `rows` would hold, for `mind`:
-    /// `(optimizer, workspace)`. Waits for a submitted step to land first.
-    pub fn measure_shadow(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
+    /// What an attached `shadow` would hold learning a lesson of up to `rows` in tiles of at most `tile`, for `mind`
+    /// (`Learns::measure`). Waits for a submitted step to land first.
+    pub fn measure_shadow(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows, tile: std::num::NonZeroU32) -> Result<crate::residency::Price<T::Row>, TierRefusal> {
         self.decoding = None;
-        self.tier.measure(mind, shadow, rows)
-    }
-
-    /// What one in-place step of an attached `shadow` would hold, for `mind`: `(optimizer, workspace)`. Waits for a
-    /// submitted step to land first.
-    pub fn measure_in_place(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
-        self.decoding = None;
-        self.tier.measure_in_place(mind, shadow, rows)
+        self.tier.measure(mind, shadow, rows, tile)
     }
 
     /// Save `shadow` as a generation in `into`, bound to `binding`: the optimizer steps it holds.

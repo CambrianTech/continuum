@@ -44,6 +44,16 @@ impl LessonRows {
     }
 }
 
+/// What learning a reply in tiles of `tile` rows would hold. The bytes are true of that tile only, so it travels with
+/// them: read as the whole reply's, a price for one 512-row step paid for a 4,179-row tile whose graph then asked
+/// 82.4 GB (the M5's 35B, 2026-12-25 16:31Z).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Price<Row> {
+    pub tile: NonZeroU32,
+    pub optimizer: Vec<Row>,
+    pub workspace: Vec<Row>,
+}
+
 /// A tier whose bound mind can learn a reply into a shadow.
 pub trait Learns: Execute {
     /// The shadow a reply learns into, and how.
@@ -71,12 +81,9 @@ pub trait Learns: Execute {
     /// succeeds, an attached shadow is still referenced by the context.
     fn detach(&mut self, mind: MindId) -> Result<(), TierRefusal>;
 
-    /// What an attached `shadow`'s optimizer, and a lesson of up to `rows`, would hold, allocating
-    /// nothing: `(optimizer, workspace)`.
-    fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
-    /// What one in-place step of the attached `shadow` would hold: `rows.reply()` labelled rows at the end of a context
-    /// of `rows.whole()`, committed in the step and nothing retained: `(optimizer, workspace)`.
-    fn measure_in_place(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
+    /// What an attached `shadow` would hold learning a lesson of up to `rows` in tiles of at most `tile` rows,
+    /// allocating nothing. Asked for a tile wider than the tier steps at once, it prices the widest it does.
+    fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows, tile: NonZeroU32) -> Result<Price<Self::Row>, TierRefusal>;
 
     /// Save `shadow` as a generation in `into` (its weights and its optimizer state, bound to
     /// `binding`): the optimizer steps it holds.
