@@ -50,8 +50,6 @@ pub(super) enum TurnError {
     NoneActive,
     #[error(transparent)]
     ContinuationLost(super::ContinuationLost),
-    #[error("only her genes' identity was kept (she was resumed from disk): her prefix cannot be prefilled under them")]
-    GenesNotHeld,
     #[error("her history is longer than a context position holds")]
     TooLong,
     #[error("nothing was decoded for her turn")]
@@ -500,13 +498,13 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning runs between two steps: on a Core no turn can step (none is left, or every one waits for room), until a
-        // request arrives; beside turns, once its share of the Core has paid for it (`LaneCore::learning_owed`), and then
-        // for one unit of the lesson's walk, which stays open for the next visit (`walk`): nothing it did is lost.
-        let idle = (turns.is_empty() || driver.arrival.asleep) && requests.is_empty();
-        if !holding && driver.learning.waiting() && (idle || driver.lane.learning_owed()) {
+        // Learning between two steps, as `walk::Beside::takes` decides: until a request arrives on a Core with no turn,
+        // one unit of the lesson's walk beside turns once the lane's share has paid for it (`LaneCore::learning_owed`).
+        // The walk stays open for its next visit (`walk`): nothing it did is lost.
+        let takes = walk::Beside { turns: turns.len(), arriving: !requests.is_empty(), owed: driver.lane.learning_owed() }.takes();
+        if !holding && driver.learning.waiting() && takes != walk::Takes::Nothing {
             busy.begin(Doing::Learning);
-            driver.learn_next(&mut || requests.is_empty(), !idle);
+            driver.learn_next(&mut || requests.is_empty(), takes == walk::Takes::OneUnit);
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {

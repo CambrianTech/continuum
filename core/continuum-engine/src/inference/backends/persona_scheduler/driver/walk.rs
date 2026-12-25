@@ -30,7 +30,7 @@ use continuum_persona_engine::residency::{LessonRows, Unit};
 use llama::{Finished, Optimizer, Shadow};
 
 use super::learning::Job;
-use super::{Driver, Tenure};
+use super::Driver;
 use crate::inference::learning::{say, Learning as Told, Said, SeatId, SeatState, StepId, StepOutcome, Walked};
 
 /// The seat a walk learns for, out of the seats while its reply is open and put back when it ends.
@@ -162,7 +162,7 @@ impl Driver<'_, '_> {
     }
 
     fn walk_unit(&mut self, walk: &Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
-        drop(self.bind_lesson_stream(walk.seat())?);
+        self.bind_lesson_stream(walk.seat())?;
         Ok(self.engine.learn_unit()?)
     }
 
@@ -210,4 +210,57 @@ fn ended(finished: Finished) -> Visit {
 /// Whether `job` releases `seat`.
 pub(super) fn releases(job: &Job, seat: SeatId) -> bool {
     matches!(job, Job::Told(Told::Release { seat: released }) if *released == seat)
+}
+
+/// What the Core holds when learning could take it between two steps: the turns admitted (stepping, waiting their
+/// turn, or asleep for room), whether a request is arriving, and whether the lane owes learning a step.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Beside {
+    pub(super) turns: usize,
+    pub(super) arriving: bool,
+    pub(super) owed: bool,
+}
+
+/// How long learning takes the Core for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Takes {
+    /// Turns are here or arriving and the lane owes learning nothing: they step.
+    Nothing,
+    /// Beside turns, paid by the lane's share: one unit of the walk, then the turns.
+    OneUnit,
+    /// No turn and none arriving: units until a request arrives.
+    UntilAsked,
+}
+
+impl Beside {
+    /// A turn counts whatever it waits for. One asleep for room waits for the room an open walk's stream may hold, and
+    /// the room is given up only when the thread comes back from the walk.
+    pub(super) fn takes(self) -> Takes {
+        match (self.turns == 0 && !self.arriving, self.owed) {
+            (true, _) => Takes::UntilAsked,
+            (false, true) => Takes::OneUnit,
+            (false, false) => Takes::Nothing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches (the M5, 2026-12-25 22:04-22:07Z, b6e0fd0696): a turn asleep for room read as an idle Core. The
+    // walk then ran units until a request arrived, 210 s in one visit, while a 4,902-token one-off admitted 17 minutes
+    // earlier waited for the room. Any admitted turn, and any request arriving, bounds learning to one unit, and only
+    // when the lane owes it.
+    #[test]
+    fn a_turn_present_bounds_learning_to_the_unit_the_lane_owes() {
+        let core = |turns, arriving, owed| Beside { turns, arriving, owed }.takes();
+        assert_eq!(core(0, false, false), Takes::UntilAsked, "an idle Core learns until asked");
+        assert_eq!(core(0, false, true), Takes::UntilAsked);
+        assert_eq!(core(1, false, true), Takes::OneUnit, "one turn, even asleep for room, is a turn waiting");
+        assert_eq!(core(1, false, false), Takes::Nothing, "unpaid learning waits for the turn");
+        assert_eq!(core(0, true, true), Takes::OneUnit, "a request arriving is admitted after one unit");
+        assert_eq!(core(0, true, false), Takes::Nothing);
+        assert_eq!(core(4, true, true), Takes::OneUnit);
+    }
 }
