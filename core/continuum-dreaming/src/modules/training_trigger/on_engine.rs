@@ -23,7 +23,7 @@ use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
 use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, ShadowSource};
+use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatWork, ShadowSource};
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
@@ -31,8 +31,10 @@ use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
 mod lost;
 mod reserve;
+mod tenure;
 
 use reserve::{HeldOff, Short};
+use tenure::{Past, Tenure};
 
 use super::ENGINE_TRAIN;
 
@@ -85,16 +87,13 @@ struct EngineSeat {
     /// No more lessons for this seat (one was too long or refused): what it learned is saved and it
     /// is let go, and the next pass seats the bucket again sized for what waits.
     finishing: bool,
-    /// Lessons this seat learned since it was seated. With its tenure (below) it decides when the seat
+    /// Lessons this seat learned since it was seated. With its tenure (`tenure`) it decides when the seat
     /// yields to a bucket waiting for memory, instead of holding the device until its own bucket drains
     /// (the 5090, 2026-12-08 03:04-03:19Z: every completion Sahar's, Kimi's 36,176,000-byte optimizer
     /// waiting, while 3 of Sahar's 7 optimizer leases would have covered it).
     learned: u32,
-    /// When its Measure was answered (a wait for her first turn is not a cost) and when it was seated: what seating cost.
-    measured_at: Option<tokio::time::Instant>,
-    seated_at: Option<tokio::time::Instant>,
-    /// When its newest Checkpoint was told: the checkpoint's cost is measured on its Saved.
-    checkpoint_told_at: Option<tokio::time::Instant>,
+    /// What the engine worked to seat it and for its lessons.
+    tenure: Tenure,
     /// Every row the seated shadow leases (weights, optimizer, workspace): what its release frees.
     seated_rows: Vec<MemoryRow>,
     /// The weight rows the engine measured for this seat: part of the whole seat a hold for memory
@@ -129,7 +128,7 @@ pub(crate) struct OnEngine {
     /// base says so once instead of seating nothing in silence (the M5, 2026-11-26: 1,454 examples
     /// keyed to Ornith-1.5-35B, Qwen3.6-35B served, no probe at all).
     unserved: parking_lot::Mutex<Option<(String, Vec<BucketKey>)>>,
-    /// The newest checkpoint's cost on this engine, Checkpoint told to Saved: part of what a yield costs.
+    /// The newest checkpoint's cost on this engine, as the engine timed it: part of what a yield costs.
     checkpoint_cost: parking_lot::Mutex<Option<std::time::Duration>>,
 }
 
@@ -219,6 +218,9 @@ fn said_kind(said: &Said) -> &'static str {
             SeatState::Demoted { .. } => "demoted",
         },
         Said::Walked { .. } => "walked",
+        Said::Worked { work: SeatWork::Load, .. } => "worked_load",
+        Said::Worked { work: SeatWork::Seat, .. } => "worked_seat",
+        Said::Worked { work: SeatWork::Checkpoint, .. } => "worked_checkpoint",
         Said::Step { outcome, .. } => match outcome {
             StepOutcome::Learned { .. } => "learned",
             StepOutcome::Unchanged => "unchanged",
@@ -259,7 +261,7 @@ fn progress_of(said: &Said) -> (Option<u64>, Option<f64>) {
 /// The seat a `said` is about.
 fn seat_of(said: &Said) -> SeatId {
     match said {
-        Said::Seat { seat, .. } | Said::Walked { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
+        Said::Seat { seat, .. } | Said::Walked { seat, .. } | Said::Worked { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
     }
 }
 
@@ -285,7 +287,6 @@ fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngin
     let name = format!("{}-{}.gguf", bucket_stem(&held.key), Uuid::new_v4().simple());
     let into = train.dir().join(format!("{name}.checkpoint"));
     held.run.checkpoint(port, into, Arc::clone(&held.binding))?;
-    held.checkpoint_told_at = Some(tokio::time::Instant::now());
     held.names.push_back(name);
     Ok(())
 }
@@ -432,9 +433,7 @@ impl TrainingTriggerState {
             names: VecDeque::new(),
             finishing: false,
             learned: 0,
-            measured_at: None,
-            seated_at: None,
-            checkpoint_told_at: None,
+            tenure: Tenure::default(),
             seated_rows: Vec::new(),
             weights: Vec::new(),
             lease: Arc::default(),
@@ -453,6 +452,16 @@ impl TrainingTriggerState {
         let heard = {
             let mut seats = self.on_engine.seats.lock();
             let Some(held) = seats.get_mut(&seat) else { return };
+            match &said {
+                Said::Walked { walked, .. } => held.tenure.walked(walked),
+                Said::Worked { work, took, .. } => {
+                    held.tenure.worked(*work, *took);
+                    if *work == SeatWork::Checkpoint {
+                        *self.on_engine.checkpoint_cost.lock() = Some(*took);
+                    }
+                }
+                Said::Seat { .. } | Said::Step { .. } | Said::Generation { .. } => {}
+            }
             held.run.hear(port.as_ref(), &said)
         };
         let (steps, loss) = progress_of(&said);
@@ -516,7 +525,6 @@ impl TrainingTriggerState {
                 let fit = fit_beside(&free_now(&self.authority), &rows);
                 self.with_seat(seat, |held| {
                     held.weights = rows; // seating it again leases them again
-                    held.measured_at.get_or_insert_with(tokio::time::Instant::now);
                     held.run.load(port.as_ref(), weights, fit)
                 });
                 Ok(())
@@ -548,14 +556,7 @@ impl TrainingTriggerState {
                 });
                 self.advance(port, seat, key).await
             }
-            Heard::Seated { .. } => {
-                self.with_seat(seat, |held| {
-                    held.seated_at = Some(tokio::time::Instant::now());
-                    Ok(())
-                });
-                self.advance(port, seat, key).await
-            }
-            Heard::Again { .. } => self.advance(port, seat, key).await,
+            Heard::Seated { .. } | Heard::Again { .. } => self.advance(port, seat, key).await,
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
                 self.with_seat(seat, |held| {
                     held.finishing = true;
@@ -564,10 +565,6 @@ impl TrainingTriggerState {
                 self.advance(port, seat, key).await
             }
             Heard::Saved { into, steps, positions } => {
-                let told = self.on_engine.seats.lock().get(&seat).and_then(|held| held.checkpoint_told_at);
-                if let Some(told) = told {
-                    *self.on_engine.checkpoint_cost.lock() = Some(told.elapsed());
-                }
                 self.commit(seat, key, Saved { into, steps, positions }).await?;
                 self.advance(port, seat, key).await
             }
@@ -609,20 +606,13 @@ impl TrainingTriggerState {
         let free = free_now(&self.authority);
         let checkpoint_cost = *self.on_engine.checkpoint_cost.lock();
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
-            if let (Some(measured_at), Some(seated_at), false, true) = (held.measured_at, held.seated_at, held.finishing, held.learned > 0) {
-                // the tenure: learning since seated covers what seating it cost, plus the newest measured
-                // checkpoint (none measured yet on this trainer: seating alone), so no lesson pays a whole seat
-                let seating = seated_at.saturating_duration_since(measured_at);
-                let tenure = match checkpoint_cost {
-                    Some(checkpoint) => seating.saturating_add(checkpoint),
-                    None => seating,
-                };
-                let learning = seated_at.elapsed();
-                if learning >= tenure {
+            if !held.finishing && held.learned > 0 {
+                // what it learned covers what a yield costs, so no lesson pays a whole seat
+                if let Some(Past { learned, tenure }) = held.tenure.past(checkpoint_cost) {
                     if let Some((waiting, kind, needed)) = self.on_engine.covered_waiter(key, &held.seated_rows, &free) {
                         held.finishing = true;
                         continuum_base::probe!(class = "training.on_engine.yielded", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %seat.0, learned = held.learned,
-                            learning_ms = learning.as_millis() as u64, tenure_ms = tenure.as_millis() as u64, to = %waiting.persona_id, kind = ?kind, needed,
+                            learning_ms = learned.as_millis() as u64, tenure_ms = tenure.as_millis() as u64, to = %waiting.persona_id, kind = ?kind, needed,
                             "past its tenure, with a waiting ask its release covers: this seat saves what it learned and lets go; its pending lessons wait for its next seating");
                     }
                 }
