@@ -93,7 +93,7 @@ pub(super) async fn probe_shutdown_target(pids: &[i32]) -> Result<Option<continu
     Ok((pids == [target.pid as i32]).then_some(target))
 }
 
-pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::system::shutdown::ShutdownTarget, require_durable: bool, exit_deadline: Duration, keep_lanes: bool) -> Result<GracefulStop, String> {
+pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::system::shutdown::ShutdownTarget, exit_deadline: Duration, keep_lanes: bool) -> Result<GracefulStop, String> {
     use continuum_core::commands::system::shutdown::{ShutdownCommitParams, ShutdownResult};
     let conn = connection();
     let cmds = conn.commands();
@@ -111,9 +111,17 @@ pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::s
     } else {
         GracefulStop::Incomplete(result.receipt.summary())
     };
-    if require_durable {
-        graceful.require_durable()?;
-    }
+    // THE STRANDED-CORE GATE, removed on purpose (card 6d74072a). This site used to return here
+    // when the caller asked require_durable and the receipt came back INCOMPLETE — but the drain
+    // above is one-way, so refusing before commit left a core alive, holding its socket and PID,
+    // serving nothing, with no fault raised and nothing reopened: db28fd39's live-drained core via
+    // the maintenance path. The card's leg 2 makes the trade operator-visible instead: this stop
+    // completes through the committed half every receipt uses (commit, bounded wait, forced kill
+    // where the caller has authority), and the durability judgment lives with the callers —
+    // stop_with_policy's require_durable gate fails maintenance non-zero with words that name what
+    // may be lost. The parameter went too: nothing here reads it any more, and a bool that no
+    // longer gates anything is a trap for the next reader. What must never happen again is the
+    // quiet variant — alive and drained.
     let pid = target.pid as i32;
     let commit = ShutdownCommitParams {
         target,
@@ -207,7 +215,7 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
     }
     let self_exited = target.as_ref().map(|target| target.pid as i32);
     let graceful = if let Some(target) = target {
-        commit_graceful_shutdown(target, require_durable, TEARDOWN_EXIT_DEADLINE, keep_lanes).await?
+        commit_graceful_shutdown(target, TEARDOWN_EXIT_DEADLINE, keep_lanes).await?
     } else {
         let may_drain = preflight_teardown(&cores_to_tear_down(), operator_present, teardown_authority)?;
         if require_durable && may_drain.borrow_authority_for.is_some() {
