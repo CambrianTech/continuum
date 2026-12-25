@@ -7,14 +7,16 @@
 //! - **Coverage is what was fenced.** The file is sized whole at open and written at offsets, so its
 //!   length says nothing. A range counts only after [`Partial::fence`] synced the bytes and then
 //!   recorded the range beside them ([`Extents`]); bytes written and not fenced are fetched again.
-//! - **Verified before it has a name, sealed before it is linked.** [`Partial::publish`] reads the
-//!   whole file back, and only a file whose sha256 is the identity's goes on. It is then sealed in
-//!   its record, durably, BEFORE its bytes get their destination name, and a sealed partial is never
-//!   written or resized again: a crash anywhere in the placement leaves at worst a second name on
-//!   finished bytes, which the next life finishes placing, never a writable alias of a published file.
+//! - **Verified before it has a name, and the name changes hands in one step.** [`Partial::replace`]
+//!   reads the whole file back, and only a file whose sha256 is the identity's goes on. It is then
+//!   sealed in its record, durably, and renamed onto its destination: the name holds the file that had
+//!   it or the verified one, whole, at every instant, and a file that fails its digest displaces
+//!   nothing. A sealed partial is never written or resized again, and its bytes never have two names:
+//!   a crash before the rename leaves a sealed partial the next life places, a crash after it leaves
+//!   a record with no file, which the next open or sweep discards.
 //! - **A file its record does not vouch for is never touched.** With no valid record, or a length
-//!   that is not the identity's, nothing says the bytes are not already linked at a destination:
-//!   open lets that name go and starts a new file, and never resizes or writes the old one.
+//!   that is not the identity's, nothing says what the bytes are or who else names them: open lets
+//!   that name go and starts a new file, and never resizes or writes the old one.
 //! - **A live partial is never swept.** The writer holds a lock on the file; [`sweep`] removes the
 //!   partials nobody holds and nobody wants.
 //!
@@ -131,8 +133,8 @@ impl Partial {
             (Some(file), Some(kept)) if file.metadata()?.len() == identity.length => (file, kept),
             (untrusted, _) => {
                 // No valid record, or a file that is not the length its record described: nothing
-                // says these bytes are not already linked at a destination, so they are never
-                // resized or written. The name is let go and a new file takes it.
+                // says what these bytes are or who else names them, so they are never resized or
+                // written. The name is let go and a new file takes it.
                 remove(&dir, &identity)?;
                 drop(untrusted);
                 let file = dir.open_with(&data, OpenOptions::new().read(true).write(true).create_new(true))?.into_std();
@@ -176,12 +178,13 @@ impl Partial {
         Ok(fenced.store(&self.dir, Path::new(&self.identity.name(EXTENTS_SUFFIX)), &self.identity)?)
     }
 
-    /// Place the whole, verified file at `name` in the same directory and forget the partial.
-    /// `AlreadyExists` (through [`PartialError::Io`]) when another file has `name`: never an
-    /// overwrite, and the partial is kept, sealed. A file whose sha256 is wrong is forgotten, so
-    /// the next open starts clean. A partial an earlier life sealed, or already linked at `name`
-    /// before it died, is finished here.
-    pub fn publish(mut self, name: &Path) -> Result<(), PartialError> {
+    /// Place the whole, verified file at `name` in the same directory, in place of whatever file has
+    /// that name, and forget the partial. The name changes hands in one rename, after the bytes are
+    /// verified and sealed: a file whose sha256 is wrong is forgotten (the next open starts clean) and
+    /// the file that had the name stays; an OS that refuses the rename (Windows, while the older file
+    /// is held open) leaves that file and this partial, sealed, for the next life to place. A partial
+    /// an earlier life sealed is finished here.
+    pub fn replace(mut self, name: &Path) -> Result<(), PartialError> {
         match self.seal() {
             Ok(()) => {}
             Err(PartialError::DigestMismatch) => {
@@ -195,7 +198,8 @@ impl Partial {
         // file refuses every other handle's read, and the name's first reader must not meet that.
         let _directory = super::lock(&self.dir, Path::new(DIRECTORY_LOCK), true)?;
         self.file.unlock()?;
-        self.place(name)?;
+        self.dir.rename(self.identity.name(DATA_SUFFIX), &self.dir, name)?;
+        super::os::sync_placed(&self.dir, name)?;
         let removed = remove(&self.dir, &self.identity);
         drop(self.file);
         Ok(removed?)
@@ -218,22 +222,6 @@ impl Partial {
             self.kept = Kept::Sealed;
         }
         Ok(())
-    }
-
-    /// Give the sealed bytes the name `name`. A `name` that is already this very file (a life that
-    /// died after linking it) is placed; any other file there refuses.
-    fn place(&self, name: &Path) -> io::Result<()> {
-        match self.dir.hard_link(self.identity.name(DATA_SUFFIX), &self.dir, name) {
-            Ok(()) => {}
-            Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
-                let there = self.dir.open_with(name, OpenOptions::new().read(true))?.into_std();
-                if crate::file_identity::of(&there)? != crate::file_identity::of(&self.file)? {
-                    return Err(taken);
-                }
-            }
-            Err(other) => return Err(other),
-        }
-        super::os::sync_placed(&self.dir, name)
     }
 
     fn inside(&self, start: u64, len: u64) -> Result<(), PartialError> {
@@ -311,7 +299,7 @@ fn hold(file: &File) -> io::Result<Option<()>> {
 
 /// Remove a partial's names, the writable one first. A cut between the two leaves a record with
 /// no file, which the next open discards; the other order would leave a writable file with no
-/// record (so "covering nothing") that may already be linked at its destination.
+/// record, so "covering nothing", whose bytes a life had fenced.
 fn remove(dir: &Dir, identity: &Identity) -> io::Result<()> {
     absent_ok(dir.remove_file(identity.name(DATA_SUFFIX)))?;
     absent_ok(dir.remove_file(identity.name(EXTENTS_SUFFIX)))
