@@ -431,7 +431,7 @@
             // told again (a smaller fit, when what it measured no longer leases), it is measured again and never reloaded
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { reply_rows, .. }, .. } => assert_eq!(reply_rows, tile, "the same fit is the same tile"),
+                Said::Seat { state: SeatState::Loaded { price, .. }, .. } => assert_eq!(price.tile, tile, "the same fit is the same tile"),
                 other => panic!("expected Loaded again, heard {other:?}"),
             }
             let charged = Arc::new(AtomicU64::new(0));
