@@ -577,6 +577,39 @@ mod room_by_priority {
         ledger.shrinks(&mut shrinks);
         assert!(shrinks.is_empty());
     }
+
+    // what this catches (the M5 on f14fa0611e, 2026-12-25 00:21-00:50Z, `continuum resources/board` at 00:46Z): the
+    // embedder's context leases refused at 0 available 450 times in 30 minutes, inside the floor its residency
+    // reserves, so recall judged no memory. A seat's workspace had taken the law's offer of 10,148,517,624 B (it
+    // runs on one row) while the host was at 39.8 GB; then minds' contexts became resident (61.3 GB) and the pool's
+    // budget fell under what was charged. The embedder takes, it never waits, so nothing asked the workspace back.
+    // Floors first: within what its floor lacks it is granted from what the workspace keeps past its own floor;
+    // an owner with no floor still has no room, and a holding that keeps all it holds gives none.
+    #[test]
+    fn a_floor_is_granted_from_what_an_elastic_holding_keeps_past_its_own() {
+        const EMBED: Owner = Owner(4);
+        const HOST: u64 = 68_719_476_736;
+        let floor = 352_387_328; // embed.residency.reserved window_device_bytes: the context its residency reserves
+        const WORKSPACE: u64 = 10_148_517_624; // resources.grow.offered, 00:20:41Z
+        let mut ledger = Ledger::default();
+        ledger.place(Tier::Vram, Bytes(55_662_788_608), Bytes(32_296_000_000), &mut Vec::new());
+        ledger.place(Tier::Pinned, Bytes(HOST), Bytes(HOST - 39_797_000_000), &mut Vec::new()); // the host, 00:20:41Z
+        ledger.back(Tier::Vram, Some(Tier::Pinned));
+        ledger.floor(EMBED, Tier::Vram, Bytes(floor));
+        let workspace = hold(&mut ledger, TRAINER, WORKSPACE);
+        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(2_428_455), Bytes(WORKSPACE), 3), Ok(()));
+        ledger.place(Tier::Pinned, Bytes(HOST), Bytes(HOST - 61_282_000_000), &mut Vec::new()); // and at 00:46Z
+        assert_eq!(ledger.free(Tier::Vram), Some(Bytes(0)), "the pool's budget fell under what the workspace was charged");
+        assert_eq!(ledger.room_for(SERVING, Tier::Vram), Some(Bytes(0)), "an owner with no floor has no room");
+        assert_eq!(ledger.room_for(EMBED, Tier::Vram), Some(Bytes(floor)), "its floor, from what the workspace keeps past its one row");
+        let context = Need { place: Tier::Vram, amount: Bytes(83_256_000) }; // embed.vram.refused requested
+        let Ok(leased) = ledger.take(EMBED, FIRST, &[context]) else { panic!("test: a context inside its floor is taken") };
+        assert!(leased.consume(Tier::Vram, context.amount));
+        assert_eq!(ledger.commit(leased.id()), Ok(()));
+        assert_eq!(ledger.room_for(EMBED, Tier::Vram), Some(Bytes(floor - 83_256_000)), "what its floor still lacks, never more");
+        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(WORKSPACE), Bytes(WORKSPACE), u8::MAX), Ok(()));
+        assert_eq!(ledger.room_for(EMBED, Tier::Vram), Some(Bytes(0)), "a holding that keeps all it holds gives none: no room is invented");
+    }
 }
 
 // what this catches (Joel, 2026-11-26: "make room by priority"; "everything memory related needs to feed
