@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::frame::{FrameDescriber, MediaFrame};
+use super::frame_block::{Close, Opening};
 use super::image_ops::DestSize;
 use crate::runtime::SharedCompute;
 
@@ -577,10 +578,20 @@ impl PerceptionBuffer {
         self.rings.lock().retain(|id, _| id.call != call);
     }
 
-    pub(super) fn close_track(&self, call: uuid::Uuid, track: &str) {
-        self.rings
-            .lock()
-            .retain(|id, _| id.call != call || id.track.as_ref() != track);
+    /// The track that read `opening` of a publication's block closed: the publication's ring goes if its head
+    /// is a frame of that opening. A ring already showing the publication's next opening stays
+    /// ([`Close::Stale`]), and so does one whose head is of no block.
+    pub(super) fn close_track(&self, call: uuid::Uuid, track: &str, opening: Opening) -> Close {
+        let mut outcome = Close::Unshown;
+        self.rings.lock().retain(|id, ring| {
+            if id.call != call || id.track.as_ref() != track {
+                return true;
+            }
+            let close = opening.closes(ring.head().and_then(MediaFrame::planes).map(|lease| lease.opening()));
+            outcome = outcome.max(close);
+            close != Close::Ended
+        });
+        outcome
     }
 
     /// Release one publication and its warm state.

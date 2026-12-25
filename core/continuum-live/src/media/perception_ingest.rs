@@ -115,7 +115,29 @@ pub struct IngestFrame {
 pub enum VideoUpdate {
     /// The frame's planes, held where the bridge wrote them. Dropping the update gives the hold back.
     Planes(super::frame_block::Lease),
-    Closed,
+    /// The track that read one opening of the publication's block closed.
+    Closed(TrackClosed),
+}
+
+/// A track's close, as the reader that dropped it saw it.
+#[derive(Clone, Copy, Debug)]
+pub struct TrackClosed {
+    /// The opening of the publication's block the track read. Only what a holder shows of it ends: a close can
+    /// arrive after the publication's next opening has shown a frame.
+    pub opening: super::frame_block::Opening,
+    /// What the close did to the publication's luma ring. The reader closes that ring where it drops; whoever
+    /// handles this close is the one to say a stale one, once for the track.
+    pub luma: super::frame_block::Close,
+}
+
+impl VideoUpdate {
+    /// The opening of the publication's block this update is of.
+    pub fn opening(&self) -> super::frame_block::Opening {
+        match self {
+            Self::Planes(lease) => lease.opening(),
+            Self::Closed(closed) => closed.opening,
+        }
+    }
 }
 
 /// Installed by the voice module. The transport submits the original bytes without

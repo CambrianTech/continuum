@@ -32,10 +32,12 @@
 pub mod fixture;
 pub mod header;
 pub mod luma;
+mod opening;
 mod reader;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
+pub use opening::{Close, Opening};
 pub use reader::{Admission, Announced, Binding, Lease, Reader, Refused};
 pub use writer::{slot_bytes, Counts, NewBlock, Plane, Shot, Skipped, Writer};
 
@@ -396,6 +398,28 @@ mod tests {
     // what this catches: a frame written past its slot or read past its decoder's buffer. A frame larger than
     // the block was made for, a plane shorter than its layout and the wrong number of planes are each refused
     // by name with nothing written.
+    // what this catches: an opening read off the wire binding, which a reconnect can repeat, and a close that
+    // ends whatever the publication shows. Two readers of one announced block (the same file, source and
+    // generation, as a second connection maps it) are two openings, a clone is its reader's, and a lease is of
+    // the reader that admitted it; the first reader's close, arriving after the second showed a frame, is
+    // stale and ends nothing.
+    #[test]
+    fn a_second_reader_of_one_binding_is_another_opening_and_a_close_ends_only_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let (first, _) = reader(&writer);
+        let (second, _) = reader(&writer);
+        assert_ne!(first.opening(), second.opening());
+        assert_eq!(first.clone().opening(), first.opening());
+        let lease = second.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(1)).unwrap();
+        assert_eq!(lease.opening(), second.opening());
+        assert_eq!(first.opening().closes(Some(lease.opening())), Close::Stale);
+        assert_eq!(second.opening().closes(Some(lease.opening())), Close::Ended);
+        assert_eq!(second.opening().closes(None), Close::Unshown);
+        // over several holders, the close was late if it was stale for any of them
+        assert_eq!([Close::Ended, Close::Stale, Close::Unshown].into_iter().max(), Some(Close::Stale));
+    }
+
     #[test]
     fn a_frame_that_does_not_fit_is_skipped_by_name() {
         let dir = tempfile::tempdir().unwrap();

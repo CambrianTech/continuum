@@ -56,7 +56,6 @@ pub(super) fn reader_loop(
                         track_sid,
                         call,
                         block,
-                        luma,
                     }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
@@ -124,11 +123,13 @@ pub(super) fn reader_loop(
                         // or copied here.
                         continuum_bridge_protocol::MediaKind::VideoLuma => {
                             let noted = continuum_frame_block::header::parse_luma_note(channel, payload).map(|note| {
-                                luma.is_some()
-                                    && crate::media::luma_ring::rings().note(
+                                block.as_ref().is_some_and(|block| {
+                                    crate::media::luma_ring::rings().note(
                                         &crate::media::luma_ring::Publication { call: *call, track: track_sid.clone() },
+                                        block.opening(),
                                         note,
                                     )
+                                })
                             });
                             if !matches!(noted, Ok(true)) {
                                 continuum_base::probe!(
@@ -212,8 +213,8 @@ fn takes(bound: continuum_bridge_protocol::MediaKind, kind: continuum_bridge_pro
 /// Why an announced luma ring is not read.
 #[derive(Debug, thiserror::Error)]
 enum LumaUnread {
-    #[error("the channel is not a bound video channel")]
-    NoVideoChannel,
+    #[error("the channel is not a video channel with a mapped block")]
+    NoVideoBlock,
     #[error("the ring has a zero dimension or no slots")]
     Empty,
     #[error(transparent)]
@@ -223,29 +224,31 @@ enum LumaUnread {
 impl Tracks {
     /// Map the luma ring announced for a bound video channel and index it, and tell the bridge the outcome.
     /// The answer is sent for every announcement, like a block's: the bridge keeps the file's name until then.
-    fn open_luma(&mut self, channel: u16, ring: continuum_bridge_protocol::LumaRing) -> Result<(), LumaUnread> {
+    fn open_luma(&self, channel: u16, ring: continuum_bridge_protocol::LumaRing) -> Result<(), LumaUnread> {
         use continuum_frame_block::luma::AnnouncedLuma;
         use std::num::NonZeroU16;
         let (source, generation) =
             (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(ring.generation));
         let regions = self.regions;
+        // The ring is opened by its track's one identity, the opening of the track's frame block. A channel that
+        // mapped no block has none, and the bridge makes a ring only beside a block.
         let track = self
             .bound
-            .get_mut(&channel)
-            .filter(|track| track.binding.kind == continuum_bridge_protocol::MediaKind::VideoBlock);
+            .get(&channel)
+            .filter(|track| track.binding.kind == continuum_bridge_protocol::MediaKind::VideoBlock)
+            .and_then(|track| Some((track, track.block.as_ref()?.opening())));
         let opened = match (track, NonZeroU16::new(ring.width), NonZeroU16::new(ring.height), NonZeroU16::new(ring.slots)) {
-            (None, ..) => Err(LumaUnread::NoVideoChannel),
-            (Some(track), Some(width), Some(height), Some(slots)) => regions()
+            (None, ..) => Err(LumaUnread::NoVideoBlock),
+            (Some((track, opened_by)), Some(width), Some(height), Some(slots)) => regions()
                 .map_err(crate::media::frame_block::Unheld::Node)
                 .and_then(|regions| {
                     let announced = AnnouncedLuma { path: ring.path.into(), source, generation, geometry: continuum_frame::LumaGeometry { width, height, slots } };
                     crate::media::frame_block::open_luma(regions.as_ref(), &announced)
                 })
             .map(|reader| {
-                track.luma = Some((source, generation));
                 crate::media::luma_ring::rings().open(
                     crate::media::luma_ring::Publication { call: track.call, track: track.track_sid.clone() },
-                    crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second },
+                    crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second, opened_by },
                 );
             })
             .map_err(LumaUnread::Unheld),
@@ -328,32 +331,31 @@ struct PublishedTrack {
     call: uuid::Uuid,
     track_sid: std::sync::Arc<str>,
     binding: InMediaBinding,
-    /// A video track's mapped block. Leases keep it mapped after the track is gone.
+    /// A video track's mapped block. Leases keep it mapped after the track is gone. Its opening is the track's
+    /// one identity: the track's luma ring (`media::luma_ring`) is opened by it, and its close names it.
     block: Option<crate::media::frame_block::Reader>,
-    /// The binding of the publication's luma ring this track mapped and indexed (`media::luma_ring`), if any.
-    luma: Option<(continuum_frame::SourceId, continuum_frame::Generation)>,
 }
 
 impl Drop for PublishedTrack {
+    /// A track that mapped a block closes once, by the opening it made: its luma ring here, and through
+    /// perception what viewers still show of it. A track can close after the publication's next track opened
+    /// (a replaced forwarder, an old connection unwinding): that close ends nothing of the next one's, and
+    /// perception, handed what it did to the ring, is the one that says so. A track that mapped no block
+    /// showed nothing and opened no ring: it has nothing to close.
     fn drop(&mut self) {
-        if let Some(binding) = self.luma {
-            crate::media::luma_ring::rings()
-                .close(&crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() }, binding);
-        }
-        if matches!(
-            self.binding.kind,
-            continuum_bridge_protocol::MediaKind::VideoBlock
-        ) {
-            use crate::media::perception_ingest::{try_enqueue, IngestFrame, VideoUpdate};
-            try_enqueue(IngestFrame {
-                received: std::time::Instant::now(),
-                call_id: self.call,
-                track_sid: self.track_sid.clone(),
-                speaker_id: self.binding.speaker_id.clone(),
-                received_at_ms: EpochMs::now().millis(),
-                update: VideoUpdate::Closed,
-            });
-        }
+        let Some(block) = &self.block else { return };
+        use crate::media::perception_ingest::{try_enqueue, IngestFrame, TrackClosed, VideoUpdate};
+        let opening = block.opening();
+        let of = crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() };
+        let luma = crate::media::luma_ring::rings().close(&of, opening);
+        try_enqueue(IngestFrame {
+            received: std::time::Instant::now(),
+            call_id: self.call,
+            track_sid: of.track,
+            speaker_id: self.binding.speaker_id.clone(),
+            received_at_ms: EpochMs::now().millis(),
+            update: VideoUpdate::Closed(TrackClosed { opening, luma }),
+        });
     }
 }
 
@@ -455,7 +457,6 @@ fn handle_bridge_event(
                 PublishedTrack {
                     call,
                     block,
-                    luma: None,
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,
@@ -556,10 +557,6 @@ fn handle_bridge_event(
             processors.remove(&key);
         }
         BridgeEvent::ListenerReady { call_id, join } => {
-            clog_info!(
-                "🎤 Bridge: STT listener ready for call {}",
-                continuum_base::shown_text::shown_text(&call_id)
-            );
             tracks.owed.rooms.lock().ready(&call_id, join);
             // Said for a ready too: a call that ended while its join was on its way is owed a leave.
             tracks.owed.changed.say();

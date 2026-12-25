@@ -5,6 +5,7 @@
 //! hook. The hook only enqueues: it runs wherever the last holder drops.
 
 use crate::header::{BlockFrame, Release, Slot};
+use crate::opening::Opening;
 use continuum_frame::{ArrivalTime, FrameId, Generation, HostFrame, HostPlanes, PlanesError, SourceId};
 use continuum_host::mapped_region::{MappedRegion, Mapping};
 use std::io;
@@ -47,6 +48,7 @@ struct Block<M> {
     region: M,
     source: SourceId,
     generation: Generation,
+    opening: Opening,
     released: Box<dyn Fn(Release) + Send + Sync>,
     seats: Mutex<HashMap<u8, Seat<M>>>,
 }
@@ -64,6 +66,13 @@ pub struct Reader<M = MappedRegion>(Arc<Block<M>>);
 impl<M> Clone for Reader<M> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
+    }
+}
+
+impl<M> Reader<M> {
+    /// Which opening of a block this reader is: what its close names.
+    pub fn opening(&self) -> Opening {
+        self.0.opening
     }
 }
 
@@ -92,7 +101,14 @@ impl<M: Mapping> Reader<M> {
         generation: Generation,
         released: impl Fn(Release) + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(Block { region: mapping, source, generation, released: Box::new(released), seats: Mutex::default() }))
+        Self(Arc::new(Block {
+            region: mapping,
+            source,
+            generation,
+            opening: Opening::next(),
+            released: Box::new(released),
+            seats: Mutex::default(),
+        }))
     }
 
     pub fn mapped_len(&self) -> u64 {
@@ -211,6 +227,11 @@ impl std::fmt::Display for Admission {
 impl<M> Lease<M> {
     pub fn admission(&self) -> Admission {
         self.0.admission
+    }
+
+    /// The opening of the block this frame was read from.
+    pub fn opening(&self) -> Opening {
+        self.0.block.opening
     }
 }
 
