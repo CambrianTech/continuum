@@ -30,7 +30,7 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
 
 mod whole_loop {
     use super::*;
-    use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, StepOutcome, TileLine, Unavailable};
+    use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, SeatWork, StepOutcome, TileLine, Unavailable};
     use std::num::{NonZeroU32, NonZeroU64};
 
     /// An engine that keeps every command it is told, in order, and takes it.
@@ -349,10 +349,8 @@ mod held_off {
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
         // her optimizer and workspace are leased: Kimi's ask does not fit beside them, and she waits
         refused(&state, &keys[1], &kept, kimi).await;
-        // the clock stops here, so the seating and each lesson take exactly what the test advances
-        tokio::time::pause();
-        tokio::time::advance(seating).await;
         state.on_said(&port, Said::Seat { seat, state: SeatState::Seated { optimizer: OptimizerStart::Cold } }).await;
+        state.on_said(&port, Said::Worked { seat, work: SeatWork::Seat, took: seating }).await;
         assert!(matches!(kept.0.lock().last(), Some(Learning::Learn(_))), "her first lesson is told");
         Contended { state, sahar: keys[0].clone(), kimi: keys[1].clone(), kept, seat, _occupier: occupier, _home: home, _dir: dir, _guard: guard }
     }
@@ -370,16 +368,17 @@ mod held_off {
     }
 
     impl Contended {
-        /// The engine says her newest told lesson was learned, `after` it was told.
-        async fn learned(&self, after: std::time::Duration) {
-            use crate::inference::learning::StepOutcome;
+        /// The engine says her newest told lesson was learned, having worked `compute` for it.
+        async fn learned(&self, compute: std::time::Duration) {
+            use crate::inference::learning::{StepOutcome, Walked};
             let step = self.kept.0.lock().iter().rev().find_map(|told| match told {
                 Learning::Learn(learn) => Some(learn.step),
                 _ => None,
             });
             let step = step.expect("test: a lesson was told");
-            tokio::time::advance(after).await;
             let port: Arc<dyn LearnPort> = self.kept.clone();
+            let walked = Walked { units: 1, visits: 1, beside: 0, compute, moving: compute.saturating_mul(100) };
+            self.state.on_said(&port, Said::Walked { seat: self.seat, step, walked }).await;
             self.state.on_said(&port, Said::Step { seat: self.seat, step, outcome: StepOutcome::Learned { steps: std::num::NonZeroU64::MIN, loss: Some(1.0) } }).await;
         }
 
@@ -400,7 +399,9 @@ mod held_off {
     // while another bucket waited on an ask nothing yielded to. And (Cormac on b670dcf1d8) a yield after
     // one lesson whatever seating cost, so two deep buckets would pay a whole seating per lesson. Sahar
     // learns on while her learning since seated is under what seating her cost; past it, she saves and lets
-    // go, her Released grants Kimi's ask, and her last lesson stays pending.
+    // go, her Released grants Kimi's ask, and her last lesson stays pending. The time her
+    // stream took to be bound back is said and is not learning, and no clock of the trainer's is read (the M5, 2026-12-25
+    // 21:20Z: a walk open 1,232 s that worked 227 s held every other seat's Load that long).
     #[tokio::test]
     async fn a_seat_past_its_measured_tenure_yields_to_a_waiting_ask_it_covers() {
         use crate::inference::learning::GenerationOutcome;
@@ -409,7 +410,7 @@ mod held_off {
         c.learned(std::time::Duration::from_secs(4)).await;
         assert_eq!(c.last(), "learn", "4 s learned of a 10 s seating: she keeps the device");
         c.learned(std::time::Duration::from_secs(7)).await;
-        assert_eq!(c.last(), "checkpoint", "11 s learned covers her seating (10 s plus the setup before the clock stopped) and Kimi waits: she saves what she learned");
+        assert_eq!(c.last(), "checkpoint", "11 s learned covers her 10 s seating and Kimi waits: she saves what she learned");
         let into = match c.kept.0.lock().last() {
             Some(Learning::Checkpoint { into, .. }) => into.clone(),
             _ => panic!("test: checkpoint"),

@@ -341,7 +341,9 @@ jobs:
             tests::deploy_consume_tests::the_deploy_consumer_deploys_toward_a_tip_not_running \
             tests::reboot_tests::a_decoded_hold_of_unknown_cause_is_unreadable_never_free \
             tests::deploy_consume_tests::a_held_handoff_charges_no_attempt_and_keeps_no_deferral \
-            tests::stop_tests::commit_graceful_shutdown_reports_drained_but_not_exited; do
+            tests::stop_tests::commit_graceful_shutdown_reports_drained_but_not_exited \
+            tests::stop_tests::a_maintenance_stop_whose_receipt_is_incomplete_ends_the_core_instead_of_stranding_it \
+            tests::stop_tests::the_maintenance_words_name_the_loss_they_cannot_undo; do
             cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$FEATURES" "$test" -- --exact 2>&1 | tee cli-handoff.log
             if ! grep -q 'test result: ok. 1 passed;' cli-handoff.log; then
               echo "::error::The exact CLI handoff regression did not execute: $test"

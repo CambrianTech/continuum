@@ -23,7 +23,7 @@ use super::{Driver, Tenure};
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
-    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, TileLine,
+    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, SeatWork, ShadowSource, StepId, StepOutcome, TileLine,
 };
 
 /// What reaches the driver: every verb as told, except a lesson, which arrives rendered.
@@ -298,15 +298,23 @@ impl Driver<'_, '_> {
                 say(Said::Seat { seat, state });
             }
             told @ Job::Told(Told::Measure(_)) => told.refuse("the measure reached the engine unrendered"),
-            Job::Told(Told::Load { seat, fit }) => self.load(seat, fit),
-            Job::Told(Told::Seat(seated)) => self.seat(seated),
-            Job::Told(Told::Checkpoint { seat, into, binding }) => self.checkpoint(seat, &into, &binding),
+            Job::Told(Told::Load { seat, fit }) => self.worked(seat, SeatWork::Load, |driver| driver.load(seat, fit)),
+            Job::Told(Told::Seat(seated)) => self.worked(seated.seat, SeatWork::Seat, |driver| driver.seat(seated)),
+            Job::Told(Told::Checkpoint { seat, into, binding }) => self.worked(seat, SeatWork::Checkpoint, |driver| driver.checkpoint(seat, &into, &binding)),
             Job::Told(Told::Release { seat }) => self.release(seat),
             Job::Told(Told::Demote { seat }) => self.demote(seat),
             Job::Learn(lesson) => self.lesson(lesson, go_on, turns_wait),
             // A lesson is rendered before it is queued; one that arrives unrendered is refused.
             told @ Job::Told(Told::Learn(_)) => told.refuse("the lesson reached the engine unrendered"),
         }
+    }
+
+    /// Do one work of `seat` and say what it took, timed where it runs: the trainer weighs a seat by what the engine
+    /// worked for it, and between its own two clocks lies every wait.
+    fn worked(&mut self, seat: SeatId, work: SeatWork, does: impl FnOnce(&mut Self)) {
+        let began = std::time::Instant::now();
+        does(self);
+        say(Said::Worked { seat, work, took: began.elapsed() });
     }
 
     /// Every seat ends with the engine, through the same release a trainer tells: detached,
