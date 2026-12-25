@@ -91,6 +91,11 @@ fn ordered<'a>(
     sources
 }
 
+/// Every source granted its whole.
+fn whole(claims: &[Claim]) -> Vec<usize> {
+    claims.iter().map(|claim| claim.full).collect()
+}
+
 fn texts(view: &View<ContextMessage>) -> Vec<String> {
     view.render().map(|message| message.text.clone()).collect()
 }
@@ -108,7 +113,6 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
     memory.record_settlement("listed", None);
     let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil(), continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)));
     let first = streams(0, "RECALL: the repro lives in tests/");
-    let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &ordered(&first, &memory_streams, conversation_first), whole)
         .expect("test: one grant per source");
     let before = texts(&view);
@@ -130,6 +134,32 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
     };
     view.turn_over(&continuum_context::cost::Chars, Vec::new(), &sources, half_of_growing).expect("test: one grant per source");
     (shared(&before, &advanced), before.len(), shared(&advanced, &texts(&view)))
+}
+
+// what this catches: her views of two rooms on one engine stream each saying the engine held it (the M5, 2026-12-24:
+// Benchy's window was planned around 228,690 tokens of a room's view the engine had replaced with another room's). A
+// prompt reaching the stream displaces only the views that share it, once, and never the view it was built on.
+#[test]
+fn a_prompt_reaching_her_stream_displaces_her_other_views_on_it() {
+    let memory = WorkingMemory::new(8);
+    let (here, there) = (continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)), continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(2)));
+    let views = super::super::Views::default();
+    for (activity, first_turn, recall) in [(here, 0, "RECALL: the repro lives in tests/"), (there, 40, "RECALL: main.rs calls the parser")] {
+        let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil(), activity);
+        let room = streams(first_turn, recall);
+        let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &ordered(&room, &memory_streams, false), whole).expect("test: one grant per source");
+        view.sent();
+        views.with_mut(activity, |held| *held = Some(view));
+    }
+    let lost = |shares: bool| {
+        let mut lost = Vec::new();
+        views.displace(here, |_| shares, |activity, _| lost.push(activity));
+        lost
+    };
+    assert_eq!(lost(false), vec![], "a view on another stream is still held");
+    assert_eq!(lost(true), vec![there], "the view sharing its stream is held only as far as the two begin alike");
+    assert_eq!(lost(true), vec![], "displaced once: served again, nothing more is lost");
+    assert!(views.with(here, |view| view.is_some_and(|view| view.held_events().0 > 0)), "the view it was built on is held");
 }
 
 // what this catches: a growing section rendered at the head of her view. Within an epoch the

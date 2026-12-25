@@ -384,10 +384,15 @@ impl LlmDeliberationFaculty {
                     "her last act's tail was sent and never answered: held as sent, so this act extends that prompt");
             }
             let advance = view.advance(&sources);
+            // What the engine holds of her view going into this act: all but this act's appends, or only where it
+            // begins like the view that took its stream since (`View::displaced_by`).
+            let (held_events, events) = view.held_events();
             continuum_base::probe!(
                 class = "delib.view.advance",
                 persona = %self.persona_name,
                 epoch = view.epoch_id(),
+                held_events = held_events,
+                events = events,
                 appended_items = advance.items,
                 appended_chars = advance.chars,
                 view_chars = view.chars(),
@@ -521,6 +526,22 @@ impl LlmDeliberationFaculty {
         if let Some(memory) = memory {
             memory.keep_view(activity, held.as_ref());
         }
+        })
+    }
+
+    /// Her prompt for `activity` reached the engine (answered, or failed where it may have been prefilled). One
+    /// stream holds one prompt, so her other views on the stream this turn continues (`mind_room::Stream::of`: every
+    /// room of hers but her mind room, until each room has its own) are held only as far as they begin like this one
+    /// ([`continuum_context::view::View::displaced_by`]); each is kept as it now stands, so a restart resumes it as
+    /// the engine left it.
+    pub(in super::super) fn view_reached_engine(&self, activity: continuum_persona_engine::protocol::ActivityId) {
+        let stream = |activity: continuum_persona_engine::protocol::ActivityId| continuum_base::mind_room::Stream::of(self.persona_id, activity.0).id();
+        let reached = stream(activity);
+        let memory = self.working_memory.as_deref();
+        self.views.displace(activity, |other| stream(other) == reached, |other, view| {
+            if let Some(memory) = memory {
+                memory.keep_view(other, Some(view));
+            }
         })
     }
 
