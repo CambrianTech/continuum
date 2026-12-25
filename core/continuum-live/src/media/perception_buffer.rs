@@ -535,8 +535,10 @@ impl PerceptionBuffer {
 
     pub(super) fn head_planes(&self, view: &Observation) -> Option<super::frame_block::Lease> {
         let rings = self.rings.lock();
-        let lease = rings.get(view.source())?.head()?.planes()?;
-        (lease.admission() == view.admission).then(|| lease.clone())
+        let planes = rings.get(view.source())?.head()?.planes();
+        planes
+            .filter(|lease| lease.admission() == view.admission)
+            .cloned()
     }
 
     /// Total RAM held by this buffer's rings (frame source bytes) — the honest footprint

@@ -365,11 +365,10 @@ impl AgentManager {
             &call_id[..8.min(call_id.len())]
         );
 
-        let room = Arc::new(room);
         self.listeners
             .write()
             .await
-            .insert(call_id.to_string(), room.clone());
+            .insert(call_id.to_string(), Arc::new(room));
 
         // Notify core that listener is ready
         let _ = self.audio_tx.send(EventWithPayload {
@@ -380,102 +379,25 @@ impl AgentManager {
         });
 
         let audio_tx = self.audio_tx.clone();
-        let media_plane_tx = self.media_tx.clone();
-        let cameras = self.cameras.clone();
         let call_id_owned = call_id.to_string();
+        let mut forwarders = Forwarders {
+            call_id: call_id.to_string(),
+            media: self.media_tx.clone(),
+            cameras: self.cameras.clone(),
+            running: Default::default(),
+        };
 
-        // Spawn event handler — subscribes to audio tracks and forwards PCM to core
+        // The room's loop: a forwarder per subscribed track, and the participants and the room's end told to core.
         tokio::spawn(async move {
-            let mut subscriptions = crate::publication::Subscriptions::default();
             while let Some(event) = room_events.recv().await {
                 match event {
                     RoomEvent::TrackSubscribed {
                         track,
                         publication,
                         participant,
-                    } => {
-                        let speaker_id = participant.identity().to_string();
-                        let speaker_name = participant.name().to_string();
-                        let meta = ParticipantMetadata::from_json(&participant.metadata());
-
-                        let is_human = meta
-                            .as_ref()
-                            .map(|m| m.role == ParticipantRole::Human)
-                            .unwrap_or(true);
-
-                        match track {
-                            RemoteTrack::Audio(audio_track) => {
-                                if !is_human {
-                                    info!("🎤 Skipping non-human audio from '{}'", speaker_id);
-                                    continue;
-                                }
-
-                                let track_sid: String = publication.sid().into();
-                                info!(
-                                    "🎤 Subscribed to audio from '{}' ({})",
-                                    speaker_name,
-                                    &speaker_id[..8.min(speaker_id.len())]
-                                );
-
-                                let mtx = media_plane_tx.clone();
-                                let cid = call_id_owned.clone();
-                                let sid = speaker_id.clone();
-                                let sname = speaker_name.clone();
-                                let tsid = track_sid.clone();
-
-                                // Spawn audio stream forwarder — reads LiveKit audio
-                                // and sends raw PCM to core for VAD/STT processing
-                                subscriptions.start(track_sid.clone(), async move {
-                                    forward_audio_to_core(audio_track, mtx, cid, sid, sname, tsid)
-                                        .await;
-                                });
-                            }
-                            RemoteTrack::Video(video_track) => {
-                                let is_visible = meta
-                                    .as_ref()
-                                    .map(|m| {
-                                        m.role == ParticipantRole::Human
-                                            || m.role == ParticipantRole::AiPersona
-                                    })
-                                    .unwrap_or(true);
-                                if !is_visible {
-                                    continue;
-                                }
-
-                                info!(
-                                    "👁 Subscribed to video from '{}' ({})",
-                                    speaker_name,
-                                    &speaker_id[..8.min(speaker_id.len())]
-                                );
-
-                                let mtx = media_plane_tx.clone();
-                                let cid = call_id_owned.clone();
-                                let sid = speaker_id.clone();
-                                let sname = speaker_name.clone();
-
-                                let track_sid: String = publication.sid().into();
-                                let cameras = cameras.clone();
-                                subscriptions.start(track_sid.clone(), async move {
-                                    crate::camera::forward(
-                                        cameras,
-                                        NEXT_IN_CHANNEL
-                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                                        video_track,
-                                        mtx,
-                                        crate::camera::Track {
-                                            call_id: cid,
-                                            speaker_id: sid,
-                                            speaker_name: sname,
-                                            track_sid,
-                                        },
-                                    )
-                                    .await;
-                                });
-                            }
-                        }
-                    }
+                    } => forwarders.start(track, &publication, &participant),
                     RoomEvent::TrackUnsubscribed { publication, .. } => {
-                        subscriptions.stop(publication.sid().into());
+                        forwarders.running.stop(&publication.sid());
                     }
                     RoomEvent::ParticipantConnected(p) => {
                         let meta = ParticipantMetadata::from_json(&p.metadata());
@@ -538,6 +460,64 @@ impl AgentManager {
 }
 
 // =============================================================================
+// A listener room's forwarders
+// =============================================================================
+
+/// The forwarders of one listener room, and what each is started with.
+struct Forwarders {
+    call_id: String,
+    media: mpsc::UnboundedSender<crate::publication::Outbound>,
+    cameras: crate::camera::Cameras,
+    running: crate::publication::Subscriptions<TrackSid>,
+}
+
+impl Forwarders {
+    /// Start the forwarder of a subscribed track, in place of any it has: a person's audio, a person's or a
+    /// persona's video. A participant whose metadata names no role is a person in a browser.
+    fn start(
+        &mut self,
+        track: RemoteTrack,
+        publication: &RemoteTrackPublication,
+        participant: &RemoteParticipant,
+    ) {
+        let role = ParticipantMetadata::from_json(&participant.metadata()).map(|meta| meta.role);
+        let person = matches!(role, None | Some(ParticipantRole::Human));
+        let speaker_name = participant.name().to_string();
+        let sid = publication.sid();
+        let about = crate::camera::Track {
+            call_id: self.call_id.clone(),
+            speaker_id: participant.identity().to_string(),
+            speaker_name: speaker_name.clone(),
+            track_sid: sid.to_string(),
+        };
+        // The channel a forwarded track's frames and its close travel under: an id only a forwarder takes.
+        let media = self.media.clone();
+        let channel = || {
+            let id = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::publication::Channel::new(id, media)
+        };
+        match track {
+            RemoteTrack::Audio(_) if !person => {
+                info!("🎤 Skipping non-human audio from '{}'", about.speaker_id);
+            }
+            RemoteTrack::Audio(audio) => {
+                info!("🎤 Subscribed to audio from '{speaker_name}'");
+                // reads LiveKit audio and sends raw PCM to core for VAD/STT processing
+                self.running
+                    .start(sid, forward_audio_to_core(audio, channel(), about));
+            }
+            RemoteTrack::Video(_) if !(person || role == Some(ParticipantRole::AiPersona)) => {}
+            RemoteTrack::Video(video) => {
+                info!("👁 Subscribed to video from '{speaker_name}'");
+                let cameras = self.cameras.clone();
+                self.running
+                    .start(sid, crate::camera::forward(cameras, channel(), video, about));
+            }
+        }
+    }
+}
+
+// =============================================================================
 // Audio stream forwarder — LiveKit → core (raw PCM)
 // =============================================================================
 
@@ -545,11 +525,8 @@ impl AgentManager {
 /// Core handles VAD/STT — bridge just transports bytes.
 async fn forward_audio_to_core(
     audio_track: RemoteAudioTrack,
-    media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
-    call_id: String,
-    speaker_id: String,
-    speaker_name: String,
-    track_sid: String,
+    media_tx: crate::publication::Channel,
+    track: crate::camera::Track,
 ) {
     use futures_util::StreamExt;
     use livekit::webrtc::audio_stream::native::NativeAudioStream;
@@ -564,8 +541,13 @@ async fn forward_audio_to_core(
     // JSON `AudioFrame` event — four identity strings, a serialize here and a
     // DOUBLE parse in core — 50×/sec/speaker. Identity now binds once; every
     // frame after is [magic][kind][channel] + raw PCM.
-    let channel = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let media_tx = crate::publication::Channel::new(channel, media_tx);
+    let channel = media_tx.id();
+    let crate::camera::Track {
+        call_id,
+        speaker_id,
+        speaker_name,
+        track_sid,
+    } = track;
     let open = continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
         channel,
         kind: continuum_bridge_protocol::MediaKind::AudioPcm,

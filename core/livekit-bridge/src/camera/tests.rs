@@ -27,17 +27,12 @@ fn camera_preserves_native_planes_until_last_reader_releases() {
     u.fill(23);
     v.fill(121);
     let send = |cam: &mut Camera, b: &dyn VideoBuffer, n: u64| {
-        cam.capture(
-            b,
-            CaptureSeq(n),
-            123,
-            VideoRotation::VideoRotation90,
-            Sample {
-                full: true,
-                luma: false,
-            },
-        )
-        .unwrap()
+        let stamp = Stamp {
+            seq: CaptureSeq(n),
+            at: 123,
+            rotation: VideoRotation::VideoRotation90,
+        };
+        cam.capture(b, stamp, Sample::Full).unwrap()
     };
     // A negative answer only voids the exact publication it names.
     send(&mut camera, &image, 0);
@@ -191,18 +186,12 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
     let dir = tempfile::tempdir().unwrap();
     let mut camera = fixture(tx, &routes, &dir);
     let image = I420Buffer::with_strides(320, 180, 352, 176, 176);
-    camera
-        .capture(
-            &image,
-            CaptureSeq(1),
-            123,
-            VideoRotation::VideoRotation90,
-            Sample {
-                full: true,
-                luma: false,
-            },
-        )
-        .unwrap();
+    let stamp = Stamp {
+        seq: CaptureSeq(1),
+        at: 123,
+        rotation: VideoRotation::VideoRotation90,
+    };
+    camera.capture(&image, stamp, Sample::Full).unwrap();
     receive(&mut rx);
     receive(&mut rx);
     camera.open_luma().unwrap();
@@ -288,15 +277,13 @@ fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() {
             row[..320].fill(if n % 2 == 0 { 235 } else { 16 });
         }
         let full = n != 2;
-        camera
-            .capture(
-                &image,
-                CaptureSeq(n),
-                n as i64 * 200000,
-                VideoRotation::VideoRotation0,
-                Sample { full, luma: true },
-            )
-            .unwrap();
+        let sample = if full { Sample::Both } else { Sample::Luma };
+        let stamp = Stamp {
+            seq: CaptureSeq(n),
+            at: n as i64 * 200000,
+            rotation: VideoRotation::VideoRotation0,
+        };
+        camera.capture(&image, stamp, sample).unwrap();
         if n == 1 {
             receive(&mut rx);
             let BridgeEvent::LumaRingOpened { channel, ring } =

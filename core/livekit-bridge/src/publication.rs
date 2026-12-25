@@ -1,7 +1,7 @@
 //! Every subscribed track owns its forwarder. Audio and video use the same
 //! queue for opening, streaming and closing, even on cancellation.
 use continuum_bridge_protocol::{BridgeEvent, MediaKind};
-use std::{collections::HashMap, future::Future, io};
+use std::{collections::HashMap, future::Future, hash::Hash, io};
 use tokio::sync::mpsc;
 pub(crate) enum Outbound {
     Control(Vec<u8>),
@@ -36,6 +36,10 @@ impl Channel {
             opened: std::cell::Cell::new(false),
         }
     }
+    /// The id its frames and its close are sent under.
+    pub(crate) fn id(&self) -> u16 {
+        self.id
+    }
     pub(crate) fn send(&self, item: Outbound) -> io::Result<()> {
         self.queue
             .send(item)
@@ -63,14 +67,19 @@ impl Drop for Forwarder {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Subscriptions(HashMap<String, Forwarder>);
-impl Subscriptions {
-    pub(crate) fn start(&mut self, track: String, task: impl Future<Output = ()> + Send + 'static) {
+/// One forwarder per track, by the track's id. Starting a track that has one ends the one it had.
+pub(crate) struct Subscriptions<K>(HashMap<K, Forwarder>);
+impl<K> Default for Subscriptions<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+impl<K: Eq + Hash> Subscriptions<K> {
+    pub(crate) fn start(&mut self, track: K, task: impl Future<Output = ()> + Send + 'static) {
         self.0.insert(track, Forwarder(tokio::spawn(task)));
     }
-    pub(crate) fn stop(&mut self, track: String) {
-        self.0.remove(&track);
+    pub(crate) fn stop(&mut self, track: &K) {
+        self.0.remove(track);
     }
 }
 
@@ -83,7 +92,7 @@ mod tests {
         let mut tracks = Subscriptions::default();
         for id in [1, 2] {
             let channel = Channel::new(id, tx.clone());
-            tracks.start(id.to_string(), async move {
+            tracks.start(id, async move {
                 channel
                     .send(Outbound::Payload(MediaKind::AudioPcm, id, vec![0, 0]))
                     .unwrap();
@@ -102,7 +111,7 @@ mod tests {
                 matches!(serde_json::from_slice(&bytes[4..]).unwrap(),BridgeEvent::MediaChannelClosed{channel} if channel==id)
             );
         };
-        tracks.stop("1".into());
+        tracks.stop(&1);
         closed(1).await;
         drop(tracks);
         closed(2).await;

@@ -115,10 +115,29 @@ struct Layout {
     strides: [u32; 3],
 }
 
+/// What one sampled frame is written as: whole into the block, reduced into the luma ring, or both.
 #[derive(Clone, Copy)]
-struct Sample {
-    full: bool,
-    luma: bool,
+enum Sample {
+    Full,
+    Luma,
+    Both,
+}
+impl Sample {
+    fn full(self) -> bool {
+        matches!(self, Self::Full | Self::Both)
+    }
+    fn luma(self) -> bool {
+        matches!(self, Self::Luma | Self::Both)
+    }
+}
+
+/// One frame as its track delivered it: its place in the track's order, when it was captured (µs) and how it
+/// is turned.
+#[derive(Clone, Copy)]
+struct Stamp {
+    seq: CaptureSeq,
+    at: i64,
+    rotation: VideoRotation,
 }
 
 struct Camera {
@@ -236,14 +255,8 @@ impl Camera {
         Ok(())
     }
 
-    fn capture(
-        &mut self,
-        buffer: &dyn VideoBuffer,
-        seq: CaptureSeq,
-        at: i64,
-        rotation: VideoRotation,
-        sample: Sample,
-    ) -> io::Result<()> {
+    fn capture(&mut self, buffer: &dyn VideoBuffer, stamp: Stamp, sample: Sample) -> io::Result<()> {
+        let Stamp { seq, at, rotation } = stamp;
         let captured_at = CaptureTime(at.try_into().map_err(io::Error::other)?);
         let dim = |v| NonZeroU32::new(v).ok_or_else(|| io::Error::other("empty camera frame"));
         let size = (dim(buffer.width())?, dim(buffer.height())?);
@@ -359,7 +372,7 @@ impl Camera {
             .is_some_and(|(prior, _)| prior == &layout)
         {
             self.bind(layout, &shot)?;
-            if sample.luma {
+            if sample.luma() {
                 if let Err(e) = self.open_luma() {
                     if e.kind() == io::ErrorKind::BrokenPipe {
                         return Err(e);
@@ -368,8 +381,8 @@ impl Camera {
                 }
             }
         }
-        let full_frame = sample.full && self.write_full(&shot, read)?;
-        if sample.luma {
+        let full_frame = sample.full() && self.write_full(&shot, read)?;
+        if sample.luma() {
             self.reduce_into_ring(
                 continuum_frame::LumaEntry {
                     seq: shot.seq,
@@ -414,13 +427,15 @@ impl Camera {
     }
 }
 
+/// Forward one subscribed camera until its track ends or its forwarder is stopped. `tx` is the channel its
+/// frames are announced and closed on.
 pub(crate) async fn forward(
     routes: Cameras,
-    channel: u16,
+    tx: crate::publication::Channel,
     video: RemoteVideoTrack,
-    tx: mpsc::UnboundedSender<Outbound>,
     track: Track,
 ) {
+    let channel = tx.id();
     let dir = continuum_base::home::continuum_home()
         .map_err(io::Error::other)
         .and_then(|home| {
@@ -448,7 +463,7 @@ pub(crate) async fn forward(
     let mut camera = Camera {
         channel,
         track,
-        tx: crate::publication::Channel::new(channel, tx),
+        tx,
         routes,
         luma: None,
         block: None,
@@ -468,8 +483,9 @@ pub(crate) async fn forward(
                 camera.probe.arrived(frame.buffer.buffer_type());
                 let now = Instant::now();
                 if !peripheral.due(now) {continue}
-                let full = full.due(now);
-                if let Err(e)=camera.capture(frame.buffer.as_ref(),CaptureSeq(seq),frame.timestamp_us,frame.rotation, Sample {full, luma:true}){
+                let sample = if full.due(now) { Sample::Both } else { Sample::Luma };
+                let stamp = Stamp { seq: CaptureSeq(seq), at: frame.timestamp_us, rotation: frame.rotation };
+                if let Err(e)=camera.capture(frame.buffer.as_ref(), stamp, sample){
                     warn!(channel,"camera capture: {e}");
                     if e.kind()==io::ErrorKind::BrokenPipe {break}
                 }
