@@ -270,9 +270,14 @@ mod tests {
     const AIKO_THERE: PersonaId = PersonaId(Uuid::from_u128(12));
     const BENCHY_HERE: PersonaId = PersonaId(Uuid::from_u128(21));
 
-    /// `owner`'s turn `answer` on `stream`, admitted at `at`.
-    fn admit(hosted: &mut Hosted, owner: PersonaId, answer: AnswerSeq, stream: PersonaId, at: Instant) -> Option<Eligible> {
-        hosted.admitted(owner, Hers { answer, stream, submitted: at }, at, &Unstepped)
+    /// A turn of hers: `answer` on `stream`, asked for at `submitted`.
+    fn turn(answer: AnswerSeq, stream: PersonaId, submitted: Instant) -> Hers {
+        Hers { answer, stream, submitted }
+    }
+
+    /// `owner`'s turn `hers`, admitted when she asked for it.
+    fn admit(hosted: &mut Hosted, owner: PersonaId, hers: Hers) -> Option<Eligible> {
+        hosted.admitted(owner, hers, hers.submitted, &Unstepped)
     }
 
     /// A Core that has stepped nobody: frame zero, every mind unmeasured.
@@ -319,7 +324,7 @@ mod tests {
         hosted.fold(now, &Unstepped);
         assert_eq!(said(bus), Vec::new(), "no turn of theirs yet: no stream of theirs to ready");
         for (owner, stream, answer) in [(BENCHY, BENCHY_HERE, AnswerSeq(1)), (AIKO, AIKO_HERE, AnswerSeq(2))] {
-            admit(&mut hosted, owner, answer, stream, now);
+            admit(&mut hosted, owner, turn(answer, stream, now));
             hosted.ended(owner, answer, now, &Unstepped);
         }
         assert_eq!(said(bus), vec![(AIKO_HERE, true), (BENCHY_HERE, false)], "a resident with nothing queued is on the horizon by the stream she is on, a bounded need before content");
@@ -360,8 +365,8 @@ mod tests {
         registry.say(BENCHY.0, Hosting::Hosted { need: Urgency::Want });
         let now = Instant::now();
         hosted.fold(now, &AikoStepped);
-        hosted.admitted(AIKO, Hers { answer: AnswerSeq(1), stream: AIKO_HERE, submitted: now }, now, &AikoStepped);
-        hosted.admitted(BENCHY, Hers { answer: AnswerSeq(2), stream: BENCHY_HERE, submitted: now }, now, &AikoStepped);
+        hosted.admitted(AIKO, turn(AnswerSeq(1), AIKO_HERE, now), now, &AikoStepped);
+        hosted.admitted(BENCHY, turn(AnswerSeq(2), BENCHY_HERE, now), now, &AikoStepped);
         let Some(latest) = bus.reader::<Horizon<PersonaId>>(HORIZON, Key::ONE).latest() else { panic!("test: the horizon was said") };
         assert_eq!(latest.value.now, Frame(40));
         let unserved = |id: PersonaId| latest.value.minds.iter().find(|upcoming| upcoming.mind == id).map(|upcoming| upcoming.unserved);
@@ -374,7 +379,7 @@ mod tests {
         let registry = leaked(Registry::default());
         let (mut hosted, hosted_at) = host(registry, Urgency::Content);
         let a = AnswerSeq(1);
-        assert_eq!(admit(&mut hosted, AIKO, a, AIKO_HERE, hosted_at), Some(Eligible { since: hosted_at, need: Urgency::Content }));
+        assert_eq!(admit(&mut hosted, AIKO, turn(a, AIKO_HERE, hosted_at)), Some(Eligible { since: hosted_at, need: Urgency::Content }));
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Urgent });
         assert_eq!(hosted.fold(hosted_at, &Unstepped), vec![(a, Urgency::Urgent)], "her running turn takes her new need");
 
@@ -384,11 +389,11 @@ mod tests {
         assert_eq!(hosted.fold(rehosted_at, &Unstepped), Vec::new(), "a rehost is a new hosting, never a need change of A");
         hosted.ended(AIKO, a, rehosted_at + Duration::from_millis(5), &Unstepped);
         let b = AnswerSeq(2);
-        assert_eq!(admit(&mut hosted, AIKO, b, AIKO_HERE, rehosted_at), Some(Eligible { since: rehosted_at, need: Urgency::Want }), "A's end is not the new hosting's");
+        assert_eq!(admit(&mut hosted, AIKO, turn(b, AIKO_HERE, rehosted_at)), Some(Eligible { since: rehosted_at, need: Urgency::Want }), "A's end is not the new hosting's");
 
         let ended_at = rehosted_at + Duration::from_millis(9);
         hosted.ended(AIKO, b, ended_at, &Unstepped);
-        assert_eq!(admit(&mut hosted, AIKO, AnswerSeq(3), AIKO_HERE, ended_at).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
+        assert_eq!(admit(&mut hosted, AIKO, turn(AnswerSeq(3), AIKO_HERE, ended_at)).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
     }
 
     // what this catches: a resident's second admitted turn that no entry owns, so A's end makes her Preparing while B
@@ -399,20 +404,20 @@ mod tests {
         let (mut hosted, hosted_at) = host(registry, Urgency::Content);
         let (a, b, c) = (AnswerSeq(1), AnswerSeq(2), AnswerSeq(3));
         let b_at = hosted_at + Duration::from_millis(3);
-        admit(&mut hosted, AIKO, a, AIKO_HERE, hosted_at);
-        assert_eq!(admit(&mut hosted, AIKO, b, AIKO_HERE, b_at), Some(Eligible { since: b_at, need: Urgency::Content }), "B waits in her queue from its submission");
-        admit(&mut hosted, AIKO, c, AIKO_HERE, b_at);
+        admit(&mut hosted, AIKO, turn(a, AIKO_HERE, hosted_at));
+        assert_eq!(admit(&mut hosted, AIKO, turn(b, AIKO_HERE, b_at)), Some(Eligible { since: b_at, need: Urgency::Content }), "B waits in her queue from its submission");
+        admit(&mut hosted, AIKO, turn(c, AIKO_HERE, b_at));
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
         assert_eq!(hosted.fold(b_at, &Unstepped), vec![(a, Urgency::Want), (b, Urgency::Want), (c, Urgency::Want)], "a need change reaches every turn of hers");
 
         hosted.ended(AIKO, b, b_at, &Unstepped); // cancelled while A runs
         hosted.ended(AIKO, a, b_at, &Unstepped);
         let d = AnswerSeq(4);
-        assert_eq!(admit(&mut hosted, AIKO, d, AIKO_HERE, b_at), Some(Eligible { since: b_at, need: Urgency::Want }), "C is still hers: D queues behind it");
+        assert_eq!(admit(&mut hosted, AIKO, turn(d, AIKO_HERE, b_at)), Some(Eligible { since: b_at, need: Urgency::Want }), "C is still hers: D queues behind it");
         hosted.ended(AIKO, c, b_at, &Unstepped);
         let preparing_at = b_at + Duration::from_millis(1);
         hosted.ended(AIKO, d, preparing_at, &Unstepped);
-        assert_eq!(admit(&mut hosted, AIKO, AnswerSeq(5), AIKO_HERE, preparing_at).map(|eligible| eligible.since), Some(preparing_at), "with none left, eligible from the last end");
+        assert_eq!(admit(&mut hosted, AIKO, turn(AnswerSeq(5), AIKO_HERE, preparing_at)).map(|eligible| eligible.since), Some(preparing_at), "with none left, eligible from the last end");
     }
 
     // what this catches (each activity of hers its own stream, the M5 2026-12-25): a turn on a stream of hers taken for
@@ -428,11 +433,11 @@ mod tests {
         let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), Box::new(|| true), hosted_at, &Unstepped);
         let (a, b) = (AnswerSeq(1), AnswerSeq(2));
         let asked = hosted_at + Duration::from_millis(3);
-        assert_eq!(admit(&mut hosted, AIKO, a, AIKO_HERE, asked), Some(Eligible { since: hosted_at, need: Urgency::Want }), "aged from her eligibility at her need, on a stream whose id is not hers");
-        assert_eq!(admit(&mut hosted, AIKO_HERE, AnswerSeq(9), AIKO_HERE, asked), None, "a stream is nobody's hosting: only its owner is hosted");
+        assert_eq!(admit(&mut hosted, AIKO, turn(a, AIKO_HERE, asked)), Some(Eligible { since: hosted_at, need: Urgency::Want }), "aged from her eligibility at her need, on a stream whose id is not hers");
+        assert_eq!(admit(&mut hosted, AIKO_HERE, turn(AnswerSeq(9), AIKO_HERE, asked)), None, "a stream is nobody's hosting: only its owner is hosted");
         assert_eq!(said(bus), vec![(AIKO_HERE, true)], "the stream she steps, with her bound");
 
-        admit(&mut hosted, AIKO, b, AIKO_THERE, asked);
+        admit(&mut hosted, AIKO, turn(b, AIKO_THERE, asked));
         assert_eq!(said(bus), vec![(AIKO_HERE, true), (AIKO_THERE, false)], "a turn waiting on another stream of hers: hers, and not the one she is on");
         hosted.ended(AIKO, a, asked, &Unstepped);
         assert_eq!(said(bus), vec![(AIKO_THERE, true), (AIKO_HERE, false)], "she moved: her bound is on the stream she steps now");
