@@ -122,7 +122,27 @@ life"), so it is cached, paged, persisted, swapped and priced by the same contro
 part. A new part is `MindPart` plus its topics, its handler and its forms; anything more is a missing piece of the
 parent.
 
-**Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never in the way. This is why a part is cheap to add and why a slow one (a recall, an embed, a dream) cannot stall the Core.
+**Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it
+needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or
+waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never
+in the way. This is why a part is cheap to add.
+
+She chooses which activities matter and how to learn from them. The lane and placer report service and
+memory costs and share the available resources across minds. A slow recall, a dream in progress or a
+prediction that has yet to arrive leaves other parts free to act on what they know.
+
+Choose the subscription by what a later observation can replace. A keeper can watch current memory
+pressure and an appraiser can watch a predictor's latest estimate for an activity. Use keyed state
+(`Wiring::watch`) when updates may coalesce. For a completed action or the outcome of a lesson, each
+occurrence matters. Use an ordered stream (`Wiring::hear`) and account for backpressure when a reader
+fills its window. Keep private inputs on her bus. Observe progress through provenance, presence and
+per-part telemetry without copying the contents of her thoughts.
+
+The same independence applies to cache release. `Owner::rest` offers rest to every part concurrently
+through its existing intake. A keeper can release its cache and wake on new input while a learner is
+still busy. Each intake preserves accepted order. Independent producers can race for the next slot.
+The owner's result reports whether all parts accepted the request. Use the worker's `Presence::Resting`
+to observe rest and the lifecycle owner's save receipt to establish durability.
 
 ## 4a. What a part holds: declared once, kept by the parent (Joel, 2026-12-18)
 
