@@ -269,7 +269,7 @@ pub struct LookImage {
 #[derive(Clone)]
 enum LookPixels {
     Scaled(Arc<Result<Vec<u8>, String>>),
-    Full(Arc<Result<(Arc<Vec<u8>>, String), String>>),
+    Full(super::frame::FullImage),
 }
 
 /// Failure of the requested cache form. The cache owns the diagnostic.

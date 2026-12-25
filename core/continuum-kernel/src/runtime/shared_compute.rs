@@ -178,7 +178,10 @@ impl SharedCompute {
 
     /// Number of cached values in a scope.
     pub fn key_count(&self, scope: &str) -> usize {
-        self.cache.get(scope).map_or(0, |entries| entries.len())
+        match self.cache.get(scope) {
+            Some(entries) => entries.len(),
+            None => 0, // No such scope holds any keys.
+        }
     }
 }
 

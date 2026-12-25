@@ -228,10 +228,11 @@
         let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
 
         let original = MediaFrame::from_bytes(png(120, 90));
+        let encoded = Arc::clone(original.encoded().expect("encoded fixture"));
         // Two sources present (via the ingest path — the head is what a look reads).
         buffer.observe(
             source("alice"),
-            original.clone(),
+            original,
             compute.clone(),
             Some(describer.clone()),
             "image/png",
@@ -308,7 +309,7 @@
                 &compute,
             )
             .await;
-        assert!(std::ptr::eq(original.encoded().unwrap().as_slice(), f[0].bytes().unwrap()),
+        assert!(std::ptr::eq(encoded.as_slice(), f[0].bytes().unwrap()),
             "a full look must borrow the original allocation");
         assert_eq!(
             image::load_from_memory(f[0].bytes().unwrap())

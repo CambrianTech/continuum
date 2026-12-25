@@ -21,6 +21,9 @@ use super::image_ops::{encode_png, scale_crop, scale_crop_image, CropRect, DestS
 use super::plane_ops;
 use super::frame_block::Lease;
 
+/// A shared full-resolution cache cell. The encoded source may already own its bytes.
+pub type FullImage = Arc<Result<(Arc<Vec<u8>>, String), String>>;
+
 /// The tier a describe reads from — ~480w (the perception buffer's ambient
 /// class): a VL vision tower downsamples to a fixed grid, so full-res input
 /// buys no fidelity, only multi-MB base64 in the request JSON (2026-08-23
@@ -147,7 +150,7 @@ impl MediaFrame {
 
     /// The frame at its own size as encoded image bytes with their mime: the source itself for an encoded
     /// frame (`mime` is the caller's), a PNG made once per frame for a call frame.
-    pub async fn full(&self, compute: &SharedCompute, mime: &str) -> Arc<Result<(Arc<Vec<u8>>, String), String>> {
+    pub async fn full(&self, compute: &SharedCompute, mime: &str) -> FullImage {
         compute
             .get_or_compute(&self.content_hash, FULL_KEY, async move {
                 match &self.source {
