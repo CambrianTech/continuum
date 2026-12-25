@@ -614,6 +614,38 @@ replaces.
 | 7. The 5090 live | everyone | 15-minute window: Kimi's lessons (64 GB, 89 GB, 809 GB asked today) learned beside serving; acts per hour not below the matched control |
 | 8. A learn tile in a composed frame | Fable, Codex | after `Batch` executes: aggregate need-weighted rate above separate entries on the same trace |
 
+**What runs today, and what it is not yet (2026-12-25).** The first live lessons on the M5's 35B held the Core for
+their whole walk: 241.7 s and 246.3 s, a turn's service gap 265.6 s behind the second, because beside turns the
+blocking loop ran every unit in one visit. That one item of the deletion list went early, ahead of slice 3:
+`Learns::learn` and its `go_on` are replaced by `learn_begin` / `learn_unit` / `learn_drain`, the tier that owns
+the context keeps the open reply, and the driver keeps a `Walk` between Core visits (`driver/walk.rs`): one unit per
+visit while a turn waits, paused and never drained, its sequence parked by the turn's ordinary switch and bound back
+for its next unit. When a visit comes is the lane's (`LaneCore::learning_owed`), and each visit's measured time is
+what learning is charged; a request that arrives is admitted before the walk's next unit, and the walk says how many
+steps turns took while it was open (`Walked.beside`). Proven the same update: the fork's `WALK_LIVE_PARK` on four
+models, and through the port on real weights (two streams, four minds, in-work learning on), losses equal to the
+last digit alone and beside 386-404 turn steps a walk.
+
+Two things the first live walk and its review taught (the M5, 2026-12-25 19:04-19:27Z, backed out within the hour):
+- **The reply follows its mind.** Bound back after a park she may be on any stream. The fork moves the open reply,
+  its walk and her routing pin with her at her save and bind (`llama-context-learn-park.cpp`); nothing pins a seat.
+  The first live walk came back on another sequence under a reply that still named its first, and was quarantined.
+  A step while she is out answers its own status (`LLAMA_OPT_LEARN_AWAY`, the reply open); a walk whose sequence
+  cannot be bound back ends where she is (`Learns::learn_end_away`, `Finished::Away`): nothing applied, the context
+  free for its next lesson, the lesson's stream ended with it.
+- **One shadow is selected while a walk is open.** Her rows served meanwhile carry no in-work labels (the driver asks
+  the tier whether a reply is open; the tier refuses a second selection), and learn again when the walk ends.
+
+It is a step toward `UnitStage`, not the parent: the walk still sits behind seats, its unit is the tile its seat was
+priced at, and nothing yet sizes a unit by time. Two rules for when that is built (Cormac, 2026-12-25): a unit is
+shrunk for time only when its per-row part is what breaks the lane's slack, never when its fixed part alone is past
+it (a smaller tile then only multiplies the total); and a shrink of its claim lands between units, since an open
+walk now holds its workspace for as long as the lane spaces it. A seat's tenure counts its walk's compute
+(`Said::Walked`), never the wall time its lesson spanned. Measured on both journals, 2026-12-25: no lesson walked on
+a mind's live sequence (every one took its own stream), and the context a lesson shares with the one before it is
+8.8% on the M5 and 6.4% on the Intel Mac (2.5% in contexts over 20k characters), so neither borrowing her prefix nor
+keeping a seat's lesson stream between lessons is built.
+
 ## Open questions
 
 0. **The 35B's tiled update disagrees with the untiled one** (CPU: cosine 0.9790 at 64-row tiles, a difference 20.46% of

@@ -152,6 +152,7 @@ pub(in crate::inference::backends::persona_scheduler) mod history;
 mod lane;
 mod learning;
 mod lesson_stream;
+mod walk;
 mod in_work;
 mod basis;
 mod divergence;
@@ -500,11 +501,14 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning between generations: with no turn, or when the lane owed the background class a step at its last
-        // choice and no generation is running. A running generation is never stepped around.
-        if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
+        // Learning between generations: on a Core with no turn and none arriving, or when the lane owed the background
+        // class a step at its last choice and no generation is running. A running generation is never stepped around.
+        // Beside turns (one admitted, or one arriving) it is one unit of the lesson's walk, which stays open for its
+        // next visit (`walk`): nothing it did is lost, and a request that arrived is admitted before its next unit.
+        let idle = turns.is_empty() && requests.is_empty();
+        if !holding && driver.learning.waiting() && (idle || (!turns.is_empty() && driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
             busy.begin(Doing::Learning);
-            driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
+            driver.learn_next(&mut || requests.is_empty(), !idle);
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
@@ -566,6 +570,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             driver.arrival.asleep = driver.arrival.waits(); // only a turn waits, for room: the room's change wakes the queue
             continue;
         };
+        driver.learning.turn_stepped();
         busy.begin(match turns[index].phase {
             Phase::Decoding { .. } => Doing::Decode,
             Phase::Prefilling { .. } | Phase::Waiting => Doing::Prefill,

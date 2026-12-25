@@ -43,7 +43,7 @@ pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
-use crate::residency::{Completion, Direction, Execute, Learns, Native, TierRefusal};
+use crate::residency::{Completion, Direction, Execute, Learns, Native, TierRefusal, Unit};
 use crate::persona::Carries;
 
 /// Why a mind was not staged. Either way she is handed back.
@@ -452,9 +452,9 @@ where
         self.tier.release(mind, shadow)
     }
 
-    /// The active mind learns `reply` into `shadow`, asking `go_on` between chunks. Waits for her
-    /// submitted step to land first, so the reply begins from what she decoded.
-    pub fn learn_active(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission, go_on: &mut dyn FnMut() -> bool) -> Result<T::Learned, (DecodeError, T::Admission)> {
+    /// The active mind begins learning `reply` into `shadow`. Waits for her submitted step to land first, so the
+    /// reply begins from what she decoded. The reply is then open: [`Self::learn_unit`] works it a unit at a time.
+    pub fn learn_begin(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission) -> Result<(), (DecodeError, T::Admission)> {
         // A reply learns only on a bound mind's stream: the tier refuses one naming a mind not bound.
         if let Err(none) = self.active_mind() {
             return Err((none, admission));
@@ -464,11 +464,36 @@ where
         }
         self.served();
         self.decoding = None;
+        self.tier.learn_begin(shadow, reply, admission).map_err(|(refused, admission)| (refused.into(), admission))
+    }
+
+    /// One unit of the active mind's open reply, and the Core time it took.
+    pub fn learn_unit(&mut self) -> Result<(Unit<T::Learned>, std::time::Duration), DecodeError> {
+        let mind = self.active_mind()?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
         // a reply learned on the Core is her service as a decode is: without it a learning mind never paid her tenure
         let began = std::time::Instant::now();
-        let learned = self.tier.learn(shadow, reply, admission, go_on);
-        self.roles.serve(began.elapsed());
-        learned.map_err(|(refused, admission)| (refused.into(), admission))
+        let unit = self.tier.learn_unit(mind);
+        let took = began.elapsed();
+        self.roles.serve(took);
+        Ok((unit?, took))
+    }
+
+    /// Admit no further gradient to the open reply (`Learns::learn_drain`).
+    pub fn learn_drain(&mut self) {
+        self.tier.learn_drain();
+    }
+
+    /// End the open reply where its mind is (`Learns::learn_end_away`).
+    pub fn learn_end_away(&mut self) -> Option<T::Learned> {
+        self.tier.learn_end_away()
+    }
+
+    /// The mind whose reply is open on the tier, if one is.
+    pub fn learning(&self) -> Option<MindId> {
+        self.tier.learning()
     }
 }
 
