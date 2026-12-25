@@ -207,6 +207,7 @@ fn said_kind(said: &Said) -> &'static str {
     use crate::inference::learning::{GenerationOutcome, SeatState, StepOutcome};
     match said {
         Said::Seat { state, .. } => match state {
+            SeatState::AwaitsHerTurn => "awaits_her_turn",
             SeatState::Measured { .. } => "measured",
             SeatState::Loaded { .. } => "loaded",
             SeatState::Seated { .. } => "seated",
@@ -502,6 +503,12 @@ impl TrainingTriggerState {
     async fn act(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, heard: Heard) -> Result<(), OnEngineError> {
         let consumer = format!("learning:{}:{}", key.persona_id, key.trait_kind);
         match heard {
+            // a grant this bucket was seated on is no use to anyone until she turns, which may be never here: it goes
+            // back, and her Measured leases as any first seating does (card 347f2b07)
+            Heard::AwaitsHerTurn => {
+                self.on_engine.release_reserve(key);
+                Ok(())
+            }
             Heard::LeaseWeights(rows) => {
                 let weights = self.lease(port, key, Lease { consumer: &consumer, rows: &rows, whole: &rows })?;
                 // the engine sizes the lesson a seat learns within what the device governs beside them
