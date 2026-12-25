@@ -402,8 +402,12 @@
                 }
                 other => panic!("expected Loaded, heard {other:?}"),
             };
+            // told again (a smaller fit, when what it measured no longer leases), it is measured again and never reloaded
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a second Load is kept, never ended");
+            match next(&mut heard).await {
+                Said::Seat { state: SeatState::Loaded { reply_rows, .. }, .. } => assert_eq!(reply_rows, tile, "the same fit is the same tile"),
+                other => panic!("expected Loaded again, heard {other:?}"),
+            }
             let charged = Arc::new(AtomicU64::new(0));
             assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted(Arc::clone(&charged))) })).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }), "seated");
