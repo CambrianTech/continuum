@@ -41,6 +41,7 @@ fn main() {
         .flag_if_supported("/EHsc")
         .include(submodule.join("include"))
         .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
         .file(manifest_dir.join("decode_boundary.cpp"))
         .compile("continuum_decode_boundary");
     // A projector's facts from its file alone (mtmd's no-alloc load).
