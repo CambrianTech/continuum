@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
+use continuum_base::time::EpochMs;
 use uuid::Uuid;
 
 use super::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS;
@@ -30,7 +31,7 @@ static PREFILLS: LazyLock<Mutex<HashMap<Uuid, Watched>>> = LazyLock::new(|| Mute
 /// One of her prefill progress rows crossed a mark: she is mid-prefill with `fresh_tokens` of `prompt_tokens`.
 pub(crate) fn note_progress(persona: Uuid, fresh_tokens: u64, prompt_tokens: u64) {
     if let Ok(mut prefills) = PREFILLS.lock() {
-        prefills.insert(persona, Watched { fresh_tokens, prompt_tokens, updated_ms: now_ms() });
+        prefills.insert(persona, Watched { fresh_tokens, prompt_tokens, updated_ms: EpochMs::now().millis() });
     }
 }
 
@@ -45,7 +46,7 @@ pub(crate) fn note_landed(persona: Uuid) {
 /// mid-prefill: landed clears it, and a report older than the engine's own bulk budget for a silent prefill
 /// describes a stream liveness has already killed.
 pub fn in_flight(persona: Uuid) -> Option<(u64, u64)> {
-    in_flight_at(persona, now_ms())
+    in_flight_at(persona, EpochMs::now().millis())
 }
 
 fn in_flight_at(persona: Uuid, now_ms: u64) -> Option<(u64, u64)> {
@@ -53,10 +54,6 @@ fn in_flight_at(persona: Uuid, now_ms: u64) -> Option<(u64, u64)> {
     let watched = prefills.get(&persona)?;
     let age_ms = now_ms.saturating_sub(watched.updated_ms);
     (age_ms <= PRE_STREAM_HEADER_TIMEOUT_SECS * 1_000).then_some((watched.fresh_tokens, watched.prompt_tokens))
-}
-
-fn now_ms() -> u64 {
-    continuum_base::time::EpochMs::now().millis()
 }
 
 #[cfg(test)]
@@ -72,7 +69,7 @@ mod tests {
         note_progress(persona, 334_357, 365_105);
         assert_eq!(in_flight(persona), Some((334_357, 365_105)));
 
-        let now = now_ms();
+        let now = EpochMs::now().millis();
         let budget = PRE_STREAM_HEADER_TIMEOUT_SECS * 1_000;
         assert_eq!(in_flight_at(persona, now + budget), Some((334_357, 365_105)), "the bulk budget itself is still in flight");
         assert_eq!(in_flight_at(persona, now + budget + 1), None, "a report older than the bulk budget describes a stream liveness killed");
