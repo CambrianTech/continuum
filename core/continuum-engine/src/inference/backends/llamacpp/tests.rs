@@ -581,7 +581,7 @@
         #[tokio::test(flavor = "multi_thread")]
         #[ignore = "runs on real weights (test_model); run explicitly"]
         async fn a_seat_learns_beside_minds_who_never_stop_generating() {
-            let (_ends, backend, allocation, _started) = serving(test_model(), 2048, std::num::NonZeroU32::MIN.saturating_add(2)).await;
+            let (backend, allocation, _started) = serving(test_model(), 2048, std::num::NonZeroU32::MIN.saturating_add(2)).await;
             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero"))); // expect: a nonzero literal
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero")); // expect: a nonzero literal
@@ -607,7 +607,7 @@
             };
             let began = std::time::Instant::now();
             let seat = async {
-                learned(&backend, &mut heard, Learns { mind: one, steps: 3, into: None }).await;
+                learned(&*backend, &mut heard, Learns { mind: one, steps: 3, into: None }).await;
                 learning.store(false, Ordering::SeqCst);
                 began.elapsed()
             };
