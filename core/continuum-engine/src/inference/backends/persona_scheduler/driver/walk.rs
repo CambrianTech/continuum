@@ -30,7 +30,7 @@ use continuum_persona_engine::residency::{LessonRows, Unit};
 use llama::{Finished, Optimizer, Shadow};
 
 use super::learning::Job;
-use super::{Driver, Tenure};
+use super::Driver;
 use crate::inference::learning::{say, Learning as Told, Said, SeatId, SeatState, StepId, StepOutcome, Walked};
 
 /// The seat a walk learns for, out of the seats while its reply is open and put back when it ends.
@@ -162,7 +162,7 @@ impl Driver<'_, '_> {
     }
 
     fn walk_unit(&mut self, walk: &Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
-        drop(self.bind_lesson_stream(walk.seat())?);
+        self.bind_lesson_stream(walk.seat())?;
         Ok(self.engine.learn_unit()?)
     }
 
