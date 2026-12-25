@@ -97,8 +97,9 @@ pub(super) struct Learning {
     waiting: VecDeque<Job>,
     /// Seats told for a resident no turn of this hosting has come from. Her lessons bind the stream she is on
     /// (`learn_placed`), so each waits here, unmeasured and holding nothing, until her first turn is admitted.
-    /// Each was taken from the front of `waiting`, so `unplaced` then `waiting` is the order everything was told:
-    /// `placed` puts her seats back at the front, never behind what was told after them.
+    /// A seat's measure waits here before anything else told for that seat is worked, and `placed` puts it back at
+    /// the front of `waiting`: each seat's jobs keep the order they were told. Seats of different minds may pass
+    /// each other; nothing orders them.
     unplaced: Vec<Measuring>,
     /// What the job being worked has prefilled and optimized so far: taken when it ends, for the lane.
     prefilled: Option<Prefilled>,
@@ -125,9 +126,10 @@ impl Learning {
     }
 
     /// A turn of `owner`'s was admitted: the seats that waited for one are measured next, in the order they were told
-    /// and ahead of everything that waits, which was all told after them. A Release or an Unmeasured told for a seat
-    /// while it waited is so worked after its measure (Codex on #6574 fdbd0f2e71: put behind them, the measure
-    /// registered a seat the trainer had already heard ended).
+    /// and ahead of everything that waits. Whatever waits for one of those seats was told after its measure, so a
+    /// Release or an Unmeasured told while it waited is worked after it (Codex on #6574 fdbd0f2e71: put behind them,
+    /// the measure registered a seat the trainer had already heard ended). The order is per seat, never one order
+    /// over every seat: another mind's measure put back earlier now follows hers.
     pub(super) fn placed(&mut self, owner: PersonaId) {
         if self.unplaced.is_empty() {
             return;
