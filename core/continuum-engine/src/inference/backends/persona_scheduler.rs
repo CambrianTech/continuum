@@ -383,6 +383,13 @@ pub struct Scheduler {
 /// The engines of this process in order (handoff.rs): the one a stop suspends, and the last one's thread.
 static ENGINES: handoff::Handoff<Submission> = handoff::Handoff::new();
 
+/// Every engine this process has let go of has ended, its context and model freed (handoff.rs). A test process that
+/// exits before then tears native statics down under the thread still freeing them.
+#[cfg(test)]
+pub(crate) fn leaving_engines_ended() -> Result<(), LastEnginePanicked> {
+    ENGINES.begin().after_leaving_engines()
+}
+
 /// This engine started: a stop suspends it from here (the driver says so once its store is open and its minds resumed).
 fn engine_started(engine: tokio::sync::mpsc::WeakUnboundedSender<Submission>) {
     ENGINES.started(engine);
