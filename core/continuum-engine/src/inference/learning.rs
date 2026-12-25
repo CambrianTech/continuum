@@ -214,6 +214,9 @@ pub enum Said {
 /// Where a seat stands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SeatState {
+    /// Told before any turn of hers on this Core: unmeasured and holding nothing until her first turn is admitted, when
+    /// Measured (or Refused) follows. Said once, so the trainer holds no memory for a seat that waits on her.
+    AwaitsHerTurn,
     /// Measured: lease `weights`, then tell Load. Nothing is allocated yet.
     Measured { weights: Vec<MemoryRow> },
     /// Loaded (its weights held) and measured: lease `optimizer` and `workspace`, then tell Seat.
