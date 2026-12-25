@@ -230,6 +230,8 @@ fn text(ptr: *const c_char) -> String {
 struct Measured {
     rows: Vec<MemoryRow>,
     unknown: Vec<String>,
+    /// Rows native code reported that were not recorded (recording one panicked): the measurement is partial.
+    lost: u32,
 }
 
 impl Measured {
@@ -245,23 +247,36 @@ impl Measured {
         if native == Native::Refused {
             return Err(refused());
         }
-        if measured.unknown.is_empty() {
-            return Ok(measured.rows);
+        measured.whole(step)
+    }
+
+    /// The rows, when every one native code reported was recorded and named: a lease against part of a measurement
+    /// would hold less than the step takes.
+    fn whole(self, step: &'static str) -> Result<Vec<MemoryRow>, LearnRefusal> {
+        if self.lost > 0 {
+            return Err(LearnRefusal { step, message: format!("{} measured rows could not be recorded: a partial measurement is refused", self.lost) });
         }
-        Err(LearnRefusal { step, message: format!("native code measured roles this crate cannot name: {:?}", measured.unknown) })
+        if self.unknown.is_empty() {
+            return Ok(self.rows);
+        }
+        Err(LearnRefusal { step, message: format!("native code measured roles this crate cannot name: {:?}", self.unknown) })
     }
 }
 
 unsafe extern "C" fn measured_row(row: *const Row, data: *mut c_void) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: the row and the Measured live for the synchronous call that handed them over.
-        let (row, measured) = unsafe { (&*row, &mut *data.cast::<Measured>()) };
+    // SAFETY: the row and the Measured live for the synchronous call that handed them over.
+    let (row, measured) = unsafe { (&*row, &mut *data.cast::<Measured>()) };
+    let recorded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let role = if row.role.is_null() { Some(MemoryRole::Weights) } else { MemoryRole::of(unsafe { CStr::from_ptr(row.role) }) };
         match role {
             Some(role) => measured.rows.push(MemoryRow { device: text(row.device), buffer_type: text(row.buffer_type), role, bytes: row.bytes as u64, host: row.host }),
             None => measured.unknown.push(text(row.role)),
         }
     }));
+    // a panic cannot unwind into C++: it is counted, and `whole` refuses the measurement
+    if recorded.is_err() {
+        measured.lost = measured.lost.saturating_add(1);
+    }
 }
 
 impl Model {
@@ -313,21 +328,23 @@ impl Model {
 impl LoraAdapter {
     /// Write this adapter's weights to `path` (GGUF), read from wherever its tensors live. Weights that are not all finite
     /// are refused and leave no file: kept, they would replace the last good ones for good (the M5, 2026-12-17: a replay
-    /// of 256 one-row commits ended with every tensor NaN).
+    /// of 256 one-row commits ended with every tensor NaN). Nor does a file that cannot be read back, by its own cause.
     pub fn save(&self, path: &Path) -> Result<(), LearnRefusal> {
         let step = "save_adapter";
         let native = c_path(path, step)?;
         if unsafe { sys::llama_adapter_lora_save(self.ptr.as_ptr(), native.as_ptr()) } != 0 {
             return Err(LearnRefusal { step, message: format!("native code could not save the adapter's weights to {}", path.display()) });
         }
-        if !finite(&native, step)? {
-            let left = match std::fs::remove_file(path) {
-                Ok(()) => String::new(),
-                Err(error) => format!("; the file stays at {}: {error}", path.display()),
-            };
-            return Err(LearnRefusal { step, message: format!("the adapter's weights, read back, are not all finite numbers{left}") });
-        }
-        Ok(())
+        let why = match finite(&native, step) {
+            Ok(true) => return Ok(()),
+            Ok(false) => "the adapter's weights, read back, are not all finite numbers".to_owned(),
+            Err(unread) => format!("the adapter's weights could not be read back: {}", unread.message),
+        };
+        let left = match std::fs::remove_file(path) {
+            Ok(()) => String::new(),
+            Err(error) => format!("; the file stays at {}: {error}", path.display()),
+        };
+        Err(LearnRefusal { step, message: format!("{why}{left}") })
     }
 }
 
@@ -466,6 +483,14 @@ mod tests {
         assert_ne!(named("Runtime", "a"), named("Runtime", "b"), "two texts are told apart");
     }
 
+    // what this catches: a row lost to a panic leaving a smaller measurement that a lease is then taken against.
+    #[test]
+    fn a_measurement_missing_a_row_is_refused() {
+        let partial = Measured { lost: 1, ..Measured::default() };
+        assert!(partial.whole("probe").is_err());
+        assert!(Measured::default().whole("probe").is_ok());
+    }
+
     // what this catches: a private path leaving the node in a refusal, on any OS, whole or cut (Codex on #6511).
     #[test]
     fn no_part_of_a_thrown_text_leaves_the_node() {
@@ -569,19 +594,21 @@ mod tests {
     }
 
     // what this catches: weights that are not numbers read as good ones. Regression for the M5, 2026-12-17 06:29Z: a
-    // replay's adapter ended all NaN and was saved, as a mind's would have been, over her last good pair.
+    // replay's adapter ended all NaN and was saved, as a mind's would have been, over her last good pair. And a file cut
+    // short or not there answered as "not finite": it says nothing of its weights, so it fails by its own cause.
     #[test]
     fn only_a_file_of_finite_weights_is_finite() {
         let path = std::env::temp_dir().join(format!("finite-{}.gguf", std::process::id()));
         let native = c_path(&path, "test").expect("test: a path"); // expect: the test's own precondition
         let read = |bytes: &[u8]| {
             std::fs::write(&path, bytes).expect("test: written"); // expect: the test's own precondition
-            finite(&native, "test").expect("test: the read did not throw") // expect: the test's own precondition
+            finite(&native, "test").map_err(|refused| refused.message)
         };
+        let unread = || Err(named("Runtime", "the adapter file could not be read"));
         let whole = gguf([1.0, -2.5]);
         let found = [read(&whole), read(&gguf([1.0, f32::NAN])), read(&gguf([f32::INFINITY, 0.0])), read(&whole[..20])];
         std::fs::remove_file(&path).expect("test: removed"); // expect: the test's own precondition
-        assert_eq!(found, [true, false, false, false], "finite, NaN, infinite, cut short");
-        assert!(!finite(&native, "test").expect("test: the read did not throw"), "a file that is not there"); // expect: the test's own precondition
+        assert_eq!(found, [Ok(true), Ok(false), Ok(false), unread()], "finite, NaN, infinite, cut short");
+        assert_eq!(finite(&native, "test").map_err(|refused| refused.message), unread(), "a file that is not there");
     }
 }
