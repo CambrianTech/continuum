@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::*;
-use crate::inference::learning::{BufferType, Optimizer, PersonaId, ShadowSource, Slot};
+use crate::inference::learning::{BufferType, Optimizer, PersonaId, Price, ShadowSource, Slot, TileLine};
 use crate::inference::learning::FreshShadow;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,8 @@ enum Told {
 #[derive(Default)]
 struct Port {
     told: parking_lot::Mutex<Vec<Told>>,
+    /// Each lesson's tile, in the order told.
+    tiles: parking_lot::Mutex<Vec<u32>>,
     closed: AtomicBool,
 }
 
@@ -33,7 +35,10 @@ impl LearnPort for Port {
             Learning::Measure(m) => Told::Measure(m.seat),
             Learning::Load { seat, .. } => Told::Load(*seat),
             Learning::Seat(s) => Told::Seat(s.seat),
-            Learning::Learn(l) => Told::Learn(l.seat, l.step),
+            Learning::Learn(l) => {
+                self.tiles.lock().push(l.tile.get());
+                Told::Learn(l.seat, l.step)
+            }
             Learning::Checkpoint { seat, into, .. } => Told::Checkpoint(*seat, into.clone()),
             Learning::Release { seat } => Told::Release(*seat),
             Learning::Demote { seat } => Told::Demote(*seat),
@@ -87,8 +92,13 @@ fn measured(port: &Port) -> SeatRun<G> {
 /// Room for any seat: a fit the engine never sizes a lesson down for.
 const ROOM: Fit = Fit { vram: u64::MAX, ram: u64::MAX };
 
+/// Tiles that take nothing, up to `most` rows.
+fn tiles(most: NonZeroU32) -> TileLine {
+    TileLine::new((NonZeroU32::MIN, 0), (most, 0))
+}
+
 fn loaded() -> SeatState {
-    SeatState::Loaded { optimizer: Vec::new(), workspace: Vec::new(), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN, reply: NonZeroU32::MIN }
+    SeatState::Loaded { price: Price { tile: NonZeroU32::MIN, optimizer: Vec::new(), workspace: Vec::new() }, workspace: tiles(NonZeroU32::MIN), lesson_rows: NonZeroU32::MIN }
 }
 
 fn lesson() -> Lesson {
@@ -97,11 +107,16 @@ fn lesson() -> Lesson {
 
 /// A seat measured, loaded and seated, holding its three guards.
 fn seated(port: &Port) -> SeatRun<G> {
+    seated_as(port, loaded())
+}
+
+/// The same, `loaded` as the engine said it.
+fn seated_as(port: &Port, loaded: SeatState) -> SeatRun<G> {
     let mut run = measured(port);
     let id = run.seat;
     assert_eq!(run.hear(port, &Said::Seat { seat: id, state: SeatState::Measured { weights: Vec::new() } }), Some(Heard::LeaseWeights(Vec::new())));
     run.load(port, g(guard().0), ROOM).expect("test: measured, so it loads");
-    assert!(matches!(run.hear(port, &Said::Seat { seat: id, state: loaded() }), Some(Heard::LeaseSeat { .. })));
+    assert!(matches!(run.hear(port, &Said::Seat { seat: id, state: loaded }), Some(Heard::LeaseSeat { .. })));
     run.seat(port, guard().0, g(guard().0), g(guard().0)).expect("test: loaded, so it seats");
     assert_eq!(
         run.hear(port, &Said::Seat { seat: id, state: SeatState::Seated { optimizer: OptimizerStart::Cold } }),
@@ -115,6 +130,23 @@ fn learned(steps: u64, loss: f64) -> StepOutcome {
     StepOutcome::Learned { steps: NonZeroU64::new(steps).expect("test: at least one step"), loss: Some(loss) }
 }
 
+// what this catches (2026-12-25): a seat that holds no elastic lease told as holding 0 bytes, so every tile of her
+// lesson was one row; without a lease her tile is the one she was priced at, and with one it follows what it holds.
+#[test]
+fn a_seat_without_a_lease_learns_at_the_tile_it_was_priced_at() {
+    let port = Port::default();
+    let rows = |n| NonZeroU32::new(n).expect("test: nonzero"); // expect: the test's own precondition
+    let workspace = TileLine::new((NonZeroU32::MIN, 100), (rows(512), 51_200));
+    let price = Price { tile: rows(256), optimizer: Vec::new(), workspace: Vec::new() };
+    let mut run = seated_as(&port, SeatState::Loaded { price, workspace, lesson_rows: rows(4_096) });
+    let submission = Uuid::new_v4();
+    for (learned_so_far, held) in [(0, None), (1, Some(12_800)), (2, Some(1 << 40))] {
+        let step = run.learn(&port, Position { submission, learned: learned_so_far }, lesson(), held, guard().0).expect("test: seated");
+        run.hear(&port, &Said::Step { seat: run.seat, step, outcome: learned(1, 0.5) });
+    }
+    assert_eq!(*port.tiles.lock(), [256, 128, 512]);
+}
+
 // what this catches: a trainer that moves the journal on a step's answer instead of a saved
 // generation, or loses what it learned after the checkpoint it is answering. The seat's life is
 // told in the engine's order, learned progress stays volatile until the Saved that holds it, and a
@@ -126,7 +158,7 @@ fn progress_moves_the_journal_only_with_the_generation_that_holds_it() {
     let id = run.seat;
     let submission = Uuid::new_v4();
 
-    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), 0, guard().0).expect("test: seated, none in flight");
+    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), None, guard().0).expect("test: seated, none in flight");
     assert!(!run.ready(), "one lesson in flight at a time");
     assert_eq!(
         run.hear(&port, &Said::Step { seat: id, step, outcome: learned(3, 0.5) }),
@@ -136,7 +168,7 @@ fn progress_moves_the_journal_only_with_the_generation_that_holds_it() {
 
     let into = PathBuf::from("/gen/1");
     assert!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("binding")).expect("test: seated"));
-    let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), 0, guard().0).expect("test: seated");
+    let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), None, guard().0).expect("test: seated");
     run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.4) });
 
     assert_eq!(
@@ -160,8 +192,8 @@ fn only_the_lesson_in_flight_is_answered() {
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), 0, guard().0).expect("test: seated");
-    assert!(matches!(run.learn(&port, Position { submission, learned: 1 }, lesson(), 0, guard().0), Err(NotTold::OutOfOrder(_))));
+    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), None, guard().0).expect("test: seated");
+    assert!(matches!(run.learn(&port, Position { submission, learned: 1 }, lesson(), None, guard().0), Err(NotTold::OutOfOrder(_))));
 
     let other = SeatId(Uuid::new_v4());
     assert_eq!(run.hear(&port, &Said::Step { seat: other, step, outcome: learned(1, 0.1) }), None, "another seat's answer");
@@ -180,10 +212,10 @@ fn an_uncertain_step_drops_its_progress_and_lets_the_seat_go() {
         let mut run = seated(&port);
         let id = run.seat;
         let submission = Uuid::new_v4();
-        let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), 0, guard().0).expect("test: seated");
+        let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), None, guard().0).expect("test: seated");
         run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.5) });
         run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: seated");
-        let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), 0, guard().0).expect("test: seated");
+        let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), None, guard().0).expect("test: seated");
 
         assert_eq!(run.hear(&port, &Said::Step { seat: id, step, outcome: outcome.clone() }), Some(Heard::Uncertain), "{outcome:?}");
         assert!(run.progress().is_empty(), "nothing it learned is kept");
@@ -200,7 +232,7 @@ fn a_refused_checkpoint_keeps_its_progress_volatile() {
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let step = run.learn(&port, Position { submission, learned: 4 }, lesson(), 0, guard().0).expect("test: seated");
+    let step = run.learn(&port, Position { submission, learned: 4 }, lesson(), None, guard().0).expect("test: seated");
     run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.5) });
     run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: seated");
     assert_eq!(
@@ -272,7 +304,7 @@ fn an_undelivered_release_keeps_the_seats_guards() {
     let port = Port::default();
     let mut run = seated(&port);
     let id = run.seat;
-    let step = run.learn(&port, Position { submission: Uuid::new_v4(), learned: 0 }, lesson(), 0, guard().0).expect("test: seated");
+    let step = run.learn(&port, Position { submission: Uuid::new_v4(), learned: 0 }, lesson(), None, guard().0).expect("test: seated");
     port.closed.store(true, Ordering::Relaxed);
     assert_eq!(run.hear(&port, &Said::Step { seat: id, step, outcome: StepOutcome::Uncertain { steps: 1 } }), Some(Heard::Uncertain));
     assert_eq!(run.held(), 3, "no engine took the Release: nothing proves the shadow gone");
@@ -295,9 +327,9 @@ fn a_checkpoint_waits_for_the_lesson_in_flight() {
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), 0, guard().0).expect("test: seated");
+    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), None, guard().0).expect("test: seated");
     run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.5) });
-    let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), 0, guard().0).expect("test: seated");
+    let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), None, guard().0).expect("test: seated");
     assert!(matches!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")), Err(NotTold::OutOfOrder(_))), "a lesson is in flight");
     run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.4) });
     assert!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: answered"));
@@ -343,9 +375,9 @@ fn a_lesson_too_long_commits_what_was_learned_before_the_seat_is_measured_again(
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let a = run.learn(&port, Position { submission, learned: 0 }, lesson(), 0, guard().0).expect("test: seated");
+    let a = run.learn(&port, Position { submission, learned: 0 }, lesson(), None, guard().0).expect("test: seated");
     run.hear(&port, &Said::Step { seat: id, step: a, outcome: learned(1, 0.5) });
-    let b = run.learn(&port, Position { submission, learned: 1 }, lesson(), 0, guard().0).expect("test: seated");
+    let b = run.learn(&port, Position { submission, learned: 1 }, lesson(), None, guard().0).expect("test: seated");
     let need = NonZeroU32::new(4_096).expect("test: nonzero");
     assert_eq!(
         run.hear(&port, &Said::Step { seat: id, step: b, outcome: StepOutcome::TooLong { need } }),
@@ -374,7 +406,7 @@ fn quarantine_then_step_refusal_requests_release_once_and_keeps_guards() {
     let port = Port::default();
     let mut run = seated(&port);
     let seat = run.seat;
-    let step = run.learn(&port, Position { submission: Uuid::new_v4(), learned: 0 }, lesson(), 0, guard().0).expect("seated");
+    let step = run.learn(&port, Position { submission: Uuid::new_v4(), learned: 0 }, lesson(), None, guard().0).expect("seated");
     let held = run.held();
     let quarantine = Said::Seat { seat, state: SeatState::Quarantined { why: Arc::from("optimizer workspace allocation was refused") } };
     let refusal = Said::Step { seat, step, outcome: StepOutcome::Refused { why: Arc::from("her restoration was not confirmed: the seat is quarantined") } };

@@ -54,7 +54,6 @@ The form on canary at 5138272ccc cannot work on an edge node:
 
 | Defect | Where | Receipt |
 |---|---|---|
-| A lesson is priced as one whole-reply graph, and only its context is shrunk. Its reply, which carries the cost, is never shrunk | `driver/learning.rs:277` (`measure_within`), `Learner::measure` (`continuum_opt_measure_shadow_graph`) | 5090, Kimi: 63,831,450,752, 72,566,913,152, 88,837,678,208 and 809,395,386,624 bytes asked of 34,190,917,632 (#6293, build 2154, 2026-11-27); 1.897 TB before the CUDA kernel |
 | The bytes follow the reply, not the context | `core/llama/examples/lesson_size.rs` (M5, 35B, native attention backward) | reply:lesson 64:4096 1.72 GB, 256:4096 3.88 GB, 784:4096 10.10 GB, 784:16384 10.15 GB, 2048:4096 24.98 GB, 2048:16384 25.09 GB: about 12.2 MB per trained row |
 | A lesson runs as one blocking loop on the engine thread, outside the lane | `unified_tier/learn.rs` (`learn`: `run.step()` until done, a `go_on` callback) | the lane never sees a learn unit |
 | Memory is decided in the leaves: the trainer leases weights, optimizer and workspace itself and hands a `Fit` down | `inference/learning.rs` (`Load { fit }`), `training_trigger/{on_engine,seat_run}.rs` | a second picture of one memory beside the authority's |

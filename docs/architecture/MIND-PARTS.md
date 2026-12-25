@@ -642,13 +642,9 @@ step) and learned nothing: it trained only a shadow held by a *continuous seat*,
 - *Grown when she first prefills on the Core*, from the shape and rate her genome's policy gives the engine at start
   (`InWorkPolicy`, from `learn_policy`'s one owner of defaults), seeded by her id; her optimizer state is a gene block
   in the core's live directory. No trainer tells it, nothing is leased: `select` admits in place.
-- *Bounded before it allocates*: at growth her rows per step are priced as the graph an in-place step builds
-  (`llama_opt_in_place_cost`: her newest rows labelled at the end of a context, reading her quantized cache as serving
-  does, committed in the step, nothing retained), and she learns at most the most rows that need no growth of the
-  compute the engine already holds. Never the walk's tile: it casts every cached position to F32 per layer, and quoted
-  one row at 735,574,368 bytes against the 690,793,696 serving held (M5, 07:04Z); priced in place she learned
-  (265f88eb93, 13:39Z). If even one row needs growth she does not learn yet (`learning.in_work.unpriced`) and is
-  priced again at her next prefill, so learning never grows the arena serving holds.
+- *Bounded by the step*: a step labels at most one ubatch of her newest rows, reading her quantized cache as serving
+  does. It is never priced or refused: the compute it grows is the engine's, like serving's, and the block layer
+  answers pressure by paging.
 - *Placed where her block maps* (`llama_adapter_lora_init_placed` SHADOW): beside the weights on a device that wraps
   host memory (Metal, the CPU), in host memory on one that cannot (CUDA, Vulkan), so her moments are her gene block on
   every device and learning holds no VRAM on the 5090 (host vs device step cosine 0.9999, M5; CUDA passed at

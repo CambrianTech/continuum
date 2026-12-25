@@ -422,16 +422,16 @@
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a Seat before its Load is kept, never ended");
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             let (within, tile) = match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows, .. }, .. } => {
-                    assert!(!optimizer.is_empty() && !workspace.is_empty(), "optimizer and workspace measured");
-                    (lesson_rows, reply_rows)
+                Said::Seat { state: SeatState::Loaded { price, lesson_rows, .. }, .. } => {
+                    assert!(!price.optimizer.is_empty() && !price.workspace.is_empty(), "optimizer and workspace measured");
+                    (lesson_rows, price.tile)
                 }
                 other => panic!("expected Loaded, heard {other:?}"),
             };
             // told again (a smaller fit, when what it measured no longer leases), it is measured again and never reloaded
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { reply_rows, .. }, .. } => assert_eq!(reply_rows, tile, "the same fit is the same tile"),
+                Said::Seat { state: SeatState::Loaded { price, .. }, .. } => assert_eq!(price.tile, tile, "the same fit is the same tile"),
                 other => panic!("expected Loaded again, heard {other:?}"),
             }
             let charged = Arc::new(AtomicU64::new(0));
@@ -472,9 +472,9 @@
             // in one-row tiles, her whole lesson still read, and the trainer's hold decides what that costs.
             assert!(port.tell(Learning::Load { seat: loaded, fit: Fit { vram: 0, ram: 0 } }).is_ok());
             match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { reply_rows, lesson_rows, .. }, .. } => {
-                    assert_eq!(reply_rows.get(), 1, "no room: her reply learns one row per tile");
-                    assert!(lesson_rows > reply_rows, "no room: her whole lesson is still read");
+                Said::Seat { state: SeatState::Loaded { price, lesson_rows, .. }, .. } => {
+                    assert_eq!(price.tile.get(), 1, "no room: her reply learns one row per tile");
+                    assert!(lesson_rows > price.tile, "no room: her whole lesson is still read");
                 }
                 other => panic!("expected Loaded, heard {other:?}"),
             }
@@ -592,7 +592,8 @@
             assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
-            let Said::Seat { state: SeatState::Loaded { lesson_rows: within, reply_rows: tile, .. }, .. } = next(heard).await else { panic!("expected Loaded") };
+            let Said::Seat { state: SeatState::Loaded { lesson_rows: within, price, .. }, .. } = next(heard).await else { panic!("expected Loaded") };
+            let tile = price.tile;
             assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted::default()) })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }));
             for _ in 0..steps {
