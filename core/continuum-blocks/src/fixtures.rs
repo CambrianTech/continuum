@@ -1,0 +1,16 @@
+//! Region sources for tests: the one place a test gets host memory for blocks.
+
+use crate::{Region, RegionRefusal, Regions, TierKind};
+
+/// Host memory in whole pages of the host's own size, on the tier named: what a device can address in place.
+pub struct Pages(pub TierKind);
+
+impl Regions for Pages {
+    fn region(&self, bytes: usize) -> Result<Region, RegionRefusal> {
+        let page = match continuum_host::page::size() {
+            Ok(page) => page,
+            Err(refused) => panic!("test: the host would not say what its page is: {refused}"),
+        };
+        Region::host(self.0, bytes.next_multiple_of(page), page)
+    }
+}

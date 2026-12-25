@@ -19,5 +19,3 @@ dev-dependency for the two test call sites that use the scanner helpers.
 HARD CONSTRAINT: std only, zero dependencies. The moment this crate grows one it
 stops compiling in seconds and the extraction has bought nothing.
 """
-
-[dependencies]

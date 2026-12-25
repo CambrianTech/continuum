@@ -3066,7 +3066,6 @@ dependencies = [
  "libc",
  "livekit-api",
  "llama",
- "metal 0.32.0",
  "mio",
  "ndarray",
  "notify",
@@ -3486,7 +3485,6 @@ dependencies = [
  "libc",
  "metal 0.32.0",
  "notify",
- "objc",
  "once_cell",
  "parking_lot",
  "rayon",
@@ -3680,6 +3678,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "continuum-pass"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "continuum-blocks",
+ "continuum-frame",
+ "continuum-host",
+ "metal 0.32.0",
+ "objc",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

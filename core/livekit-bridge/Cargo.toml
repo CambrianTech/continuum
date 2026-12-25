@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 
 # Async streams
 tokio-stream = { workspace = true }
-futures-util = "0.3"
+futures-util = { workspace = true }
 
 # Image encoding (JPEG for vision snapshots)
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
