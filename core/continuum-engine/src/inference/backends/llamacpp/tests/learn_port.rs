@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::*;
 use crate::inference::learning::{
     Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
