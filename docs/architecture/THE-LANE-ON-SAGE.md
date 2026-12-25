@@ -323,18 +323,19 @@ p50 (the rotating learner above) is worse. Each change carries the 15-minute liv
      rows, the model's adapter frees) are part of the graph's identity, so a step with the same minds under the same
      genes reuses its graph and a rebind at another scale rebuilds it. A token shared by sequences under different
      genes is refused. `build_lora_mm`, `build_lora_mm_id` (experts) and the token embedding take the same groups.
-   - *Stream order, not gene order.* With a stream per mind (`kv_unified` off) the engine takes a ubatch's sequences
-     only as consecutive increasing ids (`split_equal`, sequential): a step out of that order, or over streams with
-     a gap, is split into several ubatches that each build a graph (measured, fork #172: such phases reused 0
-     graphs, upstream's path too). So the tier pushes a step's rows in stream order and maps the caller's token
-     indices (`RowOrder`, `logits_ith`, `sample`); gene groups are then consecutive when gene-mates are bound into
-     adjacent streams, and otherwise gathered.
+   - *Sequence order, not gene order.* The engine fills a compute with ascending sequence ids, so the tier pushes a
+     step's rows in that order and maps the caller's token indices (`RowOrder`, `logits_ith`, `sample`); gene groups
+     are then consecutive when gene-mates are bound into adjacent sequences, and otherwise gathered.
+   - *Any set of minds is one compute (2026-12-25, sage #219).* A graph views K/V at a run of neighbouring streams, so
+     a step over streams with a gap was a compute for each mind, each reading the weights again. Paged K/V now reads
+     such a step through the step view (UNIFIED-PAGING.md, "The step view"). `persona_batch` on the 0.8B hybrid,
+     three minds at 2k, the M5 with residents served beside it: two streams apart 46.9 tok/s before, 172.5-175.7
+     after, 181.0-185.7 side by side, one compute a step. A cache that copies (no page tables) still splits.
    - *Measured (the M5, 2026-11-28).* `test-seq-adapters` against upstream stepping one mind at a time: bit-exact on
      the CPU in every phase (rows swapped, rebind at another scale on a warm graph, the base after an adapted owner,
      interleaved), within 1.0-1.6x the kernels' own difference on Metal, both KV layouts, dense and every expert
      adapted. `persona_batch` on the 35B, four minds at 2k each under four residents' own genes (Aris, Atlas, Aiko,
      Benchy), the live core sharing the GPU: time-shared 32.8 tok/s, batched 64.0 (1.95x), 0 argmax disagreements of
      64; the same with no genes 36.9 -> 69.3 (1.88x).
-   - *Open:* binding gene-mates into adjacent streams (the gather path's count says when it matters), and lifting
-     the consecutive-ids requirement in the fork (per-stream attention views, fork option B), Codex's to weigh.
+   - *Open:* binding gene-mates into adjacent sequences (the gather path's count says when it matters).
 2. **Chunked prefill under the bound** (Codex): does any caller rely on a turn's prefill landing in one piece?
