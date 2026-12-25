@@ -192,6 +192,18 @@ async fn lens_system_prompt_reaches_the_adapter() {
 // apart as her slip and never applied; the sentences are the belief's text, with no verdict in them.
 // Before the shape was a type, a decorated `**SUPERSEDES: 3,6**` line was discarded and baked into
 // the stored belief (2026-08-13); a field cannot be decorated.
+// what this catches: the review marker counting beliefs the request never showed her. A list cut to fit
+// the slot reviews its kept head only; reporting all she holds (#6443 at 01537bae88, Codex) says a dream
+// reviewed beliefs it deferred, and a request that listed none reviewed nothing.
+#[test]
+fn a_review_covers_the_beliefs_the_request_listed_never_all_she_holds() {
+    let lesson = super::lesson::Lesson { content: "kept".into(), supersedes: vec![Uuid::new_v4()], unlisted: vec![] };
+    let (held, listed) = (3usize, 2usize);
+    assert!(listed < held, "the fixture is a truncated list");
+    assert_eq!(lesson.reviewed(listed), Some(super::lesson::Reviewed { reviewed: 2, superseded: 1 }));
+    assert_eq!(lesson.reviewed(0), None);
+}
+
 #[test]
 fn a_lessons_superseded_numbers_map_onto_the_listed_beliefs() {
     let mk = |content: &str| Engram {
@@ -241,6 +253,9 @@ fn the_lesson_schema_and_its_instruction_are_one_shape() {
 }
 
 pub(crate) mod region;
+mod lesson_room;
+mod lifetime;
+mod overflow;
 
 // what this catches: a guessed bound for a mind with no measurement (Fable on #5811: "a constant
 // for an unknown"). With no act of hers measured, the distillation is refused typed before any

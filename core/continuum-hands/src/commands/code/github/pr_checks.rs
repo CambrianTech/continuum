@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::pr_head::{read_at_head, GithubAnnotationsRead, GithubCheck, GithubCheckAnnotation, GithubCheckFailure, GithubCheckState, GithubFailedLogRead, PrAddress, RolledCheck};
+use super::pr_head::{read_at_head, GithubAnnotationsRead, GithubCheck, GithubCheckAnnotation, GithubCheckFailure, GithubCheckState, GithubFailedLogRead, GithubLogDetail, PrAddress, RolledCheck};
 use super::{run_gh_owned, workspace_root_for, GhRunError};
 use crate::modules::code::CodeState;
 
@@ -25,6 +25,9 @@ pub struct GithubPrChecksParams {
     /// PR number.
     #[ts(type = "number")]
     pub number: u64,
+    /// `whole`: every line, not just why it failed.
+    #[serde(default)]
+    pub log: GithubLogDetail,
 }
 
 impl GithubPrChecksParams {
@@ -66,7 +69,7 @@ fn annotations_of(answer: &str) -> Result<Vec<GithubCheckAnnotation>, serde_json
 
 /// What failed workflow job `job` left to read: its annotations and its failing steps' log, each
 /// read on its own, so one GitHub has not served yet never hides the other.
-async fn failure_of(root: &Path, pr: &PrAddress<'_>, job: u64) -> GithubCheckFailure {
+async fn failure_of(root: &Path, pr: &PrAddress<'_>, job: u64, detail: GithubLogDetail) -> GithubCheckFailure {
     let api = vec!["api".to_string(), format!("repos/{}/check-runs/{job}/annotations?per_page=100", pr.api_repo())];
     let annotations = match run_gh_owned(root, &api, None).await {
         Ok(answer) => match annotations_of(&answer) {
@@ -81,17 +84,17 @@ async fn failure_of(root: &Path, pr: &PrAddress<'_>, job: u64) -> GithubCheckFai
         log_args.extend(["--repo".to_string(), repo.to_string()]);
     }
     let log = match run_gh_owned(root, &log_args, None).await {
-        Ok(log) => GithubFailedLogRead::Read { log },
+        Ok(log) => super::failed_log::read(&log, detail),
         Err(unserved) => GithubFailedLogRead::Unavailable { why: unserved.to_string() },
     };
     GithubCheckFailure { annotations, log }
 }
 
 /// A check as reported: a failed workflow job carries what it left to read.
-async fn reported(root: &Path, pr: &PrAddress<'_>, rolled: RolledCheck) -> GithubCheck {
+async fn reported(root: &Path, pr: &PrAddress<'_>, rolled: RolledCheck, detail: GithubLogDetail) -> GithubCheck {
     let RolledCheck { mut check, job } = rolled;
     if let (GithubCheckState::Failed, Some(job)) = (check.state, job) {
-        check.failure = Some(failure_of(root, pr, job).await);
+        check.failure = Some(failure_of(root, pr, job, detail).await);
     }
     check
 }
@@ -105,9 +108,9 @@ fn ordered(mut checks: Vec<GithubCheck>) -> Vec<GithubCheck> {
 
 /// Pull request `pr`'s checks at its head, read from `root`. The failed jobs' details are fetched
 /// together.
-pub async fn checks_of(root: &Path, pr: &PrAddress<'_>) -> Result<GithubPrChecksResult, GhRunError> {
+pub async fn checks_of(root: &Path, pr: &PrAddress<'_>, detail: GithubLogDetail) -> Result<GithubPrChecksResult, GhRunError> {
     let at = read_at_head(root, pr).await?;
-    let checks = futures::future::join_all(at.checks.into_iter().map(|rolled| reported(root, pr, rolled))).await;
+    let checks = futures::future::join_all(at.checks.into_iter().map(|rolled| reported(root, pr, rolled, detail))).await;
     Ok(GithubPrChecksResult { number: at.number, head: at.head.to_string(), checks: ordered(checks) })
 }
 
@@ -123,7 +126,7 @@ crate::action_command! {
     output: GithubPrChecksResult,
     run(this, ctx, p) => {
         let root = workspace_root_for(&this.state, ctx).await?;
-        Ok(checks_of(&root, &p.address()).await?)
+        Ok(checks_of(&root, &p.address(), p.log).await?)
     }
 }
 

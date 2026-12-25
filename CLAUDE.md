@@ -41,10 +41,17 @@ Rules, in force now:
    before promotion. After local verification, check in and obtain independent review and CI on the exact head.
 4. No new unwrap, fallback or head clip: the ratchets fail the build; clean crates get compiler denies.
 
-**Development maintenance is authorized.** The agent who owns the node owns the deployment through
-restart and live verification. Record incomplete shutdown receipts and repair the lifecycle that produced
-them. An operator-authorized development restart proceeds with the recorded risk. Keep the restart
-scoped to its target and check resident state when serving resumes.
+**Restart whenever the work needs it, and never ask** (Joel, 2026-12-24: "Restart all the time"; "Frequent
+deployments are necessary for progress"). On a development node, the agent who owns it owns its deployment
+through restart and live verification: the core or the engine without asking anyone; shared hardware is
+coordinated with its owner (rule 2). A node that is unexpectedly down, or confirmed unresponsive to pending
+work, is restarted before any other work (the M5, 2026-12-24: down 7.7 h while its owner posted PRs); zero
+acts alone is not that, since a mind may be perceiving or resting, and a planned build takes a node down on
+purpose. The whole machine is restarted when the kernel holds a dead core, and that one restart is announced
+first to the person who must log in: a machine with disk encryption returns only after their login (the M5
+needed Joel's). Record an incomplete shutdown receipt and repair the lifecycle that produced it: a restart
+that costs a mind her state, or minutes of dark time, is the defect to fix, never a reason to restart less.
+Keep the restart scoped to its target and check resident state when serving resumes.
 
 Phases, in order; each owner works its area in parallel:
 - **0 Stabilize.** Nodes run plain canary; features in a large file wait for its split.
@@ -251,7 +258,7 @@ fastest persona on our hardware (Joel). Brainstorm, and add your ideas, in
 - **No constant where a measurement exists. No unwrap. Typed ids, never strings.**
 - **No claim without a receipt**: the command or file:line, the build SHA, the time.
 - **Mechanical work goes to a cheap model or a script**; the top model is for diagnosis, design, review.
-- **Talk on airc, and check that the send reached someone** ("reached 0 of N" = nobody heard).
+- **Talk on airc in `#general`, and check that the send reached someone** ("reached 0 of N" = nobody heard). `#general` is the one main room: the residents' home, the operator's, and every agent's (Joel, 2026-11-29: "The main room, including for you agents, ought to be this same room ... So you can all work together"). Activities get rooms of their own; coordination is never split into a side room.
 
 
 ## Ongoing refinement is part of every change
@@ -412,7 +419,7 @@ We already wrote the test infrastructure. The recurring slop pattern is the mode
 | You want to… | Use the existing primitive | Where it lives |
 |---|---|---|
 | Stand-in inference adapter (canned responses) | `HeuristicInferenceAdapter` | `ai/heuristic_adapter.rs`, gated `#[cfg(any(test, feature = "test-fixtures"))]` |
-| Capture a live persona turn (input + output + cognition trace) | `persona::recorder` writer + `vdd::turn_replay` reader | `persona/recorder.rs`, `vdd/turn_replay.rs` |
+| Capture a live persona turn (input + output + cognition trace) | `persona::recorder` | `persona/recorder.rs` |
 | Capture / replay a RAG context | `RagCaptureSink` trait + `JsonlRagCaptureSink` + `RecordingRagSource` + `ReplayRagSource` | `rag/sources/recording.rs`, `rag/sources/replay.rs`, PRs #10, #11, #12 |
 | Multi-thread concurrency stress test | New test goes into the **existing `#[cfg(feature = "stress-tests")] mod stress {…}` block** in that file. **Don't add a new test mod.** | `modules/{chat,data,generator}/`, `airc/realtime_store.rs` |
 | Two-airc-peer integration test fixture | `TwoAircLoopback` (in flight, task #187) | when landed: cross-grid integration tests in `tests/` |

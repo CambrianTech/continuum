@@ -17,20 +17,17 @@ pub(super) fn probe(model: &Model, persona: PersonaId, held: &[i32], prompt: &[i
     if shared >= held.len() {
         return;
     }
-    let words = |tokens: Option<&[i32]>| tokens.unwrap_or(&[]).iter().map(|&token| model.token_to_piece(token)).collect::<String>(); // unwrap_or: a range past the end reads as nothing
-    let before = words(held.get(shared.saturating_sub(AROUND)..shared));
-    let held_after = words(held.get(shared..held.len().min(shared + AROUND)));
-    let prompt_after = words(prompt.get(shared..prompt.len().min(shared + AROUND)));
-    continuum_base::probe!(
-        class = "persona.engine.diverged",
-        persona = %persona.0,
-        held_tokens = held.len() as u64,
-        prompt_tokens = prompt.len() as u64,
-        shared_tokens = shared as u64,
-        rewritten_tokens = (held.len() - shared) as u64,
-        before = ?before,
-        held_after = ?held_after,
-        prompt_after = ?prompt_after,
-        "her prompt diverged inside what she holds: everything after this point is prefilled again"
+    // the tokens of `of` between `from` and `to`, as far as it reaches: a window, never past its end
+    let words = |of: &[i32], from: usize, to: usize| {
+        let to = to.min(of.len());
+        of[from.min(to)..to].iter().map(|&token| model.token_to_piece(token)).collect::<String>()
+    };
+    let before = words(held, shared.saturating_sub(AROUND), shared);
+    let held_after = words(held, shared, shared + AROUND);
+    let prompt_after = words(prompt, shared, shared + AROUND);
+    use crate::inference::engine_turn::{say_diverged, Around, EngineDiverged};
+    say_diverged(
+        EngineDiverged { persona: persona.0, held_tokens: held.len() as u64, prompt_tokens: prompt.len() as u64, shared_tokens: shared as u64 },
+        Around { before: &before, held_after: &held_after, prompt_after: &prompt_after },
     );
 }

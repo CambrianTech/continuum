@@ -11,11 +11,12 @@
 //! typical init, so ordinary jitter would degrade a healthy module (Cormac on #5842). An init that
 //! never returns never writes: a wedge is not a sample.
 //!
-//! One saved-state file per node (`state/module-init.json`).
+//! One saved-state file per node (`state/module-init.state`).
 
 use std::path::Path;
 
-use continuum_saved_state::{OwnedFile, Retention, SavedState, Singleton, Store};
+use continuum_saved_state::{positional, Encoded, OwnedFile, Retention, SavedState, Singleton, Store, Undecodable, Unencodable};
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::module_readiness::InitDeadline;
@@ -45,6 +46,16 @@ pub struct InitEstimate {
     /// much slower than usual can do so again.
     pub worst_excess_ms: f64,
     pub last: SlowestHealthyInit,
+}
+
+/// Written by position: four numbers and the slowest module, no field names.
+impl Encoded for InitEstimate {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes)
+    }
 }
 
 impl InitEstimate {
@@ -89,7 +100,7 @@ impl SavedState for ModuleInitRecord {
 #[derive(Clone)]
 pub struct InitRecordStore {
     store: Store<ModuleInitRecord>,
-    prior: Option<InitEstimate>,
+    prior: Option<Arc<InitEstimate>>,
 }
 
 impl InitRecordStore {
@@ -103,7 +114,7 @@ impl InitRecordStore {
     /// The deadline this boot uses: from the estimate, or the typed backstop when this node has
     /// no record yet.
     pub fn deadline(&self) -> InitDeadline {
-        self.prior.as_ref().map_or_else(InitDeadline::unmeasured, InitEstimate::deadline)
+        self.prior.as_deref().map_or_else(InitDeadline::unmeasured, InitEstimate::deadline)
     }
 
     /// Fold this boot's slowest healthy init into the prior and write it. Called again when a
@@ -177,7 +188,7 @@ mod tests {
         // store reads each file once per process, so a write under it would never be seen (#5847).
         let corrupt = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(corrupt.path().join("state")).expect("state dir");
-        std::fs::write(corrupt.path().join("state/module-init.json"), b"{ not json").expect("corrupt");
+        std::fs::write(corrupt.path().join("state/module-init.state"), b"{ not this envelope").expect("corrupt");
         assert_eq!(InitRecordStore::under_home(corrupt.path()).deadline(), InitDeadline::unmeasured());
     }
 }

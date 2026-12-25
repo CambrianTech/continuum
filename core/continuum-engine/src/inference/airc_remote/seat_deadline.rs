@@ -11,14 +11,13 @@ use uuid::Uuid;
 use crate::capacity::gossip::{
     global_ledger, CapacityOffer, GridCapacityLedger, FRESHNESS_WINDOW_MS,
 };
-use crate::inference::turn_bound::{from_expectation, BoundSource, ACT_CEILING};
+use crate::inference::turn_bound::{bound_with, BoundSource, ACT_CEILING};
 
 /// PURE: how long `offer`'s seat is measured to take for a request that may decode up
 /// to `max_tokens`: its median lane wait plus that decode at its measured rate. `None`
 /// when the beacon measures neither (zero samples or a zero rate is UNMEASURED, never
 /// fast). Prefill is not beaconed, so this is a lower bound on service time; once it
-/// governs, prefill rides only the variance headroom of [`raise_to_seat`] (unmeasured,
-/// no additive guarantee), not the floor.
+/// governs, prefill rides only the measured overrun of [`raise_to_seat`], not the floor.
 pub(super) fn seat_service_estimate(
     offer: &CapacityOffer,
     max_tokens: Option<u32>,
@@ -39,15 +38,16 @@ pub(super) fn seat_service_estimate(
 }
 
 /// PURE: the deadline after the seat's estimate is considered. The estimate is a MEDIAN
-/// shape, so it gets the same variance headroom every measured expectation gets
-/// ([`from_expectation`], x[`crate::inference::turn_bound::TURN_BOUND_HEADROOM`]): a
-/// request slightly slower than the median is healthy, not late. The result only RAISES
-/// the bound already in force (floor or turn bound) and is capped at [`ACT_CEILING`].
+/// shape, so it is stretched by the worst overrun MEASURED for seat estimates (`worst`,
+/// [`crate::inference::turn_bound::Predictor::Seat`]; unmeasured = the ceiling): a
+/// request slower than the median is healthy, not late. The result only RAISES the bound
+/// already in force (floor or turn bound) and is capped at [`ACT_CEILING`].
 pub(super) fn raise_to_seat(
     current: (Duration, BoundSource),
     estimate: Option<Duration>,
+    worst: Option<f64>,
 ) -> (Duration, BoundSource) {
-    match from_expectation(estimate).map(|bound| bound.min(ACT_CEILING)) {
+    match bound_with(estimate, worst).map(|bound| bound.min(ACT_CEILING)) {
         Some(seat) if seat > current.0 => (seat, BoundSource::SeatMeasured),
         _ => current,
     }
@@ -104,7 +104,7 @@ mod tests {
     const MODEL: Option<&str> = Some("ggml-org/Qwen3.8-27B-GGUF");
 
     // what this catches (card b3e5b582, IntelMac Iris 2026-10-23): a slow seat's measured
-    // service raises the deadline past the 600 s floor WITH variance headroom, so a request
+    // service raises the deadline past the 600 s floor by its measured overrun, so a request
     // slightly slower than the seat's median (a 61 s wait against a 60 s median, the same
     // 654.5 s decode) is still waited for instead of abandoned at the median itself.
     #[test]
@@ -112,7 +112,8 @@ mod tests {
         // 2,520 tokens at 3.85 tok/s ~= 654.5 s of decode, plus a 60 s median queue.
         let estimate = seat_service_estimate(&beacon(60_000, 12, 3_850), Some(2_520));
         assert_eq!(estimate, Some(Duration::from_millis(60_000 + 654_545)));
-        let (deadline, source) = raise_to_seat(FLOOR, estimate);
+        // the worst seat overrun measured: twice its median
+        let (deadline, source) = raise_to_seat(FLOOR, estimate, Some(2.0));
         assert_eq!(
             (deadline, source),
             (
@@ -137,12 +138,15 @@ mod tests {
             None
         );
         assert_eq!(seat_service_estimate(&beacon(0, 0, 3_850), None), None);
-        assert_eq!(raise_to_seat(FLOOR, None), FLOOR);
+        assert_eq!(raise_to_seat(FLOOR, None, Some(2.0)), FLOOR);
+        assert_eq!(raise_to_seat(FLOOR, None, None), FLOOR, "no estimate, nothing to raise");
         let fast = seat_service_estimate(&beacon(1_000, 5, 40_000), Some(256));
-        assert_eq!(raise_to_seat(FLOOR, fast), FLOOR);
+        assert_eq!(raise_to_seat(FLOOR, fast, Some(2.0)), FLOOR);
         // 400 s x2 = 800 s, below a 900 s turn bound: the turn bound stands.
         let turn = (Duration::from_secs(900), BoundSource::TurnBound);
-        assert_eq!(raise_to_seat(turn, Some(Duration::from_secs(400))), turn);
+        assert_eq!(raise_to_seat(turn, Some(Duration::from_secs(400)), Some(2.0)), turn);
+        // An unmeasured overrun is the ceiling, never a guessed multiple.
+        assert_eq!(raise_to_seat(turn, fast, None), (ACT_CEILING, BoundSource::SeatMeasured));
     }
 
     // what this catches: a seat measured as glacially slow raises the deadline only to the
@@ -151,7 +155,7 @@ mod tests {
     fn the_seat_raise_is_capped_at_the_act_ceiling() {
         let glacial = seat_service_estimate(&beacon(0, 0, 1), Some(32_768));
         assert_eq!(
-            raise_to_seat(FLOOR, glacial),
+            raise_to_seat(FLOOR, glacial, Some(2.0)),
             (ACT_CEILING, BoundSource::SeatMeasured)
         );
     }

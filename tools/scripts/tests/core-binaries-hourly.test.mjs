@@ -86,6 +86,7 @@ test('a completion wake drains a newer key skipped behind a build, then stops at
 test('cron, successful canary checks and publication completion share admission and protect active builds', async () => {
   const workflow = await readFile(new URL('../../../.github/workflows/core-binaries-hourly.yml', import.meta.url), 'utf8');
   const publisher = await readFile(new URL('../../../.github/workflows/core-binaries.yml', import.meta.url), 'utf8');
+  const revision = await readFile(new URL('../../../.github/actions/build-revision/action.yml', import.meta.url), 'utf8');
   assert.match(workflow, /cron: '23 \* \* \* \*'/);
   assert.match(workflow, /workflow_run:\r?\n    workflows: \['Continuum Rust Tests'\]\r?\n    types: \[completed\]\r?\n    branches: \[canary\]/);
   assert.match(workflow, /workflow_run\.conclusion == 'success'/);
@@ -106,7 +107,11 @@ test('cron, successful canary checks and publication completion share admission 
   assert.doesNotMatch(publisher, /^  push:/m);
   assert.match(publisher, /cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
   assert.match(publisher, /workflow_dispatch:/);
-  assert.match(publisher, /git checkout --detach "\$BUILD_KEY"/);
+  // the pin has one owner, and every job that compiles hands it the dispatched key
+  assert.match(revision, /git checkout --detach "\$BUILD_KEY"/);
+  const pins = publisher.split('uses: ./.github/actions/build-revision').slice(1);
+  assert.equal(pins.length, 2);
+  for (const pin of pins) assert.match(pin, /^\s+with:\s+build_key: \$\{\{ [^}]*build_key[^}]* \}\}/);
   assert.match(publisher, /GITHUB_SHA="\$BUILD_SHA" bash/);
   assert.match(publisher, /GITHUB_SHA="\$BUILD_KEY" bash/);
 });

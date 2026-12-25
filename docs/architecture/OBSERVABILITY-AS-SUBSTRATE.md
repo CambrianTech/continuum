@@ -191,6 +191,68 @@ call commands).
 
 ---
 
+## A run's account: one owner, any window (Joel, 2026-11-30)
+
+Joel, after a 15-minute before/after window on the M5 was computed with a jq script over the probe files (its window
+bounds first typed wrong by hand): "the hand calculation is the issue that needs algorithm and accounting aka object
+interfaces etc consumer". The plan's rule 3 (exact 15-minute windows, timing, memory, quality, learning) is a question
+the node answers, never a script someone writes. Today it cannot: the health ledger (`continuum-vitals::health_ledger`)
+is a set of static counters, each with its own `note_*` function, read and reset by one hourly tick, so no window but
+the last hour exists and history is gone at every read; the turn's own record (`TurnRow`) is typed in the engine and
+leaves only as probe text.
+
+**The facts are typed topics.** As `engine/swap` already is (MIND-PARTS §7): `engine/turn` carries the finished turn
+(`TurnRow` made public: prompt, reused and shared tokens, wait, switch, prefill, decode, generated, total), and
+`engine/diverged` the divergence (held, prompt, shared, rewritten). Learning jobs and stops join as the same kind of
+topic. The probe stays as narration; the value is the topic.
+
+**One owner, `Account`, in `continuum-vitals`.** A SAGE component hears those topics and writes each record to its own
+capture log (`continuum-capture`, packed fixed layouts, the decisions' path), so a window reads across a restart: the
+before/after a deploy is exactly a comparison across one.
+
+**One algorithm.** `Account::of(records, [t0, t1))` is a typed `WindowAccount`: turns and residents; total, wait,
+prefill, decode and switch as quantiles from the records (never a hand EMA); prompt, reused and fresh tokens; rewritten
+tokens and prompts larger than twice what she held; refusals; learning jobs by kind and their time. `compare(a, b)`
+returns both accounts and typed facts on whether they match (roster, demand, time since the core started), so an
+unmatched comparison says so in its type, not in a reader's prose.
+
+**What a window must carry** (Codex's review, 2026-11-30; each reuses the owner that already holds the fact, never a
+copy):
+
+1. **Segment identity.** A window is made of segments, one per running process: build SHA and time, branch and base
+   with a digest of any uncommitted patch, the core's and the engine's artifact digests, the model, and the process
+   incarnation. A crash or a gap is a segment boundary with its coverage marked incomplete; a capture resumed after a
+   restart is deduplicated, never counted twice. Only intervals with known coverage aggregate.
+2. **Waits apart from switches.** The ready-wait (and whether it broke the lane's bound) is its own measure, apart from
+   the bind and switch time: on the 5090 at 15:34 to 15:49Z the median wait was 1.50 s against a 0.91 s switch. Prefill
+   carries its fresh and reused tokens and its elapsed time; a learning step carries its kind, context and labelled
+   rows, so steps are compared only like for like.
+3. **Memory, sampled.** The process's resident and private peak, physical GPU used and free, dedicated, shared or
+   unified memory, and paging, each with its sample coverage. A refusal carries the bytes requested, granted and short
+   at the moment of admission (the resource owner's record): a free-memory reading taken later cannot explain it.
+4. **From demand to what she said.** Each turn links to the demand that caused it and to her visible final output and
+   stop reason (the completion owner's record), so a one-off, a caller's release and a think-only act stay distinct, and
+   quality is unscored where there is no answer.
+5. **From credit to a learned step that stayed.** Credit or the source submission, then the committed optimizer step,
+   the saved generation, its reload and its first later use (the checkpoint owner's record). A measure or a release is
+   never a commit.
+
+`compare(a, b)` also compares the two windows' workload and identities and names every difference.
+
+**A turn that crosses a window** (Codex's line review): a completion counts at its event time; a swap and a ready-wait
+count from their owners' events as they happen, never from the finished turn's totals; a turn's elapsed occupancy is
+attributed by the intersection of its interval with the window; and the demand still unfinished at each boundary is
+part of the account. On the 5090 one live window had 585 swaps costing 534 s and no finished resident turn: read from
+finished turns alone it showed nothing, and the next window would have been charged all 534 s. Regression: one turn
+spanning two adjacent 900 s windows reconciles to the 1,800 s union with exactly one completion, and its first window
+still shows its work.
+
+**Consumers.** The hourly health line is `Account::of` over its hour, and each static counter in `health_ledger` is
+deleted as its line field moves. `vitals/window {from, to}` and `vitals/compare {a, b}` are the commands an agent or a
+person calls. The 15-minute run is a call, not a script.
+
+---
+
 ## What the doctrine forbids
 
 - **Conditional observability.** Code like `if log_enabled { …

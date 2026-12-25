@@ -68,6 +68,39 @@ fn a_page_in_and_an_adoption_are_ordered_steps() {
     assert_eq!(*slot.applied(), [gene("exam2", 1.0)]);
 }
 
+// what this catches (the M5, 2026-12-25: 16 moves between two rooms prefilled 539,039 tokens again; each activity
+// now continues its own stream): a turn with nothing said carrying the genes of the activity her last turn was in to
+// another activity's blocks, which the engine then clears; and that turn dropping the proposal that waits for her
+// view's start, so a changed set would never be adopted (most turns have no line).
+#[test]
+fn a_turn_with_no_line_carries_what_its_own_blocks_hold_and_keeps_what_waits() {
+    let slot = GenomeSlot::default();
+    let (here, there) = ([gene("code/owner", 0.5)], [gene("speech", 0.25)]);
+    slot.propose(composed(&[gene("routed", 1.0)], Some(&here)));
+    assert_eq!(*slot.applied(), here, "in one activity her request carries what its blocks hold");
+    slot.keep(Some(Phenotype { genes: there.to_vec() }));
+    assert_eq!(*slot.applied(), there, "a turn in another carries that activity's, never the last one's");
+    slot.keep(None);
+    assert_eq!(*slot.applied(), there, "an activity holding no blocks has nothing to keep: her request is as it was");
+    let adopted = slot.adopt_at_start().expect("test: the proposal still waits"); // JUSTIFIED: test fixture
+    assert_eq!(*adopted, [gene("routed", 1.0)], "the proposal waited through both turns");
+}
+
+// what this catches: an ask answered by two ticks (a second composition for a turn that asked once), or carried
+// into her mind cycle by the mirror, so her private turn would answer her live turn's ask.
+#[test]
+fn an_ask_is_answered_once_and_is_her_own_cycles() {
+    let (live, mind) = (GenomeSlot::default(), GenomeSlot::default());
+    live.ask(Asked::By("the scheduler".into()));
+    mind.mirror(&live);
+    assert_eq!(mind.asked(), None, "the mirror copies her genes, never her live turn's ask");
+    assert_eq!(live.asked(), Some(Asked::By("the scheduler".into())));
+    assert_eq!(live.asked(), None, "taken by the tick that answered it");
+    live.ask(Asked::Kept);
+    live.ask(Asked::By("a later line".into()));
+    assert_eq!(live.asked(), Some(Asked::By("a later line".into())), "the newest ask is the turn's");
+}
+
 #[cfg(feature = "stress-tests")]
 mod stress {
     use super::*;

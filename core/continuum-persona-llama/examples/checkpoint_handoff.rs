@@ -10,13 +10,13 @@
 //! Every token she decodes after the rewind must equal the control's (next-token continuity), and the
 //! prefill she paid after the restart is the tail's, not her view's.
 //!
-//! cargo run --release --features metal,test-fixtures --example checkpoint_handoff -- <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example checkpoint_handoff -- <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>
 
 use std::time::Instant;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
-use continuum_persona_llama::{base_genes, Blocks, KvHome, Step, Tokens, UnifiedTier};
+use continuum_persona_llama::{base_genes, Blocks, KvHome, LiveFiles, Step, Tokens, UnifiedTier};
 use llama::{ContextParams, FlashAttn, Model, ModelParams, PersonaCheckpoint, Pos};
 
 fn argmax(logits: &[f32]) -> i32 {
@@ -47,7 +47,7 @@ struct Cursor {
 fn prefill(tier: &mut UnifiedTier<'_, '_>, mind: MindId, tokens: &[i32], at: Cursor) -> Result<Cursor, String> {
     let Cursor { mut pos, mut last } = at;
     for chunk in tokens.chunks(BATCH) {
-        tier.submit(mind, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: base_genes() }).map_err(|e| e.to_string())?;
+        tier.submit(mind, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
         tier.settle().map_err(|e| e.to_string())?;
         pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
         last = argmax(tier.logits_ith(chunk.len() as i32 - 1));
@@ -60,7 +60,7 @@ fn decode(tier: &mut UnifiedTier<'_, '_>, mind: MindId, n: usize, at: Cursor) ->
     let Cursor { mut pos, mut last } = at;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        tier.submit(mind, Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: base_genes() }).map_err(|e| e.to_string())?;
+        tier.submit(mind, Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
         tier.settle().map_err(|e| e.to_string())?;
         pos = pos.advanced(1).map_err(|e| e.to_string())?;
         last = argmax(tier.logits_ith(0));
@@ -78,7 +78,7 @@ fn run() -> Result<(), String> {
     let model_path = args.get(1).ok_or("usage: checkpoint_handoff <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>")?;
     let (view_tokens, tail_tokens, decode_tokens) = (arg(&args, 2, "view_tokens")?, arg(&args, 3, "tail_tokens")?, arg(&args, 4, "decode_tokens")?);
     llama::backend_init();
-    let model = Model::load(model_path, ModelParams::default())?;
+    let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let window = (view_tokens + 2 * tail_tokens + 2 * decode_tokens + 64) as u32;
     let params = || ContextParams { n_ctx: window, n_batch: BATCH as u32, n_ubatch: BATCH as u32, n_seq_max: 1, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let tokens_of = |text: &str, n: usize, bos: bool| -> Result<Vec<i32>, String> {
@@ -98,7 +98,7 @@ fn run() -> Result<(), String> {
     let control = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&root.path().join("control"), "control").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
         let mind = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
         let mut blocks = tier.blocks_for(mind).map_err(|e| e.to_string())?;
         tier.begin(mind, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -113,7 +113,7 @@ fn run() -> Result<(), String> {
     let (in_kv, view_end) = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&live, "old").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
         let mut blocks: Blocks = tier.blocks_for(her).map_err(|e| e.to_string())?;
         let mut checkpoint = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
         tier.begin(her, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -134,7 +134,7 @@ fn run() -> Result<(), String> {
     // the new core: her blocks back, then her checkpoint of this generation only
     let mut ctx = model.new_context(params())?;
     let (home, _) = continuum_blocks::Instance::join(&live, "new").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
     let mut blocks = tier.restore(her, &record, kv.as_deref(), generation).map_err(|e| e.to_string())?;
     let mut checkpoint = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
     if blocks.restore_checkpoint(&mut checkpoint, &checkpoint_file, generation + 1).is_ok() || checkpoint.pos().is_some() {

@@ -64,6 +64,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
     ServingSnapshot {
         loading_model: None,
         held_for: None,
+        no_model: None,
         ready_verified_at_ms: None,
         active_model: Some("qwen3.6-35b-a3b".to_string()),
         ready: true,
@@ -76,6 +77,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
     }
 }
 

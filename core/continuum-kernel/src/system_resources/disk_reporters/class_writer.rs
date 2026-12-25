@@ -151,6 +151,19 @@ impl ClassWriter {
         Ok(dir.open_with(name, confine::OpenOptions::new().create(true).append(true))?.into_std())
     }
 
+    /// Open a file with FULL WRITE access positioned at the end — the shape of a log handle a
+    /// CHILD process accepts (#4233): on Windows an append-mode open hands the child only
+    /// FILE_APPEND_DATA and no FILE_WRITE_DATA, and MSYS bash given such a handle as its stdout
+    /// exits 1 before running a line. The same positioned-at-end semantics as [`Self::append`],
+    /// in a handle every child runs under — through the class's held directory like every write.
+    pub fn open_at_end(&self, relative: &Path) -> io::Result<File> {
+        let (dir, name) = self.held_parent(relative)?;
+        use std::io::Seek;
+        let mut file = dir.open_with(name, confine::OpenOptions::new().create(true).write(true))?.into_std();
+        file.seek(std::io::SeekFrom::End(0))?;
+        Ok(file)
+    }
+
     /// Lock `relative` exclusively (a lock file in the class), waiting for a holder when `wait`,
     /// else refusing with `WouldBlock`. Every party to one file's read/write takes the same lock.
     pub fn lock(&self, relative: &Path, wait: bool) -> io::Result<durable::Lock> {

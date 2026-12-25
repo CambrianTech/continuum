@@ -294,7 +294,7 @@ impl WallSource {
         }
         if post.category == crate::experience::ledger::LEDGER_WALL_CATEGORY {
             use continuum_context::nav::{Expand, Fold, Group};
-            let ledgers = Group { label: "ledgers", expand: Expand::verb("persona/wall/list"), fold: Fold::Recent };
+            let ledgers = Group { label: "ledgers", expand: Expand::verb("persona/wall/list"), fold: Fold::Recent, cursor: None };
             unit = unit.in_group(ledgers, post.published_at_ms);
         }
         unit
@@ -416,12 +416,6 @@ impl RagSource for WallSource {
             return empty();
         }
         let items = super::viewstate_rag::rag_items(posts.iter().map(Self::item).collect());
-
-        tracing::debug!(
-            persona_id = %self.persona_id,
-            posts = posts.len(),
-            "wall_posts: deliver"
-        );
 
         RagDelivery::of(WALL, items, false)
     }

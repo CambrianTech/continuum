@@ -1,18 +1,20 @@
-//! `DreamConsolidationRegion::consolidate_with` and its review/received passes.
+//! `DreamConsolidationRegion::consolidate` and its review/received passes.
 
 use super::*;
 
 impl DreamConsolidationRegion {
-    pub(super) async fn consolidate_with(&self, persona_id: Uuid, trigger: DreamTrigger) -> TickOutcome {
+    /// The scoped tick body: a cheap freshness gate, then the inference-heavy pass on its own task
+    /// ([`Passes`]). The governor ends a region's tick after 5 s, which no distillation fits inside, so
+    /// the tick only decides and launches. A settled card asks through this same path: her idle and her
+    /// card boundary differ in when they ask, never in what a pass is or how long it may run.
+    pub async fn consolidate(&self, persona_id: Uuid) -> TickOutcome {
+        let Some(stay) = self.hosts.stay(persona_id) else {
+            continuum_base::probe!(class = "dream.not_hosted", persona = %persona_id,
+                "a dream was asked for a mind not hosted here; her pending boundaries stay in their ledger");
+            return rest();
+        };
         // One owner spans selection through task completion, including public calls.
-        let admitted = self.in_flight.lock().unwrap().insert(persona_id); // JUSTIFIED: the synchronous set guards single ownership, including concurrent public boundary calls.
-        if !admitted {
-            return sleep();
-        }
-        let mut permit = Some(DreamPermit {
-            personas: Arc::clone(&self.in_flight),
-            persona: persona_id,
-        });
+        let Some(permit) = self.passes.admit(persona_id, stay) else { return rest() };
         let (store, storage_available) = match self.source.review_boundary_store(persona_id) {
             Ok(store) => (store, true),
             Err(error) => {
@@ -22,38 +24,35 @@ impl DreamConsolidationRegion {
             }
         };
         if let Some(store) = &store {
-            let (after, capacity, initialized) = {
-                let mut all = self.review_boundaries.lock().unwrap(); // JUSTIFIED: snapshot paging state; no storage operation holds the guard.
+            let (after, idle, initialized) = {
+                let mut all = self.review_boundaries.lock();
                 let state = all.entry(persona_id).or_default();
                 (
                     state.recovery_after.clone(),
-                    REVIEW_BOUNDARY_CAPACITY - state.pending.len(),
+                    state.pending.is_empty(),
                     state.recovery_initialized,
                 )
             };
-            if capacity > 0 {
+            // A page at a time: the next is read once this one is finished, so recovery never adds to what a
+            // kept pass was already asked.
+            if idle {
                 let recovery = async {
                     if !initialized {
                         store.prepare().await?;
                         self.review_boundaries
                             .lock()
-                            .unwrap() // JUSTIFIED: retain completed schema setup even if this page later times out.
                             .entry(persona_id)
                             .or_default()
                             .recovery_initialized = true;
                     }
-                    store.page(after, capacity.min(REVIEW_RECOVERY_PAGE)).await
+                    store.page(after, REVIEW_RECOVERY_PAGE).await
                 };
                 match tokio::time::timeout(REVIEW_RECOVERY_IO_BUDGET, recovery).await {
                     Ok(Ok(page)) => {
-                        let mut all = self.review_boundaries.lock().unwrap(); // JUSTIFIED: commit one bounded recovered page under the persona permit.
+                        let mut all = self.review_boundaries.lock();
                         let state = all.entry(persona_id).or_default();
-                        // Event intake can fill the bounded queue during the read.
-                        // Do not advance past an ID we could not retain.
-                        if state.pending.len() + page.pending.len() <= REVIEW_BOUNDARY_CAPACITY {
-                            state.pending.extend(page.pending);
-                            state.recovery_after = page.next;
-                        }
+                        state.pending.extend(page.pending);
+                        state.recovery_after = page.next;
                     }
                     error => {
                         continuum_base::probe!(class = "dream.review_recovery_deferred", persona = %persona_id, error = ?error,
@@ -65,19 +64,13 @@ impl DreamConsolidationRegion {
         let boundary_ids: Vec<_> = self
             .review_boundaries
             .lock()
-            .unwrap() // JUSTIFIED: snapshot receipt IDs while the persona permit serializes selection.
             .get(&persona_id)
             .filter(|_| storage_available)
             .map(|r| r.pending.iter().copied().collect())
             .unwrap_or_default(); // No accepted review is pending for this persona.
-        let trigger = if boundary_ids.is_empty() {
-            trigger
-        } else {
-            DreamTrigger::CardBoundary
-        };
         let Some(reflector) = self.source.reflector_for(persona_id) else {
             // No live reflective surface for this persona this tick — sleep.
-            return sleep();
+            return rest();
         };
 
         // DRAIN — the other half of the source/drain pair
@@ -107,16 +100,6 @@ impl DreamConsolidationRegion {
             );
         }
 
-        // Read recent experience; only EPISODIC engrams are raw lived
-        // experience to consolidate (Semantic facts are already distilled;
-        // Tool/other kinds aren't the dream's material).
-        let episodics: Vec<Engram> = reflector
-            .admission
-            .recall_recent(self.recall_window)
-            .into_iter()
-            .filter(|e| e.kind == EngramKind::Episodic)
-            .collect();
-
         // The rest gate: which episodics have I not yet dreamed about? If too
         // little is fresh to form a pattern, there is nothing to consolidate —
         // sleep until more experience accrues. (No clock; her own state.)
@@ -127,14 +110,14 @@ impl DreamConsolidationRegion {
         // and prolonged thrash. The dream is deferrable by definition; it waits
         // for a healthy lane. Same pressure-gate spirit as the eval-lane memory
         // veto, applied to the mind's own background inference.
-        {
+        if reflector.adapter.serves_on_shared_pool() {
             let live = crate::inference::llama_server::current_serving();
             // "A lane exists but is not ready" = wedged / mid-respawn → defer.
             // No lane at all (adapter-only contexts, unit tests, cold boot)
             // falls through: distill fails fast there and the protected queue
             // survives.
             if !live.ready && live.active_model.is_some() {
-                return sleep();
+                return rest();
             }
         }
         // EXAM COURTESY (2026-08-24, measured on round 4ae8e14c): while a measured
@@ -154,10 +137,21 @@ impl DreamConsolidationRegion {
                 persona = %persona_id,
                 "measured round in flight — dream deferred (slot KV courtesy)"
             );
-            return sleep();
+            return rest();
         }
-        let fresh = fresh_episodics(&self.consolidated, persona_id, &episodics);
-        if fresh.len() < self.min_cluster {
+        let (fresh, limited) = {
+            let seen = self.consolidated.lock().get(&persona_id).cloned();
+            reflector.admission.recall_episodes(seen.as_deref(), reflector.observation_bytes())
+        };
+        if limited {
+            continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
+                episodes = fresh.len(), bytes = reflector.observation_bytes(),
+                "bounded recall cannot prove absence of eligible episodes");
+        }
+        if fresh.len() < 2 {
+            if limited && !boundary_ids.is_empty() {
+                return rest();
+            }
             if !boundary_ids.is_empty() {
                 finish_review_boundaries(
                     &self.review_boundaries,
@@ -167,21 +161,17 @@ impl DreamConsolidationRegion {
                     store.as_ref(),
                 )
                 .await;
-                return sleep(); // No eligible cluster; never force a singleton or a training bucket.
+                return rest(); // No eligible cluster; never force a singleton or a training bucket.
             }
             // Nothing new to digest — a QUIET day. The dream still works. Prefer
             // consolidating what other agents TAUGHT her (received-lesson → genome,
             // the being-loop's autonomic completion), else belief-hygiene review
-            // (slice 2c). At most ONE background pass per tick — both spawn onto the
-            // shared in_flight guard, and we return on the first that launches, so a
-            // dream and a consolidation never run for one persona at once.
-            if let Some(launched) = self.try_consolidate_received(persona_id, &mut permit) {
-                return launched;
+            // (slice 2c). At most ONE background pass per tick: the first that launches
+            // takes the permit, so a dream and a consolidation never run for one persona at once.
+            if let Some(permit) = self.try_consolidate_received(persona_id, permit) {
+                self.try_review_only(reflector, persona_id, permit);
             }
-            if let Some(launched) = self.try_review_only(&reflector, persona_id, &mut permit) {
-                return launched;
-            }
-            return sleep();
+            return rest();
         }
 
         // Group fresh episodics that share a recall key. Mechanical substrate
@@ -189,8 +179,11 @@ impl DreamConsolidationRegion {
         // distillation, not the grouping). v1 keyword grouping; the
         // semantic-embedding upgrade is gated on the neural embedder (#40) + the
         // recall E2E, never deferred indefinitely.
-        let clusters = cluster_by_recall_key(&fresh, self.min_cluster);
+        let clusters = cluster_by_recall_key(&fresh);
         if clusters.is_empty() {
+            if limited && !boundary_ids.is_empty() {
+                return rest();
+            }
             if !boundary_ids.is_empty() {
                 finish_review_boundaries(
                     &self.review_boundaries,
@@ -200,145 +193,97 @@ impl DreamConsolidationRegion {
                     store.as_ref(),
                 )
                 .await;
-                return sleep();
+                return rest();
             }
-            if let Some(launched) = self.try_review_only(&reflector, persona_id, &mut permit) {
-                return launched;
-            }
-            return sleep();
+            self.try_review_only(reflector, persona_id, permit);
+            return rest();
         }
 
-        // The existing task owns the permit; dropping it also releases admission.
+        let asked = Asked {
+            fresh: clusters.iter().flatten().map(|e| e.id).collect(),
+            boundaries: boundary_ids.iter().copied().collect(),
+        };
+        // Asked already, unfinished, and nothing it waits on came back: a tick is no reason to ask again.
+        if self.passes.kept(&permit, &asked) {
+            return rest();
+        }
+
         let consolidated = Arc::clone(&self.consolidated);
         let reviewed = Arc::clone(&self.reviewed);
         let boundaries = Arc::clone(&self.review_boundaries);
         #[cfg(test)]
         let idle_wait = self.idle_wait.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
+        let pass = permit.id();
+        self.passes.launch(permit, PassKind::Consolidation, Some(asked), async move {
             // A dream pass runs while she works (row 6 of MIND-DATAFLOW-OVERHAUL, card a31e72a4):
             // it waited for HER sustained idle and her next act cancelled it, so a resident
             // who is always engaged never consolidated (the M5, 2026-10-31: dreams 0 in 12 h;
             // 2026-09-14: awaiting_boredom x26, paged_out x6, zero consolidations). Its
             // generations ask at LanePriority::Ambient inside the non-directed budget
             // (distiller.rs), so a directed call keeps its lane; one pass per resident is in
-            // flight (the permit), and a tick launches one only when fresh episodes exist.
-            if trigger == DreamTrigger::CardBoundary {
-                continuum_base::probe!(
-                    class = "dream.card_boundary",
-                    persona = %persona_id,
-                    "a settled card is a consolidation boundary — one bounded pass, no boredom wait, not paged out by her next act"
-                );
-                let cluster_count = clusters.len();
-                let completed = tokio::time::timeout(
-                    std::time::Duration::from_secs(CARD_BOUNDARY_PASS_SECS),
-                    dream_pass(
-                        reflector,
-                        persona_id,
-                        clusters,
-                        fresh,
-                        consolidated,
-                        reviewed,
-                    ),
-                )
-                .await;
-                match completed {
-                    Ok(true) => {
-                        finish_review_boundaries(
-                            &boundaries,
-                            persona_id,
-                            &boundary_ids,
-                            cluster_count,
-                            store.as_ref(),
-                        )
-                        .await
-                    }
-                    other => {
-                        continuum_base::probe!(class = "dream.review_boundary_retry", persona = %persona_id,
-                            acceptances = boundary_ids.len(), timed_out = other.is_err(),
-                            "unfinished episode clusters retain their boundary for the existing governor");
-                    }
-                }
-                return;
-            }
+            // flight (the permit), and a tick launches one only when fresh episodes exist. A 90 s wall on
+            // the boundary pass ended every one of them unfinished (the M5, 2026-12-21: 29 of 29).
             // A test parks the pass here, before inference, to deliver a review while it is in flight.
             #[cfg(test)]
             if let Some(wait) = idle_wait {
                 wait.notified().await;
             }
-            dream_pass(reflector, persona_id, clusters, fresh, consolidated, reviewed).await;
+            let Some(distiller) = distiller_for(&reflector) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
+            let settlement = (!boundary_ids.is_empty()).then_some(ReviewSettlement {
+                pass,
+                ledger: &boundaries,
+                ids: &boundary_ids,
+                store: store.as_ref(),
+            });
+            dream_pass(Dream { reflector, distiller, persona_id, consolidated, reviewed }, clusters, fresh, settlement).await
         });
-
-        TickOutcome {
-            // Work is in flight; results land through admit_reflection and are
-            // visible in the pass-complete probe, not this tick's count.
-            published: 0,
-            consumed_since_last: 0,
-            pressure_observed: None,
-            // Dream launched — rest. The in-flight gate makes re-ticks cheap.
-            cadence_hint: Some(CadenceHint::Sleep),
-        }
+        // Launched, so rest: its results land through admit_reflection, never in this tick's count.
+        rest()
     }
 
     /// Launch a REVIEW-ONLY dream pass if any sufficiently-old beliefs remain
-    /// unreviewed (#221 slice 2c). Returns the launch outcome, or `None` when
-    /// the review queue is drained (caller sleeps). Selection is mechanical
+    /// unreviewed (#221 slice 2c); a drained queue launches nothing. Selection is mechanical
     /// (oldest-first, age-gated); the judgment happens in the pass.
-    fn try_review_only(
-        &self,
-        reflector: &PersonaReflector,
-        persona_id: Uuid,
-        permit: &mut Option<DreamPermit>,
-    ) -> Option<TickOutcome> {
+    fn try_review_only(&self, reflector: PersonaReflector, persona_id: Uuid, permit: Permit) {
         // Rest gate: belief hygiene trickles, never grinds. If this persona ran a
         // review-only pass within the cooldown, sleep instead of launching another
         // — the lane stays free for reactive responding + real work rather than
         // a back-to-back review storm (see REVIEW_ONLY_COOLDOWN_MS). The first
         // pass (no prior timestamp) is always allowed.
         let now = continuum_base::time::EpochMs::now().millis();
-        if let Some(&last) = self.last_review_ms.lock().unwrap().get(&persona_id) {
+        if let Some(&last) = self.last_review_ms.lock().get(&persona_id) {
             if now.saturating_sub(last) < REVIEW_ONLY_COOLDOWN_MS {
-                return None;
+                return;
             }
         }
 
         let already = self
             .reviewed
             .lock()
-            .unwrap()
             .get(&persona_id)
             .cloned()
-            .unwrap_or_default();
-        let cutoff = now.saturating_sub(REVIEW_MIN_AGE_MS);
-        let beliefs = reflector.admission.semantic_beliefs_oldest_excluding(
-            &already,
-            cutoff,
-            REVIEW_ONLY_BATCH,
-        );
+            .unwrap_or_default(); // nothing reviewed yet is the empty set
+        // No window, no review: nothing says what one generation could list.
+        let Some(distiller) = distiller_for(&reflector) else { return };
+        let beliefs = reviewable(&reflector.admission, &distiller, &already, BELIEF_REVIEW_BATCH);
         if beliefs.is_empty() {
-            return None;
+            return;
         }
         // THE REST GATE IS ONLY REAL IF IT IS RECORDED (card 07188783): this read had no writer,
         // so a review relaunched on every tick it found work (the 5090, 00:54-01:03Z: three
         // dream-belief-review passes ~4.5 minutes apart, under the 5-minute cooldown). Marked at
         // launch, like the received-lesson gate: a cancelled pass leaves its beliefs unreviewed
         // for the next one.
-        self.last_review_ms.lock().unwrap().insert(persona_id, now);
-        let permit = permit.take();
+        self.last_review_ms.lock().insert(persona_id, now);
         let reviewed = Arc::clone(&self.reviewed);
-        let reflector = reflector.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
+        self.passes.launch(permit, PassKind::Review, None, async move {
             // Belief hygiene runs while she works, like every dream pass (card a31e72a4); the
             // cooldown above keeps it a trickle, and its generations ask at Ambient priority.
-            review_pass(reflector, persona_id, beliefs, reviewed).await;
+            match review_pass(&reflector, persona_id, beliefs, &reviewed).await {
+                Ok(()) => PassEnd::Finished,
+                Err(why) => PassEnd::Incomplete(why),
+            }
         });
-        Some(TickOutcome {
-            published: 0,
-            consumed_since_last: 0,
-            pressure_observed: None,
-            cadence_hint: Some(CadenceHint::Sleep),
-        })
     }
 
     /// Launch an autonomic RECEIVED-LESSON consolidation pass — the being consolidating
@@ -349,49 +294,41 @@ impl DreamConsolidationRegion {
     /// telepathy that can never make her worse).
     ///
     /// Same quiet-day discipline as [`try_review_only`]: a cooldown rest-gate (training
-    /// is expensive — trickle, never storm), the SHARED `in_flight` guard (never a dream
+    /// is expensive — trickle, never storm), the one permit (never a dream
     /// AND a consolidation for one persona at once), and the idempotence WATERMARK (only
     /// lessons newer than the last consolidated timestamp — never re-train the same
-    /// lesson). Returns the launch outcome, or `None` when gated (caller falls through).
-    fn try_consolidate_received(
-        &self,
-        persona_id: Uuid,
-        permit: &mut Option<DreamPermit>,
-    ) -> Option<TickOutcome> {
+    /// lesson). Hands the permit back when gated, so the caller falls through.
+    fn try_consolidate_received(&self, persona_id: Uuid, permit: Permit) -> Option<Permit> {
         // Rest gate — trickle, never storm (a pass launches a training job).
         let now = continuum_base::time::EpochMs::now().millis();
         let last = self
             .last_consolidated_ms
             .lock()
-            .unwrap()
             .get(&persona_id)
             .copied();
         if !consolidate_cooldown_elapsed(last, now) {
-            return None;
+            return Some(permit);
         }
         // The executor must be installed (a quiet no-op in tests / cold boot).
-        let executor = CONSOLIDATE_EXECUTOR.cloned()?;
+        let Some(executor) = CONSOLIDATE_EXECUTOR.cloned() else { return Some(permit) };
         // base_model = the live served model (the base a lesson-gene trains on). No
         // ready lane → nothing to train against, and lane courtesy (never fire training
         // into a wedged/absent lane — the same gate the dream pass applies at line ~687).
         let live = crate::inference::llama_server::current_serving();
         if !live.ready {
-            return None;
+            return Some(permit);
         }
-        let base_model = live.active_model.clone()?;
+        let Some(base_model) = live.active_model else { return Some(permit) };
 
-        // Mark the cooldown + in_flight BEFORE spawning so a governor re-tick during the
+        // Mark the cooldown BEFORE spawning so a governor re-tick during the
         // pass is a cheap no-op (single caller → mark-then-spawn is race-free).
         self.last_consolidated_ms
             .lock()
-            .unwrap()
             .insert(persona_id, now);
-        let permit = permit.take();
         let watermark = Arc::clone(&self.consolidated_watermark);
-        let since = watermark.lock().unwrap().get(&persona_id).cloned();
+        let since = watermark.lock().get(&persona_id).cloned();
 
-        tokio::spawn(async move {
-            let _permit = permit;
+        self.passes.launch(permit, PassKind::Received, None, async move {
             // Dispatch `memory/consolidate` AS the persona (its LocalPersona identity;
             // the command re-gates the Privileged training submit internally).
             let conn = continuum_client::Connection::new(crate::runtime::InProcessTransport::new(
@@ -420,14 +357,15 @@ impl DreamConsolidationRegion {
                     // Advance the watermark from the receipt so the next pass only sees
                     // lessons newer than this — idempotent self-consolidation.
                     if let Some(ts) = v.get("latest_consolidated_ts").and_then(|t| t.as_str()) {
-                        watermark.lock().unwrap().insert(persona_id, ts.to_string());
+                        watermark.lock().insert(persona_id, ts.to_string());
                     }
                     continuum_base::probe!(
                         class = "dream.consolidate_received",
                         persona = %persona_id,
-                        consolidated = v.get("consolidated").and_then(|c| c.as_u64()).unwrap_or(0),
+                        consolidated = ?v.get("consolidated").and_then(|c| c.as_u64()),
                         "autonomic received-lesson consolidation dispatched to the training flywheel"
                     );
+                    PassEnd::Finished
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -435,14 +373,10 @@ impl DreamConsolidationRegion {
                         error = %e,
                         "dream: autonomic received-lesson consolidation failed (best-effort, deferrable)"
                     );
+                    PassEnd::Incomplete(Unfinished::Undispatched)
                 }
             }
         });
-        Some(TickOutcome {
-            published: 0,
-            consumed_since_last: 0,
-            pressure_observed: None,
-            cadence_hint: Some(CadenceHint::Sleep),
-        })
+        None
     }
 }

@@ -30,7 +30,7 @@ impl From<Snapshot<AwarenessSnapshot>> for Strip {
 }
 
 /// The moment of her room the digest was built from: the room, its newest timed moment, its unread.
-type Built = (Uuid, u64, u32);
+type Built = (Uuid, Option<u64>, u32);
 
 pub(super) struct Digest {
     pub(super) persona: Uuid,
@@ -60,7 +60,7 @@ impl Component for Digest {
         // appears on her strip.
         let moment = match moment {
             Some(moment) => moment,
-            None => (room, 0, 0),
+            None => (room, None, 0),
         };
         if self.built.novelty(&moment) == continuum_sage::component::Novelty::KNOWN {
             ctx.need(Urgency::Content);
@@ -86,6 +86,13 @@ impl Component for Digest {
     }
 }
 
+/// Her channel digest is a Sense. It says nothing on her bus yet: it writes the shared digest buffer grounding,
+/// nav and vitals read, until that buffer is her `mind/digest` topic (MIND-PARTS.md, step 4).
+impl continuum_sage::mind::MindPart for Digest {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] = &[];
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -102,21 +109,6 @@ mod tests {
     use crate::cognition::conversation::salience::Salience;
     use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
     use crate::persona::awareness::{fold, ActivityLine};
-
-    struct NoopEmbedder;
-
-    #[async_trait]
-    impl crate::ai::embedding::EmbeddingProvider for NoopEmbedder {
-        fn id(&self) -> &str {
-            "noop"
-        }
-        fn dim(&self) -> usize {
-            1
-        }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
-            vec![0.0]
-        }
-    }
 
     /// Her room's transcript, counting each page: a page is a build.
     struct Room {
@@ -157,7 +149,7 @@ mod tests {
             name: "general".into(),
             unread,
             salience: Salience::QUIET,
-            last_activity_ms,
+            last_activity_ms: Some(last_activity_ms),
             surprise: Default::default(),
             waiting_on_me: Vec::new(),
         }
@@ -214,7 +206,7 @@ mod tests {
         let mut presence = bus.reader::<Presence>(PRESENCE, presence_key("channel-digest"));
         let digest = Digest {
             persona,
-            builder: Arc::new(ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new(Arc::new(NoopEmbedder))))),
+            builder: Arc::new(ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new()))),
             personas: Arc::new(Channels { persona, room: room.as_uuid(), reader: reader.clone() }),
             digests: digests.clone(),
             built: LastSeen::default(),

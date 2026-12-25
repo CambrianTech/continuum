@@ -71,7 +71,8 @@
         frames.push(Ok(Arc::clone(&control)));
         // Regression #4592: completed work broadcasts are durable presence,
         // not fresh conversational requests, even when they arrive mid-action.
-        let presence = event("⚙ code/read fixture.rs ✓");
+        let mut presence = event("⚙ code/read fixture.rs ✓");
+        continuum_airc_protocol::LineKind::Receipt.declare(&mut presence);
         assert!(matches!(perceptual_from_event(&presence), Err("work_presence")));
         frames.push(Ok(Arc::new(presence)));
         // 2dcaacc1: typed claim renewals retain their durable board owner, but
@@ -105,7 +106,7 @@
         released.headers = headers;
         released.body = Some(body);
         assert!(matches!(crate::cognition::room::feed::classify(&released),
-            crate::cognition::room::feed::Fed::OtherWork(_)));
+            crate::cognition::room::feed::Fed::Board(crate::cognition::conversation::salience::BoardChange::Released { .. })));
         assert!(AttentionEvent::classify(Arc::new(released)).is_some());
         let mut work = event("");
         work.kind = airc_core::TranscriptKind::System;
@@ -278,14 +279,14 @@
         ));
         runtime.say_in(room.as_uuid(), "before priming").await.unwrap();
         let mut conversation = AircPersonaConversation::new(runtime.clone());
-        assert!(conversation.initial_water_mark(64).await.is_err());
+        assert!(conversation.initial_water_mark().await.is_err());
         conversation.prime().await.unwrap();
-        let cutoff = conversation.initial_water_mark(64).await.unwrap();
+        let cutoff = conversation.initial_water_mark().await.unwrap();
         assert!(cutoff > 0);
         runtime.say_in(room.as_uuid(), "after priming").await.unwrap();
-        assert!(conversation.high_water_mark(64).await.unwrap() > cutoff);
+        assert!(conversation.high_water_mark().await.unwrap() > cutoff);
         conversation.prime().await.unwrap();
-        assert_eq!(conversation.initial_water_mark(1).await.unwrap(), cutoff);
+        assert_eq!(conversation.initial_water_mark().await.unwrap(), cutoff);
     }
 
     // what this catches: c5910be2 — ready intake must use the real decoder, keep
@@ -302,7 +303,7 @@
         let mut conversation = AircPersonaConversation::new(runtime);
         // Lease the existing in-process inbox at the pump/consumer boundary;
         // no daemon or transport owner is started by this regression.
-        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         conversation.rooms = Some(rooms.clone());
         conversation.inbox = Some(rx);
         let mut ids = Vec::new();
@@ -319,7 +320,7 @@
                     text: format!("colleague input {index}"),
                 },
             );
-            tx.send(Ok(AttentionEvent::classify(Arc::new(event)).unwrap())).await.unwrap();
+            tx.send(Ok(AttentionEvent::classify(Arc::new(event)).unwrap())).unwrap();
         }
         crate::cognition::directed_pending::signal(own);
         let batch = crate::cognition::directed_pending::observe(own);
@@ -362,7 +363,7 @@
             media: Vec::new(),
             text: "new steering after the drained batch".into(),
         });
-        tx.send(Ok(AttentionEvent::classify(Arc::new(late)).unwrap())).await.unwrap();
+        tx.send(Ok(AttentionEvent::classify(Arc::new(late)).unwrap())).unwrap();
         crate::cognition::directed_pending::signal(own);
         crate::cognition::directed_pending::acknowledge(own, batch);
         tokio::time::timeout(

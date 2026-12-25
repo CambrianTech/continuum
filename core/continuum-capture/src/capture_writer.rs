@@ -22,6 +22,8 @@ use continuum_flow::Qos;
 use uuid::Uuid;
 
 use crate::capture_log::{self, CaptureRecord, Entry, OpenLogs};
+use crate::frame::FrameKind;
+use crate::origin::Origin;
 
 /// The topic every capture record is emitted on, on the node bus.
 pub const CAPTURE: TopicName = TopicName("capture/records");
@@ -70,10 +72,41 @@ pub fn newest_entries(class: &ClassWriter) -> Vec<Entry> {
         })
         .collect()
 }
+/// The disk classes the node's writer files records under, chosen by each record's frame kind (a typed header, never
+/// its body): prompt calls with the prompt captures, decisions with the decision log, so each class is weighed and
+/// relieved as its own resource (Joel, 2026-11-29: the decision log takes care of its own disk like any resource).
+#[derive(Clone)]
+pub struct Classes {
+    pub prompts: ClassWriter,
+    pub decisions: ClassWriter,
+    /// Outside agents' calls: their own root, apart from every mind's captures.
+    pub external: ClassWriter,
+}
+
+/// A record no class takes: filed nowhere, said by the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misfiled {
+    /// An outside agent's record of a kind only the node's own deciders write.
+    ExternalDecision(FrameKind),
+}
+
+impl Classes {
+    /// The class a record of `kind` from `origin` belongs to. An outside agent's call goes to the external root and
+    /// nowhere else; it has no decision records, so one is refused, never filed with the node's own.
+    pub fn of(&self, kind: FrameKind, origin: Origin) -> Result<&ClassWriter, Misfiled> {
+        match (kind, origin) {
+            (FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete, Origin::Node) => Ok(&self.prompts),
+            (FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete, Origin::External) => Ok(&self.external),
+            (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord, Origin::Node) => Ok(&self.decisions),
+            (kind @ (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord), Origin::External) => Err(Misfiled::ExternalDecision(kind)),
+        }
+    }
+}
+
 
 /// The write-behind: one log per owner, appended off the async workers.
 struct CaptureWriter {
-    class: ClassWriter,
+    classes: Classes,
     bus: &'static Bus,
     logs: Arc<OpenLogs>,
     sizing: Sizing,
@@ -89,7 +122,8 @@ struct CaptureWriter {
 
 impl CaptureWriter {
     /// The writer for `class`, sized from what it wrote before, its window's bytes claimed as RAM.
-    fn new(class: ClassWriter, bus: &'static Bus, alive: Arc<()>) -> Self {
+    fn new(classes: Classes, bus: &'static Bus, alive: Arc<()>) -> Self {
+        let class = classes.prompts.clone();
         let sizing = sizing(&newest_entries(&class));
         // nothing written yet: no measurement, so no claim until a later start has one
         let bytes = sizing.mean_frame.map(|mean| (mean * sizing.window.get() as f64) as u64);
@@ -104,11 +138,7 @@ impl CaptureWriter {
         continuum_base::probe!(class = "capture.writer.sized", window = sizing.window.get() as u64, mean_frame = ?sizing.mean_frame, bytes = ?bytes,
             "the capture writer's window, measured from the frames it wrote before");
         let logs = OpenLogs::shared();
-        // Earlier builds' JSONL captures move into frames through these same open logs, off the
-        // workers, while the writer serves (card 699578cb, slice 5).
-        let (moving, into) = (class.clone(), Arc::clone(&logs));
-        tokio::task::spawn_blocking(move || crate::jsonl_migration::migrate(&moving, &into));
-        Self { class, bus, logs, sizing, last: 0, _claim, _alive: alive }
+        Self { classes, bus, logs, sizing, last: 0, _claim, _alive: alive }
     }
 
 }
@@ -190,10 +220,10 @@ fn emit(record: CaptureRecord) {
 /// The node's one capture writer, held for the process.
 static NODE: std::sync::OnceLock<continuum_sage::component::Running<CaptureWriter>> = std::sync::OnceLock::new();
 
-/// Start the node's capture writer for `class` on the node bus, once; a second call is a wiring
+/// Start the node's capture writer for its `classes` on the node bus, once; a second call is a wiring
 /// defect, probed, and changes nothing. Called inside the runtime its worker runs on; outside one
 /// it is refused, loudly, and nothing starts.
-pub fn start_node(class: ClassWriter) {
+pub fn start_node(classes: Classes) {
     if tokio::runtime::Handle::try_current().is_err() {
         continuum_base::probe!(class = "capture.writer.no_runtime", "the capture writer was started outside a runtime: captures have no writer this run");
         return;
@@ -204,7 +234,7 @@ pub fn start_node(class: ClassWriter) {
         let bus = continuum_sage::component::node();
         let alive = Arc::new(());
         let gone_when = Arc::downgrade(&alive);
-        let writer = CaptureWriter::new(class, bus, alive);
+        let writer = CaptureWriter::new(classes, bus, alive);
         let base = writer.sizing.window;
         let running = continuum_sage::component::start(writer, bus, continuum_flow::dataflow::OwnerId(Uuid::nil()), 0);
         // Calls reserve their records in this window before delivering any (capture_room).
@@ -258,12 +288,16 @@ impl Component for CaptureWriter {
         if displaced > 0 {
             crate::capture_room::free(displaced as usize);
         }
-        let (class, logs, record) = (self.class.clone(), Arc::clone(&self.logs), Arc::clone(&event.value));
-        let written = tokio::task::spawn_blocking(move || logs.append(&class, &record)).await;
-        let failure = match written {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(join) => Some(join.to_string()),
+        let failure = match self.classes.of(event.value.kind, event.value.origin).cloned() {
+            Ok(class) => {
+                let (logs, record) = (Arc::clone(&self.logs), Arc::clone(&event.value));
+                match tokio::task::spawn_blocking(move || logs.append(&class, &record)).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(join) => Some(join.to_string()),
+                }
+            }
+            Err(misfiled) => Some(format!("{misfiled:?}")),
         };
         // its place is free once it is written, or failed loudly below
         crate::capture_room::free(1);
@@ -315,10 +349,14 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("test: dir");
         let class = || TrackedDir::new("captures-node-test", dir.path().to_path_buf()).writer();
-        start_node(class());
+        let decided = tempfile::tempdir().expect("test: dir");
+        let decisions = || TrackedDir::new("decisions-node-test", decided.path().to_path_buf()).writer();
+        let outside = tempfile::tempdir().expect("test: dir");
+        let external = || TrackedDir::new("external-node-test", outside.path().to_path_buf()).writer();
+        start_node(Classes { prompts: class(), decisions: decisions(), external: external() });
         assert!(running(), "the node writer runs once started");
 
-        let record = |owner, kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
+        let record = |owner, kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
         // a slot a call never spends frees itself
         drop(Delivery::Node.reserve::<2>().expect("test: room"));
         assert_eq!(crate::capture_room::reserved(), Some(0), "unspent slots free themselves");
@@ -330,15 +368,40 @@ mod tests {
             Delivery::Node.deliver(record(owner, FrameKind::Submitted), submitted);
             Delivery::Node.deliver(record(owner, FrameKind::Terminal), terminal);
         }
+        // what this catches too (Joel, 2026-11-29: the decision log takes care of its own disk): a decision frame filed
+        // with the prompt captures, evicted with them under their pressure, instead of in its own class
+        let decider = Uuid::new_v4();
+        let [slot] = Delivery::Node.reserve::<1>().expect("test: room for the decision");
+        Delivery::Node.deliver(record(decider, FrameKind::DecisionWindow), slot);
+
+        // what this catches too (the M5, 2026-12-24: a driver's calls were filed beside residents', one flag from a
+        // training dataset): an outside agent's call written anywhere but the external root, or its decision-kind
+        // record filed with the node's own instead of refused.
+        let driver = Uuid::new_v4();
+        let outside_record = |kind| CaptureRecord { origin: Origin::External, ..record(driver, kind) };
+        let [submitted, terminal, refused] = Delivery::Node.reserve::<3>().expect("test: room for the driver's records");
+        Delivery::Node.deliver(outside_record(FrameKind::Submitted), submitted);
+        Delivery::Node.deliver(outside_record(FrameKind::Terminal), terminal);
+        Delivery::Node.deliver(outside_record(FrameKind::DecisionWindow), refused);
 
         let mut telemetry = continuum_sage::component::node().reader::<Telemetry>(TELEMETRY, presence_key(CaptureWriter::NAME));
-        while telemetry.latest().is_none_or(|t| t.value.handled < 10) {
+        while telemetry.latest().is_none_or(|t| t.value.handled < 14) {
             telemetry.changed().await.expect("test: the node bus outlives the writer");
         }
         for owner in owners {
             let mut kinds = Vec::new();
             capture_log::scan(&class().owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");
             assert_eq!(kinds, vec![FrameKind::Submitted, FrameKind::Terminal], "both of the call's records, in order");
+        }
+        let mut decided_kinds = Vec::new();
+        capture_log::scan(&decisions().owned_by(decider), |_, frame| decided_kinds.push(frame.kind)).expect("test: the decider's log reads");
+        assert_eq!(decided_kinds, vec![FrameKind::DecisionWindow], "a decision frame is filed in the decisions class");
+        assert!(capture_log::generations(&class().owned_by(decider)).map_or(true, |gens| gens.is_empty()), "and never with the prompt captures");
+        let mut outside_kinds = Vec::new();
+        capture_log::scan(&external().owned_by(driver), |_, frame| outside_kinds.push(frame.kind)).expect("test: the driver's log reads");
+        assert_eq!(outside_kinds, vec![FrameKind::Submitted, FrameKind::Terminal], "the driver's call is in the external root, its decision-kind record refused");
+        for node_root in [class(), decisions()] {
+            assert!(capture_log::generations(&node_root.owned_by(driver)).map_or(true, |gens| gens.is_empty()), "and in neither of the node's own roots");
         }
         assert_eq!(crate::capture_room::reserved(), Some(0), "every written record freed its place: the window is back to its base");
         });

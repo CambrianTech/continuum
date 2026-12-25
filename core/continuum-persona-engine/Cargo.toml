@@ -8,6 +8,8 @@ description = "The persona engine (CONTINUUM-ENGINE 4.14): one mind decodes at a
 uuid.workspace = true
 futures.workspace = true
 thiserror.workspace = true
+blake3.workspace = true # a shared block's key (residency/shared_blocks.rs)
+serde.workspace = true # a persona id travels in decision capture frames (the lane names who it stepped)
 
 [lints.clippy]
 unwrap_used = "deny"

@@ -12,7 +12,10 @@
 //!
 //! This crate has ZERO heavy dependencies (no ort, no livekit, no webrtc-sys).
 //! Both sides depend on it for shared types only.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use serde::{Deserialize, Serialize};
 
@@ -167,18 +170,8 @@ pub enum BridgeEvent {
         sample_count: u32,
     },
 
-    /// Video frame from a human participant (for vision processing).
-    /// Binary payload: RGBA pixel data.
-    VideoFrame {
-        call_id: String,
-        speaker_id: String,
-        speaker_name: String,
-        width: u32,
-        height: u32,
-    },
-
     /// Bind a BRIDGE-assigned inbound media channel (binary plane,
-    /// 2026-09-01): after this, `(call_id, speaker_id, kind)`'s media arrives
+    /// 2026-09-01): after this, `(call_id, track_sid, kind)`'s media arrives
     /// as [`MEDIA_MAGIC`] binary frames on `channel` — identity once, then
     /// streaming. Replaces the per-frame `AudioFrame`/`VideoFrame` JSON
     /// envelopes for continuous media.
@@ -189,7 +182,18 @@ pub enum BridgeEvent {
         speaker_id: String,
         speaker_name: String,
         track_sid: String,
+        /// The mapped block a video track's frames are written into; absent for audio.
+        block: Option<MappedBlock>,
     },
+
+    /// A video channel's ring of recent low-resolution luma (`continuum-frame-block::luma`): a second, small
+    /// mapped block of the same publication, written a few times a second whether or not a full frame is sent.
+    /// Each entry written is named by a [`MediaKind::VideoLuma`] note on `channel`; the core answers this
+    /// announcement with [`MediaKind::VideoLumaMapped`].
+    LumaRingOpened { channel: u16, ring: LumaRing },
+
+    /// Stop accepting frames from this channel and release its publication.
+    MediaChannelClosed { channel: u16 },
 
     /// Human participant connected to the LiveKit room.
     ParticipantJoined {
@@ -199,10 +203,7 @@ pub enum BridgeEvent {
     },
 
     /// Human participant disconnected from the LiveKit room.
-    ParticipantLeft {
-        call_id: String,
-        identity: String,
-    },
+    ParticipantLeft { call_id: String, identity: String },
 
     /// Agent successfully connected to room.
     AgentConnected {
@@ -218,16 +219,15 @@ pub enum BridgeEvent {
         reason: String,
     },
 
-    /// STT listener ready for a call.
-    ListenerReady {
-        call_id: String,
-    },
+    /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
+    /// bridge already holds. `join` is which joining of a room this is.
+    ListenerReady { call_id: String, join: ListenerJoin },
 
-    /// LiveKit room closed/disconnected.
-    RoomDisconnected {
-        call_id: String,
-        reason: String,
-    },
+    /// A call's listener is out of its room: said once for every room joined, whatever ended it. The bridge
+    /// has forgotten that room by the time it says so, so a `StartListener` after this joins anew. `join` is
+    /// the room that ended, which is not the call's room now when its next one was joined first. `end` is
+    /// what the core acts on; `reason` is the SDK's name for it, for the log only.
+    RoomDisconnected { call_id: String, join: ListenerJoin, end: RoomEnd, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -245,14 +245,60 @@ pub enum BridgeEvent {
     },
 
     /// Room snapshot response.
-    RoomSnapshot {
-        json: String,
-    },
+    RoomSnapshot { json: String },
 
     /// Participant snapshot response.
-    ParticipantSnapshot {
-        json: String,
-    },
+    ParticipantSnapshot { json: String },
+}
+
+/// A call, as the key of whatever is kept for each call. Its id still travels as text in every command and
+/// event here (`call_id: String`); what is kept for each call is keyed by this type, made once where that text
+/// is heard, never by the text itself. Card f0e16b3b carries it through the commands and events and gives it
+/// its 16 bytes (a call's id is its airc room's).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CallId(String);
+
+impl CallId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for CallId {
+    fn from(heard: &str) -> Self {
+        Self(heard.to_owned())
+    }
+}
+
+/// A call is found by the text it was made from, with nothing allocated to look.
+impl std::borrow::Borrow<str> for CallId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Which of a bridge's joins of a listener room this is, counted by that bridge since it started. The end of
+/// a call's room can be said after its next room is ready; the number tells that end from the end of the room
+/// the call has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ListenerJoin(pub u64);
+
+/// Why a room connection ended, as the one thing the core decides from it: whether what it wanted of that room
+/// is asked for again. The bridge reads the SDK's reason once and says which of these it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomEnd {
+    /// The connection failed and the SDK's own reconnection gave up, or the server said to come back: the room
+    /// is joined again while the call is wanted.
+    Lost,
+    /// The bridge closed it, on the core's `StopListener`.
+    Closed,
+    /// Another connection joined under this identity and holds it now: joining again would take it back from
+    /// a live holder, which would do the same.
+    Replaced,
+    /// The room, or this participant's place in it, was ended on the server.
+    Ended,
 }
 
 // =============================================================================
@@ -270,6 +316,24 @@ pub struct BridgeResponse {
     /// Command-specific response data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
+    /// Why a `StartListener` did not join, when it did not: what the core acts on. `error` is the same
+    /// refusal in words, for its log only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_refused: Option<JoinRefused>,
+}
+
+/// Why the bridge did not join a call's listener room. The bridge asks its server once for each `StartListener`
+/// and says which of these the answer was; whether and when the room is asked for again is the core's, which
+/// holds the calls that want one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRefused {
+    /// No server answered, or the one that did could not serve. Asked again it may join; `after` is how long
+    /// the SDK itself waits on a silent server, so asking sooner than that asks one that had no time to answer.
+    Unavailable { after: std::time::Duration },
+    /// The server answered and refused this join, or it could not be asked as written (its address, its
+    /// token): the same request gets the same answer.
+    Rejected,
 }
 
 // =============================================================================
@@ -292,11 +356,36 @@ pub struct BridgeResponse {
 //   [len: u32 LE] [0xB1] [kind: u8] [channel: u16 LE] [payload…]
 //     kind 1 = AUDIO_PCM:  payload = i16 LE mono PCM at the core rate (16k)
 //     kind 2 = VIDEO_RGBA: payload = [w: u16 LE][h: u16 LE][rgba bytes]
-//     kind 3 = VIDEO_JPEG: payload = [w: u16 LE][h: u16 LE][jpeg bytes]
+//     kind 3 = VIDEO_BLOCK: payload = a frame's fixed header (continuum-frame-block); its planes are in the mapped block
+//     kind 4 = VIDEO_BLOCK_RELEASE: payload = the frame and slot the core gives back (continuum-frame-block)
+//     kind 5 = VIDEO_BLOCK_MAPPED: payload = the binding's generation and whether the core mapped its block
 //
 // Channel id spaces are PER-DIRECTION (each sender assigns its own ids and
 // announces the binding), so no negotiation and no races. Receivers hold a
 // tiny channel→binding map and touch no strings on the frame path.
+
+/// The file a video track's frames live in, named once when the track is bound: the bridge writes planes into
+/// it and the core maps it to read them. `generation` is this binding's; every frame and release carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappedBlock {
+    pub path: String,
+    pub len: u64,
+    pub generation: u32,
+}
+
+/// The file a video track's ring of recent low-resolution luma lives in, and its shape: every entry is
+/// `width` x `height` bytes of Y, tight rows, upright and full range; the ring holds `slots` of them and is
+/// written about `per_second` times a second, so it spans about `slots / per_second` seconds. The file's length
+/// is each side's own layout of this shape (`continuum_frame::LumaLayout`). `generation` is this binding's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LumaRing {
+    pub path: String,
+    pub generation: u32,
+    pub width: u16,
+    pub height: u16,
+    pub slots: u16,
+    pub per_second: u8,
+}
 
 /// First byte of a binary media frame. JSON frames start with `{` (0x7B).
 pub const MEDIA_MAGIC: u8 = 0xB1;
@@ -307,7 +396,17 @@ pub const MEDIA_MAGIC: u8 = 0xB1;
 pub enum MediaKind {
     AudioPcm = 1,
     VideoRgba = 2,
-    VideoJpeg = 3,
+    /// A frame whose planes the bridge wrote into the track's mapped block (`continuum-frame-block`).
+    VideoBlock = 3,
+    /// The core's last reader of a block frame is done; its slot may be written again (`continuum-frame-block`).
+    VideoBlockRelease = 4,
+    /// The core's answer to a video track's block announcement: it mapped the block, or could not. Until this
+    /// arrives the bridge keeps the block's file name; after it, the name is not needed (`continuum-frame-block`).
+    VideoBlockMapped = 5,
+    /// The bridge wrote one entry of the channel's luma ring: which slot, which capture. No pixels.
+    VideoLuma = 6,
+    /// The core's answer to a luma ring's announcement, as [`Self::VideoBlockMapped`] is to a block's.
+    VideoLumaMapped = 7,
 }
 
 impl MediaKind {
@@ -315,7 +414,11 @@ impl MediaKind {
         match b {
             1 => Some(Self::AudioPcm),
             2 => Some(Self::VideoRgba),
-            3 => Some(Self::VideoJpeg),
+            3 => Some(Self::VideoBlock),
+            4 => Some(Self::VideoBlockRelease),
+            5 => Some(Self::VideoBlockMapped),
+            6 => Some(Self::VideoLuma),
+            7 => Some(Self::VideoLumaMapped),
             _ => None,
         }
     }
@@ -346,7 +449,7 @@ pub fn parse_media_frame(frame: &[u8]) -> Option<(MediaKind, u16, &[u8])> {
     Some((kind, channel, &frame[4..]))
 }
 
-/// Prepend a `[w][h]` dimension header to a video payload (RGBA or JPEG).
+/// Prepend a `[w][h]` dimension header to an RGBA video payload.
 pub fn encode_video_payload_into(buf: &mut Vec<u8>, width: u16, height: u16, pixels: &[u8]) {
     buf.clear();
     buf.reserve(4 + pixels.len());
@@ -436,6 +539,16 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a `CallId` that hashes or compares differently from the text it was made from (a
+    // second field, a hand-written `Hash`), so a map of calls looked up by a command's `call_id` finds nothing
+    // and every call's room reads as never joined.
+    #[test]
+    fn a_call_is_found_by_the_text_it_was_made_from() {
+        let kept = std::collections::HashMap::from([(CallId::from("a call"), 1)]);
+        assert_eq!((kept.get("a call"), kept.get("another")), (Some(&1), None));
+        assert_eq!(CallId::from("a call").as_str(), "a call");
+    }
 
     #[test]
     fn test_frame_roundtrip_json_only() {

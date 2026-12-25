@@ -20,10 +20,25 @@ impl Incarnation {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// A named incarnation, for a test that stands in for an engine's owner.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture(n: u64) -> Self {
+        Self(n)
+    }
+
     pub fn get(self) -> u64 {
         self.0
     }
+
+    /// Its key on the engine state topic: each engine in this process says its state under its own.
+    pub fn key(self) -> continuum_sage::component::Key {
+        continuum_sage::component::Key(u128::from(self.0))
+    }
 }
+
+/// The engine's state on the node bus, keyed by incarnation ([`Incarnation::key`]): what it is, from starting to
+/// stopped. Its one writer is the engine's driver thread; serving and the adapter read it.
+pub const ENGINE_STATE: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("engine/state");
 
 /// Settings the context was ASKED for that llama.cpp does not report back: the KV types are
 /// requests. Never read as applied capability. (Flash attention is not a request: the scheduler
@@ -38,18 +53,16 @@ pub struct Requested {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineGeometry {
     pub incarnation: Incarnation,
-    /// The window the context holds, across every sequence.
+    /// The cells the context's pool holds, every resident mind's together.
     pub n_ctx: u32,
-    /// The window ONE mind may use: what serving publishes as her usable context.
+    /// The window the mind on the Core may use, all of it: what serving publishes as her usable context.
     pub n_ctx_seq: u32,
-    /// Sequences the context holds: the decoding mind's and the staged ones.
+    /// Sequences the context holds, as it reports them: one, the mind's on the Core.
     pub n_seq_max: u32,
     pub n_batch: u32,
     pub n_ubatch: u32,
     /// Minds that decode at once: always one (one mind decodes at a time).
     pub decoding: u32,
-    /// Sequences held beside the decoding one for the next mind, staged as data, never decoding.
-    pub staging: u32,
     pub requested: Requested,
     /// Each mind's KV is a block over her own host-mapped file that the device views in place (unified
     /// memory): holding a mind's whole window costs her file, not device memory, so every mind may be
@@ -62,18 +75,27 @@ pub struct EngineGeometry {
 impl EngineGeometry {
     /// Read from the created context; only what it cannot report comes from the request.
     pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig) -> Self {
-        let n_seq_max = ctx.n_seq_max();
         Self {
             incarnation,
             n_ctx: ctx.n_ctx(),
-            n_ctx_seq: ctx.n_ctx_seq(),
-            n_seq_max,
+            // her window: in a pool the context reports the whole pool as one sequence's, and no mind is offered that
+            n_ctx_seq: ctx.n_ctx_seq().min(llama::ContextParams::allocated_n_ctx(config.n_ctx)),
+            n_seq_max: ctx.n_seq_max(),
             n_batch: ctx.n_batch(),
             n_ubatch: ctx.n_ubatch(),
             decoding: 1,
-            staging: n_seq_max.saturating_sub(1),
             requested: Requested { type_k: config.type_k, type_v: config.type_v },
             blocks_mapped: llama::PersonaBlocks::storage_bytes(ctx) > 0 && llama::PersonaBlocks::storage_viewable(ctx),
+        }
+    }
+}
+
+impl EngineGeometry {
+    /// How it holds its minds' KV: per mind only where her block is a host-mapped file the device views (unified memory).
+    pub fn holding(&self) -> crate::inference::weight_residency::KvHolding {
+        match self.blocks_mapped {
+            true => crate::inference::weight_residency::KvHolding::PerMind,
+            false => crate::inference::weight_residency::KvHolding::Shared,
         }
     }
 }
@@ -90,12 +112,15 @@ pub enum EngineState {
     /// Its driver has exited (its last handle dropped, or a panic unwound it): no turn runs on this
     /// incarnation, and nothing it published before is current.
     Stopped(Incarnation),
+    /// Its device failed a compute and its driver ended every turn and exited: no step runs on this
+    /// incarnation's context again, and serving recreates the engine.
+    Faulted { incarnation: Incarnation, reason: Arc<str> },
 }
 
 impl EngineState {
     pub fn incarnation(&self) -> Incarnation {
         match self {
-            Self::Starting(incarnation) | Self::Refused { incarnation, .. } | Self::Stopped(incarnation) => *incarnation,
+            Self::Starting(incarnation) | Self::Refused { incarnation, .. } | Self::Stopped(incarnation) | Self::Faulted { incarnation, .. } => *incarnation,
             Self::Ready(geometry) => geometry.incarnation,
         }
     }
@@ -104,27 +129,36 @@ impl EngineState {
     pub fn ready(&self) -> Option<&EngineGeometry> {
         match self {
             Self::Ready(geometry) => Some(geometry),
-            Self::Starting(_) | Self::Refused { .. } | Self::Stopped(_) => None,
+            Self::Starting(_) | Self::Refused { .. } | Self::Stopped(_) | Self::Faulted { .. } => None,
+        }
+    }
+
+    /// Whether this incarnation is or will be serving: false once its context was refused, its driver
+    /// exited or its device failed, so its owner replaces it.
+    pub fn lives(&self) -> bool {
+        match self {
+            Self::Starting(_) | Self::Ready(_) => true,
+            Self::Refused { .. } | Self::Stopped(_) | Self::Faulted { .. } => false,
         }
     }
 }
 
 /// Owned by the driver thread: when it exits by any path, including a panic unwinding it, a
-/// `Starting` or `Ready` it left behind becomes `Stopped`. A `Refused` keeps its reason.
+/// `Starting` or `Ready` it left behind becomes `Stopped`. A `Refused` or `Faulted` keeps its reason.
 pub(super) struct StopsOnExit<'s> {
-    pub(super) state: &'s tokio::sync::watch::Sender<EngineState>,
+    pub(super) state: &'s continuum_sage::component::State<EngineState>,
     pub(super) incarnation: Incarnation,
 }
 
 impl Drop for StopsOnExit<'_> {
     fn drop(&mut self) {
         let incarnation = self.incarnation;
-        self.state.send_if_modified(|state| match state {
+        self.state.change(|state| match state {
             EngineState::Starting(_) | EngineState::Ready(_) => {
                 *state = EngineState::Stopped(incarnation);
                 true
             }
-            EngineState::Refused { .. } | EngineState::Stopped(_) => false,
+            EngineState::Refused { .. } | EngineState::Stopped(_) | EngineState::Faulted { .. } => false,
         });
     }
 }
@@ -149,23 +183,25 @@ mod tests {
     #[test]
     fn an_exiting_driver_leaves_stopped_never_a_stale_ready_and_keeps_a_refusal() {
         let incarnation = Incarnation::next();
-        let (state, seen) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
+        let source = continuum_sage::component::Source::on(&continuum_sage::component::Bus::new(), ENGINE_STATE, incarnation.key(), "test-engine").expect("test: the first claim");
+        let state = continuum_sage::component::State::of(source, EngineState::Starting(incarnation));
+        let seen = state.reader();
         drop(StopsOnExit { state: &state, incarnation });
-        assert!(matches!(*seen.borrow(), EngineState::Stopped(i) if i == incarnation));
-        assert!(seen.borrow().ready().is_none());
+        assert!(matches!(*seen.now(), EngineState::Stopped(i) if i == incarnation));
+        assert!(seen.now().ready().is_none());
 
         let reason: Arc<str> = "the context was refused".into();
-        state.send_replace(EngineState::Refused { incarnation, reason });
+        state.replace(EngineState::Refused { incarnation, reason });
         drop(StopsOnExit { state: &state, incarnation });
-        assert!(matches!(&*seen.borrow(), EngineState::Refused { reason, .. } if &**reason == "the context was refused"));
+        assert!(matches!(&*seen.now(), EngineState::Refused { reason, .. } if &**reason == "the context was refused"));
 
         // A panic unwinding the driver drops the guard the same way.
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            state.send_replace(EngineState::Starting(incarnation));
+            state.replace(EngineState::Starting(incarnation));
             let _stops = StopsOnExit { state: &state, incarnation };
             panic!("the driver failed");
         }));
         assert!(panicked.is_err());
-        assert!(matches!(*seen.borrow(), EngineState::Stopped(_)));
+        assert!(matches!(*seen.now(), EngineState::Stopped(_)));
     }
 }

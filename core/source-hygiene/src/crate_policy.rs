@@ -51,12 +51,12 @@ pub struct Member {
     pub dir: String,
 }
 
-fn strip_comments(text: &str) -> String {
+pub(crate) fn strip_comments(text: &str) -> String {
     text.lines().map(|line| line.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n") // unwrap_or: split always yields one piece
 }
 
 /// The quoted strings of the first `key = [ ... ]` found in `body`.
-fn array(body: &str, key: &str) -> Option<Vec<String>> {
+pub(crate) fn array(body: &str, key: &str) -> Option<Vec<String>> {
     let mut from = 0;
     while let Some(at) = body[from..].find(key) {
         let start = from + at;
@@ -74,7 +74,7 @@ fn array(body: &str, key: &str) -> Option<Vec<String>> {
 }
 
 /// The text of one `[section]` of a manifest, comments stripped.
-fn section(manifest: &str, name: &str) -> String {
+pub(crate) fn section(manifest: &str, name: &str) -> String {
     let mut inside = false;
     let mut out = String::new();
     for line in strip_comments(manifest).lines() {
@@ -119,7 +119,7 @@ pub fn has_lib(repo: &Path, dir: &str) -> bool {
 }
 
 /// A crate manifest's `[package] name`.
-fn package_name(manifest: &str) -> Option<String> {
+pub(crate) fn package_name(manifest: &str) -> Option<String> {
     section(manifest, "package")
         .lines()
         .find_map(|line| line.trim().strip_prefix("name"))

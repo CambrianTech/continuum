@@ -2,6 +2,10 @@
 
 export type GithubPrViewParams = { 
 /**
+ * `owner/name`; omit for your workspace's. Needs `number`.
+ */
+repo?: string, 
+/**
  * The pull request number. Omit for the newest PR of your current branch (open or not).
  */
 number?: number, };

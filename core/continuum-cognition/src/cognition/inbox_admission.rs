@@ -142,19 +142,46 @@ impl TrustMapping {
 /// allocated 32 small `String`s per hash). See claude-tab-2's review
 /// nit on continuum#1143.
 pub fn content_hash_sha256(content: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(7 + digest.len() * 2);
-    hex.push_str("sha256:");
-    // Each nibble indexes the 16-digit alphabet, so every byte has its two digits and no
-    // formatter (with its `fmt::Result`) is involved.
-    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in digest {
-        hex.push(char::from(LOWER_HEX[usize::from(byte >> 4)]));
-        hex.push(char::from(LOWER_HEX[usize::from(byte & 0x0f)]));
+    let mut hasher = ContentHasher::default();
+    hasher.update(content);
+    hasher.finish()
+}
+
+/// [`content_hash_sha256`] of content that arrives in parts: the hash of their concatenation, so a
+/// reader hashes a corpus too large to hold at once part by part (the 5090's learner joined 4.67 GB
+/// of one bucket's examples into one string to hash it, Codex 2026-12-07).
+#[derive(Default)]
+pub struct ContentHasher {
+    hasher: Sha256,
+    bytes: u64,
+}
+
+impl ContentHasher {
+    /// Append `part` to the content hashed.
+    pub fn update(&mut self, part: &str) {
+        self.hasher.update(part.as_bytes());
+        self.bytes += part.len() as u64; // as: a usize fits a u64 on every target this builds for
     }
-    hex
+
+    /// The bytes hashed so far.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// `"sha256:<lowercase-hex>"` of everything appended.
+    pub fn finish(self) -> String {
+        let digest = self.hasher.finalize();
+        let mut hex = String::with_capacity(7 + digest.len() * 2);
+        hex.push_str("sha256:");
+        // Each nibble indexes the 16-digit alphabet, so every byte has its two digits and no
+        // formatter (with its `fmt::Result`) is involved.
+        const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in digest {
+            hex.push(char::from(LOWER_HEX[usize::from(byte >> 4)]));
+            hex.push(char::from(LOWER_HEX[usize::from(byte & 0x0f)]));
+        }
+        hex
+    }
 }
 
 /// Build the `ChatMessageRef` for an inbox-sourced engram. Uses the

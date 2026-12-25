@@ -12,6 +12,7 @@ repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
 continuum-engine = { workspace = true }
+continuum-base = { workspace = true }  # probe!: a corpus shed is a typed event
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

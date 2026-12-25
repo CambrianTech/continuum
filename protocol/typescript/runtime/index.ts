@@ -6,7 +6,6 @@ export type { ArtifactKey } from './ArtifactKey';
 export type { ArtifactSelector } from './ArtifactSelector';
 export type { Cadence } from './Cadence';
 export type { CadenceHint } from './CadenceHint';
-export type { ChannelTickConfig } from './ChannelTickConfig';
 export type { CommandTiming } from './CommandTiming';
 export type { ComputeClass } from './ComputeClass';
 export type { HandleRef } from './HandleRef';

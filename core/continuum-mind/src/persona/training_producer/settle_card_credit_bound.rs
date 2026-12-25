@@ -127,11 +127,11 @@ pub async fn settle_card_credit_bound(
                 ),
             }
         }
-        // The card is a boundary for its maker: one bounded consolidation pass, now.
+        // The card is a boundary for its maker: one consolidation pass, now.
         if let Some(region) = crate::cognition::dream_consolidation::global() {
             let pid = persona_id;
             tokio::spawn(async move {
-                let _ = region.consolidate_at_card_boundary(pid).await;
+                let _ = region.consolidate(pid).await;
             });
         }
         continuum_base::probe!(
@@ -556,7 +556,7 @@ pub async fn clear_lived<S: Transport>(substrate: &Connection<S>, persona_name: 
 /// self-review rule: the immutable submission binding and its transfer reservations, never a
 /// card-wide settle (Codex root, #5017). Idempotent: a transferred binding returns Accepted.
 pub async fn reconcile_reviews(persona_name: &str, airc: &airc_lib::Airc) {
-    let owned = match crate::persona::work_board::board_index::scoped_board_owned_by(airc).await {
+    let owned = match crate::persona::work_board::her_boards::scoped_board_owned_by(airc).await {
         Ok(owned) => owned,
         Err(error) => {
             continuum_base::probe!(

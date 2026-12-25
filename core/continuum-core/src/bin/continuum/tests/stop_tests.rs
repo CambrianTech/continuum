@@ -121,3 +121,137 @@ async fn only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take() {
         "an already-dead pid must not wait out the deadline"
     );
 }
+
+    // what this catches (M5 node c675a0dabe, drained for 2+ hours): a core that returns
+    // a shutdown-drain receipt but never exits after shutdown-commit. The CLI must FORCE the
+    // exit where it has authority — never leave a live, drained core — and say so (card
+    // db28fd39 review item 3). The target is a CHILD PROCESS, not this test's own pid: the
+    // forced path kills its target. Orphaned via sh so init reaps it after the kill — a
+    // zombie still answers kill(pid, 0), which is how exited_within reads aliveness.
+    #[cfg(unix)] // the stub is a Unix socket, and Windows compiles this bin's tests too
+    #[tokio::test]
+    async fn commit_graceful_shutdown_reports_drained_but_not_exited() {
+        use super::*;
+
+        // Create a Unix socket stub that responds to shutdown-drain with valid receipt
+        // but hangs on shutdown-commit (the M5 fault scenario).
+        let tmpdir = std::env::temp_dir().join(format!("stop-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmpdir);
+        let listener = tokio::net::UnixListener::bind(&tmpdir).expect("bind stub socket");
+
+        // Spawn the stub server.
+        let server_handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+                // Read newline-delimited JSON request.
+                let mut buf = Vec::new();
+                let mut line_buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut line_buf).await.unwrap_or(0);
+                    if n == 0 { break; }
+                    buf.extend_from_slice(&line_buf[..n]);
+                    if buf.ends_with(b"\n") { break; }
+                }
+
+                // Decode the request ONCE into a typed shape: no field read by name off a Value, and
+                // nothing borrows out of a parse that ends here (the E0597 this stub once carried).
+                #[derive(serde::Deserialize)]
+                struct StubRequest {
+                    command: String,
+                    #[serde(rename = "requestId", default)]
+                    request_id: u64,
+                }
+                let parsed: StubRequest = serde_json::from_slice(&buf)
+                    .unwrap_or(StubRequest { command: String::new(), request_id: 0 }); // an unreadable request must not hang the stub's single accept: empty command matches no verb, id 0 answers whatever asked
+
+                // Build IpcResponse and send as length-prefixed frame.
+                if parsed.command == "system/shutdown-drain" {
+                    let resp = serde_json::json!({
+                        "success": true,
+                        "result": {
+                            "state_is_durable": true,
+                            "summary": "all modules saved",
+                            "receipt": {
+                                "modules": [],
+                                "total_ms": 19,
+                                "custody": []
+                            }
+                        },
+                        "requestId": parsed.request_id
+                    });
+                    let payload = resp.to_string().into_bytes();
+                    let len = (payload.len() as u32).to_be_bytes();
+                    let _ = stream.write_all(&len).await;
+                    let _ = stream.write_all(&payload).await;
+                    // The core never exits. After the drain receipt this holds the connection open
+                    // ASYNCHRONOUSLY — an async read until the peer closes or errors. `into_std` plus a
+                    // blocking read froze the whole current-thread runtime: every timeout and async sleep
+                    // in commit_graceful_shutdown then had no thread to run on, so this test hung any
+                    // runtime that ran it (the reviewer's blocker 2). An async hold blocks nothing — when
+                    // the client gives up and drops, the read ends; at test end the runtime cancels it.
+                    let mut commit_probe = [0u8; 256];
+                    loop {
+                        match stream.read(&mut commit_probe).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                }
+            }
+        });
+
+        // Point connection() at our stub via env var override — and restore it afterwards: the env
+        // is process-wide, and a later test in this binary must not inherit this stub (CI runs each
+        // test --exact; `cargo test` does not).
+        let socket_path_str = tmpdir.to_string_lossy().to_string();
+        let prev_socket = std::env::var("CONTINUUM_CORE_SOCKET").ok();
+        std::env::set_var("CONTINUUM_CORE_SOCKET", &socket_path_str);
+
+        // The stub core is a real child process: `sh -c 'sleep 120 >/dev/null 2>&1 & echo $!'` orphans
+        // the sleep to init, so nothing here has to reap it and no zombie can outlive the forced kill.
+        // The redirects are load-bearing: without them `sleep` inherits sh's stdout/stderr pipes and
+        // Command::output() waits for pipe EOF — blocking until sleep's NATURAL end (120 s) instead of
+        // returning the pid when sh exits; detached stdio makes output() return at once.
+        let spawned = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 120 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .expect("spawn the stub core's process");
+        let target_pid: i32 = String::from_utf8_lossy(&spawned.stdout)
+            .trim()
+            .parse()
+            .expect("the stub core's pid parses");
+
+        // commit_graceful_shutdown must: drain (stub answers Durable), commit (stub never replies —
+        // the deadline is INJECTED, so this test costs milliseconds instead of production's two 30 s
+        // waits), find the target still alive, and FORCE its exit through the kill path because it
+        // has authority over the pid. Ok with the process dead is the contract: never a live, drained core.
+        let outcome = commit_graceful_shutdown(
+            continuum_core::commands::system::shutdown::ShutdownTarget {
+                pid: target_pid as u32, // the target carries the OS's own unsigned pid; this side kills it signed
+                instance: "test-instance".to_string(),
+            },
+            false,
+            std::time::Duration::from_millis(400),
+            true,
+        )
+        .await;
+        match prev_socket {
+            Some(v) => std::env::set_var("CONTINUUM_CORE_SOCKET", v),
+            None => std::env::remove_var("CONTINUUM_CORE_SOCKET"),
+        }
+        match outcome {
+            Ok(_) => {}
+            Err(msg) => panic!("a committed core that does not exit must be forced, never merely reported: {msg}"),
+        }
+        assert!(
+            exited_within(target_pid, std::time::Duration::from_secs(5)).await.is_ok(),
+            "the forced target is gone from the process table"
+        );
+
+        // NOT awaited: the stub holds its connection until the client drops or the runtime ends, and
+        // #[tokio::test] cancels it deterministically at test end. Awaiting it would wait on the very
+        // hold this test exists to observe. The path is bounded by production's own deadlines — far
+        // inside any runner's timeout — and the test is now named in the cli-handoff job's exact list,
+        // so a job executes it forever after (a fault test no job runs is decoration).
+    }

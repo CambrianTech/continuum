@@ -9,7 +9,6 @@
     use crate::persona::identity_provider::PersonaIdentitySource;
     use crate::experience::role::RoleId;
     use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
-    use crate::persona::scripted_conversation::ScriptedCitizen;
     use crate::persona::supervisor::HostedPersona;
     use std::path::PathBuf;
 
@@ -37,12 +36,11 @@
             .expect("buffered output arrives without further input or channel closure")
         }
 
-        let room = Uuid::new_v4().to_string();
+        let room_uuid = Uuid::new_v4();
+        let room = room_uuid.to_string();
         let mut output = stream_rail::subscribe();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let owner = spawn_token_forwarder(
-            rx, None, "stream-test".into(), Some(room.clone()), Some("sender".into()),
-        );
+        let owner = spawn_token_forwarder(rx, TokenRail::room_turn(None, "stream-test", room_uuid, Uuid::new_v4()));
         let start = next_for_room(&mut output, &room).await;
         assert!(start.token.is_empty() && !start.done);
         tx.send(GenerationChunk::Reasoning("private fixture".into())).expect("owner alive");
@@ -81,10 +79,11 @@
         use crate::ai::adapter::GenerationChunk;
         use crate::persona::stream_rail;
         let her = Uuid::new_v4();
-        let mind = crate::cognition::mind_room::mind_room_id(her).to_string();
+        let mind_uuid = crate::cognition::mind_room::mind_room_id(her);
+        let mind = mind_uuid.to_string();
         let mut output = stream_rail::subscribe();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let owner = spawn_token_forwarder(rx, None, "Kimi".into(), Some(mind.clone()), Some(her.to_string()));
+        let owner = spawn_token_forwarder(rx, TokenRail::room_turn(None, "Kimi", mind_uuid, her));
         tx.send(GenerationChunk::Token("a private thought".into())).expect("owner alive");
         drop(tx);
         owner.await.expect("forwarder drains and closes");
@@ -139,39 +138,6 @@
         );
     }
 
-    // what this catches (card 7e3e8070, reshaped by 3bd860ba): a write-less stretch on a held card
-    // surfaces the advisory checkpoint (a note, a blocker, who can help; never a release demand),
-    // and a hold whose start is unknown shows none rather than a guessed count. The count itself is
-    // her action log's (`working_memory::tests::action_log`).
-    #[test]
-    pub(super) fn six_acts_without_a_write_gate_the_work_turn_and_an_edit_resets_it() {
-        use crate::persona::work_burst::{held_work_burst_gated, WRITE_OR_RELEASE_AFTER_ACTS};
-        let text = held_work_burst_gated(Some(WRITE_OR_RELEASE_AFTER_ACTS));
-        assert!(text.contains("[progress checkpoint]"), "{text}");
-        assert!(text.contains("PASS: blocked"), "{text}");
-        // regression (Kimi, d33e928a, 2026-09-26): a citizen mid-diagnosis read past the
-        // one act that records progress, a note; the checkpoint names it.
-        assert!(text.contains("work/note"), "{text}");
-        assert!(!held_work_burst_gated(Some(1)).contains("[progress checkpoint]"), "no checkpoint after an edit");
-        assert!(!held_work_burst_gated(None).contains("[progress checkpoint]"), "an unknown hold start shows none");
-        assert!(WRITE_OR_RELEASE_AFTER_ACTS >= 4, "the gate is not a hair trigger");
-    }
-
-    // what this catches: a work-turn stimulus that commands instead of offering (the pass and its
-    // three reasons are hers, and the settle edge reads them), or one that lists her cards again
-    // beside her held-work items (each card is its own item there, with what she can do on it).
-    #[test]
-    pub(super) fn the_work_turn_keeps_the_choice_hers_and_points_at_her_cards() {
-        let burst = crate::persona::work_burst::held_work_burst_gated(None);
-        assert!(burst.contains("[my work]"), "her cards are her held-work items: {burst}");
-        assert!(!burst.contains("- card "), "no card is listed again in the stimulus: {burst}");
-        assert!(burst.contains("PASS"), "the pass choice stays hers: {burst}");
-        assert!(
-            burst.contains("done") && burst.contains("blocked") && burst.contains("nothing"),
-            "the pass must name its three reasons for the settle edge: {burst}"
-        );
-    }
-
     // what this catches: a turn composed WITHOUT its room — the defect that made every
     // room-scoped grounding source (room-kanban, room-roster, room-doctrine, room-board)
     // abstain at once, so a citizen perceived no board, no roster, no doctrine and no wall
@@ -189,7 +155,7 @@
     // forgetting, not a logic error any unit test would reach.
     #[test]
     pub(super) fn every_live_compose_for_turn_stamps_the_room_never_none() {
-        let src = [include_str!("../burst_fingerprint.rs"), include_str!("../serve_persona_loop_inner.rs")].concat();
+        let src = [include_str!("../self_cycle.rs"), include_str!("../serve_persona_loop_inner.rs")].concat();
         let calls: Vec<&str> = src
             .match_indices("compose_for_turn(")
             .map(|(i, _)| &src[i..(i + 160).min(src.len())])
@@ -291,7 +257,8 @@
             "got: {}",
             turns[0].content
         );
-        assert!(turns[0].content.contains("list_commands"));
+        // Facts only: nothing about what she can or might do (Joel 2026-12-01: "don't prompt them into free will").
+        assert!(!turns[0].content.contains("list_commands"), "got: {}", turns[0].content);
         // Her held work reaches her typed on the workspace; the briefing does not know it, so it
         // must never tell a mid-work wake that she has none.
         assert!(!turns[0].content.contains(crate::cognition::framing_echo::WAKE_NO_WORK), "got: {}", turns[0].content);
@@ -316,98 +283,6 @@
         );
     }
 
-    /// Drive-coupling guard for the never-stop heartbeat's wake gate.
-    /// what this catches: `burst_fingerprint` must treat the persona's OWN active
-    /// work as interior DRIVE — a new/changed work card moves the fingerprint so the
-    /// tick fires to advance it — WITHOUT reopening the self-talk flood (own CHAT
-    /// posts stay excluded; observed live 2026-06-22 as 19 self-talk cycles). This
-    /// is the AUTONOMOUS-PROJECT-LOOP fix: the external-only gate was backwards for
-    /// thought. [[alignment-through-mutual-self-interest]].
-    pub(super) mod burst_fingerprint_drive {
-        use super::super::burst_fingerprint;
-        use crate::cognition::rag_budget::{RagDelivery, RagItem};
-        use serde_json::json;
-
-        const ME: &str = "me-peer";
-
-        fn delivery(source_id: &str, items: Vec<RagItem>) -> RagDelivery {
-            RagDelivery {
-                source_id: source_id.to_string(),
-                items,
-                tokens_used: 0,
-                truncated: false,
-            }
-        }
-        fn chat(peer_id: &str, content: &str) -> RagItem {
-            RagItem {
-                key: String::new(),
-                summary: None,
-                pointer: None,
-                content: content.to_string(),
-                tokens: 0,
-                metadata: json!({ "peer_id": peer_id }),
-            }
-        }
-        fn card(content: &str) -> RagItem {
-            RagItem {
-                key: String::new(),
-                summary: None,
-                pointer: None,
-                content: content.to_string(),
-                tokens: 0,
-                metadata: json!({}),
-            }
-        }
-
-        #[test]
-        fn own_chat_inert_but_own_work_wakes_the_heartbeat() {
-            let base = vec![delivery("airc", vec![chat("other", "hi")])];
-            let fp0 = burst_fingerprint(&base, ME);
-
-            // My own chat post → excluded → fingerprint unchanged (no self-talk spiral).
-            let with_my_chat = vec![delivery(
-                "airc",
-                vec![chat("other", "hi"), chat(ME, "I'll look into it")],
-            )];
-            assert_eq!(
-                fp0,
-                burst_fingerprint(&with_my_chat, ME),
-                "own chat must not move the fingerprint (else speech re-triggers self-talk)"
-            );
-
-            // My active work card appears → fingerprint MUST change (interior drive).
-            let with_my_work = vec![
-                delivery("airc", vec![chat("other", "hi")]),
-                delivery(
-                    "active-work",
-                    vec![card("card abc [InProgress] \"impl X\"")],
-                ),
-            ];
-            assert_ne!(
-                fp0,
-                burst_fingerprint(&with_my_work, ME),
-                "own active work must wake the heartbeat to advance it"
-            );
-        }
-
-        #[test]
-        fn work_progress_refires_the_next_slice() {
-            // A card's state change is real progress → must re-fire so she continues.
-            let in_progress = vec![delivery(
-                "active-work",
-                vec![card("card abc [InProgress] \"impl X\"")],
-            )];
-            let done = vec![delivery(
-                "active-work",
-                vec![card("card abc [Done] \"impl X\"")],
-            )];
-            assert_ne!(
-                burst_fingerprint(&in_progress, ME),
-                burst_fingerprint(&done, ME),
-                "card state change (progress) must move the fingerprint to continue the loop"
-            );
-        }
-    }
 
 mod part_2;
 mod part_3;

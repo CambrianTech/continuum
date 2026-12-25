@@ -122,6 +122,8 @@ impl CallIndex {
                         let key = rmp_serde::from_slice::<IncompleteHead>(&header).map_err(decode)?.key;
                         self.calls.entry(key).or_default().incomplete = Some(placed);
                     }
+                    // a decision frame lives in a decision log, never a call's: nothing to index here
+                    FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord => {}
                 }
             }
             self.read.insert(generation, from + entries.len() as u32);
@@ -166,8 +168,9 @@ mod tests {
             cause_root: None,
             model: None,
             thread: None,
+            terms: None,
         };
-        Submission { head, request, replay: None }.record(Uuid::nil(), at).expect("test: record")
+        Submission { head, request, replay: None }.record(Uuid::nil(), crate::origin::Origin::Node, at).expect("test: record")
     }
 
     // what this catches (Linux CI, 2026-11-23): two calls captured in one millisecond listed in the
@@ -176,9 +179,12 @@ mod tests {
     fn calls_captured_in_one_millisecond_keep_their_write_order() {
         let dir = tempfile::tempdir().expect("test: dir");
         let writer = || TrackedDir::new("call-index-tie-test", dir.path().to_path_buf()).writer().owned_by(Uuid::nil());
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "tie")], ..Default::default() };
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "tie")], ..TextGenerationRequest::mint(Vec::new()) };
         // keyed so the keys sort opposite to the write order
-        let (written_first, written_second) = (CallKey { session_id: Uuid::max(), request_id: "a".into() }, CallKey { session_id: Uuid::nil(), request_id: "a".into() });
+        let (written_first, written_second) = {
+            let request_id = continuum_engine::ai::RequestId::mint();
+            (CallKey { session_id: Uuid::max(), request_id }, CallKey { session_id: Uuid::nil(), request_id })
+        };
         let mut log = CaptureLog::open(writer()).expect("test: open");
         append(&mut log, submitted(&written_first, &request, 10));
         append(&mut log, submitted(&written_second, &request, 10));
@@ -196,8 +202,10 @@ mod tests {
     fn a_call_is_found_by_its_key_across_generations_and_refreshes() {
         let dir = tempfile::tempdir().expect("test: dir");
         let writer = || TrackedDir::new("call-index-test", dir.path().to_path_buf()).writer().owned_by(Uuid::nil());
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..Default::default() };
-        let (a, b) = (CallKey { session_id: Uuid::nil(), request_id: "z".into() }, CallKey { session_id: Uuid::nil(), request_id: "b".into() });
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..TextGenerationRequest::mint(Vec::new()) };
+        // b minted first, so the keys sort opposite to the capture order
+        let (later, earlier) = (continuum_engine::ai::RequestId::mint(), continuum_engine::ai::RequestId::mint());
+        let (a, b) = (CallKey { session_id: Uuid::nil(), request_id: earlier.max(later) }, CallKey { session_id: Uuid::nil(), request_id: earlier.min(later) });
 
         let mut first = CaptureLog::open(writer()).expect("test: open");
         append(&mut first, submitted(&a, &request, 10));
@@ -208,17 +216,17 @@ mod tests {
         assert!(index.get(&a).is_some_and(|p| p.terminal.is_none()), "not ended yet");
 
         let end = TerminalHead { key: a.clone(), status: CallStatus::Completed, elapsed_ms: 5, error: None };
-        append(&mut first, Ending { head: end.clone(), response: None, wire: None }.record(Uuid::nil(), 12).expect("test: record"));
+        append(&mut first, Ending { head: end.clone(), response: None, wire: None }.record(Uuid::nil(), crate::origin::Origin::Node, 12).expect("test: record"));
         drop(first);
         let mut second = CaptureLog::open(writer()).expect("test: reopen");
-        append(&mut second, Ending { head: TerminalHead { key: b.clone(), ..end }, response: None, wire: None }.record(Uuid::nil(), 13).expect("test: record"));
+        append(&mut second, Ending { head: TerminalHead { key: b.clone(), ..end }, response: None, wire: None }.record(Uuid::nil(), crate::origin::Origin::Node, 13).expect("test: record"));
         index.refresh().expect("test: refresh");
         index.refresh().expect("test: a second refresh reads nothing new");
         assert_eq!(index.get(&a).and_then(|p| p.terminal).map(|p| p.cursor), Some(Cursor { generation: 0, entry: 2 }), "appended since the last refresh");
         assert_eq!(index.get(&a).and_then(|p| p.ended), Some(CallStatus::Completed), "how it ended, from its end's header");
         assert_eq!(index.get(&b).and_then(|p| p.terminal).map(|p| p.cursor), Some(Cursor { generation: 1, entry: 0 }), "ended in the next generation, joined by key");
-        let order: Vec<&str> = index.oldest_first().iter().map(|(k, _)| k.request_id.as_str()).collect();
-        assert_eq!(order, ["z", "b"], "first captured first, whatever the keys' order");
+        let order: Vec<continuum_engine::ai::RequestId> = index.oldest_first().iter().map(|(k, _)| k.request_id).collect();
+        assert_eq!(order, [a.request_id, b.request_id], "first captured first, whatever the keys' order");
 
         std::fs::remove_file(writer().path(std::path::Path::new("0000000000000000.index")).expect("test: path")).expect("test: evict");
         index.refresh().expect("test: refresh");

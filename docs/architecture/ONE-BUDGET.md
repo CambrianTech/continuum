@@ -489,7 +489,7 @@ the deletions above) Cormac; the fork's cell verbs and the launch from facts Fab
 **What this deletes:** `window_within`, `lanes_that_fit`, `ModelFootprint::pool_within`,
 `window_allocator::allocate`, the process-footprint inference (`lane_footprint`, `fixed_per_lane_bytes`),
 `host_prompt_cache_mib`'s own affordable figure, the `--ctx-checkpoints` / `--checkpoint-min-step` derivation,
-`gene_residency::victims`, the slots' page victim logic, `coordinator.rs evict_under_pressure`, the persona
+the slots' page victim logic, `coordinator.rs evict_under_pressure`, the persona
 allocator's GPU tiers. The fork keeps checkpoints only where the core names them (the boundary rule, fork branch
 `fable/boundary-checkpoints`).
 

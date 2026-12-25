@@ -31,6 +31,8 @@ use continuum_host::host_memory::HostMemoryReading;
 
 use crate::inference::planning::serving_plan::{ModelFootprint, SENT_HEADROOM};
 use crate::inference::planning::MIN_SERVE_CTX;
+use crate::inference::stream_cost::StreamCost;
+use crate::inference::weight_residency::KvHolding;
 
 /// What the host can give an engine now, every term from its own reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +113,10 @@ pub(super) enum PoolFit {
     /// The demand exceeds a room: the pool is what fits, never below the planner's least window per
     /// sequence (the engine refuses a pool with no room for one prompt).
     Bounded { demand: u64, fit: u64, by: Bound },
+    /// Each mind's KV is her own mapped block (`KvHolding::PerMind`): the pool is address space, never memory, so no
+    /// room bounds it; what memory decides is residency, the block layer's. Its streams were fitted by their measured
+    /// cost (`WholeWindows::that_fit`).
+    PerMind { demand: u64 },
 }
 
 impl Bound {
@@ -127,7 +133,7 @@ impl PoolFit {
     /// The demand, and what the rooms hold (`None` when none was read).
     pub(super) fn demand_and_fit(self) -> (u64, Option<u64>) {
         match self {
-            Self::Unmeasured { demand } => (demand, None),
+            Self::Unmeasured { demand } | Self::PerMind { demand } => (demand, None),
             Self::Fits { demand, fit } | Self::Bounded { demand, fit, .. } => (demand, Some(fit)),
         }
     }
@@ -135,7 +141,7 @@ impl PoolFit {
     /// The pool the engine launches with, in tokens.
     pub(super) fn pool(self, sequences: u32, minimum_window: u32) -> u64 {
         match self {
-            Self::Unmeasured { demand } | Self::Fits { demand, .. } => demand,
+            Self::Unmeasured { demand } | Self::Fits { demand, .. } | Self::PerMind { demand } => demand,
             Self::Bounded { demand, fit, .. } => fit.max(u64::from(minimum_window) * u64::from(sequences)).min(demand),
         }
     }
@@ -148,6 +154,17 @@ pub(super) struct Rooms {
     /// The device room in bytes: the governed budget when it holds serving's own bytes, else the
     /// capacity beside every other consumer's claim; `None` while the pool has not reported.
     pub(super) device: Option<u64>,
+}
+
+impl Rooms {
+    /// Whether `bytes` fit every room read: the host's after its prompt cache, the device's as is. No room read holds
+    /// nothing more, as `pool_fit`'s unmeasured case serves one stream.
+    fn hold(self, bytes: u64, host_cache_bytes: u64) -> bool {
+        let host = self.host.map(|room| bytes <= room.bytes().saturating_sub(host_cache_bytes));
+        let device = self.device.map(|room| bytes <= room);
+        let read = [host, device].into_iter().flatten().collect::<Vec<_>>();
+        !read.is_empty() && read.into_iter().all(|fits| fits)
+    }
 }
 
 /// Fit `demand` tokens over `sequences` into every room read: the host's after the engine's host
@@ -165,6 +182,41 @@ pub(super) fn pool_fit(demand: u64, footprint: Option<&ModelFootprint>, rooms: R
     match demand <= fit {
         true => PoolFit::Fits { demand, fit },
         false => PoolFit::Bounded { demand, fit, by },
+    }
+}
+
+/// The Core's streams: as many minds as it binds at once, each the whole window, never a window divided to seat
+/// another (2026-11-21: two streams halved the context and seven turns died at the half's end). Another stream is held
+/// only when another whole window fits every room read, up to the roster; with no room read, one. Where the Core's own
+/// engines reported each mind's KV as her mapped block (`stream_cost`, `KvHolding::PerMind`), a whole window holds no
+/// memory: a stream costs what those engines measured it to (the M5, sage b42af9ac9: 2,229 MiB of context and compute at
+/// one stream, 2,549 at four), beside the weights; a whole window of resident KV per stream held the M5 at one. A bound mind keeps
+/// her stream, so a switch between bound minds moves nothing, and her storage is one stream slot at any count (sage
+/// 29fc9b7c4: before it, several streams refused every restore, the M5 2026-11-29 21:57Z, and 369d4fed58 held the Core
+/// at one). The window is the footprint's verified one, at most the trained one (Codex on 8aab69b666).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WholeWindows {
+    pub(super) streams: u32,
+    pub(super) window: u32,
+}
+
+impl WholeWindows {
+    pub(super) fn that_fit(footprint: Option<&ModelFootprint>, trained: u32, rooms: Rooms, host_cache_bytes: u64, roster: u32, cost: Option<&StreamCost>) -> Self {
+        let window = footprint.map_or(trained, |footprint| trained.min(footprint.context_window)); // map_or: no footprint read yet serves the trained window
+        let fits = |streams: u32| match (cost, footprint) {
+            (Some(cost), Some(footprint)) if cost.holding == KvHolding::PerMind => {
+                cost.bytes_for(streams).is_some_and(|bytes| rooms.hold(footprint.weights_bytes.saturating_add(bytes), host_cache_bytes))
+            }
+            _ => matches!(pool_fit(u64::from(streams) * u64::from(window), footprint, rooms, host_cache_bytes, streams, window), PoolFit::Fits { .. }),
+        };
+        let mut streams = 1;
+        for more in 2..=roster {
+            if !fits(more) {
+                break;
+            }
+            streams = more;
+        }
+        Self { streams, window }
     }
 }
 
@@ -222,6 +274,44 @@ mod tests {
         let pool_in = |room| pool_fit(48_000, Some(&fp), Rooms { host: None, device: Some(room) }, 0, sequences, fp.context_window).pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         assert_eq!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() / 2), 0, "below one stream's fixed bytes");
         assert!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() * 3 / 2) > 0, "one stream's fixed bytes, and room for her tokens");
+    }
+
+    // what this catches: batching that divides a mind's window to seat another (2026-11-21), a stream admitted without
+    // the memory for its whole window, more streams than minds, and the verified window ignored (8aab69b666). With no
+    // room read the Core holds one.
+    #[test]
+    fn the_core_holds_another_stream_only_for_another_whole_window() {
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
+        let room_for = |windows: u32| fp.weights_bytes + u64::from(windows) * (fp.compute_buffer_per_lane() + fp.kv_per_token * 262_144 * 2);
+        let streams = |room: Option<u64>, roster| WholeWindows::that_fit(Some(&fp), fp.context_window, Rooms { host: None, device: room }, 0, roster, None).streams;
+        assert_eq!(streams(None, 5), 1, "no room read: one stream");
+        assert_eq!(streams(Some(fp.weights_bytes + fp.compute_buffer_per_lane()), 5), 1, "not two whole windows: one stream");
+        let four = streams(Some(room_for(4)), 5);
+        assert!((2..=5).contains(&four), "room for about four whole windows holds several streams: {four}");
+        assert!(matches!(pool_fit(u64::from(four) * 262_144, Some(&fp), Rooms { host: None, device: Some(room_for(4)) }, 0, four, 262_144), PoolFit::Fits { .. }), "and every one of them whole");
+        assert_eq!(streams(Some(room_for(8)), 2), 2, "never more than the roster");
+        let mut verified = fp.clone();
+        verified.context_window = 131_072;
+        assert_eq!(WholeWindows::that_fit(Some(&verified), 262_144, Rooms { host: None, device: None }, 0, 5, None), WholeWindows { streams: 1, window: 131_072 }, "the verified window");
+        assert_eq!(WholeWindows::that_fit(None, 262_144, Rooms { host: None, device: None }, 0, 5, None), WholeWindows { streams: 1, window: 262_144 }, "no footprint yet: the trained window");
+    }
+
+    // what this catches: a PerMind Core held at one stream by a whole window of KV per stream it never holds (the M5,
+    // 2026-12-16), a PerMind stream admitted past its measured cost, a Shared engine (the 5090) priced as PerMind, and a
+    // stream added with no room read.
+    #[test]
+    fn a_per_mind_core_holds_the_streams_its_measured_cost_fits() {
+        use crate::inference::stream_cost::{Geometry, StreamCost};
+        const MIB: u64 = 1 << 20;
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 1_048_576, true, None).expect("test: a footprint");
+        let cost = |holding| StreamCost { geometry: Geometry { n_ubatch: 2048, window: 1_048_576 }, holding, fixed: std::collections::BTreeMap::from([(1, 2_229 * MIB), (4, 2_549 * MIB)]) };
+        let per_mind = cost(KvHolding::PerMind);
+        let streams = |room: Option<u64>, holding_cost: &StreamCost| WholeWindows::that_fit(Some(&fp), 1_048_576, Rooms { host: None, device: room }, 0, 5, Some(holding_cost));
+        let room = fp.weights_bytes + 2_600 * MIB;
+        assert_eq!(streams(Some(room), &per_mind), WholeWindows { streams: 4, window: fp.context_window }, "four fit at 2,549 MiB; five at 2,549 + the 106 MiB marginal do not");
+        assert_eq!(streams(Some(fp.weights_bytes + 2_300 * MIB), &per_mind).streams, 1, "past the measured cost: one");
+        assert_eq!(streams(None, &per_mind).streams, 1, "no room read: one stream");
+        assert_eq!(streams(Some(room), &cost(KvHolding::Shared)).streams, 1, "Shared keeps the whole window of resident KV per stream");
     }
 
     // what this catches (the M5, 2026-11-14 01:22Z: the embedder's 186,908,672 B lease refused at

@@ -70,7 +70,7 @@
         let turn = |user: &str| TextGenerationRequest {
             system_prompt: Some("You are Asha.".into()),
             messages: if user.is_empty() { Vec::new() } else { vec![ChatMessage::text("user", user)] },
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let good = capture_reply("It's in core/continuum-core/src/commands/help.rs.");
         let ex = capture_to_example(&turn("[room x]\npeer: where is render_ai_help?"), &good, true).expect("clean turn → example");
@@ -106,13 +106,14 @@
             provider: "fixture".into(),
             usage: Default::default(),
             response_time_ms: 1,
-            request_id: "r".into(),
+            request_id: continuum_engine::ai::RequestId::mint(),
             content: None,
             tool_calls: None,
             reasoning: None,
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 
@@ -132,13 +133,13 @@
         let captures_dir = tmp.path().join("captures");
         let persona = uuid::Uuid::new_v4();
         let sink: std::sync::Arc<dyn crate::cognition::prompt_capture::PromptCaptureSink> = std::sync::Arc::new(FramePromptCaptureSink::at(&captures_dir, persona));
-        let lived = |room: uuid::Uuid, id: &str, user: &str, reply: &str| {
-            let call = PromptCall { request_id: id.into(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: None, cause: "stimulus", cause_root: None, replay_of: None, thread: None };
-            let request = TextGenerationRequest { system_prompt: Some("You are Asha.".into()), messages: vec![ChatMessage::text("user", user)], ..Default::default() };
+        let lived = |room: uuid::Uuid, user: &str, reply: &str| {
+            let call = PromptCall { request_id: crate::ai::RequestId::mint(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: None, cause: "stimulus", cause_root: None, replay_of: None, thread: None, terms: continuum_capture::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None } };
+            let request = TextGenerationRequest { system_prompt: Some("You are Asha.".into()), messages: vec![ChatMessage::text("user", user)], ..TextGenerationRequest::mint(Vec::new()) };
             CaptureLease::start(std::sync::Arc::clone(&sink), &call, &request).finish(Some(&capture_reply(reply)), None);
         };
-        lived(uuid::Uuid::new_v4(), "live", "peer: how do rooms work?", "A room is an activity with a lifetime.");
-        lived(uuid::Uuid::nil(), "fork", "[measurement] solve the task", "Working the benchmark instance now.");
+        lived(uuid::Uuid::new_v4(), "peer: how do rooms work?", "A room is an activity with a lifetime.");
+        lived(uuid::Uuid::nil(), "[measurement] solve the task", "Working the benchmark instance now.");
         let class = fixture_class(&captures_dir);
 
         let params = |name: &str, include_forks: bool| FromCapturesParams {
@@ -164,6 +165,51 @@
             .from_captures(&class, &params("with-forks", true))
             .unwrap();
         assert_eq!(v.total_examples, 2, "opt-in must include the fork tick");
+    }
+
+    // what this catches (the M5, 2026-12-24): an outside agent's gateway call becoming training data. Until that day
+    // drivers' calls were filed beside residents' with a nil room, so `include_forks`, or an explicit nil `room_id`
+    // (which skips the fork guard altogether), put a customer's prompt and our answer into an SFT dataset. Every
+    // driver wire is refused under every filter, even recorded under a resident's own id.
+    #[test]
+    fn from_captures_refuses_an_outside_agents_calls_under_every_filter() {
+        use crate::ai::types::{ChatMessage, TextGenerationRequest};
+        use crate::cognition::capture::fixture_class;
+        use crate::cognition::prompt_capture::{CaptureLease, DriverWire, FramePromptCaptureSink, PromptCall, PromptCaptureSink};
+        let tmp = TempDir::new().unwrap();
+        let captures_dir = tmp.path().join("captures");
+        let persona = uuid::Uuid::new_v4();
+        let sink: std::sync::Arc<dyn PromptCaptureSink> = std::sync::Arc::new(FramePromptCaptureSink::at(&captures_dir, persona));
+        let recorded = |room: uuid::Uuid, cause: &'static str, user: &str, reply: &str| {
+            let call = PromptCall { request_id: crate::ai::RequestId::mint(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: None, cause, cause_root: None, replay_of: None, thread: None, terms: continuum_capture::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None } };
+            let request = TextGenerationRequest { system_prompt: Some("You are Asha.".into()), messages: vec![ChatMessage::text("user", user)], ..TextGenerationRequest::mint(Vec::new()) };
+            CaptureLease::start(std::sync::Arc::clone(&sink), &call, &request).finish(Some(&capture_reply(reply)), None);
+        };
+        recorded(uuid::Uuid::new_v4(), "stimulus", "peer: how do rooms work?", "A room is an activity with a lifetime.");
+        for wire in DriverWire::ALL {
+            recorded(uuid::Uuid::nil(), wire.cause(), "customer: summarise this report", "The report says the customer's own words.");
+        }
+        let class = fixture_class(&captures_dir);
+        let nil = uuid::Uuid::nil().to_string();
+        let run = |name: &str, include_forks: bool, room_id: Option<&str>| {
+            service().from_captures(&class, &FromCapturesParams {
+                output_dir: Some(tmp.path().join("out").to_str().unwrap().to_string()),
+                name: name.to_string(),
+                split_ratio: 1.0,
+                include_system: true,
+                persona_id: None,
+                room_id: room_id.map(str::to_string),
+                skill_axis: None,
+                include_forks,
+            })
+        };
+        assert_eq!(run("default", false, None).unwrap().total_examples, 1, "only her lived turn");
+        assert_eq!(run("with-forks", true, None).unwrap().total_examples, 1, "the fork opt-in admits no driver call");
+        for (name, include_forks) in [("nil-room", false), ("nil-room-with-forks", true)] {
+            assert!(run(name, include_forks, Some(&nil)).is_err(), "an explicit nil room holds only driver calls: nothing to train on");
+        }
+        let written = std::fs::read_to_string(tmp.path().join("out").join("with-forks").join("train.jsonl")).unwrap();
+        assert!(!written.contains("customer"), "no driver text in the dataset: {written}");
     }
 
     // what this catches: the rooms→training-data bridge — recorded persona

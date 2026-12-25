@@ -83,6 +83,8 @@ pub(super) fn register_persona_registry_modules(
     runtime.register(Arc::new(
         crate::modules::citizen_health::CitizenHealthModule::new(),
     ));
+    // A RUN'S ACCOUNT (Joel, 2026-11-30): any window of the node's turns, swaps and divergences, read by a command.
+    runtime.register(Arc::new(crate::modules::vitals_account::VitalsAccountModule));
     // CARD CARRY: one owner keeps residents' committed card work on origin (2026-10-17).
     runtime.register(Arc::new(crate::modules::card_carry::CardCarryModule::new()));
     // Every mind's resident result bodies answer to the one memory owner: they stay in RAM
@@ -90,6 +92,14 @@ pub(super) fn register_persona_registry_modules(
     // The shared channel-element cache is rebuildable (airc is the record): RAM sizes it, it sheds
     // least recently used first under pressure, never an entry cap of ours.
     crate::cognition::channel_substrate::global_channel_element_cache().register(pressure_monitor);
+    // So is every embedding (the embedder computes it again): the one content-addressed cache
+    // sheds by RAM the same way, never an entry cap.
+    crate::ai::embedding::global_embedding_cache().register(pressure_monitor);
+    // Every mind's recall corpus: RAM sizes it, least important memories shed first, never a count.
+    pressure_monitor.add_reporter(Arc::new(crate::memory::corpus_reporter::CorpusReporter::new(
+        Arc::clone(memory_manager),
+        pressure_monitor.subscribe(),
+    )));
     let mind_results = Arc::new(crate::cognition::persona_workspace::MindResultsReporter::new(
         crate::cognition::persona_workspace::global(),
         pressure_monitor.subscribe(),
@@ -102,10 +112,13 @@ pub(super) fn register_persona_registry_modules(
     // SelfReflection per dreaming tick — the first mind-wanderer. Hippocampus +
     // adapter resolve per tick from the live workspace registry (re-home-safe),
     // never a parallel persona→adapter map.
+    let hosts = registry.clone(); // a handle on the one registry
     let dream_region_concrete = Arc::new(
         crate::cognition::dream_consolidation::DreamConsolidationRegion::new(
             crate::cognition::persona_workspace::global()
                 as Arc<dyn crate::cognition::dream_consolidation::PersonaReflectionSource>,
+            Arc::new(hosts),
+            crate::inference::in_process_engine::node_engine().map(|engine| engine.became_ready()),
         ),
     );
     // Install the flywheel handle: `cognition/dream-now` drives THIS region
@@ -150,12 +163,6 @@ pub(super) fn register_persona_registry_modules(
     runtime.register(Arc::new(crate::modules::persona_instance_manager::PersonaInstanceManagerService(
         instance_manager.clone(),
     )));
-    log_info!(
-        "ipc",
-        "server",
-        "PersonaInstanceManagerModule registered — citizens can be spawned via \
-             `persona/spawn`"
-    );
 
     // `grid/grant/issue`: the owner mints capability grants signed by a running
     // persona's airc identity (sharing the same runtime registry). Owner-gated
@@ -167,11 +174,6 @@ pub(super) fn register_persona_registry_modules(
             instance_manager.registry().clone(),
         ),
     ));
-    log_info!(
-        "ipc",
-        "server",
-        "GrantIssuanceModule registered — owner can mint grants via `grid/grant/issue`"
-    );
 
     // ── persona/rag-inspect — RAG introspection callable from any AI ──
     //
@@ -214,10 +216,5 @@ pub(super) fn register_persona_registry_modules(
         crate::modules::persona_rag_inspect::PersonaRagInspectModule::new(rag_inspect_resolver),
     );
     runtime.register(rag_inspect_module);
-    log_info!(
-        "ipc",
-        "server",
-        "PersonaRagInspectModule registered — `persona/rag-inspect` available"
-    );
     instance_manager
 }

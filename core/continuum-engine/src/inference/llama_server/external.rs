@@ -10,7 +10,10 @@ use super::*;
 pub fn external_serving_pin() -> Option<String> {
     let raw = continuum_base::config_env::read("LLAMA_SERVER_BASE_URL")?;
     let trimmed = raw.trim().trim_end_matches('/');
-    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    let root = match trimmed.strip_suffix("/v1") {
+        Some(root) => root,
+        None => trimmed, // a base URL given without its /v1 is already the root
+    };
     (!root.is_empty()).then(|| root.to_string())
 }
 
@@ -98,11 +101,6 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
     // Reachability gate (see `external_health_ok` for why not a generation probe
     // against a deliberately-pinned, possibly-very-slow endpoint).
     if !external_health_ok(&root, &client).await {
-        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_probe",
-            endpoint = root.as_str(),
-            "pinned external serving endpoint is unreachable (/health) — \
-             not adopting; will retry on the next serving edge",
-        );
         return None;
     }
 
@@ -114,32 +112,20 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
     {
         Ok(w) if w > 0 => w,
         _ => {
-            continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_probe",
-                endpoint = root.as_str(),
-                "pinned external endpoint decodes but `/props` did not report an n_ctx window — \
-                 refusing to adopt with a guessed window",
-            );
             return None;
         }
     };
 
-    let active_model = external_active_model(&v1_url, &client)
-        .await
-        .unwrap_or_else(|| "external-serving-lane".to_string());
+    // an endpoint that names no model is adopted as one: the snapshot says so rather than inventing a name
+    let active_model = external_active_model(&v1_url, &client).await;
 
-    continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_adopt",
-        endpoint = root.as_str(),
-        model = active_model.as_str(),
-        window = served_context_window,
-        "external serving endpoint adopted as the persona lane — this node hosts personas \
-         without owning a local GPU lane (misfit / grid serving)",
-    );
 
     Some(ServingSnapshot {
         // A lane with a verified window is serving, not loading.
         loading_model: None,
         held_for: None,
-        active_model: Some(active_model),
+        no_model: None,
+        active_model,
         ready: true,
         // Personas point their inference adapter here; `serving_v1_url()` already
         // resolves to the pinned endpoint (operator-honored verbatim).
@@ -166,6 +152,7 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
     })
 }
 

@@ -95,6 +95,7 @@ pub(super) fn snapshot_from_outcome(
                 // A lane with a verified window is serving, not loading.
                 loading_model: None,
                 held_for: None,
+                no_model: None,
                 // The claim carries the age of its evidence. Stamped HERE, at the
                 // moment the reconcile confirmed readiness — not at read time, which
                 // is what let `ready:true` survive a SIGKILLed process for as long as
@@ -132,6 +133,7 @@ pub(super) fn snapshot_from_outcome(
                 // gates on THIS, never on a row's declaration alone.
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
+                vision_sidecar_window: vision.as_ref().and_then(|v| v.sight.sidecar_window()).map(std::num::NonZeroU32::get),
                 vision_model: vision.map(|v| v.model_id),
             }
         }

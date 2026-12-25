@@ -757,7 +757,7 @@ use super::*;
         ]);
         let twin = reviewed::PendingSelection {
             publication: reviewed::Publication::of(room, &twin_published),
-            issuing_generation: "reviewed-request".into(),
+            issuing_generation: crate::persona::training_producer::test_support::id("reviewed-request"),
         };
         reviewed::record_pending(&fx.data, name, persona, twin).await?;
         let never_submit = continuum_client::mock::MockTransport::new();

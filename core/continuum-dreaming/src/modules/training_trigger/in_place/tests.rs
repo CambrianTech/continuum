@@ -222,16 +222,25 @@ async fn a_drain_counts_the_learning_still_running() {
     assert!(state.require_ready().is_err(), "a stopping trigger admits nothing new");
 }
 
-// what this catches (Codex on #5928 at f8dfb9bcc): the trigger's drain or save override removed, so
-// the runtime's hooks fall back to the trait defaults (drain 0, save a no-op) and the shutdown
-// receipt says Drained while learning runs. The runtime's hooks reach the trigger: the drain counts
-// the operation in flight, and the save checkpoints the seats (none here: no node engine).
+// what this catches (Codex on #5928 at f8dfb9bcc; the M5, 2026-12-06): the trigger's drain or save override
+// removed, so the runtime's hooks fall back to the trait defaults (drain 0, save a no-op) and the receipt says
+// Drained while learning runs; or a drain that counts the operation and returns, so the save checkpoints seats
+// before the step lands and the receipt says `Incomplete { in_flight: 1 }`. The drain waits for the learning
+// still running, answers 0 once it lands, and the save then checkpoints the seats (none here: no node engine).
 #[tokio::test]
 async fn the_runtime_hooks_drain_and_save_through_the_trigger() {
     use crate::runtime::ServiceModule;
-    let trigger = crate::modules::training_trigger::TrainingTriggerModule::new(authority(), &crate::commands::training_trigger::test_support::fixture_catalog());
-    hold_an_operation(&trigger.state);
-    assert_eq!(trigger.drain().await, Ok(1), "the runtime's drain counts the learning still running");
+    let trigger = Arc::new(crate::modules::training_trigger::TrainingTriggerModule::new(authority(), &crate::commands::training_trigger::test_support::fixture_catalog()));
+    let (landed, land) = tokio::sync::oneshot::channel::<()>();
+    trigger.state.operations.lock().spawn(trigger.state.running.named(super::super::OwnedKind::Settle, None, async move {
+        let _ = land.await;
+    }));
+    let draining = Arc::clone(&trigger);
+    let drain = tokio::spawn(async move { draining.drain().await });
+    tokio::task::yield_now().await;
+    assert!(!drain.is_finished(), "the drain waits for the learning still running");
+    landed.send(()).expect("test: the step is still waiting");
+    assert_eq!(drain.await.expect("test: the drain joins"), Ok(0), "drained once the step landed");
     trigger.save_state().await.expect("test: the save reaches the trigger and checkpoints its seats");
 }
 

@@ -19,7 +19,7 @@ impl WorkingMemory {
     }
 
     /// Pin a keyed fact that outlives the turn it was made in: it survives
-    /// `turns` calls to [`end_of_work_turn`](Self::end_of_work_turn). A release
+    /// `turns` calls to [`end_of_turn`](Self::end_of_turn). A release
     /// made during turn N must be read at the START of turn N+1 (the next pull
     /// decision), so it is pinned with `turns = 2` — the releasing turn's end
     /// takes one, the next turn's end takes the last (IntelMac's review of #3848:
@@ -66,10 +66,12 @@ impl WorkingMemory {
         }
     }
 
-    /// A work turn ended (her hands are home): every pin loses one turn; pins at
-    /// zero leave. Called once per work turn at the restore, so a 1-turn pin made
-    /// at rooting lives exactly that turn and a 2-turn pin reaches the next.
-    pub fn end_of_work_turn(&self) {
+    /// A turn ended: every pin loses one turn; pins at zero leave. Called once at the end of
+    /// EVERY turn, by the one drive every turn takes (`card_hands::drive_in_held_card`), so a
+    /// 1-turn pin lives exactly its turn and a 2-turn pin reaches the next. It ran only at the
+    /// end of a held-work turn, so a mind whose card sat in Review kept every pin forever (Atlas,
+    /// the M5 2026-12-01: her restore note's lease countdown pinned for hours).
+    pub fn end_of_turn(&self) {
         let mut p = self.pinned.lock();
         for f in p.iter_mut() {
             f.turns_left = f.turns_left.saturating_sub(1);
@@ -162,6 +164,7 @@ impl WorkingMemory {
             acts: Vec::new(),
             native_calls: Vec::new(),
             scope: None,
+            room: None,
             occurrence: 0,
         });
     }
@@ -223,10 +226,14 @@ impl WorkingMemory {
                 .collect(),
             actions: records,
             thoughts: self.thoughts(),
-            context_view: self.view.lock().clone(),
+            context_views: self.views.lock().iter().map(|(activity, view)| (*activity, view.clone())).collect(),
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
+            held_tools: self.held_tools.lock().clone(),
+            sent_head: self.sent_head.lock().clone(),
+            // Addressed by the checkpoint writer, which seals her private part (`split_private`).
+            sealed_private: None,
         }
     }
 
@@ -238,16 +245,49 @@ impl WorkingMemory {
     /// labels it recorded as pending. It does not establish when an interruption
     /// happened, whether those operations completed, or what side effects they
     /// produced. The persona decides what to do with that uncertainty.
-    /// Keep her context view as this act left it, for the checkpoint.
-    pub(crate) fn keep_view(&self, view: Option<ContextView>) {
+    /// Keep her view of `activity` as this act left it, for the checkpoint; `None` forgets it.
+    pub(crate) fn keep_view(&self, activity: continuum_persona_engine::protocol::ActivityId, view: Option<&ContextView>) {
         self.touch();
-        *self.view.lock() = view;
+        let mut views = self.views.lock();
+        match view {
+            Some(view) => {
+                let kept = view.clone();
+                views.insert(activity, kept);
+            }
+            None => {
+                views.remove(&activity);
+            }
+        }
     }
 
-    /// Her context view as a checkpoint restored it, taken once by the act that resumes it.
-    pub fn take_view(&self) -> Option<ContextView> {
+    /// Keep her head's held tool set as this act left it, for the checkpoint; `None` forgets it.
+    pub(crate) fn keep_tools(&self, held: Option<super::held_tools::HeldTools>) {
         self.touch();
-        self.view.lock().take()
+        *self.held_tools.lock() = held;
+    }
+
+    /// Keep the text her held head was sent with, for the checkpoint.
+    pub(crate) fn keep_sent_head(&self, sent: &super::held_tools::SentHead) {
+        self.touch();
+        *self.sent_head.lock() = Some(sent.clone());
+    }
+
+    /// The text her held head was sent with, as last kept (or restored).
+    pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
+        self.sent_head.lock().clone()
+    }
+
+    /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
+    /// `keep_tools` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
+    /// it chose a head loses nothing (Codex's review of 14dc1da320).
+    pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
+        self.held_tools.lock().clone()
+    }
+
+    /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
+    pub fn take_view(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Option<ContextView> {
+        self.touch();
+        self.views.lock().remove(&activity)
     }
 
     pub fn restore(&self, mut snap: VolatileSnapshot) {
@@ -286,7 +326,8 @@ impl WorkingMemory {
             if entry.kind != WmKind::Thought {
                 return true;
             }
-            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms));
+            // Its room moves with it: a thought that lost its room belongs to no activity's view (`context_streams::activity`).
+            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, &entry.text, snap.saved_at_ms, entry.room));
             false
         });
         *self.thoughts.lock() = super::thought_log::ThoughtLog::from_records(thoughts);
@@ -315,8 +356,10 @@ impl WorkingMemory {
         *self.actions.lock() = action_log::ActionLog::from_records(records);
         *self.last_action.lock() = snap.last_action;
         *self.receipt_children.lock() = snap.receipt_children;
-        *self.view.lock() = snap.context_view;
+        *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
+        *self.held_tools.lock() = snap.held_tools;
+        *self.sent_head.lock() = snap.sent_head;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
         // Restored bodies stay resident until the memory owner sheds: neither the window (a
         // floor here once folded what the served window held, card df0035bf; FLOW §2d) nor a
@@ -332,7 +375,7 @@ impl WorkingMemory {
         }
         self.next_action_seq
             .store(snap.next_action_seq.max(1), Ordering::Relaxed);
-        *self.restored_acting_card.lock() = snap.acting_card;
+        self.believe_restored(snap.acting_card);
 
         // THE HANDOFF FIRST (card 49b5e806): pins render in pin order, and the record
         // that names what she was doing, holding, and owing outranks the notices about
@@ -423,68 +466,4 @@ impl WorkingMemory {
             ), 2);
         }
     }
-
-    /// The card the restored checkpoint believed she held, taken ONCE: the first held-card
-    /// turn after a wake reads the board and answers it. `None` after that, and on a wake
-    /// whose snapshot rooted nowhere.
-    pub fn take_restored_acting_card(&self) -> Option<uuid::Uuid> {
-        self.restored_acting_card.lock().take()
-    }
-
-    /// The same belief WITHOUT consuming it — for a read that could not reach a verdict
-    /// (the board did not show the card) and must ask again next turn. Consumed only by
-    /// [`Self::take_restored_acting_card`] once the board has answered.
-    pub fn peek_restored_acting_card(&self) -> Option<uuid::Uuid> {
-        *self.restored_acting_card.lock()
-    }
-
-    /// THE EVENT KIMI ASKED FOR FIRST (card c8303c32, 2026-09-21): her checkpoint restored
-    /// a workspace rooted at a card, and the board no longer counts the card as hers. Until
-    /// now the only signal was a submit refusal, hours later — "a checkpoint can restore me
-    /// with a workspace and no claim, and right now nothing tells me those two disagree."
-    /// A fact into her window, pinned for two turns like `[released]`: the wake's turn and
-    /// the one that decides what to pull. The verdict is the BOARD'S (see [`ClaimGone`]),
-    /// never inferred from an owner field — an expired claim still names its last holder,
-    /// and a card in Review is absent from her live claims for a reason that is not a lapse.
-    pub fn note_claim_gone(&self, card: uuid::Uuid, verdict: ClaimGone) {
-        // Ids whole, as the verbs that take them read them: a prefix is a cut, and the board
-        // resolves either form (`continuum_base::id_resolve`).
-        let id = card.simple();
-        let edge = |ms: Option<u64>| {
-            ms.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
-                .map(|t| format!(" (lease edge {}Z)", t.format("%H:%M")))
-                .unwrap_or_default() // unwrap_or_default: a lease with no recorded edge names none
-        };
-        let untouched = "Your checkout and your patch are untouched.";
-        let text = match verdict {
-            // Each sentence is what the board SHOWS NOW — never a story about how it got
-            // there (the wake did not watch the lease lapse or the transfer happen).
-            ClaimGone::HeldBy { peer, expires_at_ms } => format!(
-                "[claim] card {id} is NO LONGER YOURS: your checkpoint had you working it, and \
-                 the board now shows {} holding it{}. {untouched} Do not resume as its holder — \
-                 work/get {card} shows its state; take it back with work/claim only when it \
-                 reads claimable.",
-                peer.simple(),
-                edge(expires_at_ms),
-            ),
-            ClaimGone::Lapsed { expired_at_ms } => format!(
-                "[claim] card {id} is NO LONGER YOURS: your checkpoint had you working it, and \
-                 the board now shows it unheld — the last lease on it ran out{} and nobody holds \
-                 it. {untouched} work/claim {card} takes it back, then continue from your ledger.",
-                edge(expired_at_ms),
-            ),
-            ClaimGone::MovedOn { state } => format!(
-                "[claim] card {id} is no longer in your hands: the board now shows it in {state} \
-                 — that is the card's life advancing, not a lapse. {untouched} Nothing to \
-                 re-claim; work/get {card} shows where it stands."
-            ),
-            ClaimGone::Unknown => format!(
-                "[claim] your checkpoint had you working card {id}, but no board you stand in \
-                 shows it now, so nothing can be said about who holds it. {untouched} \
-                 work/get {card} before assuming it is yours or free."
-            ),
-        };
-        self.pin_fact_for_turns("claim", &text, 2);
-    }
-
 }

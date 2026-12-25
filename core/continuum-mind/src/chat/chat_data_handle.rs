@@ -33,7 +33,7 @@ pub enum WireLeg {
     /// (the relay peer authors it; the sender rides `continuum.source_id`).
     Envelope,
     /// The caller speaks the line through the sender's own airc runtime
-    /// (`publish_text_in_room`) — authored by the real peer, and the ONLY row.
+    /// (`publish_line_in_room`) — authored by the real peer, and the ONLY row.
     CallerSpeaks,
 }
 
@@ -184,15 +184,16 @@ impl ChatModule {
     /// which is wrong — half of the write did. The `warning` field is
     /// the right shape: degraded success.
     ///
-    /// # Idempotency (known gap, deferred)
+    /// # Idempotency — per `message_id`, not per caller intent
     ///
-    /// A retried `chat/send` (network glitch on the caller side)
-    /// currently produces two stored messages. This matches today's
-    /// TS behavior and is out of scope for the first migration.
-    /// Future PR can add a `client_dedup_id` param + a TTL'd map in
-    /// the chat module; the substrate is ready for it (`HandleRef`
-    /// could be the dedup id) but the design conversation is its
-    /// own scope.
+    /// Every send mints a fresh id (`persist`'s `Uuid::new_v4`) and commits its row with Create in the
+    /// same batch as the publication obligation (`chat/line_store.rs:253` store_sent_line). The inbound
+    /// seam re-imports the echo under Ensure (`chat/line_store.rs:267` commit_line), so a REDELIVERY of
+    /// the same id — loopback, replay after restart — collapses to one row (`Imported::Duplicate`,
+    /// `airc/inbound_attach.rs:392`). A retry is not such a redelivery: each attempt mints its own id,
+    /// so a retried send writes a SECOND row and republishes it — nothing at this layer knows the two
+    /// attempts were one intent. Callers that must not double-write need their own dedup key; pinned by
+    /// `a_retried_send_is_a_second_row_not_a_dedup` (chat/tests/mod.rs).
     pub async fn send(&self, params: ChatSendParams) -> Result<ChatSendResult, String> {
         self.send_with_wire(params, WireLeg::Envelope).await
     }

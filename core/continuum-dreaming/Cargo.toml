@@ -58,9 +58,6 @@ tracing-subscriber = { workspace = true }  # tests: live-engine fixtures print p
 
 [features]
 default = []
-metal = ["continuum-mind/metal"]
-cuda = ["continuum-mind/cuda"]
-vulkan = ["continuum-mind/vulkan"]
 stress-tests = ["continuum-mind/stress-tests"]
 # The trigger learning in place on a live engine named by CONTINUUM_LEARN_ENGINE=<pid>:<port>
 # serving CONTINUUM_LEARN_BASE (card 4114a2c6). Compile-time gated like stress-tests.

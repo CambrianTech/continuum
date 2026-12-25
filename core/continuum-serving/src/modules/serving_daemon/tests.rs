@@ -35,6 +35,7 @@ use std::sync::atomic::AtomicUsize;
 /// stub for the reconcile WIRING; the reconcile DECISION itself is tested in
 /// `inference::llama_server` against its own fake.
 pub(super) struct FakeServer {
+    heartbeat: crate::inference::llama_server::Heartbeat,
     serves: Arc<AtomicUsize>,
     idles: Arc<AtomicUsize>,
     ok: bool,
@@ -68,6 +69,7 @@ impl FakeServer {
             ok,
             idles: Arc::new(AtomicUsize::new(0)),
             smoke_ok: Arc::new(AtomicBool::new(true)),
+            heartbeat: crate::inference::llama_server::Heartbeat::External,
             wedge: Default::default(),
             slots_fp: Default::default(),
             paging_endpoint: None,
@@ -84,6 +86,8 @@ impl FakeServer {
 
 #[async_trait]
 impl LlamaServerControl for FakeServer {
+    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat { self.heartbeat }
+
     fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
         crate::inference::llama_server::StreamLayout::Roster
     }
@@ -186,7 +190,9 @@ impl LlamaServerControl for FakeServer {
 pub(super) fn fake_model(id: &str) -> Model {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     Model {
-        weights_bytes: None,
+        // A real row carries its weights (stamped where the GGUF resolves); without them it has no footprint and a
+        // launch refuses it, since its geometry sizes the prompt cache (19f465f98f deleted the fixed CACHE_RAM_MIB).
+        weights_bytes: Some(9 << 30),
         mmproj_bytes: None,
         id: id.to_string(),
         name: None,
@@ -544,8 +550,10 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     }
 }
 

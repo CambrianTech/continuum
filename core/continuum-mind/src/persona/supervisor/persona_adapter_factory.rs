@@ -168,6 +168,9 @@ pub struct PersonaContext {
     /// Task #149 will replace this with `Arc<[Token]>` to eliminate
     /// the per-turn tokenization too.
     pub system_prompt: Arc<str>,
+    /// Her cycles, built when she was registered: the one her turns in a room run on is `cycles.for_room(room)`,
+    /// never a lookup by her id (MIND-PARTS §8d slice 0).
+    pub cycles: crate::cognition::persona_workspace::HerCycles,
 }
 
 /// Back-compat alias for the slice-9-era struct name. New code

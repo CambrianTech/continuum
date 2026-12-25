@@ -17,6 +17,11 @@ impl ResourcePool for CargoTargetPool {
         self.tracked.bytes()
     }
 
+    /// Build output: cargo makes it again.
+    fn recovery(&self) -> crate::paging::pool::Recovery {
+        crate::paging::pool::Recovery::Remade
+    }
+
     /// A CACHE ON A CRITICAL VOLUME IS A CRITICAL POOL. The broker relieves a pool
     /// only when ITS pressure crosses `act_above`; this pool's own pressure is
     /// usage over a budget derived from the volume's TOTAL, so it cannot see a
@@ -40,14 +45,13 @@ impl ResourcePool for CargoTargetPool {
     /// found running under a profile is watched by identity: its exit reopens a settled pool at
     /// once, with the measurement unchanged.
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
-        use std::sync::atomic::Ordering::Relaxed;
         let observation = self.tracked.observation();
-        if self.settled_at.load(Relaxed) == observation && !self.a_watched_image_exited() {
+        if self.settled.at(observation) && !self.a_watched_image_exited() {
             return self.declined(DeclinedEviction::AwaitingMeasurement);
         }
         let pass = self.evict_pass(want_bytes);
         if pass.settles {
-            self.settled_at.store(observation, Relaxed);
+            self.settled.settle(observation);
         }
         pass.freed
     }
@@ -160,8 +164,9 @@ impl CargoTargetPool {
             return Vec::new();
         };
         let built = |tree: &Path| {
-            [tree.to_path_buf(), tree.join("debug"), tree.join("release")]
-                .iter()
+            let profiles = profiles::found(tree).unwrap_or_default(); // unwrap_or_default: an unreadable tree is dated by its own mtime alone; its pass then names the fault
+            std::iter::once(tree.to_path_buf())
+                .chain(profiles.into_iter().map(|profile| profile.dir))
                 .filter_map(|dir| std::fs::symlink_metadata(dir).and_then(|meta| meta.modified()).ok())
                 .max()
         };
@@ -192,12 +197,16 @@ impl CargoTargetPool {
             };
             Some((hands, home))
         } else { None };
+        let profiles = match profiles::found(&root) {
+            Ok(profiles) => profiles,
+            Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
+        };
         // Validate lock locations before opening them: a profile or lock symlink
         // must not redirect custody to an unrelated file outside this cache.
-        for path in [&root, &root.join(".cargo-lock"), &root.join("debug"),
-            &root.join("debug/.cargo-lock"), &root.join("release"), &root.join("release/.cargo-lock")] {
-            match std::fs::symlink_metadata(path) {
-                Ok(_) => if let Err(error) = Self::owned_metadata(path, &root) {
+        let custody_paths = [root.clone(), root.join(".cargo-lock")].into_iter().chain(profiles.iter().flat_map(|profile| [profile.dir.clone(), profile.lock()]));
+        for path in custody_paths {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => if let Err(error) = Self::owned_metadata(&path, &root) {
                     return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error)));
                 },
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
@@ -215,18 +224,16 @@ impl CargoTargetPool {
                 return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why)))
             }
         };
+        // Every profile's own lock, held for the whole pass: a build in any of them owns the tree.
         let mut profile_locks = Vec::new();
-        for (profile, held_reason) in [
-            ("debug", DeclinedEviction::BuildHoldsDebugLock),
-            ("release", DeclinedEviction::BuildHoldsReleaseLock),
-        ] {
-            let lock_path = root.join(profile).join(".cargo-lock");
-            if lock_path.parent().is_some_and(Path::exists) {
-                match try_exclusive_flock_detailed(&lock_path) {
-                    LockAttempt::Acquired(lock) => profile_locks.push(lock),
-                    LockAttempt::HeldByAnother => return PassEnd::open(self.declined(held_reason)),
-                    LockAttempt::Unavailable(why) => return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why))),
+        for profile in &profiles {
+            match try_exclusive_flock_detailed(&profile.lock()) {
+                LockAttempt::Acquired(lock) => profile_locks.push(lock),
+                LockAttempt::HeldByAnother => {
+                    let held = DeclinedEviction::BuildHoldsProfileLock { profile: profile.dir.clone() };
+                    return PassEnd::open(self.declined(held));
                 }
+                LockAttempt::Unavailable(why) => return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why))),
             }
         }
 
@@ -241,7 +248,7 @@ impl CargoTargetPool {
         let mut transient = false;
         let debug = root.join("debug");
         let release = root.join("release");
-        for rung in Self::ladder(&root) {
+        for rung in profiles::ladder(&root, &profiles) {
             if let Some((_, home)) = &_hands {
                 if self.citizen_quiet(home, table).is_err() {
                     transient = true;
@@ -292,11 +299,7 @@ impl CargoTargetPool {
         }
         if freed > 0 {
             self.tracked.record_freed(freed);
-            crate::clog_warn!(
-                "💾 cargo-target eviction freed {} GB (budget {} GB) — derived artifacts only; next build recreates them",
-                freed / (1024 * 1024 * 1024),
-                self.capacity_bytes() / (1024 * 1024 * 1024)
-            );
+            continuum_base::probe!(class = "disk.cargo.freed", tier = %self.tier, tree = %root.display(), freed, "a cargo tree gave back build output; the next build makes it again");
             self.note_eviction();
         }
         PassEnd { freed, settles: !met && !transient }

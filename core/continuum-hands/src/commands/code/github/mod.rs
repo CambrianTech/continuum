@@ -32,6 +32,7 @@ pub mod card_verdict;
 pub mod issue_create;
 pub mod merge_gate;
 pub mod pr_checks;
+mod failed_log;
 pub mod pr_comment;
 pub mod pr_create;
 pub mod pr_diff;
@@ -83,6 +84,13 @@ pub enum GhRunError {
     /// the bound (and may still be writing what it was writing), or the read failed.
     #[error("`gh {args}` exited (exit {code:?}) but its output is not whole: {note}")]
     Incomplete { args: String, code: Option<i32>, note: String },
+    /// The account's shared GitHub budget refused it before it ran: the same governor and budget
+    /// every `airc gh run` an agent makes goes through (card 8364bf41).
+    #[error("`gh {args}` was not run: {reason}; retry in {retry_after_secs} s")]
+    Throttled { args: String, reason: String, retry_after_secs: i64 },
+    /// The governor's budget could not be read or written, so the call was not admitted.
+    #[error("`gh {args}` was not run: the GitHub budget is unreadable: {why}")]
+    Budget { args: String, why: std::io::ErrorKind },
 }
 
 impl From<GhRunError> for CommandError {
@@ -91,29 +99,75 @@ impl From<GhRunError> for CommandError {
     }
 }
 
-/// Run one `gh` invocation in `root` as an owned process ([`continuum_process::run_owned`]), with an
-/// optional bound: the ONE execution both [`run_gh`] and [`run_gh_within`] use. A `gh` that
-/// outlives `bound` is ended with everything it started (`gh repo clone` runs `git` as a
-/// descendant), and the timeout names what isn't confirmed gone.
+/// [`run_gh_as`] for a resident's or operator's one-shot: the budget's Interactive share.
+async fn run_gh_owned(root: &Path, args: &[String], bound: Option<std::time::Duration>) -> Result<String, GhRunError> {
+    run_gh_as(root, args, bound, airc_lib::gh::governor::GhClass::Interactive).await
+}
+
+/// Run one `gh` invocation in `root` as an owned process ([`continuum_process::run_owned`]), admitted
+/// first by the account's budget in the share `class` names, with an optional bound: the ONE execution
+/// every entry here uses. A `gh` that outlives `bound` is ended with everything it started (`gh repo
+/// clone` runs `git` as a descendant), and the timeout names what isn't confirmed gone.
 ///
 /// [`continuum_process::run_owned`]: continuum_process::run_owned
-async fn run_gh_owned(root: &Path, args: &[String], bound: Option<std::time::Duration>) -> Result<String, GhRunError> {
+async fn run_gh_as(
+    root: &Path,
+    args: &[String],
+    bound: Option<std::time::Duration>,
+    class: airc_lib::gh::governor::GhClass,
+) -> Result<String, GhRunError> {
     use continuum_process::{run_owned, Ended};
     let joined = args.join(" ");
+    admit(&airc_lib::gh::governor::GhBudget::account_default(), args, &joined, class)?;
     let out = run_owned(gh_command(root, args), bound, "gh", std::sync::Arc::default()).await.map_err(|e| GhRunError::Spawn(e.to_string()))?;
     match out.ended {
         Ended::Exited(status) => match out.capture_note() {
             Some(note) => Err(GhRunError::Incomplete { args: joined, code: status.code(), note }),
             None if status.success() => Ok(String::from_utf8_lossy(&out.stdout.bytes).trim().to_string()),
-            None => Err(GhRunError::Failed { args: joined, code: status.code(), stderr: String::from_utf8_lossy(&out.stderr.bytes).trim().to_string() }),
+            None => {
+                let stderr = String::from_utf8_lossy(&out.stderr.bytes).trim().to_string();
+                // A refusal from GitHub (secondary or primary rate limit) backs off every caller.
+                airc_lib::gh::governor::GhBudget::account_default().note_rate_limit(&stderr);
+                Err(GhRunError::Failed { args: joined, code: status.code(), stderr })
+            }
         },
         Ended::TimedOut { unconfirmed } => Err(GhRunError::TimedOut { args: joined, secs: bound.map_or(0, |b| b.as_secs()), unconfirmed }),
+    }
+}
+
+/// Admit one `gh` call through airc's GitHub governor, as `airc gh run` admits an agent's: one budget
+/// and one backoff for every resident and agent on the account (Joel, 2026-12-01: the same abilities;
+/// continuum wraps airc). Calls that spend no quota (local `gh` help, auth status) pass untouched. The
+/// class is the share it spends: a resident's or operator's one-shot is Interactive, a node's own
+/// polling is Beacon (deferrable, so it never starves the mesh's registry).
+fn admit(
+    budget: &airc_lib::gh::governor::GhBudget,
+    args: &[String],
+    joined: &str,
+    class: airc_lib::gh::governor::GhClass,
+) -> Result<(), GhRunError> {
+    use airc_lib::gh::governor::{is_quota_relevant, now_seconds, Reservation};
+    if !is_quota_relevant(args) {
+        return Ok(());
+    }
+    match budget.reserve_class(args, now_seconds(), class) {
+        Ok(Reservation::Allowed) => Ok(()),
+        Ok(Reservation::Denied { retry_after_secs, reason }) => {
+            Err(GhRunError::Throttled { args: joined.to_string(), reason, retry_after_secs })
+        }
+        Err(unreadable) => Err(GhRunError::Budget { args: joined.to_string(), why: unreadable.kind() }),
     }
 }
 
 /// [`run_gh`] with a bound; see [`run_gh_owned`].
 pub async fn run_gh_within(root: &Path, args: &[String], bound: std::time::Duration) -> Result<String, GhRunError> {
     run_gh_owned(root, args, Some(bound)).await
+}
+
+/// [`run_gh_within`] for a node's own periodic reads (the deploy tracker's check reads): the same
+/// client, spending the budget's deferrable Beacon share, so polling waits before a resident does.
+pub async fn poll_gh_within(root: &Path, args: &[String], bound: std::time::Duration) -> Result<String, GhRunError> {
+    run_gh_as(root, args, Some(bound), airc_lib::gh::governor::GhClass::Beacon).await
 }
 
 /// Run one `gh` invocation in `root` as an owned process. Returns trimmed stdout on success; a
@@ -166,6 +220,7 @@ pub fn command_objects(state: Arc<CodeState>) -> Vec<Arc<dyn DynCommand>> {
 
 #[cfg(test)]
 mod tests {
+    use super::{admit, GhRunError};
     use crate::sdk_codegen::ActionCommand;
 
     // what this catches: the wire names mirror the file paths (the routing keys), and
@@ -207,5 +262,29 @@ mod tests {
         assert_eq!(attributed("body".into(), &ctx), text);
         ctx.caller = Some(CallerIdentity::local(crate::identity::PeerId::new()));
         assert_eq!(attributed("body".into(), &ctx), "body");
+    }
+
+    // what this catches: a resident's `gh` call that spends the account's GitHub budget outside the
+    // governor every agent's `airc gh run` goes through (card 8364bf41: the budget ran dry while
+    // residents' calls went uncounted), and a quota-free call refused for want of budget.
+    #[test]
+    fn every_quota_call_is_admitted_by_the_shared_budget_and_refused_once_it_is_spent() {
+        let dir = tempfile::tempdir().unwrap();
+        use airc_lib::gh::governor::GhClass;
+        let budget = airc_lib::gh::governor::GhBudget::at(dir.path());
+        let call: Vec<String> = ["pr", "view", "1", "--repo", "o/r"].map(str::to_string).to_vec();
+        let mut refused = None;
+        for _ in 0..10_000 {
+            if let Err(error) = admit(&budget, &call, "pr view 1", GhClass::Interactive) {
+                refused = Some(error);
+                break;
+            }
+        }
+        assert!(
+            matches!(refused, Some(GhRunError::Throttled { .. })),
+            "the shared budget refuses once spent, typed, before gh runs: {refused:?}"
+        );
+        let local: Vec<String> = ["--version"].map(str::to_string).to_vec();
+        assert!(admit(&budget, &local, "--version", GhClass::Interactive).is_ok(), "a call that spends no quota passes");
     }
 }

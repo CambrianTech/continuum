@@ -91,5 +91,9 @@ pub use page_store_pool::KvPageStorePool;
 #[cfg(test)]
 pub(crate) use page_store_pool::{ColdPages, Ratio, StorePressure};
 
+mod fixture_engine; // gated in its own file: a fixture, never in a production binary
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use fixture_engine::FixtureEngine;
+
 #[cfg(test)]
 mod tests;

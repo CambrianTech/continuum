@@ -113,10 +113,8 @@ crate::action_command! {
     output: SystemQuery,
     run(_this, _ctx, p) => {
         validate_commit(&p, shutdown_target(), crate::runtime::shutdown_receipt().as_ref())?;
-        continuum_sentinel::shutdown_all_sentinels();
-        // Match the signal path: save/join is already complete, and native static
-        // destructors are deliberately skipped. No await between validation and exit.
-        unsafe { libc::_exit(0) }
+        // Save/join is already complete (the receipt just validated). No await between validation and exit.
+        crate::self_stop::end_saved(continuum_host::self_exit::Cause::ShutdownCommit)
     }
 }
 
@@ -172,8 +170,13 @@ crate::action_command! {
         // charged against the save.
         let observe = std::time::Duration::from_secs(15) + settle;
         let Some(receipt) = crate::runtime::await_shutdown(rx, observe).await else {
+            // Name the step that has not completed (card b5b9bef3), not only that the save is unknown.
+            let step = match crate::runtime::extensions::settling() {
+                Some(participant) => format!("the `{participant}` settle"),
+                None => "the module save".to_owned(),
+            };
             return Err(crate::sdk_codegen::CommandError::Internal(format!(
-                "shutdown is still running after {}s — it was NOT cancelled, and whether                  every module saved is unknown from here",
+                "shutdown is still running after {}s, in {step} — it was NOT cancelled, and whether every module saved is unknown from here",
                 observe.as_secs()
             )));
         };

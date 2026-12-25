@@ -20,7 +20,10 @@
 /// cannot link it.
 pub mod elevated_teardown;
 pub mod install_cli;
-pub mod launchd;
+/// The macOS supervisor machinery lives in its capability's crate now (continuum-host,
+/// card 77ec829d); re-exported here so existing paths keep resolving until every
+/// caller reads it from continuum_host::launchd directly.
+pub use continuum_host::launchd;
 pub mod owned_engines;
 pub mod process;
 pub mod supervisor_install;

@@ -1,0 +1,27 @@
+name: Check out the build revision
+description: >-
+  The one owner of which revision a core-binaries job compiles. A canary dispatch names an
+  immutable build key: it is resolved, proved to be on canary, and checked out with its
+  submodules. Every job then records the exact sha it builds as BUILD_SHA.
+inputs:
+  build_key:
+    description: The build key a workflow_dispatch names; empty for a pull request.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Pin publication to the consumer build key
+      if: inputs.build_key != ''
+      shell: bash
+      env:
+        BUILD_KEY: ${{ inputs.build_key }}
+      run: |
+        set -euo pipefail
+        node --input-type=module -e 'import {resolveBuildKey} from "./tools/scripts/publication-build-key.mjs"; const key=process.env.BUILD_KEY; if(await resolveBuildKey(key,process.cwd()) !== key) throw new Error("requested revision is not a build key");'
+        git merge-base --is-ancestor "$BUILD_KEY" origin/canary
+        git checkout --detach "$BUILD_KEY"
+        git submodule update --init --recursive
+    - name: Record exact build revision
+      shell: bash
+      run: echo "BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"

@@ -13,10 +13,19 @@ use continuum_engine::ai::adapter::GenerationChunk;
 use continuum_engine::ai::{ChatMessage, ContentPart, FinishReason, MessageContent, TextGenerationRequest, TextGenerationResponse};
 use serde_json::Value;
 
-/// One decoded call: the engine's request, and whether the agent wants it streamed.
+/// Capture and both response paths share the terms decoded with this request.
 pub(crate) struct Call {
     pub request: TextGenerationRequest,
     pub stream: bool,
+    pub terms: continuum_engine::ai::types::DispatchTerms,
+}
+
+impl Call {
+    fn new(request: TextGenerationRequest, stream: bool) -> Result<Self, BadRequest> {
+        request.validate_tool_choice().map_err(|reason| BadRequest(reason.to_string()))?;
+        let terms = continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault);
+        Ok(Self { request, stream, terms })
+    }
 }
 
 /// A body the format cannot read, with the reason the agent is told.
@@ -113,7 +122,8 @@ impl Finish {
     pub(crate) fn reported(response: &TextGenerationResponse) -> Result<Self, String> {
         match response.finish_reason {
             FinishReason::Stop => Ok(Self::Stop),
-            FinishReason::Length => Ok(Self::Length),
+            // A halted runaway repeat is a truncated answer; the drivers' protocols name no other.
+            FinishReason::Length | FinishReason::Repeated => Ok(Self::Length),
             FinishReason::ToolUse => Ok(Self::ToolUse),
             FinishReason::Error => Err("the engine reported an error finishing this answer".into()),
             FinishReason::Unreported => {
@@ -158,7 +168,7 @@ pub(crate) fn place_system(system_prompt: Option<String>, messages: Vec<ChatMess
                 None => text,
             });
         } else {
-            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None });
+            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None, generated: None  });
         }
     }
     (system, out)

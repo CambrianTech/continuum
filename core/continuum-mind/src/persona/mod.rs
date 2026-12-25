@@ -1,15 +1,12 @@
 //! Persona Cognition Module
 //!
 //! Core persona intelligence in Rust:
-//! - PersonaInbox: Priority queue for messages/tasks (flat, legacy)
+//! - PersonaInbox: her priority queue of arrived messages, drained a frame at a time
 //! - PersonaCognitionEngine: Fast decision making
-//! - PersonaState: Energy, mood, attention tracking
 //! - Evaluator: Unified pre-response gate (replaces 5 sequential TS gates)
-//! - Channel system: Multi-channel queue with item polymorphism (replaces flat inbox)
+//! - Channel items: item polymorphism over her inbox
 //!   - channel_types: ActivityDomain enum + QueueItemBehavior trait
 //!   - channel_items: Voice, Chat, Task concrete item structs
-//!   - channel_queue: Generic per-domain queue container
-//!   - channel_registry: Domain-to-queue routing + service_cycle()
 
 pub mod awareness;
 pub mod awareness_source;
@@ -44,9 +41,6 @@ pub mod card_hands;
 pub mod card_checkout;
 pub mod held_claims;
 pub mod held_work;
-pub mod card_ledger_fact;
-pub mod channel_queue;
-pub mod channel_registry;
 pub mod channel_view;
 pub mod claim_rejections;
 pub mod cognition;
@@ -101,15 +95,11 @@ pub mod scripted_adapter_factory;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod scripted_conversation;
 pub mod seed;
-pub mod self_task_generator;
-pub mod act_question;
-pub mod initiative_turn;
 pub mod service_loop;
 pub mod wake_backlog;
 /// The durable half of `wake_backlog::PendingInput`: one row per admitted, unfinished turn (card 920619c5).
 pub mod obligation;
 pub mod work_board;
-pub mod work_burst;
 pub mod instance_env_fact;
 pub mod work_focus;
 pub mod staged_workspace;
@@ -134,7 +124,6 @@ pub use allocator::{
     allocate as allocate_personas, load_catalog, select_local_model, AllocationResult,
     PersonaAllocation, PersonaCatalogEntry,
 };
-pub use channel_registry::ChannelRegistry;
 pub use cognition::{CognitionDecision, PersonaCognitionEngine, PriorityFactors, PriorityScore};
 pub use domain_classifier::{DomainClassification, DomainClassifier, QualityFactors, QualityScore};
 pub use evaluator::{

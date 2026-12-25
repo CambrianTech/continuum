@@ -63,7 +63,7 @@ impl AircRagSource {
         let contributes: Vec<bool> = items
             .iter()
             .map(|item| {
-                if working && is_work_receipt(&item.text) {
+                if working && item.kind == continuum_airc_protocol::LineKind::Receipt {
                     return true; // dropped below as presence, not as quarantine
                 }
                 let ok = !is_not_a_contribution(&item.text);
@@ -77,7 +77,7 @@ impl AircRagSource {
             let units = items
                 .iter()
                 .enumerate()
-                .filter(|(idx, item)| contributes[*idx] && !is_work_receipt(&item.text))
+                .filter(|(idx, item)| contributes[*idx] && item.kind != continuum_airc_protocol::LineKind::Receipt)
                 .map(|(idx, _)| PackUnit { last_idx: idx, order_idx: idx, collapsed: None })
                 .collect();
             return (units, quarantined);
@@ -93,7 +93,7 @@ impl AircRagSource {
             if !contributes[idx] {
                 continue;
             }
-            if is_work_receipt(&item.text) {
+            if item.kind == continuum_airc_protocol::LineKind::Receipt {
                 match open.get(&item.sender) {
                     Some(&r) => runs[r].receipts.push(idx),
                     None => {
@@ -110,7 +110,7 @@ impl AircRagSource {
             if !contributes[idx] {
                 continue; // refused at the speak seam → never shown at the perception seam
             }
-            if !is_work_receipt(&item.text) {
+            if item.kind != continuum_airc_protocol::LineKind::Receipt {
                 units.push(PackUnit { last_idx: idx, order_idx: idx, collapsed: None });
             }
         }
@@ -179,10 +179,6 @@ struct PackUnit {
     collapsed: Option<String>,
 }
 
-fn is_work_receipt(text: &str) -> bool {
-    crate::cognition::presence_glyph::is_presence_line(text.trim_start())
-}
-
 fn is_not_a_contribution(text: &str) -> bool {
     crate::cognition::not_speech::is_not_a_contribution(text).is_some()
 }
@@ -210,7 +206,6 @@ impl RagSource for AircRagSource {
             return RagDelivery::empty(AIRC);
         }
         let items = Self::thread_items(thread, crate::cognition::persona_workspace::acting_root_of(self.persona_id).is_some());
-        tracing::debug!(persona_id = %self.persona_id, room = %thread.room, revision = thread.revision, items = items.len(), "airc_rag: deliver (pinned thread, every unit whole)");
         RagDelivery::of(AIRC, items, false)
     }
 }

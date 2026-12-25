@@ -1,4 +1,4 @@
-//! No adapter yet (Windows would read `GetProcessTimes`): no reading, which callers hold as
+//! An OS with no adapter (macOS, Linux and Windows each have one): no reading, which callers hold as
 //! unknown, never as zero.
 
 pub(super) fn cpu_time(_pid: u32) -> Option<std::time::Duration> {
@@ -6,5 +6,9 @@ pub(super) fn cpu_time(_pid: u32) -> Option<std::time::Duration> {
 }
 
 pub(super) fn footprint(_pid: u32) -> Option<u64> {
+    None
+}
+
+pub(super) fn mapped(_pid: u32) -> Option<Vec<(super::FileIdentity, u64)>> {
     None
 }

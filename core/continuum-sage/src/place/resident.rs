@@ -24,10 +24,15 @@ use continuum_flow::Qos;
 
 /// What a way of giving back costs, measured: how long it takes, and what quality or speed it loses
 /// (in the holder's own unit, comparable across its ways). Unmeasured until it has been done once.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cost {
     pub takes: Measured<Duration>,
     pub loses: Measured<f64>,
+}
+
+impl Cost {
+    /// A way not yet done: neither part measured.
+    pub const UNDONE: Self = Self { takes: Measured::Unmeasured, loses: Measured::Unmeasured };
 }
 
 /// The ways a holding can give back on a place. A way the holding does not have is `None`.

@@ -39,8 +39,10 @@ async fn a_ready_lane_is_never_relaunched_for_its_window_or_lanes() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     };
     let _ = daemon.serving_tx.send_replace(ready(4));
     for tick in 0..10 {
