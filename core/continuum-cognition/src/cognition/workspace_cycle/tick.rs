@@ -31,6 +31,8 @@ impl WorkspaceCycle {
             )).await,
             None => burst.room.as_uuid(),
         };
+        // Her genes, if her turn site asked: composed against what the blocks of this activity's stream hold.
+        self.compose_genes(activity_room_id).await;
         let room_affordances = self.room_affordances_for(activity_room_id);
         // Her held work, read once for the tick: her surface and her view both follow it
         // (STATE-DRIVEN-SURFACE.md). No body or a failed read carries none.

@@ -39,6 +39,7 @@ pub mod grab_bag;
 pub mod file_size;
 pub mod identity_discipline;
 pub mod layer_discipline;
+pub mod manifest_shape;
 pub mod lexer;
 pub mod module_cycles;
 pub mod os_branches;

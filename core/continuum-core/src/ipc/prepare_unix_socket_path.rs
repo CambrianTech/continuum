@@ -74,8 +74,6 @@ pub(super) fn addressed_elsewhere(command: &str) -> Option<crate::routing::Comma
 #[allow(dead_code)]
 pub(super) struct ServerState {
     pub(super) voice_service: Arc<crate::live::session::voice_service::VoiceService>,
-    /// Per-persona channel registries + state — DashMap: hot-path ops are &mut self.
-    pub(super) channel_registries: Arc<DashMap<Uuid, (ChannelRegistry, PersonaState)>>,
     /// Server-side audio buffer pool for handle-based synthesis.
     pub(super) audio_pool: Arc<crate::live::audio::buffer::AudioBufferPool>,
     /// Tokio runtime handle for async operations from IPC threads.
@@ -108,7 +106,6 @@ impl ServerState {
         rt_handle: tokio::runtime::Handle,
         memory_manager: Arc<crate::memory::PersonaMemoryManager>,
         runtime: Arc<Runtime>,
-        channel_registries: Arc<DashMap<Uuid, (ChannelRegistry, PersonaState)>>,
         voice_service: Arc<crate::live::session::voice_service::VoiceService>,
         audio_pool: Arc<crate::live::audio::buffer::AudioBufferPool>,
         file_engines: Arc<DashMap<String, FileEngine>>,
@@ -119,7 +116,6 @@ impl ServerState {
     ) -> Self {
         Self {
             voice_service,
-            channel_registries,
             audio_pool,
             rt_handle,
             memory_manager,

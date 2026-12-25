@@ -22,20 +22,26 @@ use crate::source::{Item, Source};
 mod advance;
 mod allot;
 mod append;
+mod attributed;
 mod cache;
+mod decided;
 mod generated;
 mod held;
 mod log;
 mod repeat;
 mod settled;
+mod shown;
 mod tail;
 pub use generated::HerTurn;
+pub use attributed::{Attributed, Exclusion, ShownAttribution};
+pub use shown::{NewOccurrence, Showing, Shown};
 pub use tail::Judged;
 
 use allot::allot;
 pub use crate::level::Level;
 pub use advance::{start_grants, StartDepth, StartGrants};
 pub use cache::{Cached, Pricing, Relaid};
+pub use decided::Decided;
 pub use allot::floor;
 
 /// The item key a source's fold block is observed under: no source keys an item with it.
@@ -212,6 +218,15 @@ pub struct View<T: Block> {
     /// engine has not received holds nothing a claim must keep ([`Claim::held`]).
     #[serde(default)]
     sent_events: usize,
+    /// What the engine has served of her, for naming what a prompt shows her for the first time (`view/shown.rs`).
+    /// Never saved: a restored view does not know, and says so.
+    #[serde(skip)]
+    served: shown::Served,
+    /// The cache decision that started this epoch, until a prompt carrying it is served ([`View::sent`], which her
+    /// owner calls where the engine answered; `view/decided.rs`).
+    /// Never saved: a restored view's prompt is compared against no decision.
+    #[serde(skip)]
+    decision: Option<decided::Decision>,
     /// The tail of the prompt handed to the engine and not yet answered (`view/tail.rs`, [`View::offer_tail`]): its
     /// order is fixed from the hand-over, so her next act holds it before anything new arrives. Saved, so a restart
     /// extends the prompt her saved page was prefilling. Absent in a view saved before it, which had none in flight.
@@ -339,37 +354,19 @@ impl<T: Block> View<T> {
                 start.restored_chars += event.text.chars();
             }
         }
+        let served = self.served.carried(self.epoch.events(), next.epoch.events());
         *self = next;
+        self.served = served;
         Ok(start)
     }
 
-    /// Whether a start under the grants `allocate` answers would show her more than this epoch
-    /// holds: an item it already holds that the start would render at a higher level (whole, or
-    /// a summary of what it holds as a pointer). An epoch only appends, so after a squeezed start
-    /// her items stayed collapsed while the window had room for them (Aiko, the M5, 2026-10-29:
-    /// her last fifteen results as handles in a 42k-char prompt on a 55k-token window). This is
-    /// the turnover that gives them back.
-    /// Only a rise to a summary or whole earns it: a folded item that would rise only to its
-    /// pointer is not a restore, or every act that could afford one more pointer would turn the
-    /// view over and lose the prefix for a line the fold block already covers (Cormac).
-    /// An allocator that answers for a different number of sources is the same refusal a start
-    /// gives ([`GrantMismatch`]), never a quiet "nothing to restore" (Codex on #5564).
-    /// An item her collapsed log holds rises too: whole at the front of its source's items, its log
-    /// entry kept where it was (`view/log.rs`).
-    pub fn start_would_restore(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<bool, GrantMismatch> {
-        let arranged = log::arrange(cost, &self.motion, sources, &self.log);
-        let grants = allocate(&arranged.claims);
-        if grants.len() != arranged.claims.len() {
-            return Err(GrantMismatch { claims: arranged.claims.len(), grants: grants.len() });
-        }
-        Ok(arranged.sources.iter().zip(&arranged.items).zip(grants.iter().zip(&arranged.logged)).any(|((source, items), (grant, logged))| {
-            allot(&**source, items, grant.saturating_sub(*logged), cost).levels.iter().zip(items).any(|(level, item)| {
-                let id = key(source.name(), &item.key);
-                self.restores(&id, level)
-            })
-        }))
-    }
-
+    /// Whether a start that renders the item `id` at `level` shows her more of it than this epoch holds: whole, or a
+    /// summary of what it holds as a pointer. An epoch only appends, so after a squeezed start her items stay
+    /// collapsed while the window has room for them (Aiko, the M5, 2026-10-29: her last fifteen results as handles in
+    /// a 42k-char prompt on a 55k-token window); the start her view next takes gives each the most that fits, and
+    /// one she asks for again before then arrives whole at her tail. A view that fits is never started over to
+    /// restore (`Start::restored_items` counts what a start gave back). A folded item that rises only to its pointer
+    /// is not a restore: the fold block already covers that line (Cormac).
     fn restores(&self, id: &SourceId, level: &Level) -> bool {
         // A withheld item holds nothing: any rise past a pointer gives her back what the shed took.
         if self.withheld.contains(id) {
@@ -432,7 +429,10 @@ impl<T: Block> View<T> {
             })
             .collect();
         let folds = arranged.logged.iter().zip(&grants).any(|(logged, grant)| logged > grant);
-        let (log, arranged) = if folds { (Vec::new(), log::arrange(cost, &motion, sources, &[])) } else { (log, arranged) };
+        let (mut log, mut arranged) = if folds { (Vec::new(), log::arrange(cost, &motion, sources, &[])) } else { (log, arranged) };
+        if let Some(level_of) = pinned {
+            log::lower(&mut log, &mut arranged, level_of);
+        }
         let mut view = Self {
             epoch: Epoch::new(id, head),
             collapsed: HashSet::new(),
@@ -448,6 +448,8 @@ impl<T: Block> View<T> {
             act: None,
             submitted: None,
             sent_events: 0,
+            served: shown::Served::default(),
+            decision: None,
             offered: Vec::new(),
             last_by_source: Vec::new(),
             settled: 0,
@@ -486,11 +488,12 @@ impl<T: Block> View<T> {
             // Her oldest collapsed run is logged, up to the first item this start keeps whole.
             let mut oldest = true;
             let mut fold_at: Option<(bool, usize)> = None;
-            for (item, level) in items.into_iter().zip(levels) {
+            for (mut item, level) in items.into_iter().zip(levels) {
                 let id = key(name, &item.key);
                 let element = item.id();
                 let item_key = item.key.clone(); // its fingerprint after the level consumed it; once per item per start
                 let visibility = item.visibility;
+                let attribution = item.attribution.take(); // moved: the block carries it, the item is consumed below
                 if let Some(held) = logged_level.get(&id) {
                     // Logged: it stands in her log; only a rise past what it holds there renders it
                     // again, at that level, its log entry kept.
@@ -537,7 +540,7 @@ impl<T: Block> View<T> {
                                         fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id], visibility: fold_visibility });
                                     } else {
                                         fold_at = Some((false, 0));
-                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block, visibility: fold_visibility });
+                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block, visibility: fold_visibility, attribution: None });
                                     }
                                 }
                             }
@@ -547,7 +550,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     rendered.push((fingerprint(&item_key, &text), text.chars()));
-                    planned.push(Planned { source: index, id, element: Some(element), level, text, visibility });
+                    planned.push(Planned { source: index, id, element: Some(element), level, text, visibility, attribution });
                 }
             }
             motion.record(name, rendered);
@@ -560,7 +563,7 @@ impl<T: Block> View<T> {
         // they collapsed.
         let log_blocks: Vec<Planned<T>> = all_log
             .iter()
-            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone(), visibility: entry.visibility })
+            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone(), visibility: entry.visibility, attribution: None }) // her log names no review: what it holds is collapsed history, and a prompt places no correction from it
             .collect();
         let mut planned: Vec<Planned<T>> = Vec::new();
         let mut log_blocks = Some(log_blocks);
@@ -580,7 +583,7 @@ impl<T: Block> View<T> {
                 order.push(name.to_owned());
             }
             let chars = block.text.chars();
-            view.epoch.observe(crate::epoch::Sighting { source: block.id, element: block.element, level: block.level, text: block.text, visibility: block.visibility });
+            view.epoch.observe(crate::epoch::Sighting { source: block.id, element: block.element, level: block.level, text: block.text, visibility: block.visibility, attribution: block.attribution });
             front.laid(name, chars, view.epoch.events().len(), &motion);
         }
         view.settled = front.events();
@@ -635,8 +638,8 @@ impl<T: Block> View<T> {
     /// item each holds now waits for a later start that funds it, as a folded item waits, instead
     /// of arriving whole at the next [`advance`](View::advance), which turned the epoch over at once
     /// and measured the backlog as one act's growth, so the start after it reserved nothing.
-    /// [`start_would_restore`](View::start_would_restore) counts a start that would show one as a
-    /// restore. Called right after the start that shed them; a later start re-decides each.
+    /// A start that shows one counts it restored (`Start::restored_items`). Called right after the start that shed
+    /// them; a later start re-decides each.
     pub fn withhold(&mut self, shed: &[&dyn Source<T>]) {
         for source in shed {
             let name = source.name();
@@ -686,6 +689,8 @@ impl<T: Block> View<T> {
     /// so nothing may rewind past it and [`View::readmit`] answers `None` until the next act.
     pub fn sent(&mut self) {
         self.sent_events = self.epoch.events().len();
+        self.served.through(self.epoch.events().len());
+        self.decision = None; // a prompt that carried it was served: the next one re-lays nothing for it
         self.act = None;
         self.submitted = Some(self.receipt());
     }
@@ -816,6 +821,7 @@ struct Planned<T> {
     level: Level,
     text: T,
     visibility: crate::perceived::Visibility,
+    attribution: Option<Box<crate::attribution::Attribution>>,
 }
 
 /// A start's blocks in the order that shares the most with the epoch it replaces: the previous

@@ -2,6 +2,8 @@ use super::*;
 
 pub(crate) use crate::persona::operator_peer::{persona_airc, persona_runtime};
 
+use crate::persona::work_board::horizon::{bounded_board_horizon_for_card, measured_bound_ms, BoardReadTimedOut};
+
 pub(super) fn priority_str(p: Priority) -> &'static str {
     match p {
         Priority::P0 => "p0",
@@ -27,15 +29,21 @@ pub(super) async fn resolve_card_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<WorkCardId, CommandError> {
-    // Fast path: a full id needs no board read.
-    let shown = shown::<WorkCardId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
+    let shown = Shown::<WorkCardId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
+        Ok(horizon) => {
+            // `shown` is still in scope — contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| CommandError::Invalid(e.to_string()))
+        }
+        Err(BoardReadTimedOut { waited_ms, blocked_room }) => {
+            // Typed so a caller can branch on the timeout itself (retry, back off) instead of
+            // parsing prose; Display carries the wait and — when the per-room probe named it —
+            // the room whose board was still being read. No log statement duplicates it.
+            Err(CommandError::TimedOut { waited_ms, blocked_room })
+        }
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for id resolution: {e}")))?;
-    resolve_card_id_in_boards(&horizon, s)
 }
 
 /// Resolve against an already-read view, so reading a card need not fold the
@@ -68,17 +76,25 @@ pub(super) async fn resolve_claim_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<ClaimId, CommandError> {
-    let shown = shown::<ClaimId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
+    let shown = Shown::<ClaimId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
+        Ok(horizon) => {
+            // `shown` is still in scope here — it contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
+                    CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
+                    other => other,
+                })
+        }
+        Err(BoardReadTimedOut { waited_ms, blocked_room }) => {
+            // Typed so a caller can branch on the timeout itself instead of parsing prose. The
+            // old edge speculated "your claim may have expired" here — but a read failure is not
+            // evidence of expiry; the miss path (claim_gone_hint / not_found_in) says that where
+            // it is actually true. No log statement duplicates this outcome.
+            Err(CommandError::TimedOut { waited_ms, blocked_room })
+        }
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for claim resolution: {e}")))?;
-    shown.resolve_in(&horizon).map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
-        CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
-        other => other,
-    })
 }
 
 /// A claim id that resolves to nothing on a readable board has one dominant cause the
@@ -110,15 +126,6 @@ pub(super) fn parse_state(s: &str) -> Result<CardState, CommandError> {
 }
 
 // ─────────────────────────── work/claim ──────────────────────────
-/// Locate `card_id`'s room, switch the caller's current room there, and retry the
-/// claim once.
-///
-/// Returns `None` when no subscribed room holds the card, or when the card's room
-/// IS the current one (the room that already refused has nothing to follow) — in
-/// both cases the original wrong-room refusal stands, verbatim. `Some(result)`
-/// means a room-switched claim was attempted and that result REPLACES the refusal,
-/// so a genuine contention in the card's room still reports as contention.
-
 /// What she now holds, in the room the claim LANDED in — the followed room when the
 /// claim followed the card. The renewal loop reads this beside its subscription walk,
 /// so a claim on a room this scope does not subscribe to is still renewed (card
@@ -142,6 +149,14 @@ pub(crate) async fn record_held_claim(airc: &Arc<Airc>, card_id: WorkCardId, cla
     );
 }
 
+/// Locate `card_id`'s room, switch the caller's current room there, and retry the
+/// claim once.
+///
+/// Returns `None` when no subscribed room holds the card, or when the card's room
+/// IS the current one (the room that already refused has nothing to follow) — in
+/// both cases the original wrong-room refusal stands, verbatim. `Some(result)`
+/// means a room-switched claim was attempted and that result REPLACES the refusal,
+/// so a genuine contention in the card's room still reports as contention.
 pub(crate) async fn claim_following_card_room(
     airc: &Arc<Airc>,
     card_id: WorkCardId,

@@ -203,10 +203,9 @@ pub struct WorkingMemory {
     /// until re-pinned: her view retires each one's notice instead of showing an ended
     /// condition until its next turnover. Bounded by the pin keys in use (a handful).
     ended_pins: Mutex<Vec<String>>,
-    /// The card the restored checkpoint said her hands were rooted at, until her first
-    /// held-card turn reads the board and either confirms the hold or tells her it is
-    /// gone (`[claim]`). Set by `restore`, taken once by the turn; `None` otherwise.
-    restored_acting_card: Mutex<Option<uuid::Uuid>>,
+    /// What her restored checkpoint believed about the card she was working and what the board
+    /// has said since (`claim_belief`).
+    claim_belief: Mutex<claim_belief::ClaimBelief>,
     /// This mind's live served context window, in tokens — the source of every re-injection
     /// bound below. `0` = not yet known (cold boot / mid-relaunch), which means NO clipping:
     /// the deliberation guard still trims the assembled prompt to the real `n_ctx`, so an
@@ -336,7 +335,7 @@ pub enum WmKind {
 /// EXCLUDES engrams (already durable in sqlite) and dispatched handles (the
 /// checkpoint cannot establish whether their operations are still in flight).
 /// What the BOARD says became of a card her checkpoint believed she held — the input to
-/// [`WorkingMemory::note_claim_gone`], decided by the caller from the holder projection
+/// [`WorkingMemory::board_answered`], decided by the caller from the holder projection
 /// (`card_holder`), never from an owner field alone (Astra on #4315: an expired claim
 /// still names its last holder, so `owner` is history, not authority; and a card the
 /// caller cannot see is UNKNOWN, not vacant).
@@ -346,6 +345,10 @@ pub enum ClaimGone {
     HeldBy { peer: uuid::Uuid, expires_at_ms: Option<u64> },
     /// The last lease (hers or anyone's) expired and nobody holds it; open to claim.
     Lapsed { expired_at_ms: Option<u64> },
+    /// Her own lease expired and, at this read, the card still carried her claim: the board renews that claim
+    /// for its owner in any state short of Merged or Closed (airc's owner-resume rule, card 4fee35cf).
+    /// Eligible to renew when read; not a renewal, and not a card she holds.
+    LapsedHers { expired_at_ms: Option<u64>, state: &'static str },
     /// The card left the claimable states (Review / Merged / Closed) — its life advanced.
     MovedOn { state: &'static str },
     /// No board she stands in shows the card; nothing may be inferred.
@@ -437,12 +440,6 @@ pub struct VolatileSnapshot {
     /// no longer decodable (`derived::or_empty`), starts a new view at her first act there.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "derived::or_empty")]
     pub(crate) context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
-    /// The one view a checkpoint from before activities held. It is never bound to an activity:
-    /// nothing in it proves which activity owned it, and it can mix rooms, private speech included
-    /// (Codex on the Focus cut). It is read only to say it was dropped; each activity's view
-    /// starts cold, while her thoughts, acts and entries (her history) restore whole.
-    #[serde(default, skip_serializing, rename = "context_view", deserialize_with = "derived::or_none")]
-    pub(crate) legacy_view: Option<ContextView>,
     /// Each retained receipt's per-call dependencies ([`WorkingMemory`]'s `receipt_children`),
     /// so a restart keeps what a restored receipt points at reachable. Empty on snapshots
     /// written before this field.
@@ -658,6 +655,8 @@ pub mod act_times;
 pub mod held_tools;
 mod collapsed_receipt;
 pub(crate) use collapsed_receipt::CollapsedReceipt;
+mod claim_belief;
+pub use claim_belief::{BoardSays, ClaimSaid};
 mod continuity;
 mod ledger;
 mod perception;

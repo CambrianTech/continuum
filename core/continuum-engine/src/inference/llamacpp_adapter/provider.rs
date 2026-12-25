@@ -119,6 +119,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
             tail_tools: None,
             view_messages: None,
             settled_messages: None,
+            shown: None,
+            fresh: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
@@ -127,6 +129,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             room_id: None,
             purpose: Some("warmup".to_string()),
             persona_id: None,
+            external: None,
             turn_bound: None,
         };
         // A warm-up decode states no think term: the model's own default, as it always ran.
@@ -441,7 +444,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
-        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref()).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
+        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref(), request.external).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the
@@ -595,6 +598,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         };
         let parse = if rendered { super::tail_calls::Parse::Read(super::tail_calls::Calls::of(&request, tool_calls.as_deref())) } else { super::tail_calls::Parse::Unrendered };
         let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
+        // a caller owed a call that never came is told so: never a finished turn, never a call written for her
+        crate::inference::native_tool_calls::paid(tool_calls.as_deref(), end, &request)?;
         let tail = super::tail_calls::TailCalls::of(&request, mentions, parse, tool_calls.as_deref());
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());

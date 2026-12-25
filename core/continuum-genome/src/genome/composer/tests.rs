@@ -57,15 +57,15 @@ fn scale(sel: &Selection, name: &str) -> f64 {
 
 // what this catches (the M5, 2026-11-29 17:39:05, Cormac's ask): the embedder failed (its VRAM
 // lease refused) and returned an empty vector; read as a perception, every gene ran unrouted at
-// 1.0, a new signature, and her whole context re-prefilled. An empty embedding is no perception:
+// 1.0, a new signature, and her whole context re-prefilled. A failed embedding is no perception:
 // she keeps her held genes bit-identical, changed=false.
 #[test]
 fn a_failed_embedding_keeps_her_held_genes_bit_identical() {
     let near = signature([1.0, 0.0, 0.0], Some(0.5));
     let far = signature([0.0, 1.0, 0.0], Some(0.5));
     let previous = [ran("near", 0.73), ran("far", 0.27)];
-    let need = perceived(Uuid::nil(), SPACE, &[], None);
-    assert!(need.is_none(), "an empty embedding is no perception");
+    let need = perceived(Uuid::nil(), SPACE, None, None);
+    assert!(need.is_none(), "a failed embedding is no perception");
     let candidates: Vec<Candidate<'_>> =
         [("near", Some(&near)), ("far", Some(&far))].iter().map(|(n, s)| Candidate { gene: gene(n), signature: *s }).collect();
     let sel = select(need.as_ref(), &candidates, candidates.len(), &held(&previous));

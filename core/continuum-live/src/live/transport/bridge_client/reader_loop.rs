@@ -1,23 +1,26 @@
 use super::*;
 
-pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>) {
+pub(super) fn reader_loop(
+    mut stream: UnixStream,
+    connection: &Arc<Connection>,
+) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
 
     // Audio processing state per speaker (call_id + speaker_id → VAD state)
     let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
-    let mut in_channels: HashMap<u16, InMediaBinding> = HashMap::new();
+    let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::clone(connection), regions: crate::media::frame_block::node };
 
     loop {
         let n = match stream.read(&mut buf) {
-            Ok(0) => {
-                clog_warn!("🌉 Bridge disconnected");
-                break;
-            }
-            Ok(n) => n,
-            Err(e) => {
-                clog_warn!("🌉 Bridge read error: {}", e);
+            Ok(n) if n > 0 => n,
+            ended => {
+                let why = match ended {
+                    Err(cause) => cause.to_string(),
+                    Ok(_) => "the bridge closed it".to_string(),
+                };
+                clog_warn!("🌉 Bridge connection ended: {why}");
                 break;
             }
         };
@@ -39,16 +42,21 @@ pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64
             if let Some((kind, channel, payload)) =
                 continuum_bridge_protocol::parse_media_frame(&data[4..4 + frame_len])
             {
-                match in_channels.get_mut(&channel) {
-                    Some(binding) if binding.kind != kind => {
+                match tracks.bound.get_mut(&channel) {
+                    Some(track) if !takes(track.binding.kind, kind) => {
                         clog_warn!(
                             "🌉 media frame kind {:?} ≠ bound {:?} on ch {} — dropped",
                             kind,
-                            binding.kind,
+                            track.binding.kind,
                             channel
                         );
                     }
-                    Some(binding) => match kind {
+                    Some(PublishedTrack {
+                        binding,
+                        track_sid,
+                        call,
+                        block,
+                    }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
                             let samples: Vec<i16> = payload
@@ -76,24 +84,67 @@ pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64
                                 );
                             }
                         }
-                        continuum_bridge_protocol::MediaKind::VideoJpeg => {
-                            if let Some((_w, _h, jpeg)) =
-                                continuum_bridge_protocol::parse_video_payload(payload)
-                            {
-                                crate::media::perception_ingest::try_enqueue(
+                        // The header names planes already in the track's mapped block: nothing is copied
+                        // or decoded here. A header this build cannot read, or one whose planes are not
+                        // inside the block, is refused by name and counted, never shown as a frame.
+                        continuum_bridge_protocol::MediaKind::VideoBlock => {
+                            let received = std::time::Instant::now();
+                            let admitted = block
+                                .as_ref()
+                                .ok_or_else(|| "the track announced no block".to_string())
+                                .and_then(|reader| {
+                                    let frame = continuum_frame_block::header::parse_frame(channel, payload)
+                                        .map_err(|refused| refused.to_string())?;
+                                    reader
+                                        .admit(frame, arrival(received))
+                                        .map_err(|refused| refused.to_string())
+                                });
+                            match admitted {
+                                Ok(lease) => crate::media::perception_ingest::try_enqueue(
                                     crate::media::perception_ingest::IngestFrame {
                                         received_at_ms: EpochMs::now().millis(),
-                                        call_id: binding.call_id.to_string(),
-                                        speaker_id: binding.speaker_id.to_string(),
-                                        jpeg: jpeg.to_vec(),
-                                        mime: "image/jpeg".to_string(),
+                                        received,
+                                        call_id: *call,
+                                        track_sid: track_sid.clone(),
+                                        speaker_id: binding.speaker_id.clone(),
+                                        update: crate::media::perception_ingest::VideoUpdate::Planes(lease),
                                     },
+                                ),
+                                Err(why) => continuum_base::probe!(
+                                    class = "live.frame_block.refused",
+                                    channel = u64::from(channel),
+                                    track_sid = track_sid.as_ref(),
+                                    why = why.as_str(),
+                                    "a video frame's header was refused"
+                                ),
+                            }
+                        }
+                        // The note names an entry already in the publication's luma ring: indexed, never read
+                        // or copied here.
+                        continuum_bridge_protocol::MediaKind::VideoLuma => {
+                            let noted = continuum_frame_block::header::parse_luma_note(channel, payload).map(|note| {
+                                block.as_ref().is_some_and(|block| {
+                                    crate::media::luma_ring::rings().note(
+                                        &crate::media::luma_ring::Publication { call: *call, track: track_sid.clone() },
+                                        block.opening(),
+                                        note,
+                                    )
+                                })
+                            });
+                            if !matches!(noted, Ok(true)) {
+                                continuum_base::probe!(
+                                    class = "live.luma_ring.note_dropped",
+                                    channel = u64::from(channel),
+                                    track_sid = track_sid.as_ref(),
+                                    unreadable = noted.is_err(),
+                                    "a luma note was dropped: unreadable, or its publication has no ring mapped"
                                 );
                             }
                         }
-                        continuum_bridge_protocol::MediaKind::VideoRgba => {
-                            clog_warn!("🌉 VideoRgba is outbound-only — dropped (ch {channel})");
-                        }
+                        continuum_bridge_protocol::MediaKind::VideoRgba
+                        | continuum_bridge_protocol::MediaKind::VideoBlockRelease
+                        | continuum_bridge_protocol::MediaKind::VideoBlockMapped
+                        | continuum_bridge_protocol::MediaKind::VideoLumaMapped => {} // never reached: `takes` refused them above
                     },
                     None => {
                         clog_warn!("🌉 media frame on unbound in-channel {channel} — dropped");
@@ -110,7 +161,7 @@ pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64
 
             // Try as BridgeResponse first (has request_id)
             if let Ok(response) = serde_json::from_slice::<BridgeResponse>(json_bytes) {
-                let mut map = pending.lock();
+                let mut map = connection.pending.lock();
                 if let Some(req) = map.remove(&response.request_id) {
                     let mut resp = req.response.lock();
                     *resp = Some(response);
@@ -121,7 +172,7 @@ pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64
 
             // Try as BridgeEvent (pushed from bridge)
             if let Ok(event) = serde_json::from_slice::<BridgeEvent>(json_bytes) {
-                handle_bridge_event(event, binary, &mut audio_processors, &mut in_channels);
+                handle_bridge_event(event, binary, &mut audio_processors, &mut tracks);
             }
         }
     }
@@ -142,6 +193,171 @@ pub struct HumanAudioChunk {
 /// first frame instead of silently eating speech.
 pub(super) static HUMAN_AUDIO_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<HumanAudioChunk>> =
     std::sync::OnceLock::new();
+
+/// The inbound channels the bridge has bound on one connection, and that connection: what the bridge is owed
+/// for them goes back on the connection they were announced on, never on a later one.
+struct Tracks {
+    bound: HashMap<u16, PublishedTrack>,
+    owed: Arc<Connection>,
+    /// Where a mapped block's memory is claimed.
+    regions: crate::media::frame_block::Node,
+}
+
+/// Whether a channel bound to `bound` takes a frame of `kind`: its own kind, and a video channel also the notes
+/// of its luma ring. A kind the core only sends is taken by no channel.
+fn takes(bound: continuum_bridge_protocol::MediaKind, kind: continuum_bridge_protocol::MediaKind) -> bool {
+    use continuum_bridge_protocol::MediaKind::{AudioPcm, VideoBlock, VideoLuma};
+    matches!((bound, kind), (AudioPcm, AudioPcm) | (VideoBlock, VideoBlock | VideoLuma))
+}
+
+/// Why an announced luma ring is not read.
+#[derive(Debug, thiserror::Error)]
+enum LumaUnread {
+    #[error("the channel is not a video channel with a mapped block")]
+    NoVideoBlock,
+    #[error("the ring has a zero dimension or no slots")]
+    Empty,
+    #[error(transparent)]
+    Unheld(#[from] crate::media::frame_block::Unheld),
+}
+
+impl Tracks {
+    /// Map the luma ring announced for a bound video channel and index it, and tell the bridge the outcome.
+    /// The answer is sent for every announcement, like a block's: the bridge keeps the file's name until then.
+    fn open_luma(&self, channel: u16, ring: continuum_bridge_protocol::LumaRing) -> Result<(), LumaUnread> {
+        use continuum_frame_block::luma::AnnouncedLuma;
+        use std::num::NonZeroU16;
+        let (source, generation) =
+            (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(ring.generation));
+        let regions = self.regions;
+        // The ring is opened by its track's one identity, the opening of the track's frame block. A channel that
+        // mapped no block has none, and the bridge makes a ring only beside a block.
+        let track = self
+            .bound
+            .get(&channel)
+            .filter(|track| track.binding.kind == continuum_bridge_protocol::MediaKind::VideoBlock)
+            .and_then(|track| Some((track, track.block.as_ref()?.opening())));
+        let opened = match (track, NonZeroU16::new(ring.width), NonZeroU16::new(ring.height), NonZeroU16::new(ring.slots)) {
+            (None, ..) => Err(LumaUnread::NoVideoBlock),
+            (Some((track, opened_by)), Some(width), Some(height), Some(slots)) => regions()
+                .map_err(crate::media::frame_block::Unheld::Node)
+                .and_then(|regions| {
+                    let announced = AnnouncedLuma { path: ring.path.into(), source, generation, geometry: continuum_frame::LumaGeometry { width, height, slots } };
+                    crate::media::frame_block::open_luma(regions.as_ref(), &announced)
+                })
+            .map(|reader| {
+                crate::media::luma_ring::rings().open(
+                    crate::media::luma_ring::Publication { call: track.call, track: track.track_sid.clone() },
+                    crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second, opened_by },
+                );
+            })
+            .map_err(LumaUnread::Unheld),
+            (Some(_), ..) => Err(LumaUnread::Empty),
+        };
+        let mut answer = Vec::new();
+        continuum_frame_block::header::encode_mapped_into(
+            &mut answer,
+            continuum_frame_block::Mapped { source, generation, mapped: opened.is_ok() },
+        );
+        self.owed.queue.owe(MediaFrame::new(
+            continuum_bridge_protocol::MediaKind::VideoLumaMapped,
+            channel,
+            None,
+            answer,
+            "luma-ring-mapped",
+        ));
+        opened
+    }
+
+    /// Map the block a video track announced, if its binding is `wanted`, and tell the bridge the outcome.
+    /// The answer is sent for every announcement: the bridge keeps the file's name until it has one.
+    /// `Ok(None)` is a binding that was not wanted; an error is a block that could not be mapped.
+    ///
+    /// A frame's last holder gives it back from wherever it drops; that only enqueues.
+    fn answer(
+        &self,
+        channel: u16,
+        announced: continuum_bridge_protocol::MappedBlock,
+        wanted: bool,
+    ) -> Result<Option<crate::media::frame_block::Reader>, crate::media::frame_block::Unheld> {
+        let (source, generation) =
+            (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(announced.generation));
+        let opened = if wanted {
+            let owed = Arc::clone(&self.owed);
+            crate::media::frame_block::open(
+                (self.regions)()?.as_ref(),
+                continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
+                move |release| {
+                    let mut payload = Vec::new();
+                    continuum_frame_block::header::encode_release_into(&mut payload, release);
+                    owed.queue.owe(MediaFrame::new(
+                            continuum_bridge_protocol::MediaKind::VideoBlockRelease,
+                            channel,
+                            None,
+                            payload,
+                            "frame-release",
+                    ));
+                },
+            )
+            .map(Some)
+        } else {
+            Ok(None)
+        };
+        let mut answer = Vec::new();
+        continuum_frame_block::header::encode_mapped_into(
+            &mut answer,
+            continuum_frame_block::Mapped { source, generation, mapped: matches!(opened, Ok(Some(_))) },
+        );
+        self.owed.queue.owe(MediaFrame::new(
+                continuum_bridge_protocol::MediaKind::VideoBlockMapped,
+                channel,
+                None,
+                answer,
+                "frame-block-mapped",
+        ));
+        opened
+    }
+}
+
+/// When a frame reached this node, on this process's monotonic clock.
+fn arrival(received: std::time::Instant) -> continuum_frame::ArrivalTime {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = received.saturating_duration_since(*START.get_or_init(std::time::Instant::now));
+    continuum_frame::ArrivalTime(since.as_micros() as u64) // 2^64 us is 584,000 years of uptime
+}
+
+// Loss of the transport tears down every binding through this same path.
+struct PublishedTrack {
+    call: uuid::Uuid,
+    track_sid: std::sync::Arc<str>,
+    binding: InMediaBinding,
+    /// A video track's mapped block. Leases keep it mapped after the track is gone. Its opening is the track's
+    /// one identity: the track's luma ring (`media::luma_ring`) is opened by it, and its close names it.
+    block: Option<crate::media::frame_block::Reader>,
+}
+
+impl Drop for PublishedTrack {
+    /// A track that mapped a block closes once, by the opening it made: its luma ring here, and through
+    /// perception what viewers still show of it. A track can close after the publication's next track opened
+    /// (a replaced forwarder, an old connection unwinding): that close ends nothing of the next one's, and
+    /// perception, handed what it did to the ring, is the one that says so. A track that mapped no block
+    /// showed nothing and opened no ring: it has nothing to close.
+    fn drop(&mut self) {
+        let Some(block) = &self.block else { return };
+        use crate::media::perception_ingest::{try_enqueue, IngestFrame, TrackClosed, VideoUpdate};
+        let opening = block.opening();
+        let of = crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() };
+        let luma = crate::media::luma_ring::rings().close(&of, opening);
+        try_enqueue(IngestFrame {
+            received: std::time::Instant::now(),
+            call_id: self.call,
+            track_sid: of.track,
+            speaker_id: self.binding.speaker_id.clone(),
+            received_at_ms: EpochMs::now().millis(),
+            update: VideoUpdate::Closed(TrackClosed { opening, luma }),
+        });
+    }
+}
 
 /// Install the channel the bridge reader forwards human audio through.
 pub fn install_human_audio_forwarder(tx: tokio::sync::mpsc::Sender<HumanAudioChunk>) {
@@ -172,22 +388,61 @@ impl AudioProcessor {
 }
 
 /// Handle a pushed event from the bridge.
-pub(super) fn handle_bridge_event(
+fn handle_bridge_event(
     event: BridgeEvent,
     binary: Option<&[u8]>,
     processors: &mut HashMap<String, AudioProcessor>,
-    in_channels: &mut HashMap<u16, InMediaBinding>,
+    tracks: &mut Tracks,
 ) {
     match event {
+        BridgeEvent::MediaChannelClosed { channel } => {
+            tracks.bound.remove(&channel);
+        }
+        BridgeEvent::LumaRingOpened { channel, ring } => {
+            if let Err(why) = tracks.open_luma(channel, ring) {
+                continuum_base::probe!(
+                    class = "live.luma_ring.rejected",
+                    channel = u64::from(channel),
+                    why = why.to_string().as_str(),
+                    "a luma ring was not mapped; the bridge was told so"
+                );
+            }
+        }
         BridgeEvent::MediaChannelOpened {
             channel,
             kind,
             call_id,
             speaker_id,
             speaker_name,
-            track_sid: _,
+            track_sid,
+            block,
         } => {
-            // Identity binds ONCE per (speaker, kind); every subsequent frame
+            // One owner of a block's answer: every announcement that carries a block is answered, mapped or
+            // not, whatever else is wrong with the binding, so the bridge never keeps a file nobody will read.
+            let call = uuid::Uuid::parse_str(&call_id);
+            let block = match block {
+                Some(announced) => tracks.answer(channel, announced, call.is_ok()),
+                None => Ok(None),
+            };
+            let rejected = match (&call, &block) {
+                (Err(bad_call), _) => Some(bad_call.to_string()),
+                (_, Err(unmapped)) => Some(unmapped.to_string()),
+                (Ok(_), Ok(_)) => None,
+            };
+            if let Some(why) = rejected {
+                // A malformed rebind must not route bytes through the previous channel.
+                tracks.bound.remove(&channel);
+                continuum_base::probe!(
+                    class = "live.media_channel.rejected",
+                    channel = u64::from(channel),
+                    track_sid = track_sid.as_str(),
+                    why = why.as_str(),
+                    "a media channel was not bound: an invalid call id, or a frame block that could not be mapped"
+                );
+                return;
+            }
+            let (Ok(call), Ok(block)) = (call, block) else { return };
+            // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
             // here are the LAST per-speaker identity allocations on this path.
             clog_info!(
@@ -197,14 +452,19 @@ pub(super) fn handle_bridge_event(
                 speaker_name,
                 continuum_base::shown_text::shown_text(&call_id)
             );
-            in_channels.insert(
+            tracks.bound.insert(
                 channel,
-                InMediaBinding {
-                    kind,
-                    call_id: call_id.into(),
-                    speaker_id: speaker_id.into(),
-                    speaker_name: speaker_name.into(),
-                    frames: 0,
+                PublishedTrack {
+                    call,
+                    block,
+                    track_sid: track_sid.into(),
+                    binding: InMediaBinding {
+                        kind,
+                        call_id: call_id.into(),
+                        speaker_id: speaker_id.into(),
+                        speaker_name: speaker_name.into(),
+                        frames: 0,
+                    },
                 },
             );
         }
@@ -225,20 +485,16 @@ pub(super) fn handle_bridge_event(
             };
 
             let key = format!("{}:{}", call_id, speaker_id);
-            let processor = processors.entry(key).or_insert_with(|| {
-                clog_info!(
-                    "🎤 New audio processor for '{}' in call {}",
-                    speaker_name,
-                    continuum_base::shown_text::shown_text(&call_id)
-                );
-                AudioProcessor::new(call_id.clone(), speaker_id.clone(), speaker_name.clone())
-            });
+            // its first frame is logged just below
+            let processor = processors
+                .entry(key)
+                .or_insert_with(|| AudioProcessor::new(call_id.clone(), speaker_id.clone(), speaker_name.clone()));
 
             processor.frame_count += 1;
             if processor.frame_count == 1 || processor.frame_count % 3000 == 0 {
-                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max();
                 clog_info!(
-                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={}",
+                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={:?}",
                     processor.frame_count,
                     processor.speaker_name,
                     samples.len(),
@@ -300,69 +556,39 @@ pub(super) fn handle_bridge_event(
             let key = format!("{}:{}", call_id, identity);
             processors.remove(&key);
         }
-        BridgeEvent::ListenerReady { call_id } => {
-            clog_info!(
-                "🎤 Bridge: STT listener ready for call {}",
-                continuum_base::shown_text::shown_text(&call_id)
-            );
+        BridgeEvent::ListenerReady { call_id, join } => {
+            tracks.owed.rooms.lock().ready(&call_id, join);
+            // Said for a ready too: a call that ended while its join was on its way is owed a leave.
+            tracks.owed.changed.say();
         }
-        BridgeEvent::RoomDisconnected { call_id, reason } => {
+        BridgeEvent::RoomDisconnected {
+            call_id,
+            join,
+            end,
+            reason,
+        } => {
             clog_warn!(
-                "🌉 Bridge: room disconnected for call {}: {}",
+                "🌉 Bridge: room {:?} for call {}: {}",
+                end,
                 continuum_base::shown_text::shown_text(&call_id),
                 reason
             );
-            // Clean up all processors for this call
-            processors.retain(|k, _| !k.starts_with(&format!("{}:", call_id)));
-        }
-        BridgeEvent::VideoFrame {
-            call_id,
-            speaker_id,
-            speaker_name,
-            width,
-            height,
-        } => {
-            if let Some(jpeg) = binary {
-                #[cfg(feature = "livekit-webrtc")]
-                {
-                    // When livekit-webrtc is enabled, VideoFrameCapture uses LiveKit directly.
-                    // The bridge path is for when livekit-webrtc is disabled. Mark the
-                    // bridge-path bindings as used so this cfg doesn't emit unused-variable
-                    // warnings (which also trip a rustc 1.94 annotate-snippets render ICE here).
-                    let _ = (&call_id, &speaker_id, &speaker_name, &width, &height, &jpeg);
-                }
-                #[cfg(not(feature = "livekit-webrtc"))]
-                {
-                    static FRAME_COUNT: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(0);
-                    let count = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
-                    if count == 0 || count % 60 == 0 {
-                        clog_info!(
-                            "👁 Video frame #{} from '{}': {}x{} ({}KB JPEG)",
-                            count,
-                            speaker_name,
-                            width,
-                            height,
-                            jpeg.len() / 1024
-                        );
-                    }
-                    // #192: hand the already-encoded frame to perception ingest — a
-                    // NON-BLOCKING post from this reader thread (no reactor here) onto
-                    // the drain's mpsc; a tokio task fans it out to each persona-viewer's
-                    // PerceptionBuffer. Drops silently until the drain is installed. This
-                    // is a COPY the bridge already made — the human display plane (the
-                    // LiveKit video track) is never touched, and perception samples it at
-                    // ~2 Hz regardless of the frame rate ([[perceive-the-room-as-it-is-now]]).
-                    crate::media::perception_ingest::try_enqueue(
-                        crate::media::perception_ingest::IngestFrame {
-                            received_at_ms: EpochMs::now().millis(),
-                            call_id,
-                            speaker_id,
-                            jpeg: jpeg.to_vec(),
-                            mime: "image/jpeg".to_string(),
-                        },
+            // The end of an earlier room of this call, said after its next one was ready, ends nothing here:
+            // the call's processors are hearing the room it has now.
+            let ended_its_room = tracks.owed.rooms.lock().ended(&call_id, join, end);
+            if ended_its_room {
+                // Clean up all processors for this call
+                processors.retain(|k, _| !k.starts_with(&format!("{}:", call_id)));
+                if matches!(end, RoomEnd::Replaced | RoomEnd::Ended) {
+                    continuum_base::probe!(
+                        class = "live.rooms.over",
+                        call = call_id.as_str(),
+                        end = ?end,
+                        reason = reason.as_str(),
+                        "a listener room ended in a way joining again does not answer: asked for again when its session is registered again"
                     );
                 }
+                tracks.owed.changed.say();
             }
         }
         BridgeEvent::AgentConnected {
@@ -412,4 +638,91 @@ pub(super) fn calculate_rms_weights(samples: &[i16], sample_rate: u32, window_ms
             (rms / 4000.0).min(1.0) as f32
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_bridge_protocol::{MappedBlock, MediaKind};
+
+    /// The reader's state over `connection`, its blocks claimed from pages of RAM.
+    fn reading(connection: Arc<Connection>) -> Tracks {
+        Tracks { bound: HashMap::new(), owed: connection, regions: || Ok(Box::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) }
+    }
+
+    /// Announce a video track with `block` under `call_id` and return what the bridge is told, and whether the
+    /// channel was bound.
+    fn announce(call_id: &str, block: MappedBlock) -> (Vec<continuum_frame_block::Mapped>, bool) {
+        let (connection, sent) = Connection::unconnected();
+        let mut tracks = reading(connection);
+        handle_bridge_event(
+            BridgeEvent::MediaChannelOpened {
+                channel: 7,
+                kind: MediaKind::VideoBlock,
+                call_id: call_id.into(),
+                speaker_id: "human".into(),
+                speaker_name: "Human".into(),
+                track_sid: "camera".into(),
+                block: Some(block),
+            },
+            None,
+            &mut HashMap::new(),
+            &mut tracks,
+        );
+        let answers = sent
+            .drain()
+            .into_iter()
+            .filter(|frame| frame.header[5] == MediaKind::VideoBlockMapped as u8)
+            .map(|frame| continuum_frame_block::header::parse_mapped(7, &frame.payload).unwrap())
+            .collect();
+        (answers, tracks.bound.contains_key(&7))
+    }
+
+    // what this catches: the bridge keeping a block's file because the core never answered (Codex's review of
+    // #6560: the invalid-call return skipped the answer). Every announcement that carries a block gets exactly
+    // one answer naming its generation: yes when it was mapped and bound, no for a file that is not there and
+    // no for a binding refused for another reason.
+    #[test]
+    fn every_announced_block_is_answered_mapped_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("camera.frames");
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, generation: 3 };
+        let call = uuid::Uuid::from_u128(9).to_string();
+        let answer = |mapped| {
+            vec![continuum_frame_block::Mapped {
+                source: continuum_frame::SourceId(7),
+                generation: continuum_frame::Generation(3),
+                mapped,
+            }]
+        };
+
+        assert_eq!(announce(&call, block(&path)), (answer(true), true));
+        assert_eq!(announce(&call, block(&dir.path().join("gone.frames"))), (answer(false), false));
+        assert_eq!(announce("not a call", block(&path)), (answer(false), false));
+    }
+
+    // what this catches: the bridge's own word about a listener room not reaching what it is owed (a room it
+    // lost stays marked as held and is never asked for again), or reaching it with nobody told (asked for
+    // only at the next change of something else).
+    #[test]
+    fn what_a_bridge_says_of_a_listener_room_changes_what_it_is_owed_and_is_said() {
+        let (connection, _sent) = Connection::unconnected();
+        let said = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&said);
+        let counted = move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        };
+        connection.changed.hear(counted).unwrap();
+        let mut tracks = reading(Arc::clone(&connection));
+        let mut hear = |event| handle_bridge_event(event, None, &mut HashMap::new(), &mut tracks);
+        let wanted: std::collections::HashSet<String> = ["call".to_string()].into();
+
+        let join = continuum_bridge_protocol::ListenerJoin(1);
+        hear(BridgeEvent::ListenerReady { call_id: "call".into(), join });
+        assert_eq!(connection.rooms.lock().owed(&wanted), vec![]);
+        hear(BridgeEvent::RoomDisconnected { call_id: "call".into(), join, end: RoomEnd::Lost, reason: "UnknownReason".into() });
+        assert_eq!(connection.rooms.lock().owed(&wanted), vec![Step::Join("call".into())]);
+        assert_eq!(said.load(Ordering::Relaxed), 2);
+    }
 }

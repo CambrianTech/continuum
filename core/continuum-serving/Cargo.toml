@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[[bin]]
+name = "window-replay"
+path = "src/bin/window_replay/main.rs"
+
 [dependencies]
 continuum-kernel = { workspace = true }
 continuum-base = { workspace = true }
@@ -11,7 +15,7 @@ continuum-host = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-mind = { workspace = true }
 continuum-dreaming = { workspace = true }
-serving-replay = { path = "../serving-replay" } # serving/replay: the synthetic minds it drives through the node's engine
+serving-replay = { workspace = true } # serving/replay: the synthetic minds it drives through the node's engine
 continuum-capture = { workspace = true } # window-replay: each mind's captured calls and the terms they ran under
 continuum-vitals = { workspace = true } # window-replay: the one account judges the live window and the replay's
 continuum-sage = { workspace = true } # window-replay: the account runs as a node part, as in the core
@@ -45,11 +49,6 @@ tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 axum = { workspace = true }
 
-[[bin]]
-name = "window-replay"
-path = "src/bin/window_replay/main.rs"
-
 [features]
 default = []
-metal = ["continuum-engine/metal", "continuum-mind/metal", "continuum-dreaming/metal"]
 test-fixtures = ["continuum-kernel/test-fixtures", "continuum-engine/test-fixtures", "continuum-mind/test-fixtures", "continuum-dreaming/test-fixtures", "dep:tempfile"]

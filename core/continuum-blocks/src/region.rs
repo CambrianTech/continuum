@@ -66,6 +66,26 @@ pub struct Region {
 pub trait Regions: Send + Sync {
     /// A region of at least `bytes`, aligned at least to a page.
     fn region(&self, bytes: usize) -> Result<Region, RegionRefusal>;
+    /// The region over `mapping`, a file another holder made and announced (a producer's frame block): its
+    /// memory is claimed here like any region's, for as long as the region lives; its bytes on the drive are
+    /// its maker's. Refused with `NoRoom` when the node has no memory for it, and then nothing stays mapped.
+    fn opened(&self, mapping: MappedRegion) -> Result<Region, RegionRefusal>;
+    /// A claim of `bytes` on this node's memory tier with no host bytes behind it, for memory a device adapter
+    /// allocates itself ([`crate::Hold`]). Asked before the allocation: `NoRoom` means nothing was allocated
+    /// and nothing is held. `Empty` for zero bytes.
+    fn held(&self, bytes: usize) -> Result<crate::Hold, RegionRefusal>;
+}
+
+// SAFETY: a region's memory is at one address and of one length from the day it is made until it drops
+// (a demotion drops pages, never the mapping), and both backings are readable for that length.
+unsafe impl continuum_host::mapped_region::Mapping for Region {
+    fn base(&self) -> NonNull<u8> {
+        self.as_ptr()
+    }
+
+    fn mapped_len(&self) -> usize {
+        self.len()
+    }
 }
 
 // SAFETY: a region owns plain memory with no thread-bound state; access is ordered by `&`/`&mut`.
@@ -100,6 +120,11 @@ impl Region {
             return Err(RegionRefusal::Empty);
         }
         Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: None })
+    }
+
+    /// `mapping`, a file another holder made, resident in `tier`. Its claim is the caller's to add.
+    pub fn opened(tier: TierKind, mapping: MappedRegion) -> Self {
+        Self { tier, backing: Backing::Mapped(mapping), claim: None }
     }
 
     /// Reserve `to` on its claim before its bytes move there (a region with no claim has nothing to reserve).
@@ -171,21 +196,18 @@ impl Region {
 
     /// Its bytes `at..at + len`, borrowed alone: readers of disjoint runs never alias a run being written.
     pub(crate) fn run(&self, at: usize, len: usize) -> &[u8] {
-        assert!(at + len <= self.len(), "a run inside its region");
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.len()), "a run inside its region");
         // SAFETY: in bounds (asserted); the run is initialized; only this run is borrowed, and a run is written only
-        // by `write_run` before any extent over it exists.
+        // through a slab's reservation, before any extent over it exists.
         unsafe { std::slice::from_raw_parts(self.as_ptr().as_ptr().add(at), len) }
     }
 
-    /// Write `bytes` at `at`, through a shared borrow of the region.
-    ///
-    /// # Safety
-    /// The caller owns the run `at..at + bytes.len()` exclusively: it was just taken from the slab's free space and no
-    /// extent, reader or other writer touches it until this returns.
-    pub(crate) unsafe fn write_run(&self, at: usize, bytes: &[u8]) {
-        assert!(at + bytes.len() <= self.len(), "a run inside its region");
-        // SAFETY: in bounds (asserted); exclusive by the caller's contract; source and run never overlap.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.as_ptr().as_ptr().add(at), bytes.len()) }
+    /// Where the run `at..at + len` starts, for a writer that fills it in place. Reading or writing through it is
+    /// the caller's `unsafe`: the run must be the caller's alone.
+    pub(crate) fn run_ptr(&self, at: usize, len: usize) -> *mut u8 {
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.len()), "a run inside its region");
+        // SAFETY: in bounds (asserted), so the offset stays inside the region's one allocation or mapping.
+        unsafe { self.as_ptr().as_ptr().add(at) }
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {

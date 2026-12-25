@@ -26,6 +26,15 @@ fn prompt_scope(fixtures: continuum_kernel::system_resources::disk_reporters::Cl
 
 const PROMPT_SCOPE: &str = "prompt-captures";
 
+/// Where outside agents' calls live: the `external-captures` disk class, one directory per session. Its own class,
+/// never a scope of the minds' `fixtures`, so it has its own pool under pressure and no reader of a mind's captures
+/// can reach it by walking its root. A driver's own learning and replay read it; a resident's dataset never does.
+pub fn external_class() -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
+    continuum_kernel::system_resources::disk_reporters::ClassWriter::of(EXTERNAL)
+}
+
+const EXTERNAL: &str = "external-captures";
+
 /// Where decision logs live: the `decisions` disk class, one directory per decider's log. The one place it is named; the
 /// writer, its retention and every reader resolve it here.
 pub fn decision_class() -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {

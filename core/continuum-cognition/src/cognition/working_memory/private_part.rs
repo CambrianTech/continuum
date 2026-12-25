@@ -29,10 +29,6 @@ pub struct PrivatePart {
     /// apart.
     #[serde(default, deserialize_with = "super::derived::or_empty")]
     context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
-    /// A private part from before activities held one view: read only to be dropped with it
-    /// (`VolatileSnapshot::legacy_view`).
-    #[serde(default, skip_serializing, rename = "context_view", deserialize_with = "super::derived::or_none")]
-    legacy_view: Option<ContextView>,
     /// Her mind cycle's whole memory (PRIVACY-OF-THOUGHT §7 1b: its own working memory, never her live one's): sealed
     /// here with the rest of her private part, so her mind room's view comes back exactly at her next life. Unsaved, every
     /// restart began that view blank and the engine re-prefilled all of it past its head (the M5, 2026-12-06 16:21Z and
@@ -62,7 +58,6 @@ impl VolatileSnapshot {
             recent_results: take_where(&mut self.recent_results, |r| in_private(r.1)),
             last_action,
             context_views,
-            legacy_view: None,
             mind: None,
         };
         (!part.is_empty()).then_some(part)
@@ -90,9 +85,6 @@ impl VolatileSnapshot {
             self.last_action = Some(last);
         }
         self.context_views.extend(part.context_views);
-        if part.legacy_view.is_some() {
-            self.legacy_view = part.legacy_view;
-        }
     }
 }
 

@@ -43,8 +43,10 @@ impl<T: Block> View<T> {
     /// held: it is in her stream already, so nothing may rewind past it ([`View::sent`]). It is her newest turn.
     pub fn generated(&mut self, id: SourceId, element: ElementId, text: T, visibility: Visibility, written_under: u64) {
         let generation = id.key().to_owned();
-        self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level: Level::Full, text, visibility });
+        // Her own turn is attributed to no feedback.
+        self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level: Level::Full, text, visibility, attribution: None });
         self.sent_events = self.epoch.events().len();
+        self.served.generated(self.epoch.events().len());
         self.generated = Some(Placed { epoch: self.epoch.id(), at: self.epoch.events().len().saturating_sub(1), element, generation, written_under });
     }
 

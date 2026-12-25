@@ -40,9 +40,4 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 default = []
-# The GPU backends are the engine's; the grid forwards them through the mind so it builds and
-# tests on its own with the same flags core takes.
-metal = ["continuum-mind/metal"]
-cuda = ["continuum-mind/cuda"]
-vulkan = ["continuum-mind/vulkan"]
 test-fixtures = ["continuum-kernel/test-fixtures", "continuum-mind/test-fixtures"]

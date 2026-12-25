@@ -121,3 +121,70 @@ fn a_move_in_progress_stalls_no_reader_and_no_free_space() {
     });
     assert_eq!(slab.placement(), Placement::Resident(TierKind::Unified));
 }
+
+// what this catches: a form written in place that reads back wrong, or a reservation given up that leaks its space
+// (a refused checkpoint take would shrink her slab at every attempt). Committed, the extent holds what was written
+// at its alignment; dropped uncommitted, the slab is whole again; a base not aligned to the form is refused.
+#[test]
+fn a_reserved_run_is_written_in_place_and_returns_its_space_when_given_up() {
+    let slab = Slab::new(5u32, host(PAGE));
+    let Ok(_lead) = slab.put(b"x", 1) else { panic!("test: one byte fits") };
+    let Ok(mut reserved) = slab.reserve(12, 4) else { panic!("test: twelve bytes fit") };
+    reserved.bytes_mut().copy_from_slice(bytemuck::cast_slice(&[7i32, 8, 9]));
+    let kept = reserved.commit();
+    assert_eq!(kept.run.at % 4, 0);
+    assert_eq!(kept.read(|bytes| bytemuck::cast_slice::<u8, i32>(bytes).to_vec()), vec![7, 8, 9]);
+    let free = slab.space.lock().free_bytes();
+    let Ok(given_up) = slab.reserve(64, 8) else { panic!("test: sixty-four bytes fit") };
+    drop(given_up);
+    assert_eq!(slab.space.lock().free_bytes(), free);
+    assert_eq!(slab.reserve(0, 1).err(), Some(SlabRefusal::Empty));
+    assert_eq!(slab.reserve(8, 1 << 62).err(), Some(SlabRefusal::Misaligned { align: 1 << 62 })); // no base is a multiple of 2^62
+}
+
+// what this catches (Codex's review of c1eab39650): `reserve` takes any `usize`, and with byte zero taken a length of
+// `usize::MAX` made `start + len` wrap below the free run's end, handing out a "run" the size of the address space
+// for a writer to fill. Every sum is checked now: an impossible length or a zero alignment is refused, in debug and
+// release alike, and the slab's free space is what it was.
+#[test]
+fn a_run_no_slab_can_hold_is_refused_and_takes_nothing() {
+    let slab = Slab::new(6u32, host(PAGE));
+    let Ok(_lead) = slab.put(b"x", 1) else { panic!("test: one byte fits") };
+    let free = slab.space.lock().free_bytes();
+    for len in [usize::MAX, usize::MAX - 1, PAGE] {
+        assert_eq!(slab.reserve(len, 1).err(), Some(SlabRefusal::Full { len, free }));
+    }
+    assert_eq!(slab.reserve(8, 0).err(), Some(SlabRefusal::Misaligned { align: 0 }));
+    assert_eq!(slab.reserve(8, usize::MAX).err(), Some(SlabRefusal::Misaligned { align: usize::MAX })); // no base is its multiple
+    assert_eq!(slab.space.lock().free_bytes(), free);
+}
+
+// what this catches: a restored slab handing out a byte twice, or a form outside the file. Forms are taken back
+// exactly where a stop recorded them; an overlap, a run past the slab, an empty run and a misplaced one are each
+// refused and take nothing, and the adopted extents return their space like any other.
+#[test]
+fn a_restored_slabs_forms_are_taken_back_where_they_lie_and_never_twice() {
+    let slab = Slab::new(1u32, host(PAGE));
+    let (Ok(a), Ok(b)) = (slab.put(b"first", 1), slab.put(&[7u8; 64], 64)) else { panic!("test: two forms fit") };
+    let (a_at, b_at) = (a.place().at, b.place().at);
+    std::mem::forget((a, b)); // the stop: the bytes stay, the extents are gone with the core
+
+    let again = Slab::new(2u32, host(PAGE));
+    again.block_mut(|block| {
+        let from = slab.held.read();
+        // SAFETY: test: both regions are PAGE bytes, distinct, and no extent of `again` exists yet.
+        unsafe { std::ptr::copy_nonoverlapping(from.region().as_ptr().as_ptr(), block.region().as_ptr().as_ptr(), PAGE) };
+    });
+    let Ok(first) = again.adopt(Place { at: a_at, len: 5 }, 1) else { panic!("test: the first form is taken back") };
+    let Ok(rows) = again.adopt(Place { at: b_at, len: 64 }, 64) else { panic!("test: the second form is taken back") };
+    assert_eq!(first.read(|bytes| bytes.to_vec()), b"first");
+    assert_eq!(rows.read(|bytes| bytes.to_vec()), vec![7u8; 64]);
+    assert_eq!(again.adopt(Place { at: b_at + 32, len: 64 }, 1).err(), Some(SlabRefusal::Taken(Place { at: b_at + 32, len: 64 })));
+    assert_eq!(again.adopt(Place { at: PAGE - 8, len: 16 }, 1).err(), Some(SlabRefusal::Taken(Place { at: PAGE - 8, len: 16 })));
+    assert_eq!(again.adopt(Place { at: usize::MAX, len: 2 }, 1).err(), Some(SlabRefusal::Taken(Place { at: usize::MAX, len: 2 })));
+    assert_eq!(again.adopt(Place { at: PAGE - 64, len: 0 }, 1).err(), Some(SlabRefusal::Empty));
+    assert_eq!(again.adopt(Place { at: b_at + 1, len: 8 }, 64).err(), Some(SlabRefusal::Misaligned { align: 64 }));
+    assert_eq!(again.adopt(Place { at: PAGE - 64, len: 8 }, 0).err(), Some(SlabRefusal::Misaligned { align: 0 }));
+    drop((first, rows));
+    assert!(again.empty(), "adopted forms return their space when dropped");
+}

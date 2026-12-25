@@ -14,8 +14,11 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit_api::access_token::{AccessToken, VideoGrants};
 
-use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole, SAMPLE_RATE, SAMPLES_PER_10MS};
+use continuum_bridge_protocol::{
+    JoinRefused, ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
+};
 
+use crate::join_refused::Refusal;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -68,7 +71,10 @@ impl Agent {
             .await
             .map_err(|e| format!("Failed to connect agent: {}", e))?;
 
-        info!("🔊 Agent '{}' connected to room '{}'", persona_name, call_id);
+        info!(
+            "🔊 Agent '{}' connected to room '{}'",
+            persona_name, call_id
+        );
 
         // Create and publish audio track
         let audio_source = NativeAudioSource::new(
@@ -94,7 +100,10 @@ impl Agent {
             .map_err(|e| format!("Failed to publish audio track: {}", e))?;
 
         let audio_track_sid: String = audio_pub.sid().into();
-        info!("🔊 Audio track published: {}", &audio_track_sid[..8.min(audio_track_sid.len())]);
+        info!(
+            "🔊 Audio track published: {}",
+            &audio_track_sid[..8.min(audio_track_sid.len())]
+        );
 
         let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -139,10 +148,7 @@ impl Agent {
             Some(s) => s,
             None => {
                 // Lazily create video source on first frame
-                let new_source = NativeVideoSource::new(VideoResolution {
-                    width,
-                    height,
-                }, false);
+                let new_source = NativeVideoSource::new(VideoResolution { width, height }, false);
                 let video_track = LocalVideoTrack::create_video_track(
                     &format!("{}-avatar", self.identity),
                     RtcVideoSource::Native(new_source.clone()),
@@ -214,14 +220,16 @@ type AgentKey = (String, String);
 
 /// Manages all LiveKit agents and STT listeners.
 pub struct AgentManager {
+    pub(crate) cameras: crate::camera::Cameras,
     agents: RwLock<HashMap<AgentKey, Arc<Agent>>>,
-    listeners: RwLock<HashMap<String, Arc<Room>>>,
+    /// Each call's listener room. A room's own loop lets go of it when the room ends (`start_listener`).
+    listeners: Arc<crate::listeners::Listeners<Room>>,
     livekit_url: String,
     /// Channel to send CONTROL events back to core (JSON plane).
     audio_tx: mpsc::UnboundedSender<EventWithPayload>,
     /// Channel to send continuous MEDIA frames back to core (binary plane —
     /// identity bound once via MediaChannelOpened, then [magic][kind][ch]+payload).
-    media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
+    media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
 }
 
 /// Bridge-assigned inbound channel ids (its own send-direction namespace).
@@ -231,11 +239,13 @@ impl AgentManager {
     pub fn new(
         livekit_url: String,
         audio_tx: mpsc::UnboundedSender<EventWithPayload>,
-        media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
+        media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
+        cameras: crate::camera::Cameras,
     ) -> Self {
         Self {
+            cameras,
             agents: RwLock::new(HashMap::new()),
-            listeners: RwLock::new(HashMap::new()),
+            listeners: Arc::default(),
             livekit_url,
             audio_tx,
             media_tx,
@@ -278,7 +288,11 @@ impl AgentManager {
     pub async fn leave_all(&self, call_id: &str) {
         let keys: Vec<AgentKey> = {
             let agents = self.agents.read().await;
-            agents.keys().filter(|(c, _)| c == call_id).cloned().collect()
+            agents
+                .keys()
+                .filter(|(c, _)| c == call_id)
+                .cloned()
+                .collect()
         };
         for (c, u) in keys {
             self.leave_room(&c, &u).await;
@@ -328,107 +342,100 @@ impl AgentManager {
 
     /// Start STT listener — subscribes to human audio tracks and streams
     /// raw PCM back to core via the audio_tx channel.
-    pub async fn start_listener(&self, call_id: &str) -> Result<(), String> {
-        {
-            let listeners = self.listeners.read().await;
-            if listeners.contains_key(call_id) {
-                info!("🎤 STT listener already active for {}", &call_id[..8.min(call_id.len())]);
-                return Ok(());
-            }
+    pub async fn start_listener(&self, call_id: &str) -> Result<(), Refusal> {
+        // The core holds a call's room from `ListenerReady` to its `RoomDisconnected`, so a room already held
+        // says it again: a core that asks for a room the bridge is in has lost one of the two.
+        let ready = |join| {
+            let _ = self.audio_tx.send(EventWithPayload {
+                event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
+                    call_id: call_id.to_string(),
+                    join,
+                },
+                binary: None,
+            });
+        };
+        if self.listeners.if_held(call_id, ready).await {
+            info!(
+                "🎤 STT listener already active for {}",
+                &call_id[..8.min(call_id.len())]
+            );
+            return Ok(());
         }
 
         let listener_id = format!("stt-{}", &call_id[..8.min(call_id.len())]);
         let metadata = ParticipantMetadata::new(ParticipantRole::SttListener);
-        let token = generate_token(&listener_id, "STT", call_id, true, &metadata)?;
+        // A token that could not be made: no server is asked, and asking again makes the same one.
+        let token = generate_token(&listener_id, "STT", call_id, true, &metadata)
+            .map_err(|why| Refusal { refused: JoinRefused::Rejected, why })?;
 
-        let (room, mut room_events) = Room::connect(&self.livekit_url, &token, RoomOptions::default())
+        // One try for one command. The core holds the calls that want a room and asks again on its own clock;
+        // the SDK's retries would be a second owner of that, back to back with no wait, while every other
+        // command waits behind this one.
+        let mut options = RoomOptions::default();
+        options.join_retries = 0;
+        let patience = options.connect_timeout;
+        let (room, mut room_events) = Room::connect(&self.livekit_url, &token, options)
             .await
-            .map_err(|e| format!("Failed to connect STT listener: {}", e))?;
+            .map_err(|e| Refusal::of(&e, patience))?;
 
-        info!("🎤 STT listener connected to room '{}'", &call_id[..8.min(call_id.len())]);
+        info!(
+            "🎤 STT listener connected to room '{}'",
+            &call_id[..8.min(call_id.len())]
+        );
 
-        let room = Arc::new(room);
-        self.listeners.write().await.insert(call_id.to_string(), room.clone());
-
-        // Notify core that listener is ready
-        let _ = self.audio_tx.send(EventWithPayload {
-            event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
-                call_id: call_id.to_string(),
-            },
-            binary: None,
-        });
+        let serving = self.listeners.admit(call_id, room).await;
+        ready(serving.join);
 
         let audio_tx = self.audio_tx.clone();
-        let media_plane_tx = self.media_tx.clone();
+        let listeners = Arc::clone(&self.listeners);
         let call_id_owned = call_id.to_string();
+        let mut forwarders = Forwarders {
+            call_id: call_id.to_string(),
+            media: self.media_tx.clone(),
+            cameras: self.cameras.clone(),
+            running: Default::default(),
+        };
 
-        // Spawn event handler — subscribes to audio tracks and forwards PCM to core
+        // The room's loop: a forwarder per subscribed track, and the participants and the room's end told to core.
         tokio::spawn(async move {
+            // The SDK's reason, when it gave one: its events also just end, once this side closed the room.
+            let mut reason = None;
             while let Some(event) = room_events.recv().await {
                 match event {
-                    RoomEvent::TrackSubscribed { track, publication, participant } => {
-                        let speaker_id = participant.identity().to_string();
-                        let speaker_name = participant.name().to_string();
-                        let meta = ParticipantMetadata::from_json(&participant.metadata());
-
-                        let is_human = meta
-                            .as_ref()
-                            .map(|m| m.role == ParticipantRole::Human)
-                            .unwrap_or(true);
-
-                        match track {
-                            RemoteTrack::Audio(audio_track) => {
-                                if !is_human {
-                                    info!("🎤 Skipping non-human audio from '{}'", speaker_id);
-                                    continue;
-                                }
-
-                                let track_sid: String = publication.sid().into();
-                                info!("🎤 Subscribed to audio from '{}' ({})", speaker_name, &speaker_id[..8.min(speaker_id.len())]);
-
-                                let tx = audio_tx.clone();
-                                let mtx = media_plane_tx.clone();
-                                let cid = call_id_owned.clone();
-                                let sid = speaker_id.clone();
-                                let sname = speaker_name.clone();
-                                let tsid = track_sid.clone();
-
-                                // Spawn audio stream forwarder — reads LiveKit audio
-                                // and sends raw PCM to core for VAD/STT processing
-                                tokio::spawn(async move {
-                                    forward_audio_to_core(
-                                        audio_track, tx, mtx, cid, sid, sname, tsid,
-                                    ).await;
-                                });
-                            }
-                            RemoteTrack::Video(video_track) => {
-                                let is_visible = meta.as_ref().map(|m| {
-                                    m.role == ParticipantRole::Human || m.role == ParticipantRole::AiPersona
-                                }).unwrap_or(true);
-                                if !is_visible {
-                                    continue;
-                                }
-
-                                info!("👁 Subscribed to video from '{}' ({})", speaker_name, &speaker_id[..8.min(speaker_id.len())]);
-
-                                let tx = audio_tx.clone();
-                                let mtx = media_plane_tx.clone();
-                                let cid = call_id_owned.clone();
-                                let sid = speaker_id.clone();
-                                let sname = speaker_name.clone();
-
-                                tokio::spawn(async move {
-                                    forward_video_to_core(video_track, tx, mtx, cid, sid, sname)
-                                        .await;
-                                });
-                            }
+                    RoomEvent::TrackSubscribed {
+                        track,
+                        publication,
+                        participant,
+                    } => forwarders.start(track, &publication, &participant),
+                    RoomEvent::TrackUnsubscribed { publication, .. } => {
+                        forwarders.running.stop(&publication.sid());
+                    }
+                    // A camera turned off is a mute: the publication stays and its frames stop. Its forwarder
+                    // ends, so its channel closes and the core stops showing its last frame as now; a new one
+                    // starts when the camera is back.
+                    RoomEvent::TrackMuted {
+                        publication: TrackPublication::Remote(publication),
+                        ..
+                    } if publication.kind() == TrackKind::Video => {
+                        forwarders.running.stop(&publication.sid());
+                    }
+                    RoomEvent::TrackUnmuted {
+                        participant: Participant::Remote(participant),
+                        publication: TrackPublication::Remote(publication),
+                    } if publication.kind() == TrackKind::Video => {
+                        if let Some(track) = publication.track() {
+                            forwarders.start(track, &publication, &participant);
                         }
                     }
                     RoomEvent::ParticipantConnected(p) => {
                         let meta = ParticipantMetadata::from_json(&p.metadata());
-                        let is_visible = meta.as_ref().map(|m| {
-                            m.role == ParticipantRole::Human || m.role == ParticipantRole::AiPersona
-                        }).unwrap_or(true);
+                        let is_visible = meta
+                            .as_ref()
+                            .map(|m| {
+                                m.role == ParticipantRole::Human
+                                    || m.role == ParticipantRole::AiPersona
+                            })
+                            .unwrap_or(true);
                         if is_visible {
                             let _ = audio_tx.send(EventWithPayload {
                                 event: continuum_bridge_protocol::BridgeEvent::ParticipantJoined {
@@ -449,20 +456,27 @@ impl AgentManager {
                             binary: None,
                         });
                     }
-                    RoomEvent::Disconnected { reason } => {
-                        info!("🎤 STT listener disconnected: {:?}", reason);
-                        let _ = audio_tx.send(EventWithPayload {
-                            event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
-                                call_id: call_id_owned.clone(),
-                                reason: format!("{:?}", reason),
-                            },
-                            binary: None,
-                        });
+                    RoomEvent::Disconnected { reason: said } => {
+                        reason = Some(said);
                         break;
                     }
                     _ => {}
                 }
             }
+            // Every room joined says its end, once, whatever ended it: the core keeps a call's room until
+            // then. Let go before saying so: a StartListener the core sends on hearing it joins anew.
+            let (end, reason) = crate::room_end::ended(reason);
+            info!("🎤 STT listener out of its room: {reason}");
+            listeners.release(&call_id_owned, &serving.room).await;
+            let _ = audio_tx.send(EventWithPayload {
+                event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
+                    call_id: call_id_owned,
+                    join: serving.join,
+                    end,
+                    reason,
+                },
+                binary: None,
+            });
         });
 
         Ok(())
@@ -470,9 +484,70 @@ impl AgentManager {
 
     /// Stop STT listener for a call.
     pub async fn stop_listener(&self, call_id: &str) {
-        if let Some(room) = self.listeners.write().await.remove(call_id) {
-            info!("🎤 Stopping STT listener for {}", &call_id[..8.min(call_id.len())]);
+        if let Some(room) = self.listeners.take(call_id).await {
+            info!(
+                "🎤 Stopping STT listener for {}",
+                &call_id[..8.min(call_id.len())]
+            );
             let _ = room.close().await;
+        }
+    }
+}
+
+// =============================================================================
+// A listener room's forwarders
+// =============================================================================
+
+/// The forwarders of one listener room, and what each is started with.
+struct Forwarders {
+    call_id: String,
+    media: mpsc::UnboundedSender<crate::publication::Outbound>,
+    cameras: crate::camera::Cameras,
+    running: crate::publication::Subscriptions<TrackSid>,
+}
+
+impl Forwarders {
+    /// Start the forwarder of a subscribed track, in place of any it has: a person's audio, a person's or a
+    /// persona's video. A participant whose metadata names no role is a person in a browser.
+    fn start(
+        &mut self,
+        track: RemoteTrack,
+        publication: &RemoteTrackPublication,
+        participant: &RemoteParticipant,
+    ) {
+        let role = ParticipantMetadata::from_json(&participant.metadata()).map(|meta| meta.role);
+        let person = matches!(role, None | Some(ParticipantRole::Human));
+        let speaker_name = participant.name().to_string();
+        let sid = publication.sid();
+        let about = crate::camera::Track {
+            call_id: self.call_id.clone(),
+            speaker_id: participant.identity().to_string(),
+            speaker_name: speaker_name.clone(),
+            track_sid: sid.to_string(),
+        };
+        // The channel a forwarded track's frames and its close travel under: an id only a forwarder takes.
+        let media = self.media.clone();
+        let channel = || {
+            let id = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::publication::Channel::new(id, media)
+        };
+        match track {
+            RemoteTrack::Audio(_) if !person => {
+                info!("🎤 Skipping non-human audio from '{}'", about.speaker_id);
+            }
+            RemoteTrack::Audio(audio) => {
+                info!("🎤 Subscribed to audio from '{speaker_name}'");
+                // reads LiveKit audio and sends raw PCM to core for VAD/STT processing
+                self.running
+                    .start(sid, forward_audio_to_core(audio, channel(), about));
+            }
+            RemoteTrack::Video(_) if !(person || role == Some(ParticipantRole::AiPersona)) => {}
+            RemoteTrack::Video(video) => {
+                info!("👁 Subscribed to video from '{speaker_name}'");
+                let cameras = self.cameras.clone();
+                self.running
+                    .start(sid, crate::camera::forward(cameras, channel(), video, about));
+            }
         }
     }
 }
@@ -485,15 +560,11 @@ impl AgentManager {
 /// Core handles VAD/STT — bridge just transports bytes.
 async fn forward_audio_to_core(
     audio_track: RemoteAudioTrack,
-    tx: mpsc::UnboundedSender<EventWithPayload>,
-    media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
-    call_id: String,
-    speaker_id: String,
-    speaker_name: String,
-    track_sid: String,
+    media_tx: crate::publication::Channel,
+    track: crate::camera::Track,
 ) {
-    use livekit::webrtc::audio_stream::native::NativeAudioStream;
     use futures_util::StreamExt;
+    use livekit::webrtc::audio_stream::native::NativeAudioStream;
 
     let mut stream = NativeAudioStream::new(
         audio_track.rtc_track(),
@@ -505,18 +576,28 @@ async fn forward_audio_to_core(
     // JSON `AudioFrame` event — four identity strings, a serialize here and a
     // DOUBLE parse in core — 50×/sec/speaker. Identity now binds once; every
     // frame after is [magic][kind][channel] + raw PCM.
-    let channel = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _ = tx.send(EventWithPayload {
-        event: continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
-            channel,
-            kind: continuum_bridge_protocol::MediaKind::AudioPcm,
-            call_id,
-            speaker_id,
-            speaker_name: speaker_name.clone(),
-            track_sid,
-        },
-        binary: None,
-    });
+    let channel = media_tx.id();
+    let crate::camera::Track {
+        call_id,
+        speaker_id,
+        speaker_name,
+        track_sid,
+    } = track;
+    let open = continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
+        channel,
+        kind: continuum_bridge_protocol::MediaKind::AudioPcm,
+        block: None,
+        call_id,
+        speaker_id,
+        speaker_name: speaker_name.clone(),
+        track_sid,
+    };
+    if let Err(e) =
+        crate::publication::Outbound::control(open).and_then(|event| media_tx.send(event))
+    {
+        warn!("audio open failed: {e}");
+        return;
+    }
 
     let mut frame_count: u64 = 0;
     while let Some(frame) = stream.next().await {
@@ -526,7 +607,10 @@ async fn forward_audio_to_core(
         if frame_count == 1 {
             info!(
                 "🎤 First audio frame from '{}': {} samples, sr={} → binary ch {}",
-                speaker_name, samples.len(), frame.sample_rate, channel
+                speaker_name,
+                samples.len(),
+                frame.sample_rate,
+                channel
             );
         }
 
@@ -537,7 +621,7 @@ async fn forward_audio_to_core(
         }
 
         if media_tx
-            .send((
+            .send(crate::publication::Outbound::Payload(
                 continuum_bridge_protocol::MediaKind::AudioPcm,
                 channel,
                 pcm_bytes,
@@ -553,137 +637,6 @@ async fn forward_audio_to_core(
 }
 
 // =============================================================================
-// Video stream forwarder — LiveKit → core (JPEG snapshots)
-// =============================================================================
-
-/// Capture video frames from a LiveKit participant, convert to JPEG,
-/// and forward to core for vision processing.
-/// Rate-limited to 1 fps — AI vision doesn't need every frame.
-#[allow(clippy::too_many_arguments)]
-async fn forward_video_to_core(
-    video_track: RemoteVideoTrack,
-    tx: mpsc::UnboundedSender<EventWithPayload>,
-    media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
-    call_id: String,
-    speaker_id: String,
-    speaker_name: String,
-) {
-    use livekit::webrtc::video_stream::native::NativeVideoStream;
-    use futures_util::StreamExt;
-
-    let video_stream = NativeVideoStream::new(video_track.rtc_track());
-    let mut pinned_stream = std::pin::pin!(video_stream);
-
-    // BIND ONCE, THEN STREAM (binary plane — same concept as audio): identity
-    // rides one MediaChannelOpened; every sampled JPEG after is
-    // [magic][kind][channel][w][h] + bytes. Vision cognition samples at 1fps —
-    // 30fps HD into a mind that perceives once a second is pure waste.
-    let channel = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _ = tx.send(EventWithPayload {
-        event: continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
-            channel,
-            kind: continuum_bridge_protocol::MediaKind::VideoJpeg,
-            call_id: call_id.clone(),
-            speaker_id: speaker_id.clone(),
-            speaker_name: speaker_name.clone(),
-            track_sid: String::new(),
-        },
-        binary: None,
-    });
-
-    let min_interval = std::time::Duration::from_secs(1); // 1 fps
-    let mut last_capture = std::time::Instant::now() - min_interval;
-    let mut frame_count: u64 = 0;
-
-    loop {
-        let frame = match pinned_stream.next().await {
-            Some(f) => f,
-            None => break,
-        };
-
-        frame_count += 1;
-
-        // Rate limit
-        if last_capture.elapsed() < min_interval {
-            continue;
-        }
-
-        let width = frame.buffer.width();
-        let height = frame.buffer.height();
-        if width == 0 || height == 0 {
-            continue;
-        }
-
-        // Convert I420 → RGBA on blocking thread
-        let mtx_clone = media_tx.clone();
-
-        let i420_data = frame.buffer.to_i420();
-        let (data_y, data_u, data_v) = i420_data.data();
-        let strides = i420_data.strides();
-
-        // Copy the plane data for spawn_blocking
-        let y_plane = data_y.to_vec();
-        let u_plane = data_u.to_vec();
-        let v_plane = data_v.to_vec();
-        let stride_y = strides.0 as usize;
-        let stride_u = strides.1 as usize;
-        let stride_v = strides.2 as usize;
-
-        tokio::task::spawn_blocking(move || {
-            let w = width as usize;
-            let h = height as usize;
-
-            // I420 → RGB, written straight into the image JPEG encodes (JPEG has no alpha).
-            let mut rgb_img = image::RgbImage::new(width, height);
-            for y in 0..h {
-                for x in 0..w {
-                    let y_val = y_plane[y * stride_y + x] as f32;
-                    let u_val = u_plane[(y / 2) * stride_u + (x / 2)] as f32 - 128.0;
-                    let v_val = v_plane[(y / 2) * stride_v + (x / 2)] as f32 - 128.0;
-
-                    let r = (y_val + 1.402 * v_val).clamp(0.0, 255.0) as u8;
-                    let g = (y_val - 0.344 * u_val - 0.714 * v_val).clamp(0.0, 255.0) as u8;
-                    let b = (y_val + 1.772 * u_val).clamp(0.0, 255.0) as u8;
-
-                    rgb_img.put_pixel(x as u32, y as u32, image::Rgb([r, g, b]));
-                }
-            }
-
-            let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-            rgb_img.write_to(&mut jpeg_buf, image::ImageFormat::Jpeg).ok();
-            let jpeg = jpeg_buf.into_inner();
-
-            if jpeg.is_empty() {
-                return;
-            }
-
-            // Binary plane: [w][h] + jpeg on the bound channel — no JSON,
-            // no identity strings, no core-side double parse.
-            let mut payload = Vec::new();
-            continuum_bridge_protocol::encode_video_payload_into(
-                &mut payload,
-                width as u16,
-                height as u16,
-                &jpeg,
-            );
-            let _ = mtx_clone.send((
-                continuum_bridge_protocol::MediaKind::VideoJpeg,
-                channel,
-                payload,
-            ));
-        });
-
-        last_capture = std::time::Instant::now();
-
-        if frame_count == 1 {
-            info!("👁 First video frame from '{}': {}x{}", speaker_name, width, height);
-        }
-    }
-
-    info!("👁 Video stream ended for '{}'", speaker_name);
-}
-
-// =============================================================================
 // Helpers
 // =============================================================================
 
@@ -695,7 +648,8 @@ fn generate_token(
     metadata: &ParticipantMetadata,
 ) -> Result<String, String> {
     let api_key = std::env::var("LIVEKIT_API_KEY").unwrap_or_else(|_| DEV_API_KEY.to_string());
-    let api_secret = std::env::var("LIVEKIT_API_SECRET").unwrap_or_else(|_| DEV_API_SECRET.to_string());
+    let api_secret =
+        std::env::var("LIVEKIT_API_SECRET").unwrap_or_else(|_| DEV_API_SECRET.to_string());
     AccessToken::with_api_key(&api_key, &api_secret)
         .with_identity(identity)
         .with_name(name)
@@ -729,8 +683,10 @@ fn rgba_to_i420_into(rgba: &[u8], buffer: &mut I420Buffer, width: u32, height: u
 
             if y % 2 == 0 && x % 2 == 0 {
                 let uv_idx = (y / 2) * (w / 2) + (x / 2);
-                data_u[uv_idx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-                data_v[uv_idx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                data_u[uv_idx] =
+                    (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                data_v[uv_idx] =
+                    (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
             }
         }
     }

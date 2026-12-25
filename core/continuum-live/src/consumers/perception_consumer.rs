@@ -117,7 +117,15 @@ mod tests {
         let frames = [png(40, 40), png(41, 41), png(42, 42)];
         let total: u64 = frames.iter().map(|b| b.len() as u64).sum();
         for bytes in &frames {
-            buffer.seed_frame_for_test("s", MediaFrame::from_bytes(bytes.clone()));
+            buffer.seed_frame_for_test(
+                crate::media::VideoSource {
+                    room: uuid::Uuid::from_u128(11),
+                    call: uuid::Uuid::from_u128(12),
+                    participant: "s".into(),
+                    track: "camera".into(),
+                },
+                MediaFrame::from_bytes(bytes.clone()),
+            );
         }
         (registry, total)
     }

@@ -13,10 +13,19 @@ use continuum_engine::ai::adapter::GenerationChunk;
 use continuum_engine::ai::{ChatMessage, ContentPart, FinishReason, MessageContent, TextGenerationRequest, TextGenerationResponse};
 use serde_json::Value;
 
-/// One decoded call: the engine's request, and whether the agent wants it streamed.
+/// Capture and both response paths share the terms decoded with this request.
 pub(crate) struct Call {
     pub request: TextGenerationRequest,
     pub stream: bool,
+    pub terms: continuum_engine::ai::types::DispatchTerms,
+}
+
+impl Call {
+    fn new(request: TextGenerationRequest, stream: bool) -> Result<Self, BadRequest> {
+        request.validate_tool_choice().map_err(|reason| BadRequest(reason.to_string()))?;
+        let terms = continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault);
+        Ok(Self { request, stream, terms })
+    }
 }
 
 /// A body the format cannot read, with the reason the agent is told.

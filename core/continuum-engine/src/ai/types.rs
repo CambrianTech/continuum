@@ -192,6 +192,15 @@ pub enum ToolChoice {
     Specific { name: String },
 }
 
+/// Why the offered functions cannot satisfy this request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ToolChoiceError {
+    #[error("required tool_choice needs at least one tool")]
+    NoToolForRequired,
+    #[error("named tool_choice must match exactly one declared tool")]
+    NameNotUniquelyDeclared,
+}
+
 // ============================================================================
 // REQUEST/RESPONSE TYPES
 // ============================================================================
@@ -339,6 +348,22 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub settled_messages: Option<u32>,
+    /// What this prompt shows her for the first time, each occurrence with the messages that render it
+    /// (`continuum_context::view::Shown`): the engine maps them to tokens, so a rewound prefill tells her new tokens
+    /// from her history laid down again. `None` when the prompt has no view; an empty list is a view that shows
+    /// nothing new.
+    /// Never on the wire in either direction: no caller can supply it, and a recorded request replayed carries none,
+    /// so nothing is taught twice from a capture. An engine on another node receives none.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub shown: Option<continuum_context::view::Shown>,
+    /// Where this prompt's fresh prefill comes from, as its mind says it (`ai/fresh_provenance.rs`). Never on the
+    /// wire, as `shown`: no caller supplies it and a replayed capture carries none.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub fresh: Option<super::fresh_provenance::FreshProvenance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,
@@ -383,6 +408,13 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub persona_id: Option<String>,
+    /// The external session this call continues (DRIVER-GATEWAY.md, "G2"): set only by the gateway, in process, once
+    /// a caller presented a session it is authorized for. Never read from a wire, so no remote body can name one; and
+    /// never beside `persona_id`, which a turn of a resident's carries (the engine refuses the pair).
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub external: Option<continuum_base::external_session::ExternalKey>,
     /// The bound this turn is owed on the wire, sized from the MEASURED work: the mind's
     /// expected occupancy (the uncached prompt at the box's measured prefill rate plus
     /// her last output at its decode rate) with headroom — `inference::turn_bound`.
@@ -418,6 +450,8 @@ impl TextGenerationRequest {
             tail_tools: None,
             view_messages: None,
             settled_messages: None,
+            shown: None,
+            fresh: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
@@ -426,6 +460,7 @@ impl TextGenerationRequest {
             room_id: None,
             purpose: None,
             persona_id: None,
+            external: None,
             turn_bound: None,
         }
     }
@@ -433,6 +468,24 @@ impl TextGenerationRequest {
     /// A new generation's request: its id minted here, where it is built.
     pub fn mint(messages: Vec<ChatMessage>) -> Self {
         Self::new(RequestId::mint(), messages)
+    }
+
+    /// Explicitly text-only, even if the history or answer contains a call example.
+    pub(crate) fn tools_disabled(&self) -> bool {
+        matches!(&self.tool_choice, Some(ToolChoice::Mode(mode)) if mode == "none")
+    }
+
+    /// Check forced calls before rendering. A required call needs a tool and a name must resolve uniquely.
+    pub fn validate_tool_choice(&self) -> Result<(), ToolChoiceError> {
+        match &self.tool_choice {
+            Some(ToolChoice::Mode(mode)) if mode == "any" && self.offered_tools().next().is_none() => {
+                Err(ToolChoiceError::NoToolForRequired)
+            }
+            Some(ToolChoice::Specific { name }) if self.offered_tools().filter(|tool| tool.name == *name).count() != 1 => {
+                Err(ToolChoiceError::NameNotUniquelyDeclared)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Every tool she was offered: the head's surface, then the verbs she loaded into the tail.

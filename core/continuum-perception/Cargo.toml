@@ -26,6 +26,7 @@ scraper = { workspace = true }
 base64 = { workspace = true }  # perception/look encodes a captured frame as a data URL
 
 [dev-dependencies]
+continuum-live = { workspace = true, features = ["test-fixtures"] }
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }

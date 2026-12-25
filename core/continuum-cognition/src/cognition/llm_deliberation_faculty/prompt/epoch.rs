@@ -71,6 +71,31 @@ impl LlmDeliberationFaculty {
         })
     }
 
+    /// The cache decision `prompt` carries (`View::decided`): the messages that are served history it laid down
+    /// again, and where what arrived since begins. `None` before her view starts and when her epoch carries none.
+    pub(in super::super) fn view_decided(&self, activity: continuum_persona_engine::protocol::ActivityId, prompt: &DeliberationPromptView) -> Option<continuum_context::view::Decided> {
+        self.views.with(activity, |held| held.as_ref()?.decided(prompt.refit.view_len))
+    }
+
+    /// The feedback `prompt` shows her, placed (`View::attributed`). `None` before her view starts.
+    pub(in super::super) fn view_attributed(&self, activity: continuum_persona_engine::protocol::ActivityId, prompt: &DeliberationPromptView) -> Option<continuum_context::view::Attributed> {
+        self.views.with(activity, |held| Some(held.as_ref()?.attributed(prompt.refit.view_len)))
+    }
+
+    /// What `prompt` shows her for the first time (`View::shown`): her view's blocks the engine never served, then
+    /// her act's tail as sent. `None` before her view starts.
+    pub(in super::super) fn view_shown(&self, activity: continuum_persona_engine::protocol::ActivityId, prompt: &DeliberationPromptView) -> Option<continuum_context::view::Shown> {
+        self.views.with(activity, |held| {
+            let view = held.as_ref()?;
+            let mut shown = view.shown(prompt.refit.view_len);
+            let start = prompt.refit.grounding_at.min(prompt.messages.len());
+            for (at, (judged, exact)) in prompt.sent_tail().into_iter().enumerate() {
+                shown.tail(start + at, judged, exact);
+            }
+            Some(shown)
+        })
+    }
+
     /// Her view's sources as claims in the window's one allocation, each `view/<source>`, priced by
     /// the view's own claims ([`continuum_context::view::claims`]) at `cost`, the allocation estimate her view
     /// starts by ([`AllocationEstimate`]): floor = the source folded or collapsed, want = the source whole
@@ -184,16 +209,16 @@ impl LlmDeliberationFaculty {
         // versions it superseded, which no claim counts, so measured against its grants alone
         // it read as over with 74k of the window unallocated (Atlas, the M5, 2026-10-22).
         // What the epoch being replaced appended per act: the growth the next one reserves.
-        let (appended_per_act, view_chars, life) = self
+        let (appended_per_act, view_chars) = self
             .views
-            .with(prompt.streams.activity, |view| view.map_or((None, 0, None), |view| (view.appended_per_act(), view.chars(), view.motion().epoch_life()))); // map_or: no view yet, nothing appended or lived
+            .with(prompt.streams.activity, |view| view.map_or((None, 0), |view| (view.appended_per_act(), view.chars()))); // map_or: no view yet, nothing appended
         // One act's measured appends, priced at this view's own tokens per character.
         let next_act_tokens = appended_per_act.map(|chars| (chars as u64 * view_tokens as u64).div_ceil(view_chars.max(1) as u64) as usize);
         // An allocator that answered for the wrong number of sources refuses the turn: the held
         // view stays as state, but a prompt built on a broken contract is never sent (Codex on #5564).
         // A start is sized from the same one plan as if the reply held its whole want
         // (`ActPlan::start_room`), so a pass and the act after it start her view alike; whether
-        // this act keeps, restores or turns over is judged against what this act was granted.
+        // this act keeps or turns over is judged against what this act was granted.
         // A start funds her head's next epoch from its room only while every required floor still
         // fits beside it; else the head keeps its levels and the start keeps its room.
         let required_floors: usize = act.plan.allocations.iter().filter(|a| a.required && a.source_id.starts_with(VIEW_CLAIM)).map(|a| a.requested_floor as usize).sum();
@@ -276,25 +301,21 @@ impl LlmDeliberationFaculty {
                 }
             }
         } else {
-            // A view that fits is her cache: keep appending, or collapse what she stopped using from one cut, priced
-            // by what holding it costs against re-reading it (`epoch/cache.rs`).
-            let hold = match hold {
-                continuum_context::depth::Hold::PerAct(rate) => Some(rate),
-                continuum_context::depth::Hold::Unpriced => None,
-            };
-            let pricing = continuum_context::view::Pricing { allowed, hold, life: life.map(|acts| acts as f64) };
+            // A view that fits is her cache: keep appending, or collapse what she stopped using from one cut once
+            // holding it has paid for the cut's re-prefill (`epoch/cache.rs`).
+            // By the context held, never the one rate at what she holds now: a cut is priced at the context it leaves.
+            let hold = continuum_context::depth::Hold::by_context(&act.price, next_act_tokens);
+            let pricing = continuum_context::view::Pricing { allowed, hold };
             if let Some(relaid) = self.cache_view(cost, &prompt.streams, pricing, &shed).map_err(&typed)? {
                 prompt.grounding_at = relaid.len();
                 prompt.history.splice(0..view.len, relaid);
                 return Ok(ViewFitted { head_funded: funds_head && view.started });
             }
-            // Upward: a view that fits gives back what a squeezed start collapsed, only on an act whose next append
-            // would outgrow it anyway; any other restore re-prefills her whole view for a level (Aris, the M5,
-            // 2026-10-31 on 526bbe418: 32 of 91 turnovers in 3 h, 101-111 s each against 6-8 s warm).
-            let next_overflows = next_act_tokens.is_some_and(|tokens| tokens > allowed - view_tokens);
-            if !(next_overflows && self.view_would_restore(cost, &prompt.streams, &sized).map_err(&typed)?) {
-                return kept();
-            }
+            // A view that fits never starts over to give a collapsed item back: what she asks for again arrives whole
+            // at her tail (`rereads`), and a start her growth forces gives each item the most that fits then. Starting
+            // early on a predicted overflow re-prefilled 54,701 tokens to restore 1,195 chars (Atlas, the M5,
+            // 2026-12-24 21:16:57Z; the prediction was one act's append, 96,862 chars).
+            return kept();
         }
         // A source the allocation could not grant its floor is shed from this epoch: its
         // floor is what it renders collapsed, so starting it anyway put the view over its
@@ -328,10 +349,8 @@ impl LlmDeliberationFaculty {
             appended_per_act = ?appended_per_act, // None: no act yet in the epoch it replaced
             restart = view.started,
             hold = ?hold,
-            life_acts = ?life, // None: no epoch lived yet
             shed_sources = shed.len(),
-            "her view outgrew what the window granted its sources, or gives back what a squeezed start \
-             collapsed, and started a new epoch"
+            "her view outgrew what the window granted its sources and started a new epoch"
         );
         // Her head changes only where nothing of hers is cached: the act that started her view (the
         // first after a start or restart). A growth turnover keeps the head the engine holds and
@@ -365,10 +384,14 @@ impl LlmDeliberationFaculty {
                     "her last act's tail was sent and never answered: held as sent, so this act extends that prompt");
             }
             let advance = view.advance(&sources);
+            // What the engine holds of her view going into this act: all but this act's appends.
+            let (held_events, events) = view.held_events();
             continuum_base::probe!(
                 class = "delib.view.advance",
                 persona = %self.persona_name,
                 epoch = view.epoch_id(),
+                held_events = held_events,
+                events = events,
                 appended_items = advance.items,
                 appended_chars = advance.chars,
                 view_chars = view.chars(),
@@ -532,15 +555,6 @@ impl LlmDeliberationFaculty {
             memory.keep_view(activity, held.as_ref());
         }
         })
-    }
-
-    /// Whether her view, started now under `allocate`'s grants in `cost`, would show her more than
-    /// it holds.
-    fn view_would_restore(&self, cost: AllocationEstimate, streams: &Streams, allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<bool, continuum_context::view::GrantMismatch> {
-        let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
-        let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.views.with(streams.activity, |view| view.map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate))) // map_or: no view yet holds nothing to restore
     }
 
     /// Start a new epoch of her view under `allocate`'s grants, each kept as `cost` prices what it

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::call_frames::{CallKey, Ending, IncompleteHead, Submission, SubmittedHead, TerminalHead};
 use crate::capture_writer::Delivery;
+pub use crate::origin::{DriverWire, Origin};
 
 #[path = "capture_owner.rs"]
 pub mod owner;
@@ -158,12 +159,19 @@ impl Drop for CaptureLease {
 pub struct FramePromptCaptureSink {
     persona_id: Uuid,
     session_id: Uuid,
+    origin: Origin,
     delivery: Delivery,
 }
 
 impl FramePromptCaptureSink {
+    /// The capture of one of this node's own minds.
     pub fn new(persona_id: Uuid, delivery: Delivery) -> Self {
-        Self { persona_id, session_id: Uuid::new_v4(), delivery }
+        Self { persona_id, session_id: Uuid::new_v4(), origin: Origin::Node, delivery }
+    }
+
+    /// The capture of an outside agent's calls under `session`: filed in the external root, never beside a mind's.
+    pub fn external(session: Uuid, delivery: Delivery) -> Self {
+        Self { origin: Origin::External, ..Self::new(session, delivery) }
     }
 
     /// A sink appending inline under `dir` (the root of a `fixtures` class in a test or tool).
@@ -180,9 +188,8 @@ impl FramePromptCaptureSink {
     /// A record that could not be encoded is said in its place (and in its reserved slot), never
     /// silently dropped.
     fn incomplete(&self, key: &CallKey, error: &crate::frame::FrameError, slot: crate::capture_room::Slot) {
-        tracing::warn!(target: "cognition::capture", persona = %self.persona_id, %error, "prompt lifecycle capture incomplete");
         let receipt = IncompleteHead { key: key.clone(), error: error.to_string() };
-        match receipt.record(self.persona_id, EpochMs::now().millis()) {
+        match receipt.record(self.persona_id, self.origin, EpochMs::now().millis()) {
             Ok(record) => self.delivery.deliver(record, slot),
             Err(error) => continuum_base::probe!(class = "capture.receipt_unencodable", persona = %self.persona_id, error = %error,
                 "a capture record and its incomplete receipt both failed to encode: nothing of this call is recorded"),
@@ -214,7 +221,7 @@ impl PromptCaptureSink for FramePromptCaptureSink {
                 return None;
             }
         };
-        match (Submission { head, request, replay: call.replay_of.as_ref() }).record(self.persona_id, EpochMs::now().millis()) {
+        match (Submission { head, request, replay: call.replay_of.as_ref() }).record(self.persona_id, self.origin, EpochMs::now().millis()) {
             Ok(record) => self.delivery.deliver(record, submission),
             Err(error) => {
                 self.incomplete(&key, &error, submission);
@@ -235,7 +242,7 @@ impl PromptCaptureSink for FramePromptCaptureSink {
         let CaptureToken { key, cursor, terminal, request } = token;
         let wire = continuum_engine::inference::wire_tap::take(request);
         let head = TerminalHead { key: key.clone(), status, elapsed_ms, error: error.map(str::to_owned) };
-        match (Ending { head, response, wire: wire.as_ref() }).record(self.persona_id, EpochMs::now().millis()) {
+        match (Ending { head, response, wire: wire.as_ref() }).record(self.persona_id, self.origin, EpochMs::now().millis()) {
             Ok(record) => {
                 self.delivery.deliver(record, terminal);
                 Some(cursor)

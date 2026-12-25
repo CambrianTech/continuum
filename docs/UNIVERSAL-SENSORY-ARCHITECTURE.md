@@ -146,30 +146,17 @@ Each adapter produces `RAGArtifact` with type `image`. The tiered perception pip
 processes them identically regardless of source. The recipe declares which adapters
 are active.
 
-### Implemented: LiveKitFeedAdapter (Rust VideoFrameCapture)
+### Implemented: a live call's video
 
-First working adapter. Captures video frames from LiveKit room participants at 1fps.
+A participant's frames reach the core as planes in a mapped block that the bridge writes and the
+core reads by a lease (`architecture/NATIVE-FRAME-TRANSPORT.md`). Each persona in the call has her
+own `PerceptionBuffer` over them, and she looks through `perception/look`: one participant or
+everyone, at thumbnail or full detail.
 
-```
-LiveKit Room
-    │
-    ├─ Human webcam tracks
-    ├─ Human screen share tracks
-    ├─ AI persona avatar renders (Bevy → LiveKit)
-    │
-    ▼
-VideoFrameCapture (Rust singleton)
-    │
-    ├─ I420 → RGB → JPEG conversion
-    ├─ Content-addressed dedup (skip identical frames)
-    ├─ 1fps rate limit
-    ├─ Grid composition (all participants → single image)
-    │
-    ▼
-IPC Commands
-    ├─ voice/snapshot-room        → composite grid JPEG
-    └─ voice/snapshot-participant → individual JPEG
-```
+The first adapter here was a JPEG store (`VideoFrameCapture`, read by `voice/snapshot-room` and
+`voice/snapshot-participant`). Its writer was removed on 2026-10-22 (#5273), so from then on the
+two commands could only fail; the store and both commands were deleted on 2026-12-25 (card
+d61edd6f).
 
 ## Audio Source Adapters
 
@@ -261,8 +248,7 @@ Recipes are the control plane for sensory capabilities:
   },
   "tools": [
     "voice/synthesize",
-    "voice/snapshot-room",
-    "voice/snapshot-participant"
+    "perception/look"
   ]
 }
 ```
@@ -518,7 +504,9 @@ Same infrastructure, infinite applications. The recipe is the skill manifest.
    - `fn capture(&self) -> Option<JpegFrame>`
    - `fn start(&self)`, `fn stop(&self)`
    - `fn supports_continuous(&self) -> bool`
-2. Refactor `VideoFrameCapture` to implement `VisualSourceAdapter`
+2. Refactor `VideoFrameCapture` to implement `VisualSourceAdapter` (the JPEG store this step and the
+   two after it describe was deleted on 2026-12-25; a source now writes planes into a frame block,
+   `architecture/NATIVE-FRAME-TRANSPORT.md`)
 3. Add `store_external_frame(identity, display_name, jpeg_bytes)` to accept frames from any source
 4. Add IPC command `perception/publish-frame` — TS activities push frames into the capture store
 5. Build `ScreenCaptureAdapter` (macOS: CGWindowListCreateImage, Linux: X11/PipeWire)
@@ -601,9 +589,7 @@ Same infrastructure, infinite applications. The recipe is the skill manifest.
 
 | Component | Status | Location |
 |-----------|--------|----------|
-| VideoFrameCapture (LiveKit) | Done | `live/video/capture.rs` |
-| IPC snapshot commands | Done | `modules/live.rs` |
-| TS command layer | Done | `commands/voice/snapshot-*` |
+| A live call's video to a mind | Done | `perception/look` (`continuum-perception`), frames as leased planes |
 | VisionDescriptionService | Done | `system/vision/` |
 | Two-tier vision cache (TS+Rust) | Done | `modules/vision.rs` |
 | STT pipeline (Whisper) | Done | `live/audio/` |

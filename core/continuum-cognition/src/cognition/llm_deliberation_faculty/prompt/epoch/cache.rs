@@ -5,8 +5,10 @@
 //! the prefix kept only to message 44). A view over what she may hold still starts from grants (`fit_view`), where each
 //! source keeps its newest first.
 
+use std::collections::HashMap;
+
 use continuum_context::view::Pricing;
-use continuum_sage::decide::cases::start::{Action, Start};
+use continuum_sage::decide::cases::start::Action;
 
 use super::*;
 
@@ -21,9 +23,9 @@ impl LlmDeliberationFaculty {
         pricing: Pricing,
         shed: &[&str],
     ) -> Result<Option<Vec<ChatMessage>>, continuum_context::view::GrantMismatch> {
-        // Unpriced or with no measured life, nothing is shown worth collapsing in a view that fits: it keeps appending,
-        // and her items are never cloned to price them.
-        if pricing.hold.is_none() || pricing.life.is_none() {
+        // Unpriced, nothing is shown worth collapsing in a view that fits: it keeps appending, and her items are never
+        // cloned to price them.
+        if pricing.hold.is_none() {
             return Ok(None);
         }
         self.relay_view(cost, streams, pricing, shed)
@@ -53,7 +55,7 @@ impl LlmDeliberationFaculty {
         if view_len == 0 || view_tokens <= room {
             return Ok(());
         }
-        let pricing = Pricing { allowed: calibration.charge(room), hold: None, life: None };
+        let pricing = Pricing { allowed: calibration.charge(room), hold: None };
         if let Some(fitted) = self.relay_view(AllocationEstimate(calibration), &prompt.streams, pricing, shed)? {
             continuum_base::probe!(
                 class = "delib.view.gave_way",
@@ -87,14 +89,16 @@ impl LlmDeliberationFaculty {
             let Some(view) = held.as_mut() else { return Ok(None) };
             let decided_at = std::time::Instant::now();
             let cached = continuum_base::time_sync!("delib.view.cache.price", view.cached(&cost, &sources, pricing))?;
-            let action = Start::priced(&cached.situation);
+            // Carried to its end here, before anything is sent: one cut, one re-prefill (`Cached::settled`).
+            let settled = cached.settled();
             let situation = &cached.situation;
-            let (from, predicted) = match action {
+            let (action, predicted) = (settled.action, settled.cost);
+            let (from, lowered) = match action {
                 Action::Keep => return Ok(None),
-                Action::Collapse { from } => (from, situation.priced(from)),
-                Action::Fit => (0, situation.priced(0)),
+                Action::Relay => (situation.relaid_from, HashMap::new()),
+                Action::Collapse { from } => (from, cached.lowers(&settled.lowered)),
+                Action::Fit => (0, cached.lowers(&settled.lowered)),
             };
-            let lowered = cached.lowered(action);
             let priced_us = decided_at.elapsed().as_micros();
             let relaid = continuum_base::time_sync!("delib.view.cache.relay", view.relay(&cost, &sources, &lowered))?;
             let decided_us = decided_at.elapsed().as_micros();
@@ -102,10 +106,15 @@ impl LlmDeliberationFaculty {
             continuum_base::probe!(
                 class = "delib.view.cache",
                 persona = %self.persona_name,
+                mind = %self.persona_id,
+                activity = %streams.activity.0,
                 action = ?action,
                 from,
                 lowered = lowered.len(),
+                deeper = settled.lowered.iter().filter(|lowered| lowered.rungs > 1).count(),
                 held_tokens = situation.held(),
+                relaid_tokens = situation.relaid(),
+                predicted_holds = predicted.holds,
                 allowed = pricing.allowed,
                 predicted_frees = predicted.frees,
                 predicted_reprefills = predicted.reprefills,
@@ -115,8 +124,11 @@ impl LlmDeliberationFaculty {
                 decided_us,
                 epoch = relaid.start.epoch,
                 start_chars = relaid.start.chars,
-                hold = ?pricing.hold,
-                life = ?pricing.life,
+                held_after = view.render().map(|block| continuum_context::cost::Estimate::block(&cost, block)).sum::<usize>(),
+                hold = ?pricing.hold.and_then(|hold| hold.at(situation.held())),
+                hold_after = ?pricing.hold.and_then(|hold| hold.at(predicted.holds)),
+                lines = ?pricing.hold,
+                held_acts = situation.acts,
                 "her view collapsed from one cut, every block before it laid down again as the engine holds it"
             );
             if let Some(memory) = memory {

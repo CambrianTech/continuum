@@ -230,7 +230,7 @@ impl ServingDaemonModule {
                 let verified_target = self.verified_target.clone();
                 let intent_owner = self.intent.clone();
                 let revision = planned.intent_revision;
-                let reason = self.no_candidate_reason();
+                let unserved = self.unserved();
                 let bus = self.bus.get().cloned();
                 return Some(tokio::spawn(async move {
                     let operation = operation;
@@ -259,7 +259,7 @@ impl ServingDaemonModule {
                             // An admitted retirement request is not a capacity receipt.
                             // Publish physical unavailability even if newer intent arrived;
                             // the next normal owner pass reconciles that newer intent.
-                            let snapshot = ServingSnapshot::degraded(reason);
+                            let snapshot = ServingSnapshot::unserved(unserved);
                             Self::emit_serving(bus.as_ref(), &snapshot);
                             let _ = serving_tx.send_replace(snapshot);
                         }

@@ -37,7 +37,7 @@ pub struct PoolMindsRefused {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("persona move refused: {name}{}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default(), record.as_ref().map(|why| format!(": {why}")).unwrap_or_default())]
+#[error("persona move refused: {name}{}{}", OsSaid(*io), RecordSaid(record.as_deref()))]
 pub struct PersonaRefusal {
     pub status: i32,
     pub name: String,
@@ -46,6 +46,30 @@ pub struct PersonaRefusal {
     /// For a record the fork read and refused: which of its checks refused it (`llama_persona_last_file_refusal`).
     /// `file_mismatch` alone names none of fourteen causes (the M5, 2026-12-10: 56 refused resumes, one status).
     pub record: Option<String>,
+}
+
+/// The OS's part of a refusal's text: the step and its error where the OS refused, nothing where it did not.
+struct OsSaid(Option<IoFailure>);
+
+impl std::fmt::Display for OsSaid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(io) => write!(f, " at {:?}, OS error {}", io.step, io.os_error),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The record's part of a refusal's text: which check refused it, where the fork read one.
+struct RecordSaid<'a>(Option<&'a str>);
+
+impl std::fmt::Display for RecordSaid<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(why) => write!(f, ": {why}"),
+            None => Ok(()),
+        }
+    }
 }
 
 impl PersonaRefusal {
@@ -141,20 +165,46 @@ fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
         .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()), io: None, record: None })
 }
 
-/// What a residency change did.
+/// One page of her storage (UNIFIED-PAGING.md, "The pager"): a run of rows of every layer's K and V, kept resident or
+/// let go together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Residency {
-    Changed,
-    Unchanged,
+pub struct Page {
+    /// Its bytes on the device across every layer; 0 where her rows have not reached it.
+    pub bytes: u64,
+    pub resident: bool,
 }
 
-/// Why her residency could not end.
+/// A run of her pages, `[first, first + count)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRun {
+    pub first: u32,
+    pub count: u32,
+}
+
+/// Why her pages could not be read or changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ResidencyRefused {
     #[error("she is bound: a step reads her pages")]
     Bound,
     #[error("her blocks are freed")]
     Gone,
+    #[error("her attention's and indexer's pages are different runs of rows")]
+    Mismatched,
+    #[error("a run past her pages")]
+    Range,
+    #[error("the fork answered {0}, which it never says")]
+    Unknown(i32),
+}
+
+impl ResidencyRefused {
+    fn of(status: i32) -> Self {
+        match status {
+            -1 => Self::Bound,
+            -2 => Self::Mismatched,
+            -3 => Self::Range,
+            other => Self::Unknown(other),
+        }
+    }
 }
 
 /// The device a mind's storage is paged on: its recommended working set, and every byte it has allocated (resident or
@@ -221,23 +271,32 @@ unsafe impl Send for Native {}
 pub struct ResidencyHandle(Arc<Mutex<Option<Native>>>);
 
 impl ResidencyHandle {
-    /// Her reached pages' residency ended or requested. Ending a bound mind's is refused: a step reads her.
-    pub fn set_resident(&self, resident: bool) -> Result<Residency, ResidencyRefused> {
+    /// Her pages as they are now: each one's bytes and whether it is resident.
+    pub fn pages(&self) -> Result<Vec<Page>, ResidencyRefused> {
         let held = self.0.lock();
         let Some(native) = held.as_ref() else { return Err(ResidencyRefused::Gone) };
-        // SAFETY: her persona is live while the lock holds `Some`; her moves and her free take the same lock.
-        match unsafe { sys::llama_persona_set_resident(native.0.as_ptr(), resident) } {
-            1 => Ok(Residency::Changed),
-            0 => Ok(Residency::Unchanged),
-            _ => Err(ResidencyRefused::Bound),
+        // SAFETY: her persona is live while the lock holds `Some`; a zero cap writes nothing and answers her page count.
+        let count = unsafe { sys::llama_persona_pages(native.0.as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+        let n = usize::try_from(count).map_err(|_| ResidencyRefused::of(count))?;
+        let (mut bytes, mut resident) = (vec![0u64; n], vec![false; n]);
+        // SAFETY: as above; both arrays hold `count` entries and the fork writes at most `count`, under the same lock.
+        let said = unsafe { sys::llama_persona_pages(native.0.as_ptr(), count, bytes.as_mut_ptr(), resident.as_mut_ptr()) };
+        if said < 0 {
+            return Err(ResidencyRefused::of(said));
         }
+        Ok(bytes.into_iter().zip(resident).map(|(bytes, resident)| Page { bytes, resident }).collect())
     }
 
-    /// Whether her reached pages are resident; `None` once her blocks are freed.
-    pub fn resident(&self) -> Option<bool> {
+    /// Her pages in `run` made resident or let go; how many changed. Letting a bound mind's go is refused: a step reads
+    /// her.
+    pub fn set_pages(&self, run: PageRun, resident: bool) -> Result<u32, ResidencyRefused> {
         let held = self.0.lock();
-        // SAFETY: as in `set_resident`; the fork only reads her storage's flags.
-        held.as_ref().map(|native| unsafe { sys::llama_persona_resident(native.0.as_ptr()) })
+        let Some(native) = held.as_ref() else { return Err(ResidencyRefused::Gone) };
+        let (first, count) = (i32::try_from(run.first), i32::try_from(run.count));
+        let (Ok(first), Ok(count)) = (first, count) else { return Err(ResidencyRefused::Range) };
+        // SAFETY: her persona is live while the lock holds `Some`; her moves and her free take the same lock.
+        let changed = unsafe { sys::llama_persona_set_pages_resident(native.0.as_ptr(), first, count, resident) };
+        u32::try_from(changed).map_err(|_| ResidencyRefused::of(changed))
     }
 
     /// The device her storage is paged on: its working set and what it has allocated now. `None` where her storage is
@@ -467,6 +526,15 @@ impl Drop for PersonaBlocks {
     }
 }
 
+/// What [`PersonaCheckpoint::take_into`] left in the caller's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Every recurrent tensor's rows: the bytes are her kept point's and are committed.
+    Rows,
+    /// She holds no recurrent state: nothing was written, and the bytes go back to their slab.
+    Stateless,
+}
+
 /// A bound mind's state at one of her positions, taken WITHOUT moving her (the fork's
 /// `llama_persona_checkpoint_*`, CONTINUUM-ENGINE 4.15): her recurrent rows are copied out; her
 /// attention KV stays in place. [`Self::rewind`] writes the rows back and cuts what she holds past
@@ -480,6 +548,20 @@ pub struct PersonaCheckpoint {
 // context it belongs to.
 unsafe impl Send for PersonaCheckpoint {}
 
+/// A taken checkpoint's header: whose it is, the recurrent layout it was taken under, where she was, and every
+/// recurrent field a rewind checks (the fork's `llama_persona_checkpoint_header`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointHeader {
+    pub owner: PersonaOwner,
+    pub layout: u64,
+    pub pos: i32,
+    pub rs_pos: i32,
+    pub rs_idx: u32,
+    pub rs_pend: u32,
+    pub rs_max: u32,
+    pub has_state: bool,
+}
+
 impl PersonaCheckpoint {
     /// An empty checkpoint (nothing taken). `None` when the allocation failed.
     pub fn new() -> Option<Self> {
@@ -492,6 +574,39 @@ impl PersonaCheckpoint {
     pub fn take(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the fork reserves before copying and refuses whole.
         status(unsafe { sys::llama_persona_checkpoint_take(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
+    }
+
+    /// The alignment [`Self::take_into`] needs of its destination (the fork's `persona_kept_align`).
+    pub const ROWS_ALIGN: usize = 64;
+
+    /// The exact bytes [`Self::take_into`] writes for this context: every recurrent tensor's rows, each at a
+    /// 64-byte boundary. Zero for a memory that keeps no recurrent rows.
+    pub fn rows_bytes(ctx: &mut Context<'_>) -> usize {
+        // SAFETY: the context is live; the fork reads its memory's layout only.
+        unsafe { sys::llama_persona_checkpoint_rows_bytes(ctx.as_ptr()) }
+    }
+
+    /// Take sequence `seq`'s state with her rows written straight into `dst` (an extent of her slab, UNIFIED-PAGING
+    /// "A kept point is a block") in place of buffers of this handle's own: `dst` is [`Self::rows_bytes`] long and
+    /// 64-byte aligned. The handle keeps her header and no pointer into `dst`. A refusal leaves no checkpoint and
+    /// `dst` not to be kept.
+    pub fn take_into(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner, dst: &mut [u8]) -> Result<Kept, PersonaRefusal> {
+        let mut written = 0usize;
+        // SAFETY: the pointers are live and `dst` is this call's alone for its length; the fork views it only until
+        // it returns, and reports rows written only once every tensor's rows lie in it.
+        status(unsafe {
+            sys::llama_persona_checkpoint_take_into(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr(), dst.as_mut_ptr(), dst.len(), &mut written)
+        })?;
+        Ok(if written == dst.len() && written > 0 { Kept::Rows } else { Kept::Stateless })
+    }
+
+    /// Put sequence `seq` back at [`Self::pos`], reading her rows from `src`: the bytes [`Self::take_into`] wrote,
+    /// held in place by the caller for this call. A refusal leaves her exactly as she was.
+    pub fn rewind_from(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner, src: &[u8]) -> Result<(), PersonaRefusal> {
+        // SAFETY: the pointers are live; the fork reads `src` only until it returns and checks before writing.
+        status(unsafe {
+            sys::llama_persona_checkpoint_rewind_from(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr(), src.as_ptr(), src.len())
+        })
     }
 
     /// Put sequence `seq` back at [`Self::pos`]: what she holds past it is cut. A refusal (nothing
@@ -515,6 +630,24 @@ impl PersonaCheckpoint {
     pub fn pos(&self) -> Option<u32> {
         // SAFETY: `self.ptr` is live for this handle.
         u32::try_from(unsafe { sys::llama_persona_checkpoint_pos(self.ptr.as_ptr()) }).ok()
+    }
+
+    /// What it says of itself, by value; `None` when nothing is taken. The same from the handle that took it and
+    /// from one read back from its file, so a kept point's rows are bound to it by a digest over these values.
+    pub fn header(&self) -> Option<CheckpointHeader> {
+        let mut out = sys::llama_persona_checkpoint_header { persona: 0, epoch: 0, layout: 0, pos: 0, rs_pos: 0, rs_idx: 0, rs_pend: 0, rs_max: 0, has_state: false };
+        // SAFETY: `self.ptr` is live for this handle and `out` is a whole struct the fork fills or leaves.
+        let said = unsafe { sys::llama_persona_checkpoint_header_of(self.ptr.as_ptr(), &mut out) };
+        status(said).ok().map(|()| CheckpointHeader {
+            owner: PersonaOwner { persona: out.persona, epoch: out.epoch },
+            layout: out.layout,
+            pos: out.pos,
+            rs_pos: out.rs_pos,
+            rs_idx: out.rs_idx,
+            rs_pend: out.rs_pend,
+            rs_max: out.rs_max,
+            has_state: out.has_state,
+        })
     }
 
     /// The bytes it holds (her recurrent rows): what the footprint registry is told.

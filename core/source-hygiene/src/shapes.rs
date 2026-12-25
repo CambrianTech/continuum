@@ -3,8 +3,8 @@
 //!
 //! Joel, 2026-11-14: "We're gonna have to fix all of this eventually. I can't even keep track of
 //! the thousands of these you've made." The agents wrote these shapes, so the tracking is
-//! mechanical, never a person's memory. Six rules, each a token predicate over the shared lexer
-//! ([`crate::lexer::tokens`]: strings, comments and char literals are never code), each held twice:
+//! mechanical, never a person's memory. Each rule is a token predicate over the shared lexer
+//! ([`crate::lexer::tokens`]: strings, comments and char literals are never code), and each is held twice:
 //!
 //! | Rule | The shape |
 //! |---|---|
@@ -14,6 +14,7 @@
 //! | [`state_as_flags::StateAsFlags`] | one state spread across `bool` fields, or `Option` fields matched together as a tuple |
 //! | [`string_identities::StringIdentities`] | a JSON field read by name outside wire code, a map keyed by `String` in a struct |
 //! | [`contract_shape::ContractShape`] | 5+ parameters, 3+ swappable primitives in a row, a clone passed as an argument, a `pub fn` taking an owned `String`/`Vec` |
+//! | [`encoded_inside_the_node::EncodedInsideTheNode`] | a base64 engine used or an image codec entered, outside the files named as the node's edges |
 //!
 //! # Where they count
 //!
@@ -28,9 +29,11 @@
 //! Each rule holds `<name>` (production) and `<name>_in_tests` through [`crate::ratchet::hold_sites`]:
 //! the total may only fall, judged against the base tree by the same rules; every crate's count is
 //! recorded beside it, so the receipt names where the debt lives and a sweep can start floor-up.
-//! A touched file keeps its old sites ([`HeldOnly::SweptByCrate`]) and may add none.
+//! A touched file keeps its old sites ([`HeldOnly::SweptByCrate`]) and may add none, unless the rule says
+//! what a touched file owes it ([`Shape::touched`]).
 
 pub mod contract_shape;
+pub mod encoded_inside_the_node;
 pub mod hot_path;
 pub mod items;
 pub mod state_as_flags;
@@ -112,6 +115,12 @@ pub trait Shape {
     const LEARNS: bool = false;
     /// Take what the rule needs from one text, in a pass over every text before any is judged.
     fn learn(&mut self, _unit: &Unit) {}
+    /// What a file the change touches owes the rule. A backlog of thousands is swept crate by crate, so a
+    /// touched file keeps its old sites; a rule with another reason, or one that asks a touched file to end
+    /// clean, says so here.
+    fn touched(&self) -> Touched {
+        Touched::HeldOnly(HeldOnly::SweptByCrate)
+    }
     fn sites(&self, unit: &Unit) -> Vec<Site>;
 }
 
@@ -120,7 +129,7 @@ pub const IN_TESTS: &str = "_in_tests";
 
 /// Hold `shape` over every core crate: its production total and its test total, each only falling.
 pub fn hold(mut shape: impl Shape) {
-    let (name, what_instead) = (shape.name(), shape.advice());
+    let (name, what_instead, touched) = (shape.name(), shape.advice(), shape.touched());
     let (production, tests) = measure(&mut shape);
     // The positive control: a rule over the whole core that finds nothing has a broken predicate
     // or an empty corpus, never a clean core. When a rule truly reaches zero it moves to
@@ -130,8 +139,8 @@ pub fn hold(mut shape: impl Shape) {
         let shown = sites.iter().take(SITES_SHOWN).map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect::<Vec<_>>();
         format!("{what_instead}\nFirst {} of {} (not necessarily new):\n{}", shown.len(), sites.len(), shown.join("\n"))
     };
-    hold_sites(name, &production, Touched::HeldOnly(HeldOnly::SweptByCrate), || advice(&production));
-    hold_sites(&format!("{name}{IN_TESTS}"), &tests, Touched::HeldOnly(HeldOnly::SweptByCrate), || advice(&tests));
+    hold_sites(name, &production, touched, || advice(&production));
+    hold_sites(&format!("{name}{IN_TESTS}"), &tests, touched, || advice(&tests));
 }
 
 /// How many sites a failure prints: where a sweep starts, not the whole list.
@@ -168,7 +177,7 @@ pub fn measure<S: Shape>(shape: &mut S) -> (Vec<Violation>, Vec<Violation>) {
     (production, tests)
 }
 
-/// Every core crate's code, read once per run (the five rules share it).
+/// Every core crate's code, read once per run (every rule shares it).
 fn corpus() -> Result<&'static [Text], PolicyError> {
     static CORPUS: OnceLock<Result<Vec<Text>, PolicyError>> = OnceLock::new();
     CORPUS.get_or_init(read_corpus).as_ref().map(Vec::as_slice).map_err(Clone::clone)

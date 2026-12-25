@@ -441,6 +441,8 @@ mod tests {
             tail_tools: None,
             view_messages: None,
             settled_messages: None,
+            shown: None,
+            fresh: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,

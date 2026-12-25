@@ -136,6 +136,8 @@ pub async fn teacher_generate(
         tail_tools: None,
         view_messages: None,
         settled_messages: None,
+        shown: None,
+        fresh: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
@@ -144,6 +146,7 @@ pub async fn teacher_generate(
         room_id: None,
         purpose: Some("genome/teach".to_string()),
         persona_id: None,
+        external: None,
         turn_bound: None,
     };
 

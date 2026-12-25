@@ -31,7 +31,6 @@ pub mod enqueue_message;
 pub mod fast_path_decision;
 pub mod forget_context;
 pub mod full_evaluate;
-pub mod get_state;
 pub mod gpu_budget;
 pub mod has_evaluated;
 pub mod inbox_create;
@@ -64,7 +63,6 @@ use enqueue_message::EnqueueMessage;
 use fast_path_decision::FastPathDecision;
 use forget_context::ForgetContext;
 use full_evaluate::FullEvaluate;
-use get_state::GetState;
 use gpu_budget::GpuBudget;
 use has_evaluated::HasEvaluated;
 use inbox_create::InboxCreate;
@@ -149,9 +147,6 @@ pub fn command_objects(
             state: state.clone(),
         }),
         Arc::new(FullEvaluate {
-            state: state.clone(),
-        }),
-        Arc::new(GetState {
             state: state.clone(),
         }),
         Arc::new(GpuBudget {

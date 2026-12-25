@@ -473,7 +473,7 @@ pub trait PublishedCoreSource: Sync {
     type Artifact: Send;
     fn deferred(&self, _key: &str) -> Option<ResourceDeferral> { None }
     async fn published(&self, key: &str) -> Result<bool, String>;
-    async fn checks(&self, key: &str) -> Result<crate::deploy_tracker::Checks, String>;
+    async fn checks(&self, key: &str) -> Result<crate::deploy_tracker::Checks, crate::deploy_tracker::ChecksFault>;
     async fn fetch(&self, key: &str) -> Result<Option<Self::Artifact>, PublishedCoreError>;
 }
 

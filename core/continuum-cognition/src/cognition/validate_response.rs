@@ -239,6 +239,8 @@ fn build_validate_generation_request(
         tail_tools: None,
         view_messages: None,
         settled_messages: None,
+        shown: None,
+        fresh: None,
         tool_choice: None,
         response_format: Some(ResponseFormat::Text),
         active_adapters: None,

@@ -41,6 +41,12 @@ on:
       - 'tools/scripts/tests/publish-core-package.test.sh'
       - 'tools/scripts/ci-change-scope.cjs'
       - 'tools/scripts/tests/ci-change-scope.test.cjs'
+      # livekit-bridge is compiled by no other pull-request check (bin-only crate),
+      # so a change to it or to its wire protocol first met a compiler after merge. These legs build it.
+      - 'core/livekit-bridge/**'
+      - 'core/livekit-protocol/**'
+      - 'core/continuum-frame-block/**'
+      - 'core/continuum-pass/**'
   workflow_dispatch:
     inputs:
       build_key:
@@ -265,6 +271,7 @@ jobs:
             # without it (continuum.rs, PreparedCoreService::stage), as start-server.sh's warm
             # build provides it.
             cargo build --locked --manifest-path core/livekit-bridge/Cargo.toml --bin livekit-bridge --release
+            cargo test --locked --release -p livekit-bridge --bin livekit-bridge
           fi
 
       # The published engine is a pure function of the pinned llama.cpp (core/vendor/LLAMA_CPP_PIN),

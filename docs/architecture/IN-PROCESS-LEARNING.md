@@ -210,13 +210,15 @@ owed only when the queue's room holds one job). Over the ten hours before, that 
 lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
 `learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
 
-**One shadow for all of her streams** (Fable and Codex, 2026-12-19; proposal, not built). Her shadow is a part of
-her genome (above), so it is one per mind. The engine does not keep it that way: her in-work shadow lives in each
-engine stream's unit (`driver.rs`: `PersonaUnit<.., InWork, ..>`), and its optimizer block and kept pair are keyed
-by the stream's id. With two streams a mind (her own and her mind room's) that is two optimizer histories, and what
-she learns thinking privately never reaches her acting (the M5, probes kept to 2026-12-19 02:40Z:
-`learning.in_work.committed` 54, 90 and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own).
-With a stream per activity (THE-WHOLE-MIND §7, "Order of work" step 2) it would be one history per activity.
+**One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
+so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
+hers (`driver.rs` `shadows`, `driver/in_work.rs`), and her kept pair is one per mind and model
+(`driver/in_work/kept.rs`). Before that it lived in each engine stream's unit, keyed by the stream's id: with two
+streams a mind (her own and her mind room's) that was two optimizer histories, and what she learned thinking
+privately never reached her acting (the M5, probes kept to 2026-12-19 02:40Z: `learning.in_work.committed` 54, 90
+and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own). Since 2026-12-25 each activity
+continues its own stream (THE-WHOLE-MIND §7, "The engine cut"), which that keying would have made one history per
+activity. The seated-lesson rule below is built as marked; provenance and sealing are still proposal.
 
 The rule: everything she lives is hers to learn from, her private reflection included (Joel, 2026-12-19: "Having a
 mind room learn is ideal"), and what she learns is hers in every activity.
@@ -227,7 +229,13 @@ mind room learn is ideal"), and what she learns is hers in every activity.
   goes. At a prefill step the driver attaches her one shadow to whichever stream of hers is bound.
 - *A seated lesson* binds a stream of hers that holds the lesson's context (`lesson_stream::place_of` decides, as
   today, over her bound streams), otherwise the lesson's own stream. It never creates a stream under her persona
-  id to learn on, and "the stream she last used" is not evidence that it holds the context.
+  id to learn on, and "the stream she last used" is not evidence that it holds the context. Built 2026-12-25
+  (`driver/learning.rs` `learn_placed`): it binds the stream she is on (`residents::Hosted::on`, the one her last
+  admitted turn continued), `place_of` decides there, and a lesson lived in another activity prefills on its own
+  stream under the genes of the one she is on. A seat told before any turn of hers on this Core is not measured: it
+  waits in the driver holding nothing (`measure_placed`, counted by `learning.seat.awaits_her_turn`), and her first
+  admitted turn measures it, so nothing is refused and nothing is told again. Open (card 08981f5c): `place_of` over
+  every stream of hers, and the lesson carrying the stream and applied genes of the turn it was lived in.
 - *Provenance rides with what is learned.* Each committed step records the stream it came from and whether that
   stream was private. The record commits atomically with the kept pair, and follows everything derived from it:
   moments, checkpoints, snapshots, generations.
@@ -283,6 +291,43 @@ Use the fitted token sequence, source boundaries and applied gene revisions reco
 At each safe tile boundary the existing lane owner considers ready work. Size the next tile from measured time as well as available bytes, including any transfer and synchronization before another resident can progress. Charge each distinct waiting resident only for the overlap with the tile, including a cancelled tile. Track the longest wait alongside the total. A resident becoming ready just after a tile starts exercises the one-second bound even when all pages are warm. Compatible entries may share a frame when the backend reproduces their individual results and keeps each writable state isolated.
 
 Exercise a stream of successive corrections during real short- and long-context turns. Compare matched 15-minute windows with learning idle and active under the same ceiling. Record arrivals, committed corrections, oldest pending lesson, replayed rows, paging bytes, peak joint memory, resident completions and ready-to-first-progress latency. A growing backlog exposes a throughput problem even when one correction fits. Compare the paged update to the uninterrupted whole-lesson reference. Interrupt and restart with a lesson pending, verify exactly one commit, then score unseen work without teacher assistance. Record changes in task quality alongside the cost of learning.
+
+### Does she improve: the unseen-task test
+
+The plan's goal 8 is met when a reviewed correction she learned improves her answers on tasks she has never seen, and still does after a restart. This test grades a gene, never her normal work. It runs rarely, by choice, on the node where her learning has the most steps.
+
+**Prospective, never retrofitted.** The correction is chosen first, then learned, then tested. Before it, her shadow is frozen at generation G0; she learns the reviewed, non-private correction; the commit that trained it carries a typed receipt naming the capture and rows it trained; her shadow after it is G1. Existing shadows cannot stand in: today a commit records only her id, step, row counts and time, so no reviewed correction can be traced into a generation (Codex, the 5090, 2026-12-20, Sahar's G375). Such a shadow serves a behavioural diagnostic, never this test.
+
+**Arms.** On one build, one base weights file and greedy decoding, each held-out prompt is answered in these arms:
+
+| Arm | Her learned layer | What it separates |
+|---|---|---|
+| Base | none | the model without her |
+| Before | her shadow at G0 | everything she learned except the correction |
+| Learned | her shadow at G1 | what the correction added |
+| Learned after restart | the same G1, after a full stop and start | whether it was kept |
+| Base again | none | determinism: on one build and weights under greedy decoding it is byte-identical to Base |
+| Another mind | that mind's own shadow | whether the effect is hers or any layer's |
+
+Every arm records the build SHA, the base model's sha256, the adapter's sha256 (none for the base arms) and the output. The two learned arms must name the same adapter sha256. Learning is off for every test turn, and those turns are never offered as lessons, so no arm teaches the next.
+
+**Determinism.** Base and Base again, and Learned and Learned after restart, are compared byte for byte. Under one build, one weights file and greedy decoding each pair is expected to be identical, so the noise floor is zero. Any difference is a finding: its cause (batching, the GPU's reduction order, a changed adapter) is recorded before any output is counted as changed.
+
+**Prompts.** At least 20. Each exercises the one correction, named by its commit receipt (capture, rows, `why = Correction`) from a stream that is not private. A lesson with private provenance is never read to write a prompt ("Private learning is sealed", above). Each prompt needs a verifiable outcome where the task allows one, such as a check that passes or a fact that holds.
+
+**Ceiling.** Base and Before run first. A prompt Before already passes on its verifiable check cannot show improvement: it is dropped, and the drop is recorded. The test needs at least 20 prompts that Before fails; prompts are written until it has them.
+
+**Regression set.** About 10 more prompts that do not exercise the correction, written, frozen and graded the same way. They show whether the correction broke unrelated work.
+
+**Never seen.** Each prompt is written after its lesson's commit, by someone other than her. It is stored outside every repository, room and corpus she reads, and its sha256 and the freeze time are recorded before the first arm runs. Before the run, the operator on her node checks each prompt against her captures and memory corpus for shared spans and drops any that overlap. Once run, a prompt has entered her context and is spent: it is never reused.
+
+**Grading.** A verifiable outcome is the grade where a prompt has one: the check runs, and graders judge only the prompts without one, so a check and a grader never disagree silently. Grading is pairwise and blind. For each prompt and each comparison (Before against Learned, Before against Another mind), the grader sees two outputs labelled A and B in random order, with every arm's identity hidden, Before's included, and records better A, better B or same. Two graders, a second mind and one of us, each file before either is unblinded. Outcomes are reported per prompt, never only as a mean. For a comparison, "better minus worse" is the count of prompts where the learned side won against the count where it lost, with a two-sided sign test over the prompts that differ: at 20 untied prompts, 15 to 5 is p = 0.041 and 14 to 6 is p = 0.115.
+
+**Done when**, on at least 20 prompts Before fails:
+- Learned beats Before, significant by the sign test (p < 0.05);
+- Learned after restart is byte-identical to Learned, or every difference has a recorded cause that is not the adapter;
+- Another mind's better minus worse against Before on the same prompts is below Learned's, and not significant by the same test;
+- on the regression set, Learned is worse than Before on no prompt beyond the noise floor.
 
 ## Where lessons come from
 
@@ -407,9 +452,12 @@ executing turn. Verify that origin on the published envelope through tool dispat
 An incidental cross-post to another participant leaves Kimi's own teaching activity idle.
 
 Delivery and cache residency have separate tests. At that revision `continuum_base::mind_room::stream_of` gives
-the private mind room its own stream and maps all public rooms to the persona stream. For the focus switch,
-warm a public work view, run a teaching turn in another public room, then return to work. Check the selected
-stream, retained prefix, replayed rows, private provenance and peak resident bytes across both switches.
+the private mind room its own stream and maps all public rooms to the persona stream; since 2026-12-25 each room
+of hers has its own (`mind_room::Stream::of`). For the focus switch, warm a public work view, run a teaching turn
+in another public room, then return to work. Check the selected stream, retained prefix, replayed rows, private
+provenance and peak resident bytes across both switches. The engine's validator
+(`a_mind_moving_between_two_rooms_resumes_each_rooms_own_context`, the 0.8B) covers the selected stream and the
+retained prefix; replayed rows, private provenance and peak resident bytes are still to read on a live node.
 
 The first replay exercises delivery: one addressed question wakes the teaching activity once, one linked answer
 resumes work once, and delivery of either event again after reconnect causes no further wake. Her ordinary posts

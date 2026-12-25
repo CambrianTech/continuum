@@ -18,14 +18,17 @@ impl Space {
         Self { free: vec![Run { at: 0, len }], len }
     }
 
-    /// `len` bytes starting at a multiple of `align`, from the first free run that holds them.
+    /// `len` bytes starting at a multiple of `align`, from the first free run that holds them. A length or alignment
+    /// no run can hold (a zero alignment, a sum past `usize`) finds none: every sum is checked, so nothing wraps into
+    /// a run that looks free.
     pub(crate) fn take(&mut self, len: usize, align: usize) -> Option<Run> {
-        let (i, start) = self.free.iter().enumerate().find_map(|(i, run)| {
-            let start = run.at.next_multiple_of(align);
-            (start + len <= run.at + run.len).then_some((i, start))
+        let (i, start, end) = self.free.iter().enumerate().find_map(|(i, run)| {
+            let start = run.at.checked_next_multiple_of(align)?;
+            let end = start.checked_add(len)?;
+            (end <= run.at + run.len).then_some((i, start, end)) // a free run lies inside the slab: its end cannot wrap
         })?;
         let run = self.free.remove(i);
-        let after = Run { at: start + len, len: run.at + run.len - (start + len) };
+        let after = Run { at: end, len: run.at + run.len - end };
         let before = Run { at: run.at, len: start - run.at };
         for left in [after, before] {
             if left.len > 0 {
@@ -33,6 +36,22 @@ impl Space {
             }
         }
         Some(Run { at: start, len })
+    }
+
+    /// Exactly `run`, when all of it is free (a restored slab's forms are taken where its file holds them). `None`
+    /// when any byte of it is taken already or lies past the slab; the sum is checked.
+    pub(crate) fn take_at(&mut self, run: Run) -> Option<Run> {
+        let end = run.at.checked_add(run.len)?;
+        let i = self.free.iter().position(|free| free.at <= run.at && end <= free.at + free.len)?;
+        let free = self.free.remove(i);
+        let after = Run { at: end, len: free.at + free.len - end };
+        let before = Run { at: free.at, len: run.at - free.at };
+        for left in [after, before] {
+            if left.len > 0 {
+                self.free.insert(i, left);
+            }
+        }
+        Some(run)
     }
 
     /// Return `run`, merged with the free runs it touches.

@@ -31,7 +31,7 @@ enum Block {
 }
 
 impl Wire for Anthropic {
-    const NAME: &'static str = "anthropic_messages";
+    const NAME: &'static str = continuum_capture::origin::DriverWire::AnthropicMessages.cause();
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
         let Required { model, max_tokens, messages, rest } = decode::fields(body)?;
@@ -49,7 +49,7 @@ impl Wire for Anthropic {
         };
         decode::sampling(&body, &mut request)?;
         (request.system_prompt, request.messages) = place_system(request.system_prompt.take(), std::mem::take(&mut request.messages));
-        Ok(Call { request, stream: decode::streamed(&body)? })
+        Call::new(request, decode::streamed(&body)?)
     }
 
     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {
@@ -164,9 +164,12 @@ impl Anthropic {
 
 /// Anthropic counts cache reads apart from fresh input: `input_tokens` is what was prefilled.
 fn usage(response: &TextGenerationResponse) -> Value {
-    let cached = super::cached_tokens(response).unwrap_or(0); // unwrap_or: no measured reuse reads as none
-    json!({"input_tokens": response.usage.input_tokens.saturating_sub(cached), "output_tokens": response.usage.output_tokens,
-        "cache_read_input_tokens": cached})
+    let mut counts = json!({"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens});
+    if let Some(cached) = super::cached_tokens(response) {
+        counts["input_tokens"] = json!(response.usage.input_tokens.saturating_sub(cached));
+        counts["cache_read_input_tokens"] = json!(cached);
+    }
+    counts
 }
 
 fn stop_reason(response: &TextGenerationResponse, finish: Finish) -> &'static str {

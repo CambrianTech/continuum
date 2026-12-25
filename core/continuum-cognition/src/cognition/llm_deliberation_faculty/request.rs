@@ -404,6 +404,8 @@ impl LlmDeliberationFaculty {
             tail_tools: None,
             view_messages: None,
             settled_messages: None,
+            shown: None,
+            fresh: None,
             tool_choice: None,
             response_format: None,
             // The genes her blocks run under (wait-free read; `genome_slot`): what she holds

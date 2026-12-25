@@ -31,6 +31,9 @@ pub struct Judged<T> {
     level: Level,
     /// Who may read it (its item's visibility).
     visibility: crate::perceived::Visibility,
+    /// Where its item came from, if its source named it.
+    #[serde(default)]
+    attribution: Option<Box<crate::attribution::Attribution>>,
     /// What her prompt shows of it.
     pub text: T,
 }
@@ -47,15 +50,16 @@ impl<T: Block> Judged<T> {
     }
 
     /// `item` of `tail` at `level`: a page is the item's summary (the page the act's allocation cut).
-    fn at(tail: &dyn Source<T>, item: Item<T>, level: Level) -> Self {
+    fn at(tail: &dyn Source<T>, mut item: Item<T>, level: Level) -> Self {
         let id = key(tail.name(), &item.key);
         let element = item.id();
         let visibility = item.visibility;
+        let attribution = crate::attribution::named(visibility, item.attribution.take()); // moved: the judged item carries it
         let text = match level {
             Level::Page => item.summary.clone().unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
             _ => crate::source::whole(tail, item),
         };
-        Self { id, element, level, text, visibility }
+        Self { id, element, level, text, visibility, attribution }
     }
 
     /// The occurrence it shows: which item of her tail it is.
@@ -123,13 +127,13 @@ impl<T: Block> View<T> {
     pub fn append_tail(&mut self, judged: Vec<Judged<T>>) -> Advance {
         self.offered.clear(); // answered, or held now: nothing stays in flight
         let mut advance = Advance::default();
-        for Judged { id, element, level, text, visibility } in judged {
+        for Judged { id, element, level, text, visibility, attribution } in judged {
             if matches!(level, Level::Repeat { .. }) {
                 self.repeats.insert(id.clone());
                 advance.repeats += 1;
             }
             let chars = text.chars();
-            if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
+            if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility, attribution }) {
                 advance.items += 1;
                 advance.chars += chars;
             }

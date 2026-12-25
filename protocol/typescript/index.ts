@@ -203,7 +203,6 @@ export type { ArtifactKey } from './runtime';
 export type { ArtifactSelector } from './runtime';
 export type { Cadence } from './runtime';
 export type { CadenceHint } from './runtime';
-export type { ChannelTickConfig } from './runtime';
 export type { CommandTiming } from './runtime';
 export type { ComputeClass } from './runtime';
 export type { HandleRef } from './runtime';

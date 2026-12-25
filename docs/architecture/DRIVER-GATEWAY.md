@@ -43,27 +43,10 @@ The port is stable and configured, never dynamic, because an agent needs a URL i
 
 Tools pass straight through. The agent executes its own tools; the gateway never does. Tool-call parsing and rendering stays the engine's one template owner (CONTINUUM-ENGINE.md 4.1 `template`).
 
-**A session is a mind.** Each agent session maps to a driver mind, `PageKey::driver(user, session)`.
-- Session memory is opt-in (`x-continuum-session: on`) until G2 seats driver minds through `MindMemory::seat`: switched on by default, a driver session queued behind resident pins, a 61 s steady-state step against 18 s without (card e3ce65f9).
-- The session id comes from the protocol when it carries one: `previous_response_id`, an `x-session-id` header, or OpenAI's `user` field.
-- Otherwise it is the hash of the conversation's stable head: the system prompt plus the first user message.
-
-A driver mind is seated by `MindMemory::seat` (CONTINUUM-ENGINE.md 4.1a) exactly like a resident:
-- it keeps its warm KV and pages to RAM or disk;
-- it is never anonymous transient traffic, so it never evicts a resident unsaved;
-- it is scheduled by the one scheduler (plan goal 9) by its activity temperature, so a busy agent and four residents share the engine fairly.
-
-The `Responses` API's server-side state is exactly this: the response id names the mind's frontier.
-
-**Learning (ships at plan step 4, wired now).**
-- Every exchange is captured by the existing recorder, with request, tool calls, results and reply, into the same perception stream residents use.
-- The corrections are the user's next message, a rejected edit, or a reverted change (§17).
-- Genes are selected by what the session is on, and one genome serves drivers and residents.
-- `.continuum/scope` decides per repo what may be learned from.
-- Credentials and secrets never enter perception, captures or genes.
-- A private session trains only on the user's own nodes.
-
-**What the gateway does not do.** It does not run an agent loop, grade work, or rewrite the agent's prompt. It is the model behind the agent, with memory and learning.
+**A session is kept warm, and it is not a resident** (G2; design agreed with Codex, 2026-12-23; section "G2: an external session" below).
+- An agent session that names itself is continued: its next call prefills only what it appended.
+- It is identified by what the caller is and what the caller says, never by its content: an authenticated principal plus the opaque session id the caller sends. A call with no session id is a one-off, exactly as before.
+- It is never a persona. It has no stream of a resident's, takes no part in a resident's activation, learning or suspension, and holds no reserved seat.
 
 ## One glass box for every system (Joel, 2026-10-27)
 
@@ -104,12 +87,83 @@ A driver session is perception like a resident's act. It is learned from under t
 | G1 | OpenAI Chat Completions and Responses adapters, SSE. `GET /v1/models`. | Round-trip fixtures from each agent's captured traffic (Grok Build's `mock_server_tests` show its shapes). | Hermes, opencode and Grok Build each complete a coding task on the M5. | Fable |
 | G1.5 | **One capture for every system:** `prompt_capture` moved below cognition, keyed by mind. The gateway writes the same schema-v4 records as residents. | The act inspector and `serving-replay` read a captured Claude Code session exactly as a resident's. | The four-agent median-bug run glass-boxed beside Benchy's run on the same task. | Fable |
 | G-lean | **A lean install for drivers** (Joel: "only install these features, reducing bloat"). A `continuum-serve` binary built from the Serving seam only: gateway, `continuum-serving` (the engine lifecycle), `continuum-engine` with `MindMemory`, and the capture owner. Learning is opt-in by adding `continuum-dreaming`. No personas, rooms, airc, desktop or academy. The provider registration moves down from the core's AI module, so both binaries share it. | `cargo tree` shows no `continuum-core`, `continuum-mind` or `continuum-cognition`. The four-agent run passes on the lean binary. | Binary size, build time and RSS at idle against the full core. The same four agents on a machine with only the lean install. | Fable (binary), Codex (engine lifecycle seam) |
-| G2 | Session identity: `PageKey::driver`, seated through `MindMemory::seat` (needs §1a step 1). | Replay a captured agent session: prefix reuse per step at least 90%, and no resident evicted unsaved. | **The speed gate:** the same agent and model on the gateway vs stock llama-server, with four residents running. Time per agent step and re-prefilled tokens. | Fable (seat), Codex (scheduling temperature) |
+| G2 | **An external session** (section below): one typed `TurnStream` in the engine's request (`Resident`, `External`, `OneOff`); the gateway names the session from principal + opaque id; exact-prefix reuse; `usage` reports prompt and cached tokens. | The nine fixtures of the section, on the scheduler with no model loaded, plus a replay of a captured agent session: re-prefilled tokens per step against appended tokens (healthy ~1:1). | **The speed gate:** the same agent and model on the gateway vs stock llama-server, with four residents running. Time per agent step and re-prefilled tokens. | Fable (gateway, engine sites), Codex (review of every scheduler site; scheduling temperature) |
 | G3 | Capture to the perception stream, under the scope rules. | A captured session yields perception rows and no secret. | — | Cormac (learning side) |
 | G4 | Driver genes: selected by what the session is on, served to the session. | — | **The learning gate** (§17's proof): correct an agent once, restart, give it an unseen related task. It succeeds; without the gene it fails. | Cormac, Fable |
 | G5 | **Org genomes** (Joel, 2026-10-27: "genome is also given to them; shared … learned repos shared within an org"). A repo's gene is learned from every developer's agent sessions in that repo, plus the repo's history (REPO-GENOME-AND-COURSES §17). Every org member's agent wears it the first time it works there. Private repos' genes stay on the org's own nodes over the grid; publishing beyond the org is an explicit act; secrets never enter. Fitness is usage across the org; revocation removes the skill. | A gene learned from one member's corrected session passes the acceptance test on another member's agent in the same repo. | An org of two (two machines, two agents, one repo): a correction made on one machine is applied on an unseen task by the other's agent after a restart. | Cormac (genome), Codex (grid trust), Fable (gateway serving) |
 
-G0 and G1 can start now. G2 waits on MindMemory's `seat`, and G4 on the residents passing the learning acceptance test (plan pipeline step 3).
+G0 and G1 are live. G2 is designed below and builds next, and G4 on the residents passing the learning acceptance test (plan pipeline step 3).
+
+## G2: an external session
+
+**Measured before (the M5, build c72cfa4dc, 2026-12-23 21:36–21:57Z, `persona.engine.turn` and `engine.time`, timing fields only).** An external report-writing agent called `POST /v1/chat/completions` once per step with its whole conversation. Nine calls: every one arrived under a different engine identity, `start=Restart(Cold)`, `reused_tokens` 0. Prompt 2.0k–11.8k tokens; its own prefill 3.2–16.5 s; its own decode 0.6–1.7 s for 22–57 tokens; total 17–108 s (median ~78 s), the rest spent between its steps while the Core served residents. In one 392 s window the engine spent 249.7 s in prefill, 61.1 s in decode and 81.6 s switching.
+
+**Why nothing is reused today.** `session::session_of` derives an id from the system prompt and first user message and keys the capture by it. The opt-in header `x-continuum-session: on` copies it to `request.persona_id`. Since 2026-12-01 the engine continues a stream only for a request that names both a persona and a room (`llamacpp_adapter/turn_stream.rs`), and the gateway names no room, so every gateway call is admitted as a one-off under a fresh id (`persona_scheduler/driver/intake.rs`). The header does nothing. It is deleted by this slice.
+
+**Why it cannot be a resident's stream.** `Stream::of(persona, room)` gives every non-private room the persona's own context. A session made into a room would share one context with every other session of that caller; a session made into a persona would be a resident nobody chose, eligible for a resident's learning, tenure and suspension.
+
+### The identity
+
+One fact, made once at the gateway and carried to the engine as a type:
+
+```
+ExternalSession { principal: Principal, session: SessionId }
+```
+
+- `principal`: who is calling, from authentication. On a listener with bearer tokens, the token's subject. On the loopback listener, which has none, there is no shared "local" principal. A caller asks for a session explicitly (`x-continuum-session-mint: 1` on its first call) and the gateway answers with an unguessable capability in a response header; the caller sends it back on later calls, and the capability is the principal. The request to mint and the caller's own label are separate headers, so a label is never taken for a capability. The raw capability is never logged, written to a probe or persisted: only a digest of it names the principal, and it is valid for the lifetime of the gateway process that issued it (a restart ends it, and the next call says so). A caller that presents neither a token nor a capability is served as a one-off.
+- `session`: the opaque id the caller supplies (`x-continuum-session: <id>`; `previous_response_id` on the Responses wire). Never derived from the prompt's content: two runs of the same task are two sessions unless the caller says otherwise. The old opt-in value `on` is not a label: the header's former meaning is deleted, and a caller still sending `on` with no principal is a one-off, never one session shared by every such caller.
+The same label from two principals is two sessions; two labels from one principal are two sessions.
+
+**The weights it was computed with are the driver's fact, not the gateway's.** The gateway carries only the scoped id above. The scheduler's driver composes the cache identity from it, the incarnation of the model it actually has loaded, and its existing gene signature (`driver/basis.rs`, which compares genes and keeps its sources and adapter handles private). A context computed under other weights is another identity there and is never resumed; no second basis type is made.
+
+### In the engine
+
+`TurnRequest.stream: Option<Stream>` becomes one enum, so a turn says what it is and no site infers it from an absent id:
+
+```
+enum TurnStream { Resident(Stream), External(ExternalKey), OneOff }
+```
+
+Every site that today reads `one_off` or `stream.is_some()` matches the enum. The rule at each:
+
+| Site (`persona_scheduler/`) | Resident | External | OneOff |
+|---|---|---|---|
+| `driver/intake.rs` allocation | her stream | its own context, keyed by `ExternalKey` | fresh, dropped at end |
+| `driver/intake.rs` `hosted.admitted` | yes | no | no |
+| `driver/step.rs` `hosted.stepped`; `lived` and in-work learning | yes: stated positively as `Resident`, never as "not one-off" | never | never |
+| `driver/ending.rs` hosted completion | yes | no | no |
+| `driver.rs` `Tenure`; `driver/switch.rs` release and retire | hers | no protected tenure: ordinary eviction through the existing owners | n/a |
+| `driver/intake.rs` suspend, `keep_in_work` | hers | never | never |
+| `held_view.rs` held view | keyed by stream id | keyed by `ExternalKey`, a separate keyspace | none |
+| journal, lesson targets, training capture | hers | none | none |
+
+**The common prefix is an upper bound, and what was reused is measured.** The held view for an `External` key is compared with the new prompt's tokens; nothing past the first differing token is ever kept, and nothing is assumed from the session id. How much of that common prefix is actually reused is the engine's answer: a recurrent state can be rewound only to a checkpoint it holds, so a divergence may resume from an earlier checkpoint, or reread the whole prompt. Two numbers are therefore kept apart everywhere: the common prefix (what could have been reused) and the rows actually reused (what `usage` reports).
+
+**One writer.** While a call of a session is in flight, a second call of the same session runs without the session's context: it is answered, and it neither waits on nor overwrites the first. It is still an external turn for every privacy and learning rule below; only its context is not kept.
+
+**No seat, no pin, no protected tenure.** An external context is a block the existing owners page and evict by their ordinary rules; this design adds no priority of its own and promises no order. A turn in flight is never discarded by an eviction, on the Core or off it. Evicted, a session's next call is a cold start that says so.
+
+**No learning.** No path from an `External` turn reaches a lesson, a journal entry or a training capture. Every call is still written to the one capture the glass box reads (`session.rs`), marked external; learning from driver traffic is G3 and G4, and is not enabled by this slice.
+
+### What the caller sees
+
+`usage.prompt_tokens` and `usage.prompt_tokens_details.cached_tokens` (Chat Completions; the matching fields on the other two wires) from the turn's own facts: `prompt_tokens` and `reused_tokens`. A cold call reports `cached_tokens: 0`, which is a measurement. A count the engine did not produce is omitted, never zero.
+
+### Validators (seconds, no model loaded)
+
+1. One principal, two sessions: two contexts; neither call changes the other's held view.
+2. Two principals, the same session label: two contexts.
+3. A second call of a session appends: only the tail is prefilled; the common prefix and the reused rows are both reported and here are equal.
+4. A fork with a checkpoint gap: a call sharing 60% of the held prompt, where the nearest held checkpoint is at 40%. Common prefix 60%, reused rows 40%, `cached_tokens` says 40%; and with no checkpoint at or before the divergence, reused rows 0 and the whole prompt is read.
+5. A call with no session id, and a call with a session id and no principal: one-offs.
+6. A second call while the first is in flight: answered without the session's context, still external (no learning, no capture for training); the first's context is intact.
+7. An external turn, run to its end: no lesson target, no journal entry, no training capture, no `hosted.admitted`, no tenure; under pressure the existing owner may evict its context, and a turn in flight is not discarded.
+8. A request naming a persona and a room is a resident's stream exactly as before (the 12-01 privacy fixture, unchanged).
+9. A minted capability: absent from every probe, log line and saved record (only its digest appears); refused after the issuing gateway restarts; and the old `x-continuum-session: on` from two callers with no principal is two one-offs.
+
+### Live gate
+
+The same agent loop as the measurement above, with a session id: re-prefilled tokens per step against appended tokens, time per step, and the residents' own act times in a matched window before and after.
 
 ## Crate divisions this work exposes (Joel: "if you see more crate divisions note or build them")
 

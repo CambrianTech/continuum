@@ -4,16 +4,18 @@ use super::*;
 use continuum_persona_llama::kv_pager::KvAct;
 
 impl Driver<'_, '_> {
-    /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
-    /// forgotten if she was a one-off), then her parked state comes back (or a new mind starts) into
-    /// the sequence the occupant emptied. The Core's context is one sequence, whole to whoever is in it,
-    /// so nobody moves in until the occupant is out: a switch is the active mind out, the next in.
+    /// Make `id` the active mind. Bound beside already, she takes the lead with nothing moved. Otherwise her parked
+    /// state comes back (or a new mind starts) into a stream of her own beside the minds already bound, who stay: with
+    /// every stream taken, the bound mind whose next step is farthest gives hers up first (arrival.rs,
+    /// `a_stream_for`). Only when that mind is the active one, or the Core has one stream, is the switch the active
+    /// mind out and the next in: she moves out and is parked (or forgotten if she was a one-off), and `id` comes into
+    /// the stream she emptied.
     ///
     /// A retirement a refused copy-out left behind is finished first, so it is retried rather than
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
     /// refused copy-out keeps the occupant's stream bound: the next mind waits, and the copy-out is
     /// retried at the start of the next turn.
-    pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
+    pub(super) fn switch_to(&mut self, id: PersonaId, tenure: Tenure) -> Result<(), TurnError> {
         self.retire_previous()?;
         self.release_finished_one_off()?;
         if self.engine.active() == Some(id) {
@@ -24,24 +26,18 @@ impl Driver<'_, '_> {
             self.engine.swap_active(id)?;
             return Ok(());
         }
+        self.a_stream_for(id)?; // before her unit leaves the parked minds: a refusal here leaves her where she waits
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
                 let first = MindId { persona: id, epoch: Epoch(1) };
                 let blocks = self.engine.blocks_for(first)?;
-                let tenure = if one_off { Tenure::OneOff } else { Tenure::Resident };
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: (), decode: tenure })
             }
         };
         // a stream free: she binds beside the active mind into it (her storage paged in: a table entry, no byte moved),
-        // and nobody moves out; every stream taken, the active mind goes out and she comes in by the handoff below
-        // a pool of streams filled (one-offs holding sequences, 2026-12-11); one stream is the handoff by design, and
-        // probing each of its switches filled the probe file in minutes (13,450 rows on the M5 2026-12-12, so each
-        // file rotated before a fault could be read back)
-        if self.engine.active().is_some() && self.streams > 1 && self.bound() >= self.streams {
-            continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, streams = self.streams as u64,
-                "every stream is bound: the active mind goes out and she comes in");
-        }
+        // and nobody moves out; every stream still taken, the active mind is the one whose next step is farthest (or
+        // the Core has one stream): she goes out and `id` comes in by the handoff below
         if self.engine.active().is_some() && self.bound() < self.streams {
             match self.engine.bind_beside(mind) {
                 Ok(()) => {
@@ -105,11 +101,11 @@ impl Driver<'_, '_> {
 
     /// Report that `turn` reached `at`; its record stage writes it.
     pub(super) fn transition(&mut self, turn: &Turn, at: transition::At) {
-        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request, persona: turn.id.0, one_off: turn.one_off, at }));
+        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request, persona: turn.id.0, one_off: !turn.tenure().resident(), at }));
     }
 
     pub(super) fn finish_one_off(&mut self, turn: &Turn) {
-        if turn.one_off {
+        if turn.tenure() == Tenure::OneOff {
             self.parked.remove(&turn.id);
             self.live_one_offs.remove(&turn.id);
             self.lane.observe(Observation::Left { mind: turn.id });
@@ -126,7 +122,7 @@ impl Driver<'_, '_> {
         if self.engine.retiring().is_some() || !self.engine.decode_landed() {
             return Ok(());
         }
-        let finished = self.engine.units().filter(|her| self.engine.beside().any(|id| id == her.id())).find(|her| !self.live_one_offs.contains(&her.id()) && !resident(her)).map(|her| her.id());
+        let finished = self.engine.units().filter(|her| self.engine.beside().any(|id| id == her.id())).find(|her| !self.live_one_offs.contains(&her.id()) && !kept(her)).map(|her| her.id());
         let Some(finished) = finished else { return Ok(()) };
         self.engine.unbind_beside(finished)?;
         continuum_base::probe!(class = "persona.engine.one_off_left", persona = %finished.0, bound = self.bound() as u64, streams = self.streams as u64,
@@ -137,7 +133,7 @@ impl Driver<'_, '_> {
     /// A paused one-off keeps her blocks until she finishes, just like a paused resident.
     pub(super) fn retire_previous(&mut self) -> Result<(), TurnError> {
         let Some(previous) = self.engine.finish_retirement()? else { return Ok(()) };
-        if resident(&previous) || self.live_one_offs.contains(&previous.id()) {
+        if kept(&previous) || self.live_one_offs.contains(&previous.id()) {
             self.parked_for_pager(&previous);
             self.parked.insert(previous.id(), previous);
         } else {
@@ -155,8 +151,8 @@ impl Driver<'_, '_> {
     /// Attribute what the active mind holds to her in the footprint registry: her own footprint
     /// (tokens, checkpoint) and her blocks in the context, each asked of its owner (one-offs are not
     /// attributed).
-    pub(super) fn report_footprint(&mut self, id: PersonaId, one_off: bool) {
-        if one_off {
+    pub(super) fn report_footprint(&mut self, id: PersonaId, tenure: Tenure) {
+        if !tenure.resident() {
             return;
         }
         let Some(her) = self.engine.active_mut().filter(|her| her.id() == id) else { return };

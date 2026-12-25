@@ -201,10 +201,11 @@ impl ChannelDigestBuilder {
 
         // Split: first element strictly newer than the bookmark begins the unread
         // run; keep up to `grounding` elements before it for context.
-        let first_unread = elements
-            .iter()
-            .position(|e| e.event().lamport > bookmark)
-            .unwrap_or(elements.len());
+        let first_unread = match elements.iter().position(|e| e.event().lamport > bookmark) {
+            Some(first) => first,
+            // all read: the unread run is empty and starts past the last element
+            None => elements.len(),
+        };
         let grounding_start = first_unread.saturating_sub(grounding);
         let unread_start = first_unread - grounding_start;
         let elements = elements.split_off(grounding_start);
@@ -246,26 +247,9 @@ pub fn test_event_in(room: airc_core::RoomId, text: &str, lamport: u64) -> Trans
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::embedding::EmbeddingProvider;
     use airc_core::RoomId;
     use async_trait::async_trait;
     use std::sync::Mutex;
-
-    /// Trivial embedder for the shared element cache (digest tests don't assert on
-    /// vectors; they assert on the window split + sharing).
-    struct NoopEmbedder;
-    #[async_trait]
-    impl EmbeddingProvider for NoopEmbedder {
-        fn id(&self) -> &str {
-            "noop"
-        }
-        fn dim(&self) -> usize {
-            1
-        }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
-            vec![0.0]
-        }
-    }
 
     /// Canned reader (same shape as AircRagSource's StubReader): returns fixed
     /// events without a daemon.
@@ -319,7 +303,7 @@ mod tests {
     }
 
     fn builder() -> ChannelDigestBuilder {
-        ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new(Arc::new(NoopEmbedder))))
+        ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new()))
     }
 
     // what this catches: a fresh channel (never read) surfaces ALL messages as

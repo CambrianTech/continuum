@@ -21,7 +21,7 @@ impl Driver<'_, '_> {
         let switched = self.engine.active() != Some(turn.id);
         if switched {
             let switching = Instant::now();
-            self.switch_to(turn.id, turn.one_off)?;
+            self.switch_to(turn.id, turn.tenure())?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch, tokens: 0, frame: self.lane.frame() });
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
@@ -107,15 +107,29 @@ impl Driver<'_, '_> {
             self.transition(turn, progress);
         }
         if let Ok(Advanced::Done { .. }) = advanced {
-            self.report_footprint(turn.id, turn.one_off);
+            self.report_footprint(turn.id, turn.tenure());
         }
     }
 
     /// Rewind the active mind to her kept checkpoint (taken out and put back, so the engine can read
-    /// it while it moves her).
+    /// it while it moves her). A sealed point's rows are read where they lie — its extent pins her slab for the call
+    /// (card ef91d28c): her ladder holds extents, not anonymous memory, across a rewind.
     pub(super) fn rewind_to_checkpoint(&mut self, end: usize) -> Result<(), TurnError> {
-        let snapshot = self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.take_at(end).ok_or(TurnError::NoneActive)?;
-        let rewound = self.engine.rewind_active(snapshot.blocks());
+        let mut snapshot = self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.take_at(end).ok_or(TurnError::NoneActive)?;
+        // §548's check at the only moment laziness can pay for it: a restored point proves its rows here, before her
+        // first rewind reads them. A mismatch loses that rung — this snapshot is dropped, never put back, so her
+        // extent's run returns to her slab and her turn degrades through the caller's failed-rewind path; nothing
+        // unverified ever serves.
+        if !snapshot.prove_pending() {
+            return Err(TurnError::RungUnverified);
+        }
+        // The body is never taken out of the snapshot: a refused rewind finds it exactly as it was, and put_back below
+        // restores her ladder with it. A sealed point reads its extent's bytes into the engine's rewind-from source;
+        // a warm handle rewinds from its own buffer as ever.
+        let rewound = snapshot.with_body(|body| match body {
+            super::history::CheckpointBody::Sealed { blocks, rows, .. } => rows.read(|bytes| self.engine.rewind_active_from(blocks, bytes)),
+            super::history::CheckpointBody::Warm(blocks) => self.engine.rewind_active(blocks),
+        });
         self.record(|her| her.tokens.put_back(snapshot))?;
         Ok(rewound?)
     }
@@ -140,28 +154,47 @@ impl Driver<'_, '_> {
                     expected_end = end as u64, "native checkpoint buffer allocation failed");
                 false
             }
-            Some(mut blocks) => match self.engine.checkpoint_active(&mut blocks) {
-                Ok(pos) if pos as usize + 1 == end => {
-                    let took = taking.elapsed();
-                    self.record(|her| match keep {
-                        Keep::At(kind) => her.tokens.save(kind, blocks, end, &turn.basis),
-                        Keep::Rung => her.tokens.save_rung(blocks, end, &turn.basis),
-                    })?;
-                    self.record(|her| her.tokens.took_checkpoint(took))?;
-                    turn.spent.advanced_view |= advances;
-                    true
+            Some(mut blocks) => {
+                // A rung's take seals into her slab (card ef91d28c): its recurrent rows lie committed in one extent of
+                // it, the point is a header plus that extent, and no ~63 MiB owned buffer per rung is ever allocated —
+                // what parked minds' 85 whole copies cost on the M5 goes with the take itself. A boundary's take stays
+                // warm in its reusable buffer: an extent cannot cross a stop yet (a restored point needs a header-
+                // carrying handle the fork does not offer; asked of Fable), and her boundaries are what every act
+                // rewinds to — they cross stops as their files, exactly as ever.
+                let taken = if matches!(keep, Keep::Rung) {
+                    self.engine.checkpoint_active_into(&mut blocks)
+                } else {
+                    self.engine.checkpoint_active(&mut blocks).map(|pos| (pos, continuum_persona_llama::KeptTake::Ordinary))
+                };
+                match taken {
+                    Ok((pos, taken)) if pos as usize + 1 == end => {
+                        let took = taking.elapsed();
+                        // A sequence that decoded nothing (Stateless) or a context without recurrent rows (Ordinary —
+                        // every boundary take here) keeps its handle warm; only a rung's Rows seals.
+                        let body = match taken {
+                            continuum_persona_llama::KeptTake::Rows(rows) => super::history::CheckpointBody::Sealed { blocks, rows, pending: None }, // a fresh take was taken under this core's hands: nothing to prove
+                            continuum_persona_llama::KeptTake::Stateless | continuum_persona_llama::KeptTake::Ordinary => super::history::CheckpointBody::Warm(blocks),
+                        };
+                        self.record(|her| match keep {
+                            Keep::At(kind) => her.tokens.save(kind, body, end, &turn.basis),
+                            Keep::Rung => her.tokens.save_rung(body, end, &turn.basis),
+                        })?;
+                        self.record(|her| her.tokens.took_checkpoint(took))?;
+                        turn.spent.advanced_view |= advances;
+                        true
+                    }
+                    Ok((pos, _taken)) => {
+                        continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
+                            expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint");
+                        false
+                    }
+                    Err(error) => {
+                        continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
+                            expected_end = end as u64, error = %error, "native checkpoint capture failed");
+                        false
+                    }
                 }
-                Ok(pos) => {
-                    continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
-                        expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint");
-                    false
-                }
-                Err(error) => {
-                    continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
-                        expected_end = end as u64, error = %error, "native checkpoint capture failed");
-                    false
-                }
-            },
+            }
         };
         if !kept && matches!(keep, Keep::Rung) {
             turn.spent.rungs = super::turn::Rungs::Refused;
@@ -175,7 +208,7 @@ impl Driver<'_, '_> {
     /// is never resumed, and a turn whose rung was refused takes no more.
     fn rung_due(&mut self, turn: &Turn, end: usize, since: std::time::Duration) -> bool {
         self.model.has_recurrent_state()
-            && !turn.one_off
+            && turn.tenure().kept()
             && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs.refused()))
     }
 
@@ -203,7 +236,7 @@ impl Driver<'_, '_> {
         // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
-        let lived = !turn.one_off && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
+        let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
         let learns = match turn.owner() {
             Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
             Some(_) | None => None,
@@ -259,11 +292,11 @@ impl Driver<'_, '_> {
         // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
         // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
         self.engine.settle()?;
-        if let Some(hers) = turn.req.stream {
+        if let Some(hers) = turn.req.stream.resident() {
             self.in_work_stepped(hers, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
         }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
-        self.report_footprint(turn.id, turn.one_off);
+        self.report_footprint(turn.id, turn.tenure());
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
         turn.phase = Phase::Decoding { token, pos, generated: turn.emitted_before };
         Ok(())
@@ -272,7 +305,7 @@ impl Driver<'_, '_> {
     /// Once a chunk short of her prompt's end landed (alone or riding a batch): her rows are hers, her checkpoint or
     /// rung is kept where due, and she stands at `end`.
     pub(super) fn chunk_landed(&mut self, turn: &mut Turn, pos: usize, end: usize, labelled: Option<NonZeroU32>, took: Duration) -> Result<(), TurnError> {
-        if let Some(hers) = turn.req.stream {
+        if let Some(hers) = turn.req.stream.resident() {
             self.in_work_stepped(hers, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
         }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;

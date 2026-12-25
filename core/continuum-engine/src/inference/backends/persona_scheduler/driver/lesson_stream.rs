@@ -17,7 +17,7 @@ use continuum_persona_engine::turn::common_prefix;
 use continuum_sage::decide::cases::lane_core::Prefilled;
 
 use super::learning::Unbrought;
-use super::Driver;
+use super::{Driver, Tenure};
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::SeatId;
 
@@ -67,7 +67,7 @@ impl Driver<'_, '_> {
     pub(super) fn bind_lesson_stream(&mut self, seat: SeatId) -> Result<PersonaId, super::TurnError> {
         let stream = lesson_stream(seat);
         self.live_one_offs.insert(stream);
-        if let Err(unbound) = self.switch_to(stream, true) {
+        if let Err(unbound) = self.switch_to(stream, Tenure::OneOff) {
             self.end_lesson_stream(seat);
             return Err(unbound);
         }

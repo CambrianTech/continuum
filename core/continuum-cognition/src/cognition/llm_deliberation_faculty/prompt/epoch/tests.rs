@@ -91,6 +91,11 @@ fn ordered<'a>(
     sources
 }
 
+/// Every source granted its whole.
+fn whole(claims: &[Claim]) -> Vec<usize> {
+    claims.iter().map(|claim| claim.full).collect()
+}
+
 fn texts(view: &View<ContextMessage>) -> Vec<String> {
     view.render().map(|message| message.text.clone()).collect()
 }
@@ -108,7 +113,6 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
     memory.record_settlement("listed", None);
     let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil(), continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)));
     let first = streams(0, "RECALL: the repro lives in tests/");
-    let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &ordered(&first, &memory_streams, conversation_first), whole)
         .expect("test: one grant per source");
     let before = texts(&view);
