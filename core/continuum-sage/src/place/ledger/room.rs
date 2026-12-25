@@ -9,9 +9,11 @@
 //!   room is net of what that floor still lacks; the floor's owner may fill it. A floor is a guarantee
 //!   like capacity, enforced here, never traded by the law (Fable, on the mapping).
 //! - **Floors first.** A budget can fall under what is already charged (memory outside the ledger became
-//!   resident). Within what its floor still lacks, an owner is then granted from what elastic holdings keep
-//!   past their own floors: they run on their floors, and that room is the law's to ask back
+//!   resident). Within what its floor still lacks, an owner is then granted from what other owners' elastic
+//!   holdings keep past their own floors: they run on their floors, and that room is the law's to ask back
 //!   (SHARED-RESOURCES.md, "Fit": floors first, then wants). Past its floor it has the room anyone has.
+//! - **An offer is a grant.** Room offered to a holding that would only like more (`elastic.rs`, `grows`) is
+//!   this rule asked for no owner: bounded by the pool, and less every floor still lacking.
 
 use super::super::claim::{Need, Owner};
 use super::super::quantity::Quantity;
@@ -82,6 +84,18 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// room grows by what is freed on it, never past its capacity, and other owners' floors still bind
     /// (the kernel authority's replace-myself budget, moved here).
     pub fn room_if(&self, owner: Owner, place: P, freed: &[(P, Q)]) -> Option<Q> {
+        self.room(Some(owner), place, freed)
+    }
+
+    /// What `place` can offer a holding that would only like more: the one rule, asked for no owner. An offer
+    /// is a grant, so it is never past what a grant could be: the place's free room bounded by its pool's, less
+    /// what every floor on that physical memory still lacks. Nothing that would only like more outranks a floor.
+    pub(super) fn spare(&self, place: P) -> Option<Q> {
+        self.room(None, place, &[])
+    }
+
+    /// The one rule: what `owner` (or no one in particular) could be granted on `place` with `freed` given back.
+    fn room(&self, owner: Option<Owner>, place: P, freed: &[(P, Q)]) -> Option<Q> {
         // a place's room with `spare` more counted free on it
         let on = |at: P, spare: u64| -> Option<u64> {
             let accounts = self.accounts(at)?;
@@ -98,26 +112,19 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
                 None => on(place, spare(place)),
             }
         };
+        // what a floor still lacks: guaranteed to its owner and not yet granted
+        let unfilled = |floor: &Floor<P, Q>| floor.amount.units().saturating_sub(self.holding_of(floor.owner, floor.place).units());
         let root = self.root(place);
-        let owed = self
-            .floors
-            .iter()
-            .filter(|floor| floor.owner != owner && self.root(floor.place) == root)
-            .map(|floor| floor.amount.units().saturating_sub(self.holding_of(floor.owner, floor.place).units()))
-            .fold(0u64, u64::saturating_add);
+        let owed = self.floors.iter().filter(|floor| Some(floor.owner) != owner && self.root(floor.place) == root).map(unfilled).fold(0u64, u64::saturating_add);
         let room = within(&|_| 0)?.saturating_sub(owed);
-        // floors first: what the owner's own floor here still lacks (one floor an owner and place)
-        let lacks = self
-            .floors
-            .iter()
-            .filter(|floor| floor.owner == owner && floor.place == place)
-            .map(|floor| floor.amount.units().saturating_sub(self.holding_of(owner, place).units()))
-            .fold(0u64, u64::max);
+        // floors first: what the owner's own floor here still lacks (one floor an owner and place; no owner, no floor)
+        let Some(owner) = owner else { return Some(Q::of(room)) };
+        let lacks = self.floors.iter().filter(|floor| floor.owner == owner && floor.place == place).map(unfilled).fold(0u64, u64::max);
         if lacks <= room {
             return Some(Q::of(room));
         }
-        // short of its floor: what elastic holdings keep past theirs is room for it, never past what it lacks
-        let reach = within(&|at| self.past_floors(at))?.saturating_sub(owed);
+        // short of its floor: what other owners' elastic holdings keep past theirs is room for it, never past what it lacks
+        let reach = within(&|at| self.past_floors(at, owner))?.saturating_sub(owed);
         Some(Q::of(room.max(lacks.min(reach))))
     }
 
@@ -213,7 +220,7 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     }
 
     /// The physical memory `place` draws on: its pool, or itself.
-    fn root(&self, place: P) -> P {
+    pub(super) fn root(&self, place: P) -> P {
         self.pool_of(place).unwrap_or(place) // unwrap_or: a place with no pool is its own physical memory, a fact
     }
 
