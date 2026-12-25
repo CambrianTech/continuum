@@ -239,15 +239,19 @@ impl Driver<'_, '_> {
         // (the M5 2026-12-07 07:21Z: 79.6 s) said wait_ms 0 when it was timed from the drain
         let submitted = req.submitted;
         if tenure == Tenure::OneOff { self.live_one_offs.insert(id); }
-        // a resident hosted here: her turn, on whichever stream of hers, is aged from her eligibility, composing
-        // included, at her folded need
         let owner = req.stream.resident().map(|stream| PersonaId(stream.owner()));
-        let hers = owner.and_then(|owner| Some((owner, self.hosted.admitted(owner, residents::Hers { answer, stream: id, submitted }, Instant::now(), &self.lane)?)));
+        let hers = owner.and_then(|owner| {
+            let eligible = self.hosted.admitted(owner, residents::Hers { answer, stream: id, submitted }, Instant::now(), &self.lane);
+            // she is on a stream now, whether or not her hosting was said: a seat told before any turn of hers is
+            // measured (`measure_placed`)
+            self.learning.placed(owner);
+            eligible
+        });
+        // a mind whose hosting was said: her turn, on whichever stream of hers, is aged from her eligibility, composing
+        // included, at her folded need
         let ready_since = match hers {
-            Some((owner, eligible)) => {
+            Some(eligible) => {
                 req.urgency = eligible.need;
-                // she is on a stream now: a seat told before any turn of hers is measured (`measure_placed`)
-                self.learning.placed(owner);
                 eligible.since
             }
             None => submitted,
