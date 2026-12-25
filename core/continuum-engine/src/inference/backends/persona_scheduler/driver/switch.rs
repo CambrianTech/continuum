@@ -4,10 +4,12 @@ use super::*;
 use continuum_persona_llama::kv_pager::KvAct;
 
 impl Driver<'_, '_> {
-    /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
-    /// forgotten if she was a one-off), then her parked state comes back (or a new mind starts) into
-    /// the sequence the occupant emptied. The Core's context is one sequence, whole to whoever is in it,
-    /// so nobody moves in until the occupant is out: a switch is the active mind out, the next in.
+    /// Make `id` the active mind. Bound beside already, she takes the lead with nothing moved. Otherwise her parked
+    /// state comes back (or a new mind starts) into a stream of her own beside the minds already bound, who stay: with
+    /// every stream taken, the bound mind whose next step is farthest gives hers up first (arrival.rs,
+    /// `a_stream_for`). Only when that mind is the active one, or the Core has one stream, is the switch the active
+    /// mind out and the next in: she moves out and is parked (or forgotten if she was a one-off), and `id` comes into
+    /// the stream she emptied.
     ///
     /// A retirement a refused copy-out left behind is finished first, so it is retried rather than
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
@@ -24,6 +26,7 @@ impl Driver<'_, '_> {
             self.engine.swap_active(id)?;
             return Ok(());
         }
+        self.a_stream_for(id)?; // before her unit leaves the parked minds: a refusal here leaves her where she waits
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
@@ -33,14 +36,8 @@ impl Driver<'_, '_> {
             }
         };
         // a stream free: she binds beside the active mind into it (her storage paged in: a table entry, no byte moved),
-        // and nobody moves out; every stream taken, the active mind goes out and she comes in by the handoff below
-        // a pool of streams filled (one-offs holding sequences, 2026-12-11); one stream is the handoff by design, and
-        // probing each of its switches filled the probe file in minutes (13,450 rows on the M5 2026-12-12, so each
-        // file rotated before a fault could be read back)
-        if self.engine.active().is_some() && self.streams > 1 && self.bound() >= self.streams {
-            continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, streams = self.streams as u64,
-                "every stream is bound: the active mind goes out and she comes in");
-        }
+        // and nobody moves out; every stream still taken, the active mind is the one whose next step is farthest (or
+        // the Core has one stream): she goes out and `id` comes in by the handoff below
         if self.engine.active().is_some() && self.bound() < self.streams {
             match self.engine.bind_beside(mind) {
                 Ok(()) => {

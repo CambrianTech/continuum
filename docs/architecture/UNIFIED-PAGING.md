@@ -885,6 +885,18 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   `set_rows`/`get_rows` through the table, then flash attention and views, each gated on the tiny-model suites
   including `test-persona-blocks-indexer` (which the per-model cut failed, 05:20Z); then CUDA (Codex). The per-stream
   registers below become the cache side of the table; the `build_attn` hook is deleted.
+- **What a stream reads where no row was written is zero, from the start (2026-12-25).** A step reads the rows beside
+  its own under the attention mask (its graph spans whole tiles of a page), so those rows hold zeros: a NaN or an
+  infinity there is a NaN in every output of the step. Upstream clears its whole cache for that reason; a paged cache is
+  never cleared whole, so each kind of memory a stream can view is zero before anything is written. Her mapped file is
+  sparse, a page she has not reached is the zero page, and the scratch a stream views while no mind is bound is
+  anonymous pages mapped from the OS (`llama_kv_cache::persona_scratch_memory`). It is never the allocator's memory:
+  `posix_memalign` handed the scratch a freed block with its bytes (macOS returned the same address with every page
+  stale at each size from 14 to 117 MB), so whatever the process had just dropped decided a request's output. On the
+  M5 that refused every gene signature of one bucket from 12-23 00:01Z (the bucket's rows are dropped milliseconds
+  before its texts embed) and two of a mind's memories on every recall pass, each as 1024 NaN of 1024 values (card
+  796dc7ff). Gate: `test-persona-blocks`, "an unbound stream after blocks of NaN were freed", which fails on the
+  commit before the fix.
 - **The fork's cut (Fable, 2026-12-12 05:40Z): stream slots are registers, each pointed at a mind.** The pointer
   swap already exists (`llama_kv_cache::persona_view`: the layer tensors repointed at her storage, zero bytes), but only
   at one stream (`persona_by_pointer`: `n_stream == 1 && !pool`). The Core left one stream for batching: decode 62 tok/s
