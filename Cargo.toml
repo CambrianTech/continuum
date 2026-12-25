@@ -61,7 +61,6 @@ members = [
     "core/continuum-flow",
     "core/continuum-git",
     "core/continuum-saved-state",
-    "core/livekit-bridge",
     "core/step-replay",
     "core/tool-working-set",
     "apps/cli",
@@ -70,6 +69,7 @@ members = [
     "core/continuum-blocks",
     "core/continuum-context",
     "core/continuum-pass",
+    "core/livekit-bridge",
     "core/continuum-persona-llama",
 
     # On the kernel, below the engine.
