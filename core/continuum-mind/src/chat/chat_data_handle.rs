@@ -184,11 +184,16 @@ impl ChatModule {
     /// which is wrong — half of the write did. The `warning` field is
     /// the right shape: degraded success.
     ///
-    /// # Idempotency
+    /// # Idempotency — per `message_id`, not per caller intent
     ///
-    /// The store deduplicates on `message_id`: if a row with the same id
-    /// already exists (e.g., from an inbound loopback that wrote first),
-    /// persisting again is a no-op — the original row and its id are kept.
+    /// Every send mints a fresh id (`persist`'s `Uuid::new_v4`) and commits its row with Create in the
+    /// same batch as the publication obligation (`chat/line_store.rs:253` store_sent_line). The inbound
+    /// seam re-imports the echo under Ensure (`chat/line_store.rs:267` commit_line), so a REDELIVERY of
+    /// the same id — loopback, replay after restart — collapses to one row (`Imported::Duplicate`,
+    /// `airc/inbound_attach.rs:392`). A retry is not such a redelivery: each attempt mints its own id,
+    /// so a retried send writes a SECOND row and republishes it — nothing at this layer knows the two
+    /// attempts were one intent. Callers that must not double-write need their own dedup key; pinned by
+    /// `a_retried_send_is_a_second_row_not_a_dedup` (chat/tests/mod.rs).
     pub async fn send(&self, params: ChatSendParams) -> Result<ChatSendResult, String> {
         self.send_with_wire(params, WireLeg::Envelope).await
     }
