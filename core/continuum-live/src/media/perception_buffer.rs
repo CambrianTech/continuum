@@ -253,7 +253,7 @@ pub enum LookFidelity {
 }
 
 /// One satisfied look — the image bytes for a source at the requested fidelity, shared
-/// (`Arc`, zero-copy for the scaled path). `Err` surfaces a real failure, never a
+/// (the frame or derived cache cell owns the bytes). `Err` surfaces a real failure, never a
 /// fabricated image ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone)]
 pub struct LookImage {
@@ -261,7 +261,24 @@ pub struct LookImage {
     pub source: VideoSource,
     pub content_hash: String,
     pub fidelity: LookFidelity,
-    pub image: Arc<Result<Vec<u8>, String>>,
+    pixels: LookPixels,
+}
+
+/// Keep the existing cache cell alive through the last reader. Neither
+/// variant allocates a second buffer to present a common byte slice.
+#[derive(Clone)]
+enum LookPixels {
+    Scaled(Arc<Result<Vec<u8>, String>>),
+    Full(Arc<Result<(Arc<Vec<u8>>, String), String>>),
+}
+
+impl LookImage {
+    pub fn bytes(&self) -> Result<&[u8], &str> {
+        match &self.pixels {
+            LookPixels::Scaled(cell) => cell.as_ref().as_deref().map_err(String::as_str),
+            LookPixels::Full(cell) => cell.as_ref().as_ref().map(|(pixels, _)| pixels.as_slice()).map_err(String::as_str),
+        }
+    }
 }
 
 /// Non-blocking, room-as-now perception hold. One latest frame per airc participant; cells
@@ -494,23 +511,17 @@ impl PerceptionBuffer {
             if observation.as_ref().is_some_and(|view| !view.visible_to(viewer)) {
                 continue;
             }
-            let image = match fidelity {
-                LookFidelity::Thumbnail => frame.scaled(compute, None, self.ambient).await,
-                LookFidelity::Res(dest) => frame.scaled(compute, None, dest).await,
-                // Deliberate full-res pull: hand back the raw bytes (a copy — the rare,
-                // explicit expensive path; the scaled paths stay zero-copy/shared).
-                // The mime labels an encoded frame's own bytes for callers that carry one; a look does not.
-                LookFidelity::Full => Arc::new(match &*frame.full(compute, "image/*").await {
-                    Ok((bytes, _)) => Ok(bytes.to_vec()),
-                    Err(why) => Err(why.clone()),
-                }),
+            let pixels = match fidelity {
+                LookFidelity::Thumbnail => LookPixels::Scaled(frame.scaled(compute, None, self.ambient).await),
+                LookFidelity::Res(dest) => LookPixels::Scaled(frame.scaled(compute, None, dest).await),
+                LookFidelity::Full => LookPixels::Full(frame.full(compute, "image/*").await),
             };
             out.push(LookImage {
                 observation,
                 source,
                 content_hash: frame.content_hash().to_string(),
                 fidelity,
-                image,
+                pixels,
             });
         }
         // Membership can change while any of the gallery views resolves.

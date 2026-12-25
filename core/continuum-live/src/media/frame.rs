@@ -148,13 +148,11 @@ impl MediaFrame {
     /// The frame at its own size as encoded image bytes with their mime: the source itself for an encoded
     /// frame (`mime` is the caller's), a PNG made once per frame for a call frame.
     pub async fn full(&self, compute: &SharedCompute, mime: &str) -> Arc<Result<(Arc<Vec<u8>>, String), String>> {
-        let source = self.source.clone();
-        let mime = mime.to_string();
         compute
             .get_or_compute(&self.content_hash, FULL_KEY, async move {
-                match source {
-                    Source::Encoded(bytes) => Ok((bytes, mime)),
-                    Source::Planes(lease) => cached(upright(&lease).and_then(|picture| encode_png(&picture)))
+                match &self.source {
+                    Source::Encoded(bytes) => Ok((Arc::clone(bytes), mime.to_owned())),
+                    Source::Planes(lease) => cached(upright(lease).and_then(|picture| encode_png(&picture)))
                         .map(|png| (Arc::new(png), "image/png".to_string())),
                     Source::Released => Err(RELEASED.to_string()),
                 }
@@ -195,17 +193,16 @@ impl MediaFrame {
         // failed hands the describer its source, so a corrupt image fails loudly
         // through the describer's own error; a call frame has no encoded source,
         // and its scaling error is the description's error.
-        let scaled = self.scaled(compute, None, DESCRIBE_TIER).await;
-        let image = match (&*scaled, &self.source) {
-            // scale_crop always encodes PNG, regardless of the source format.
-            (Ok(bytes), _) => Ok((Arc::new(bytes.clone()), "image/png".to_string())),
-            (Err(_), Source::Encoded(bytes)) => Ok((Arc::clone(bytes), mime.to_string())),
-            (Err(why), Source::Planes(_) | Source::Released) => Err(why.clone()),
-        };
         compute
-            .get_or_compute(&self.content_hash, DESCRIBE_KEY, async move {
-                let (source, mime) = image?;
-                describer.describe(&source, &mime).await
+            .get_or_compute(&self.content_hash, DESCRIBE_KEY, async {
+                // Only the initializer needs the thumbnail. Its cache cell
+                // owns the slice across the asynchronous describe call.
+                let scaled = self.scaled(compute, None, DESCRIBE_TIER).await;
+                match (&*scaled, &self.source) {
+                    (Ok(bytes), _) => describer.describe(bytes, "image/png").await,
+                    (Err(_), Source::Encoded(bytes)) => describer.describe(bytes, mime).await,
+                    (Err(why), Source::Planes(_) | Source::Released) => Err(why.clone()),
+                }
             })
             .await
             .unwrap_or_else(|| type_clash(DESCRIBE_KEY)) // unwrap_or: a cell cached as another type is reported as a typed Err
@@ -237,13 +234,12 @@ impl MediaFrame {
         dest: DestSize,
     ) -> Arc<Result<Vec<u8>, String>> {
         let key = derivative_key(crop, dest);
-        let source = self.source.clone();
         compute
             .get_or_compute(&self.content_hash, &key, async move {
-                match source {
-                    Source::Encoded(bytes) => cached(scale_crop(&bytes, crop, dest)),
+                match &self.source {
+                    Source::Encoded(bytes) => cached(scale_crop(bytes, crop, dest)),
                     Source::Planes(lease) => {
-                        cached(upright(&lease).and_then(|picture| scale_crop_image(picture, crop, dest)))
+                        cached(upright(lease).and_then(|picture| scale_crop_image(picture, crop, dest)))
                     }
                     Source::Released => Err(RELEASED.to_string()),
                 }
@@ -283,14 +279,13 @@ impl MediaFrame {
     /// gates the expensive describe (universal, any view). Cheap enough to warm alongside
     /// the thumbnail; the diff itself is inline ([`image_ops::luma_mean_abs_delta`]).
     pub async fn signature(&self, compute: &SharedCompute) -> Arc<Result<Vec<u8>, String>> {
-        let source = self.source.clone();
         compute
             .get_or_compute(&self.content_hash, SIGNATURE_KEY, async move {
                 use super::image_ops::{luma_signature, luma_signature_of, SIGNATURE_SIZE};
-                match source {
-                    Source::Encoded(bytes) => cached(luma_signature(&bytes, SIGNATURE_SIZE)),
+                match &self.source {
+                    Source::Encoded(bytes) => cached(luma_signature(bytes, SIGNATURE_SIZE)),
                     Source::Planes(lease) => cached(
-                        plane_ops::upright_luma(&lease)
+                        plane_ops::upright_luma(lease)
                             .map_err(ImageOpError::from)
                             .and_then(|luma| luma_signature_of(&luma, SIGNATURE_SIZE)),
                     ),
@@ -478,6 +473,29 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_cached_description_never_rebuilds_or_copies_its_thumbnail() {
+        struct Borrowed<'a>(&'a [u8]);
+        #[async_trait]
+        impl FrameDescriber for Borrowed<'_> {
+            async fn describe(&self, source: &[u8], _: &str) -> Result<String, String> {
+                assert!(std::ptr::eq(source, self.0));
+                Ok("seen".into())
+            }
+        }
+        let cache = SharedCompute::new();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(30, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let frame = MediaFrame::from_bytes(png.into_inner());
+        let scaled = frame.scaled(&cache, None, DESCRIBE_TIER).await;
+        let reader = Borrowed(scaled.as_ref().as_ref().unwrap());
+        let first = frame.description(&cache, &reader, "image/png").await;
+        assert_eq!(first.as_ref().as_deref(), Ok("seen"));
+        assert!(cache.invalidate(frame.content_hash(), &derivative_key(None, DESCRIBE_TIER)));
+        let second = frame.description(&cache, &reader, "image/png").await;
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(frame.scaled_if_ready(&cache, None, DESCRIBE_TIER).is_none());
+    }
     // what this catches: THE description compute-once property — the describer (a
     // potentially expensive vision call) runs at most ONCE per content hash; every
     // later request returns the SAME cached Arc. This is the "13 personas → one

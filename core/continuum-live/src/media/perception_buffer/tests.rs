@@ -227,10 +227,11 @@
         let compute = Arc::new(SharedCompute::new());
         let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
 
+        let original = MediaFrame::from_bytes(png(120, 90));
         // Two sources present (via the ingest path — the head is what a look reads).
         buffer.observe(
             source("alice"),
-            MediaFrame::from_bytes(png(120, 90)),
+            original.clone(),
             compute.clone(),
             Some(describer.clone()),
             "image/png",
@@ -255,7 +256,7 @@
             .await;
         assert_eq!(a.len(), 1, "source scope → just that source");
         assert_eq!(a[0].source.participant.as_ref(), "alice");
-        let bytes = a[0].image.as_ref().as_ref().expect("thumbnail resolved");
+        let bytes = a[0].bytes().expect("thumbnail resolved");
         assert_eq!(
             image::load_from_memory(bytes).unwrap().width(),
             AMBIENT.width,
@@ -271,7 +272,7 @@
             )
             .await;
         assert!(
-            Arc::ptr_eq(&a[0].image, &a2[0].image),
+            std::ptr::eq(bytes, a2[0].bytes().unwrap()),
             "repeat pull is compute-once/shared, not recomputed"
         );
 
@@ -288,14 +289,14 @@
             )
             .await;
         assert_eq!(
-            image::load_from_memory(r[0].image.as_ref().as_ref().unwrap())
+            image::load_from_memory(r[0].bytes().unwrap())
                 .unwrap()
                 .width(),
             hi.width,
             "higher-res honored"
         );
         assert!(
-            !Arc::ptr_eq(&a[0].image, &r[0].image),
+            !std::ptr::eq(bytes, r[0].bytes().unwrap()),
             "different fidelity → different cell"
         );
 
@@ -307,8 +308,10 @@
                 &compute,
             )
             .await;
+        assert!(std::ptr::eq(original.encoded().unwrap().as_slice(), f[0].bytes().unwrap()),
+            "a full look must borrow the original allocation");
         assert_eq!(
-            image::load_from_memory(f[0].image.as_ref().as_ref().unwrap())
+            image::load_from_memory(f[0].bytes().unwrap())
                 .unwrap()
                 .width(),
             120,
