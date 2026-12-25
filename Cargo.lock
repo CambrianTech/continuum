@@ -7371,6 +7371,7 @@ dependencies = [
  "bindgen",
  "cc",
  "cmake",
+ "continuum-frame",
  "parking_lot",
  "sha2",
  "thiserror 2.0.18",
