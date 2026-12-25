@@ -146,22 +146,38 @@ impl<K> Mind<K> {
         Some(self.overhead.value() + Duration::from_secs_f64(tokens * (token.as_secs_f64() + self.depth.value() * tokens / 2.0)))
     }
 
-    /// The prompt rows a step of hers moves in `time`, at least one and at most `batch`: [`Self::next_step`] read the
-    /// other way. One row before her Core has measured a prefill: that row measures it.
+    /// The prompt rows a step of hers moves in `time` ([`StepCost::rows_within`]).
     pub(super) fn rows_within(&self, time: Duration, batch: u32) -> NonZeroU32 {
-        let whole = NonZeroU32::new(batch).unwrap_or(NonZeroU32::MIN); // unwrap_or: a step carries at least one row
-        let Some(row) = self.step.measured().map(|row| row.as_secs_f64()).filter(|row| *row > 0.0) else { return NonZeroU32::MIN };
-        let left = time.saturating_sub(self.overhead.value()).as_secs_f64();
-        // depth/2 * rows^2 + row * rows = left
-        let depth = self.depth.value();
-        let rows = if depth > 0.0 { ((row * row + 2.0 * depth * left).sqrt() - row) / depth } else { left / row };
-        NonZeroU32::new(rows as u32).map_or(NonZeroU32::MIN, |rows| rows.min(whole)) // map_or: less than a row is owed, one is the least that advances her
+        StepCost { step: self.step, overhead: self.overhead.value(), depth: self.depth.value() }.rows_within(time, batch)
     }
 
     /// The time her features are measured against: her bound, or for background work the bound acts
     /// are held to, so every mind's times are on one scale.
     pub fn scale(&self) -> Duration {
         self.deadline.unwrap_or_else(Urgency::act_bound) // unwrap_or_else: background work has no bound of its own, so it is measured on the act bound's scale by design
+    }
+}
+
+/// What a step costs: its time a token where its chunk starts, its fixed part, and what each position of depth adds to a
+/// token's time, in seconds.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StepCost {
+    pub(super) step: Known<Duration>,
+    pub(super) overhead: Duration,
+    pub(super) depth: f64,
+}
+
+impl StepCost {
+    /// The prompt rows a step moves in `time`, at least one and at most `batch`: [`Mind::next_step`] read the other way.
+    /// One row before the Core has measured a prefill: that row measures it.
+    pub(super) fn rows_within(&self, time: Duration, batch: u32) -> NonZeroU32 {
+        let whole = NonZeroU32::new(batch).unwrap_or(NonZeroU32::MIN); // unwrap_or: a step carries at least one row
+        let Some(row) = self.step.measured().map(|row| row.as_secs_f64()).filter(|row| *row > 0.0) else { return NonZeroU32::MIN };
+        let left = time.saturating_sub(self.overhead).as_secs_f64();
+        // depth/2 * rows^2 + row * rows = left
+        let depth = self.depth;
+        let rows = if depth > 0.0 { ((row * row + 2.0 * depth * left).sqrt() - row) / depth } else { left / row };
+        NonZeroU32::new(rows as u32).map_or(NonZeroU32::MIN, |rows| rows.min(whole)) // map_or: less than a row is owed, one is the least that advances
     }
 }
 
