@@ -193,6 +193,11 @@ impl Lanes {
         self.core.learning_rows()
     }
 
+    /// No turn is left on the Core: the lane closes its last decision, and nobody owes anybody until the next.
+    pub(super) fn rest(&mut self) {
+        self.core.rest(self.origin.elapsed());
+    }
+
     /// A learning job ran, and what the time went to.
     pub(super) fn learned(&mut self, job: Learned) {
         self.core.learned(job);

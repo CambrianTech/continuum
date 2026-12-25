@@ -212,34 +212,44 @@ pub(super) fn releases(job: &Job, seat: SeatId) -> bool {
     matches!(job, Job::Told(Told::Release { seat: released }) if *released == seat)
 }
 
-/// What the Core holds when learning could take it between two steps: the turns admitted (stepping, waiting their
-/// turn, or asleep for room), whether a request is arriving, and whether the lane owes learning a step.
+/// Who waits on the Core when learning could take it between two steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Waiting {
+    /// No turn, and no request arriving.
+    Nobody,
+    /// Turns admitted: stepping, waiting their turn, or asleep for room.
+    Turns,
+    /// A request not yet read. It may be more urgent than anything admitted, so it is read before anything else runs.
+    Arriving,
+}
+
+/// What the Core holds between two steps: who waits, and whether the lane owes learning a step.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Beside {
-    pub(super) turns: usize,
-    pub(super) arriving: bool,
+    pub(super) waiting: Waiting,
     pub(super) owed: bool,
 }
 
 /// How long learning takes the Core for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Takes {
-    /// Turns are here or arriving and the lane owes learning nothing: they step.
+    /// A request is arriving, or turns wait and the lane owes learning nothing: they go first.
     Nothing,
     /// Beside turns, paid by the lane's share: one unit of the walk, then the turns.
     OneUnit,
-    /// No turn and none arriving: units until a request arrives.
+    /// Nobody waits: units until a request arrives.
     UntilAsked,
 }
 
 impl Beside {
     /// A turn counts whatever it waits for. One asleep for room waits for the room an open walk's stream may hold, and
-    /// the room is given up only when the thread comes back from the walk.
+    /// the room is given up only when the thread comes back from the walk. The lane owes nothing beside a turn more
+    /// urgent than Want (`LaneCore::decide`), so no unit lands inside her answer.
     pub(super) fn takes(self) -> Takes {
-        match (self.turns == 0 && !self.arriving, self.owed) {
-            (true, _) => Takes::UntilAsked,
-            (false, true) => Takes::OneUnit,
-            (false, false) => Takes::Nothing,
+        match (self.waiting, self.owed) {
+            (Waiting::Nobody, _) => Takes::UntilAsked,
+            (Waiting::Turns, true) => Takes::OneUnit,
+            (Waiting::Turns, false) | (Waiting::Arriving, _) => Takes::Nothing,
         }
     }
 }
@@ -250,17 +260,16 @@ mod tests {
 
     // what this catches (the M5, 2026-12-25 22:04-22:07Z, b6e0fd0696): a turn asleep for room read as an idle Core. The
     // walk then ran units until a request arrived, 210 s in one visit, while a 4,902-token one-off admitted 17 minutes
-    // earlier waited for the room. Any admitted turn, and any request arriving, bounds learning to one unit, and only
-    // when the lane owes it.
+    // earlier waited for the room. Any admitted turn bounds learning to one unit, and only when the lane owes it; a request
+    // arriving is read before any unit.
     #[test]
     fn a_turn_present_bounds_learning_to_the_unit_the_lane_owes() {
-        let core = |turns, arriving, owed| Beside { turns, arriving, owed }.takes();
-        assert_eq!(core(0, false, false), Takes::UntilAsked, "an idle Core learns until asked");
-        assert_eq!(core(0, false, true), Takes::UntilAsked);
-        assert_eq!(core(1, false, true), Takes::OneUnit, "one turn, even asleep for room, is a turn waiting");
-        assert_eq!(core(1, false, false), Takes::Nothing, "unpaid learning waits for the turn");
-        assert_eq!(core(0, true, true), Takes::OneUnit, "a request arriving is admitted after one unit");
-        assert_eq!(core(0, true, false), Takes::Nothing);
-        assert_eq!(core(4, true, true), Takes::OneUnit);
+        let core = |waiting, owed| Beside { waiting, owed }.takes();
+        assert_eq!(core(Waiting::Nobody, false), Takes::UntilAsked, "an idle Core learns until asked");
+        assert_eq!(core(Waiting::Nobody, true), Takes::UntilAsked);
+        assert_eq!(core(Waiting::Turns, true), Takes::OneUnit, "a turn, even asleep for room, is a turn waiting");
+        assert_eq!(core(Waiting::Turns, false), Takes::Nothing, "unpaid learning waits for the turns");
+        assert_eq!(core(Waiting::Arriving, true), Takes::Nothing, "a request not yet read is read first: it may be Urgent");
+        assert_eq!(core(Waiting::Arriving, false), Takes::Nothing);
     }
 }

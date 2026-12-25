@@ -41,7 +41,7 @@ pub struct Step {
 /// what it ran: `1 / (others + 1)` of the Core over any window (earning only while others led is `1 / (others + 2)`:
 /// Codex on #6583 d0022f92). Paid after the fact, so nothing is priced in advance: a step longer than was owed leaves the
 /// balance below zero and is earned back before the next. Nothing is banked while it does not wait, and with nobody to
-/// share the Core with there is no debt.
+/// share the Core with there is no debt (`LaneCore::rest`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Debt(f64);
 
@@ -61,10 +61,22 @@ impl Debt {
         self.0 -= took.as_secs_f64();
     }
 
+    /// The Core emptied: with nobody to share it with nothing is owed, either way.
+    fn rests(&mut self) {
+        self.0 = 0.0;
+    }
+
     /// What is owed now; nothing while the party is ahead of its share.
     fn owed(self) -> Duration {
         Duration::try_from_secs_f64(self.0).unwrap_or(Duration::ZERO) // unwrap_or: below zero the party has had its share
     }
+}
+
+/// Whether any turn is on the Core for the background parties to share it with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Company {
+    Turns,
+    Nobody,
 }
 
 /// What became of a step the lane decided: what the executor read when it closed.
@@ -124,6 +136,8 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     lessons: Debt,
     /// Core time learning jobs took since the last decision: no part of the step it closes.
     learning_served: Duration,
+    /// Between the Core emptying (`rest`) and the next decision, what runs is nobody's cost.
+    company: Company,
     /// What a learning job takes before it moves a row (binding, loading): what its visit has to be worth.
     learning_starts: Ewma,
     /// Who shares the Core with the learning jobs, at the last decision.
@@ -143,6 +157,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             dreams: Debt::default(),
             lessons: Debt::default(),
             learning_served: Duration::ZERO,
+            company: Company::Nobody,
             learning_starts: Ewma::new(Fraction::QUARTER),
             beside_learning: None,
         }
@@ -225,7 +240,9 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     /// A learning job ran, and `job` says what its time went to: paid at once, so the driver, which asks again before the
     /// next decision, runs another only while one is still owed.
     pub fn learned(&mut self, job: Learned) {
-        self.lessons.pays(job.took);
+        if self.company == Company::Turns {
+            self.lessons.pays(job.took);
+        }
         self.learning_served += job.took;
         self.learning_starts.observe(job.control().as_secs_f64());
     }
@@ -256,36 +273,57 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         }
     }
 
+    /// Close the open decision with what it measured by `now`: the time that passed since it was made.
+    fn close(&mut self, now: Duration) -> Duration {
+        let Some(Open { id, at, left, background }) = self.open.take() else { return Duration::ZERO };
+        let worst = self.situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
+        let waited = match worst {
+            Some((wait, bound)) => lane::Waited::Bounded { wait, bound },
+            None => lane::Waited::Nobody,
+        };
+        let moved = std::mem::take(&mut self.moved);
+        let passed = now.saturating_sub(at);
+        let engine = passed.saturating_sub(self.learning_served);
+        // a step that moved nothing (her bind waited for room) served nobody: the class pays only for progress
+        if background && moved > 0 {
+            self.dreams.pays(engine);
+        }
+        let switching = std::mem::take(&mut self.switching);
+        let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
+        if self.decider.outcome(id, outcome).is_none() {
+            continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
+        }
+        passed
+    }
+
+    /// No turn is left on the Core at `now`: the last decision closes with what it measured, and with nobody to share
+    /// the Core with no party owes or is owed. Until the next decision, what runs is nobody's cost. Only a decision
+    /// closed the one before it, and decisions need a turn: a lesson that learned an hour on an idle Core was owed
+    /// nothing for the next two hours of turns, and a dream's last step was charged the idle hour after it (Cormac on
+    /// #6583 2463326290).
+    pub fn rest(&mut self, now: Duration) {
+        self.begin();
+        self.close(now);
+        self.dreams.rests();
+        self.lessons.rests();
+        self.company = Company::Nobody;
+    }
+
     /// Close the last decision with what it measured, keep the background account, and decide the next step: at
     /// `now`, with `learning_waiting` learning jobs queued.
     pub fn decide(&mut self, now: Duration, learning_waiting: usize) -> Closed {
-        let mut passed = Duration::ZERO;
-        if let Some(Open { id, at, left, background }) = self.open.take() {
-            let worst = self.situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
-            let waited = match worst {
-                Some((wait, bound)) => lane::Waited::Bounded { wait, bound },
-                None => lane::Waited::Nobody,
-            };
-            let moved = std::mem::take(&mut self.moved);
-            passed = now.saturating_sub(at);
-            let engine = passed.saturating_sub(self.learning_served);
-            // a step that moved nothing (her bind waited for room) served nobody: the class pays only for progress
-            if background && moved > 0 {
-                self.dreams.pays(engine);
-            }
-            let switching = std::mem::take(&mut self.switching);
-            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
-            if self.decider.outcome(id, outcome).is_none() {
-                continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
-            }
-        }
+        let passed = self.close(now);
+        self.company = Company::Turns;
         self.learning_served = Duration::ZERO;
         // Who shares the Core: every act, the background turns as one party and the learning jobs as another. Each party is
         // paid an equal member's share of what passed while it waited.
         let situation = &mut self.situation;
         let acts = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_some()).count();
         let head = lane::background_head(situation);
-        let (dreaming, learning) = (head.is_some(), learning_waiting > 0);
+        // a turn more urgent than Want shares the Core with no learning job: a unit is seconds long and would land inside
+        // her answer (a mind in a live call), so beside her none waits, none is banked and none is owed
+        let urgent = situation.running.iter().chain(situation.ready.iter()).any(|mind| mind.urgency > crate::component::Urgency::Want);
+        let (dreaming, learning) = (head.is_some(), learning_waiting > 0 && !urgent);
         self.lessons.passes(learning, acts + usize::from(dreaming), passed);
         self.beside_learning = NonZeroU32::new((acts + usize::from(dreaming)) as u32); // usize to u32: minds on one node
         self.dreams.passes(dreaming, acts + usize::from(learning), head.map_or(passed, |(_, mind)| passed.min(mind.waited))); // map_or: nobody waits, so what passed only pays back what it overran
@@ -489,20 +527,13 @@ mod tests {
     // because a crowd is always at its bound.
     #[test]
     fn a_learning_job_runs_at_the_next_step_boundary_and_pays_for_itself() {
-        let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane"); // expect: the registry's own names
-        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
-        core.batch_carries(NonZeroU32::new(2048).expect("a batch")); // expect: a nonzero literal
-        let turn = Seen { mind: 1, urgency: crate::component::Urgency::Want, waited: Duration::from_secs(9),
-            deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: Duration::ZERO };
+        let mut core = serving_core();
+        let turn = want(1);
         // the Core's prefill as the M5 measured it: 82 ms a chunk and 0.6 ms a row
         for (tokens, at) in [(128, 0), (2_048, 128), (512, 2_176), (1_024, 2_688)] {
             core.observe(Observation::Stepped { mind: 1, took: Duration::from_micros(82_000 + 600 * tokens), tokens, at, prefill: true, switched: false });
         }
-        let step = |core: &mut LaneCore<u8>, millis, waiting| {
-            core.begin();
-            core.offer(turn, true);
-            let _ = core.decide(Duration::from_millis(millis), waiting);
-        };
+        let step = |core: &mut LaneCore<u8>, millis, waiting| stepped(core, turn, millis, waiting);
         step(&mut core, 0, 1);
         assert!(!core.learning_owed(), "nothing has passed yet");
         step(&mut core, 100, 1);
@@ -516,5 +547,77 @@ mod tests {
         assert!(core.learning_owed(), "earned back");
         step(&mut core, 9_000, 0);
         assert!(!core.learning_owed(), "nothing is banked while no job waits");
+    }
+
+    /// A resident's turn at Want, decoding, past her bound.
+    fn want(mind: u8) -> Seen<u8> {
+        Seen { mind, urgency: crate::component::Urgency::Want, waited: Duration::from_secs(9), deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: Duration::ZERO }
+    }
+
+    fn serving_core() -> LaneCore<u8> {
+        let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane"); // expect: the registry's own names
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        core.batch_carries(NonZeroU32::new(2048).expect("a batch")); // expect: a nonzero literal
+        core
+    }
+
+    /// One decision at `millis` with `turn` running and `waiting` learning jobs queued.
+    fn stepped(core: &mut LaneCore<u8>, turn: Seen<u8>, millis: u64, waiting: usize) {
+        core.begin();
+        core.offer(turn, true);
+        core.decide(Duration::from_millis(millis), waiting);
+    }
+
+    // what this catches (Cormac on #6583 2463326290): idle time charged as service. A lesson that learned an hour on a
+    // Core with no turn was owed nothing for the next two hours of turns, and a dream's last step was charged the idle
+    // hour that followed it, because only the next decision closed a step and nothing reset the account when the Core
+    // emptied.
+    #[test]
+    fn an_idle_core_is_nobodys_debt() {
+        const HOUR: u64 = 3_600_000;
+        let mut core = serving_core();
+        stepped(&mut core, want(1), 0, 1);
+        stepped(&mut core, want(1), 100, 1);
+        assert!(core.learning_owed(), "owed beside her turn");
+        core.rest(Duration::from_millis(200));
+        assert!(!core.learning_owed(), "nobody to share the Core with: nothing is owed");
+        core.learned(Learned { took: Duration::from_millis(HOUR), prefill: None, optimizer: None });
+        stepped(&mut core, want(1), HOUR + 200, 1);
+        stepped(&mut core, want(1), HOUR + 300, 1);
+        assert!(core.learning_owed(), "100 ms beside her turn is owed its half: the idle hour cost nothing");
+
+        // a dream alone on the Core prefills a chunk, the Core empties, and an hour later a resident and the dream are back
+        let dream = Seen { mind: 2, urgency: crate::component::Urgency::Content, waited: Duration::from_secs(9), deadline: None, phase: Phase::Prefill { remaining: 4_000, at: 1_000 }, held: Duration::ZERO };
+        let mut core = serving_core();
+        core.begin();
+        core.offer(dream, true);
+        core.decide(Duration::ZERO, 0);
+        core.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(25), tokens: 64, at: 1_000, prefill: true, switched: false });
+        core.rest(Duration::from_millis(25));
+        for millis in [HOUR, HOUR + 100] {
+            core.begin();
+            core.offer(want(1), true);
+            core.offer(dream, false);
+            core.decide(Duration::from_millis(millis), 0);
+        }
+        assert!(!core.dreams.owed().is_zero(), "100 ms waiting beside her turn is owed: the idle hour was not the dream's step");
+    }
+
+    // what this catches (Cormac on #6583 2463326290): a learning unit, seconds long, landing inside the answer of a mind
+    // more urgent than Want (a live call). Beside her no job waits: none is owed, and none is banked for afterwards.
+    #[test]
+    fn no_learning_job_is_owed_beside_a_turn_more_urgent_than_want() {
+        let mut core = serving_core();
+        let urgent = Seen { urgency: crate::component::Urgency::Urgent, ..want(2) };
+        stepped(&mut core, want(1), 0, 1);
+        stepped(&mut core, want(1), 100, 1);
+        assert!(core.learning_owed(), "owed beside a turn at Want");
+        stepped(&mut core, urgent, 200, 1);
+        assert!(!core.learning_owed(), "her turn is on the Core: the job does not wait beside it");
+        stepped(&mut core, urgent, 60_000, 1);
+        assert!(!core.learning_owed(), "a minute beside her banks nothing");
+        stepped(&mut core, want(1), 60_100, 1);
+        assert!(core.lessons.owed() <= Duration::from_millis(100), "her minute banked nothing: only the step since earns, {:?}", core.lessons.owed());
+        assert!(core.learning_owed(), "beside Want again, it earns again");
     }
 }
