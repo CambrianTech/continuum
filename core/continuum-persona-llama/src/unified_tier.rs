@@ -360,6 +360,16 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         self.ctx.graphs_reused()
     }
 
+    /// How many computes this context submitted (the fork's counter): one a step, wherever its minds' streams are.
+    pub fn graphs_submitted(&self) -> u64 {
+        self.ctx.graphs_submitted()
+    }
+
+    /// What reading steps through the fork's step view cost: steps, slots pointed, waits.
+    pub fn step_view_stats(&self) -> llama::sys::llama_step_view_stats {
+        self.ctx.step_view_stats()
+    }
+
     /// Sample her next token from output `i` of the last decode with her turn's sampler. Like
     /// [`Self::logits_ith`], reading the logits synchronizes, so it also attests the last decode
     /// landed. A step her sampler refuses (a token its grammar cannot accept) is named, never a

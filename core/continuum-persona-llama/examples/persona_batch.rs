@@ -13,9 +13,8 @@
 //!   - a pool whose batch is slower than a stream each, or decodes another mind's cells: the same batch is run a
 //!     third time with every mind a sequence of one pool (`KvLayout::Pool`).
 //!   - minds whose slots are not adjacent: `apart=<n>` binds each mind `n` slots from the next (idle minds hold the
-//!     slots between) and runs the same batch there in place of the pool. With a stream per mind the engine takes a
-//!     ubatch's sequences only in consecutive ids (`split_equal`, sequential), so a step over such minds is one
-//!     compute for each: it prints that batch beside the adjacent one, with the graphs each reused.
+//!     slots between) and runs the same batch there in place of the pool. The engine's step view serves it in one
+//!     compute where K/V is paged, and one for each mind otherwise: it prints the computes and graphs reused of both.
 //!   - minds at different depths: `<prompt_tokens>` may be a list (`60000,8000,2000`), mind i at its (i mod n)-th.
 //!
 //! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_batch -- <model.gguf> <minds> <prompt_tokens[,..]> <decode_tokens> [apart=<n>] [adapter.gguf ...]
@@ -42,11 +41,13 @@ fn arg(args: &[String], i: usize, what: &str) -> Result<usize, String> {
     args.get(i).ok_or(format!("missing {what}"))?.parse().map_err(|e| format!("{what}: {e}"))
 }
 
-/// What one arm decoded: each step's argmax per mind, the time its decode took, and the graphs the engine reused in it.
+/// What one arm decoded: each step's argmax per mind, the time its decode took, and the computes the engine submitted
+/// and graphs it reused in it.
 struct Arm {
     picks: Vec<Vec<i32>>, // [step][mind]
     took: Duration,
     reused: u64,
+    computes: u64,
 }
 
 /// One context of `kv`'s layout: every mind prefilled once to her depth and checkpointed, then the same forced tokens
@@ -112,7 +113,7 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
             }
         }
         let mut picks = Vec::with_capacity(forced.len());
-        let reused_before = tier.graphs_reused();
+        let (reused_before, submitted_before) = (tier.graphs_reused(), tier.graphs_submitted());
         let started = Instant::now();
         for (step, &token) in forced.iter().enumerate() {
             let steps: Vec<(MindId, Step)> = held
@@ -139,8 +140,18 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
         }
         let took = started.elapsed();
         let reused = tier.graphs_reused().saturating_sub(reused_before);
-        eprintln!("persona_batch: {layout} {} decoded {} steps in {:.1} s, {reused} graphs reused", if batched { "batched" } else { "time-shared" }, forced.len(), took.as_secs_f64());
-        out.push(Arm { picks, took, reused });
+        let computes = tier.graphs_submitted().saturating_sub(submitted_before);
+        let view = tier.step_view_stats();
+        eprintln!(
+            "persona_batch: {layout} {} decoded {} steps in {:.1} s, {computes} computes, {reused} graphs reused; the context's step view so far: {} steps, {} slots pointed, {} waits",
+            if batched { "batched" } else { "time-shared" },
+            forced.len(),
+            took.as_secs_f64(),
+            view.steps,
+            view.pointed,
+            view.waited
+        );
+        out.push(Arm { picks, took, reused, computes });
     }
     drop(held); // her blocks drop after the tier is done with them: the last decode landed at the read above
     drop(idle);
@@ -214,12 +225,14 @@ fn run() -> Result<(), String> {
         forced.len()
     );
     println!(
-        "persona_batch: {layout} batch {:.1} tok/s aggregate ({:.2}x time-shared, {:.2}x the adjacent stream batch) | a step {:.1} ms against {:.1} ms | graphs reused {} against {} in {} steps | worst mind's argmax disagreements {worst_pooled} of {}",
+        "persona_batch: {layout} batch {:.1} tok/s aggregate ({:.2}x time-shared, {:.2}x the adjacent stream batch) | a step {:.1} ms against {:.1} ms | computes {} against {}, graphs reused {} against {} in {} steps | worst mind's argmax disagreements {worst_pooled} of {}",
         tps(&pooled),
         tps(&pooled) / tps(&shared),
         tps(&pooled) / tps(&batched),
         pooled.took.as_secs_f64() * 1e3 / forced.len() as f64,
         batched.took.as_secs_f64() * 1e3 / forced.len() as f64,
+        pooled.computes,
+        batched.computes,
         pooled.reused,
         batched.reused,
         forced.len(),

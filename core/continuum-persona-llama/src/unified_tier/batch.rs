@@ -4,9 +4,9 @@
 //! mind 66.6 tok/s, four in one step 139.0. A single mind's step is a batch of one: there is one decode path.
 //!
 //! Each mind wears her own genes on her own rows (fork #172, `genes.rs`), so the minds of one step need not share
-//! them. Her rows go to the engine in stream order: with a stream per mind (kv_unified off) the engine takes a
-//! ubatch's sequences only in consecutive increasing ids and splits a step out of that order into several, each
-//! building its own graph (fork #172, measured). The caller's token indices are kept: `logits_ith` maps them.
+//! them. Her rows go to the engine in her sequence's order: the engine fills a compute with ascending sequence ids,
+//! so a step out of that order splits into several. Which streams the sequences are on does not matter where K/V is
+//! paged: the engine reads them through its step view. The caller's token indices are kept: `logits_ith` maps them.
 
 use std::cell::Cell;
 use std::rc::Rc;
