@@ -26,7 +26,7 @@ pub(super) fn observe(turn: &super::Turn, from: Option<usize>) {
         }
         Phase::Decoding { .. } => {
             let fresh = prompt.saturating_sub(reused) as u64;
-            crate::inference::prefill_watch::note_landed(mind.0);
+            crate::inference::prefill_watch::note_ended(mind.0, turn.req.request);
             continuum_base::probe!(class = "core.prefill.done", persona = %mind.0, fresh, ms, prompt = prompt as u64,
                 "a prefill landed: its fresh tokens and time");
         }
