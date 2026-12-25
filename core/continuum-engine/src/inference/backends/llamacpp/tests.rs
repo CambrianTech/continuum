@@ -613,7 +613,11 @@
     /// model, and compare: aggregate decode, each mind's wait for her first step, and her answer (greedy, so the same
     /// at any stream count when each mind's rows stay hers).
     ///     BENCH_MODEL=<gguf> BENCH_STREAMS=4 BENCH_MINDS=4 BENCH_DEPTH=8000 BENCH_TOKENS=128 \
-    ///     cargo test -p continuum-engine --features metal --lib lane_bench -- --ignored --nocapture
+    ///     cargo test -p continuum-engine --features llama/metal --lib lane_bench -- --ignored --nocapture
+    /// BENCH_IDLE=<n> binds n more minds first and never asks them again until the end, so they hold streams when the
+    /// minds at work arrive (the M5, 2026-12-25 02:37-02:52Z: four idle minds on four of five streams while the four at
+    /// work traded the fifth, 38 tok/s in all). With streams for the minds at work, the aggregate must match the same
+    /// run without them, and each idle mind must still hold her context afterwards.
     mod lane_bench {
         use super::*;
 
@@ -634,6 +638,7 @@
             let minds = env("BENCH_MINDS").unwrap_or(4) as usize; // unwrap_or: the bench's own default
             let depth = env("BENCH_DEPTH").unwrap_or(8000) as usize; // unwrap_or: the bench's own default
             let tokens = env("BENCH_TOKENS").unwrap_or(128) as usize; // unwrap_or: the bench's own default
+            let idle = env("BENCH_IDLE").unwrap_or(0) as usize; // unwrap_or: the bench's own default, nobody idle
             // the real disk classes, rooted in a temporary home, as boot registers them (minds' KV lives there)
             crate::system_resources::disk_reporters::prepare_writer_fixture().await;
             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path.clone(), ..Default::default() }).expect("test: the model loads");
@@ -679,6 +684,13 @@
             };
             // BENCH_COLD=1: the last mind skips the warm-up, so her measured turn prefills her whole depth while the others
             // decode: the shape a mixed step serves (a prefilling mind's chunk with each decoding mind's token beside it)
+            // the idle minds are bound first, one after another, each her own short text: they hold streams from here on
+            let idler = |mind: usize| uuid::Uuid::from_u128((0x1d1e_u128 << 64) | mind as u128);
+            let idle_prompt = |mind: usize| format!("<|im_start|>user\nIdle mind {mind}: {}\nName the river.<|im_end|>\n<|im_start|>assistant\n", other.repeat(8)); // cold: the bench's own setup, twice an idle mind
+            for mind in 0..idle {
+                let prompt = idle_prompt(mind);
+                answered(submit(idler(mind), &prompt, Some(&prompt), 1), "an idle mind's first turn").await;
+            }
             let cold = env("BENCH_COLD") == Some(1);
             let warmed = if cold { minds.saturating_sub(1) } else { minds };
             let warm: Vec<_> = ids.iter().zip(&prompts).take(warmed).map(|(who, prompt)| submit(*who, prompt, Some(prompt), 1)).collect();
@@ -711,8 +723,16 @@
                 );
             }
             eprintln!(
-                "BENCH streams {} minds {minds} depth {depth} tokens {tokens}: wall {:.2}s generated {generated} aggregate {:.1} tok/s (over wall) longest decode {:.2}s",
+                "BENCH streams {} minds {minds} idle {idle} depth {depth} tokens {tokens}: wall {:.2}s generated {generated} aggregate {:.1} tok/s (over wall) longest decode {:.2}s",
                 streams.get(), wall.as_secs_f64(), generated as f64 / wall.as_secs_f64(), decode.as_secs_f64()
             );
+            // a mind that gave up her stream is parked whole: her next turn follows what she held, and prefills none of it twice
+            for mind in 0..idle {
+                let first = idle_prompt(mind);
+                let follows = format!("{first}.<|im_end|>\n<|im_start|>user\nAnd the sea it reaches?<|im_end|>\n<|im_start|>assistant\n"); // cold: the bench's own check, once an idle mind
+                let again = answered(submit(idler(mind), &follows, Some(&first), 1), "an idle mind's next turn").await;
+                eprintln!("idle {mind}: prompt {} reused {}", again.facts.prompt_tokens, again.facts.reused_tokens);
+                assert!(again.facts.reused_tokens > 0, "idle mind {mind} lost her context when she gave up her stream");
+            }
         }
     }

@@ -1,7 +1,7 @@
-//! The driver thread: a frame loop over one context of one sequence (CONTINUUM-ENGINE 4.15). One mind is
-//! on the Core at a time, with the whole window: each frame advances her generation by one step (a prefill
-//! chunk or a token) until it ends, and only then is the next mind swapped in. Minds' tokens never
-//! alternate, and no step decodes two minds.
+//! The driver thread: a frame loop over one context with a stream for each bound mind, each at her whole window
+//! (CONTINUUM-ENGINE 4.15; THE-LANE-ON-SAGE.md, open question 1). Each frame the lane picks the mind that leads
+//! the step (a prefill chunk or a token), and every mind bound beside her mid-decode steps her own token in it
+//! (driver/batch_step.rs). A mind's tokens are only ever in her own stream.
 
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc::UnboundedReceiver as Receiver;
@@ -440,7 +440,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(files));
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
-    log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
+    log.info(&format!("persona scheduler ready: {geometry:?} ({} streams, bound minds decode in one step; {} minds resumed)", config.streams, parked.len()));
     state.replace(EngineState::Ready(geometry));
     let mut driver = Driver {
         model,
@@ -627,7 +627,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
         // making room is part of her step: what it refuses, a failed device included, is answered where a step's is
-        let advanced = match driver.make_room(&turns[index], &turns) {
+        let advanced = match driver.make_room(&turns[index]) {
             Ok(arrival::Admit::Go) => driver.step(&mut turns[index]),
             Ok(arrival::Admit::Waits) => continue,
             Err(refused) => Err(refused),

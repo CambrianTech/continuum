@@ -17,12 +17,14 @@
 //! Cormac, 15:55Z), never a constant this file picks.
 //!
 //! Both ways (Joel, 2026-12-07: "Systems that only reduce usually trend to smallest"): an elastic holding also
-//! declares `want`, the most it can use. When no wait is short on a place, its free room is shared by the same
-//! flexbox among the elastic holdings below their want, in priority order, and each is offered its share: the
-//! offer is charged to it first, so nothing is ever used past its charge. A holder that takes less gives the rest
-//! back as any shrink does, and declares its want anew; a wait arriving later asks it back by the shrink law.
+//! declares `want`, the most it can use. When no wait is on the physical memory a place draws on, the place's room
+//! is shared by the same flexbox among the elastic holdings below their want, in priority order, and each is
+//! offered its share: the offer is charged to it first, so nothing is ever used past its charge. That room is the
+//! one rule's (`room.rs`): the place's own free room bounded by its pool's, less every floor still lacking, because
+//! an offer is a grant. A holder that takes less gives the rest back as any shrink does, and declares its want
+//! anew; a wait arriving later asks it back by the shrink law.
 
-use super::super::claim::ClaimId;
+use super::super::claim::{ClaimId, Owner};
 use super::super::flex::{Flex, Flexbox, Landed, Share};
 use super::super::quantity::Quantity;
 use super::{Ledger, Refusal, Stage};
@@ -86,15 +88,20 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         Ok(())
     }
 
-    /// What elastic holdings hold past their floors on `at`'s accounts: on `at` itself, and on each place drawing on
-    /// it. Each runs on its floor, so this much is the law's to ask back: a floor outranks it (`room.rs`, "Floors
-    /// first").
-    pub(super) fn past_floors(&self, at: P) -> u64 {
+    /// What elastic holdings of owners other than `asker` hold past their floors on `at`'s accounts: on `at` itself,
+    /// and on each place drawing on it. Each runs on its floor, so this much is the law's to ask back: a floor
+    /// outranks it (`room.rs`, "Floors first"). The asker's own holdings are left out: shrinking one to fill its own
+    /// floor leaves that floor as unfilled as before, and one it names as freed would be counted as given back and
+    /// as still there (Cormac's review of #6568).
+    pub(super) fn past_floors(&self, at: P, asker: Owner) -> u64 {
         self.law
             .elastic
             .iter()
             .filter(|declared| declared.place == at || self.pool_of(declared.place) == Some(at))
-            .filter_map(|declared| Some(held_on(&self.claims, declared.id, declared.place)?.units().saturating_sub(declared.floor.units())))
+            .filter_map(|declared| match self.claims.get(&declared.id) {
+                Some(Stage::Committed { owner, held, .. }) if *owner != asker => held.iter().find(|need| need.place == declared.place).map(|need| need.amount.units().saturating_sub(declared.floor.units())),
+                _ => None,
+            })
             .fold(0u64, u64::saturating_add)
     }
 
@@ -164,16 +171,19 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         }
     }
 
-    /// The room each place's elastic holdings below their want are offered, where no wait is short on the
-    /// place: written to `out` (cleared first), each offer charged to its holding before it is written.
+    /// The room each place's elastic holdings below their want are offered, where no wait is on the physical
+    /// memory it draws on: written to `out` (cleared first), each offer charged to its holding before it is written.
     pub fn grows(&mut self, out: &mut Vec<GrowTo<P, Q>>) {
         out.clear();
         self.law.elastic.retain(|declared| matches!(self.claims.get(&declared.id), Some(Stage::Committed { .. })));
         for at in 0..self.places.len() {
-            let (place, accounts) = self.places[at];
-            let free = accounts.free();
-            // a wait on the place comes first: room goes to holdings only when every wait there is granted
-            if free.units() == 0 || self.waiting.iter().any(|wait| wait.needs.iter().any(|need| need.place == place)) {
+            let (place, _) = self.places[at];
+            // an offer is a grant: what is shared is the room the one rule gives no owner in particular (the
+            // pool's too, floors first), never the place's own account alone
+            let Some(free) = self.spare(place) else { continue };
+            // a wait on that physical memory comes first: room goes to holdings only when every wait there is granted
+            let memory = self.root(place);
+            if free.units() == 0 || self.waiting.iter().any(|wait| wait.needs.iter().any(|need| self.root(need.place) == memory)) {
                 continue;
             }
             let law = &mut self.law;

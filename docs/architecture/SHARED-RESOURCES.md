@@ -97,7 +97,11 @@ h.granted()              // read at its next yield point; fit the work to it (a 
 
 **The governor holds every concern and decides by four things it alone knows:**
 - **Fit.** Floors first in priority order, then wants, by the flexbox; a holding above its grant is shrunk by the
-  block layer, a holding below its want is grown when no wait needs the room (control both ways).
+  block layer, a holding below its want is grown when no wait needs the room (control both ways). **An offer is a
+  grant:** the room offered is the one rule's (`continuum-sage` `place/ledger/room.rs`), asked for no owner: the
+  place's free room bounded by the pool it draws on, less every floor still lacking on that memory, and only when no
+  wait is on that memory. On the M5 on 2026-12-25 the offer read VRAM's own account alone and gave one workspace
+  32,259,458,976 B on a host with 8 GB not resident, 56 s after that workspace measured a need of 6.7 GB.
 - **Transfer.** Where a byte sits is decided by what it costs to bring back: the measured link (pointer on unified
   memory, pinned DMA on a discrete GPU, flash), and how soon the run queue says it is needed. The block layer reports
   the cost; the governor uses it.
