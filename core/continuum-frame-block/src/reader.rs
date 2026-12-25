@@ -21,7 +21,8 @@ pub struct Announced {
     pub generation: Generation,
 }
 
-/// Why a header did not become a lease. Its slot is given back all the same.
+/// Why a header did not become a lease. A frame refused for its binding or its planes is given back all the
+/// same, unless this reader holds it or has given it back already: one frame is given back once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     #[error("the frame is of binding {given:?}, this block is binding {block:?}")]
@@ -108,17 +109,30 @@ impl<M: Mapping> Reader<M> {
         } else {
             Err(Refused::Binding { given, block })
         };
-        let planes = match checked {
-            Ok(planes) => planes,
-            Err(refused) => {
-                (self.0.released)(Release { frame: frame.desc.id, slot: frame.slot });
-                return Err(refused);
-            }
-        };
         // One admission per frame: a repeated header shares the first lease, so no release of one frees a slot
         // another still reads; a header that arrives after its frame was given back is refused and frees nothing.
         let id = frame.desc.id;
         let mut seats = self.0.seats();
+        let planes = match checked {
+            Ok(planes) => planes,
+            Err(refused) => {
+                // The seat is read before anything is given back. A frame seated here is given back by its
+                // lease, once: a header for it that cannot be read frees nothing under that lease.
+                let seat = seats.get(&frame.slot.0);
+                let seated_here = matches!(seat, Some(Seat::Live { id: seated, .. } | Seat::Released(seated)) if *seated == id);
+                // A frame of this block given back here is seated as given back, so a later header for it is
+                // refused as repeated. Another frame's live seat stays: its lease still reads the slot.
+                let seat_is_free = !matches!(seat, Some(Seat::Live { .. }));
+                if !seated_here && given == block && seat_is_free {
+                    seats.insert(frame.slot.0, Seat::Released(id));
+                }
+                drop(seats);
+                if !seated_here {
+                    (self.0.released)(Release { frame: id, slot: frame.slot });
+                }
+                return Err(refused);
+            }
+        };
         let seated = match seats.get(&frame.slot.0) {
             Some(Seat::Live { id: seated, held }) => Some((*seated, held.upgrade(), true)),
             Some(Seat::Released(given_back)) => Some((*given_back, None, false)),
