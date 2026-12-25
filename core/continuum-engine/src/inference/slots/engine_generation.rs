@@ -809,15 +809,6 @@ impl SlotDirectory {
         self.install_pool(root, || Arc::new(KvSlotPool::new(root, n_slots)))
     }
 
-    /// A fixture's pool at an address it has just bound. Whatever this process-wide directory still records
-    /// there is an earlier fixture's, left when the OS handed its port on, so it is dropped first: "first
-    /// writer wins" ([`Self::ensure_pool`]) would serve that pool, of whatever size, to this fixture.
-    #[cfg(test)]
-    pub(crate) fn fresh_pool(&self, bound_root: &str, n_slots: u32) -> Arc<KvSlotPool> {
-        self.endpoints.remove(bound_root.trim_end_matches('/'));
-        self.ensure_pool(bound_root, n_slots)
-    }
-
     /// Install `born` (or return the already-installed) pool for a probed server.
     /// First writer wins — the probe race resolves to ONE pool per root.
     /// The endpoint's permits are sized to the pool this returns while the state lock still
