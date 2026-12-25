@@ -98,6 +98,13 @@ impl SharedCompute {
     }
 
     fn cell(&self, scope: &str, key: &str) -> Arc<LazyValue> {
+        // Warm reads borrow both keys. Release both read guards before
+        // trying to insert or awaiting any producer, including on a miss.
+        if let Some(entries) = self.cache.get(scope) {
+            if let Some(cell) = entries.get(key) {
+                return Arc::clone(cell.value());
+            }
+        }
         let scope_map = self.cache.entry(scope.to_string()).or_default();
         let entry = scope_map
             .entry(key.to_string())
@@ -171,7 +178,10 @@ impl SharedCompute {
 
     /// Number of cached values in a scope.
     pub fn key_count(&self, scope: &str) -> usize {
-        self.cache.get(scope).map(|m| m.len()).unwrap_or(0)
+        match self.cache.get(scope) {
+            Some(entries) => entries.len(),
+            None => 0, // No such scope holds any keys.
+        }
     }
 }
 
