@@ -15,7 +15,7 @@ serde_json = { workspace = true } # install: the scheduler's one-query report is
 base64 = { workspace = true } # install: powershell.exe -EncodedCommand is UTF-16LE base64 at this process boundary
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-libc = { workspace = true } # derived_dir: setxattr/getxattr for the Time Machine exclusion on macOS; mapped_region: mmap, msync, madvise, mincore; page: sysconf(_SC_PAGESIZE); host_memory: host_statistics64 + sysctlbyname on macOS, sysconf(_SC_PAGESIZE); process_class: setpriority; process_exit: proc_pidinfo, the only call that tells a macOS zombie from a running process; process_usage: sysconf(_SC_CLK_TCK) on Linux, libproc's c_int on macOS
+libc = { workspace = true } # derived_dir: setxattr/getxattr for the Time Machine exclusion on macOS; mapped_region: mmap, msync, madvise, mincore; page: sysconf(_SC_PAGESIZE); host_memory: host_statistics64 + sysctlbyname on macOS, sysconf(_SC_PAGESIZE); process_class: setpriority; process_presence: sysctl kern.proc.pid on macOS, kill on Linux; process_usage: sysconf(_SC_CLK_TCK) on Linux, libproc's c_int on macOS
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true } # sandbox: the Linux adapter confines a child to its allow-list

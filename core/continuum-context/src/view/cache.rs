@@ -25,8 +25,6 @@ pub struct Pricing {
     pub allowed: usize,
     /// What holding costs her, by the context held; `None` unpriced.
     pub hold: Option<continuum_sage::decide::cases::start::Holding>,
-    /// Her measured epoch life in acts; `None` before one was measured.
-    pub life: Option<f64>,
 }
 
 /// Her view priced for the cache decision, and the item behind each slot.
@@ -77,9 +75,10 @@ pub(super) fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
 impl<T: Block> View<T> {
     /// Her view priced for the cache decision, every block in `cost`: what it holds, what a collapse leaves of it, her
     /// measured chance of asking for it again at its age, whether it is her newest or her work in hand (never
-    /// collapsed but by `Fit`), and whether the engine holds it, against `pricing`.
+    /// collapsed but by `Fit`), and whether the engine holds it, against `pricing` and the acts she has held her view
+    /// as it was last laid down (her one clock, `crate::rereads`).
     pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Result<Cached, GrantMismatch> {
-        let Pricing { allowed, hold, life } = pricing;
+        let Pricing { allowed, hold } = pricing;
         let owned: Vec<(&str, Vec<Item<T>>)> = sources.iter().map(|source| (source.name(), source.items())).collect();
         let by_id: HashMap<SourceId, (&dyn Source<T>, &Item<T>, bool)> = sources
             .iter()
@@ -94,7 +93,8 @@ impl<T: Block> View<T> {
         // said block 8 where the re-lay kept 78 to 90 (Aiko, the M5, 2026-12-13), and one that priced her items as she
         // held them missed that a re-lay lays a repeat or a paged read down whole (Aiko again, 2026-12-19 19:52Z).
         let now: u64 = self.epoch.events().iter().map(|event| u64::from(rung(cost.block(&event.text)))).sum();
-        // An item the engine holds in any form re-prefills when it is laid down again; one that never left is an arrival.
+        // An item the engine holds in any form re-prefills when it is laid down again; one that never left, or that
+        // another of her views replaced on their stream (`View::displaced_by`), is an arrival.
         let sent: std::collections::HashSet<&SourceId> = self.epoch.events().iter().take(self.sent_events).map(|event| &event.source).collect();
         let mut plain = self.clone(); // cold: one copy an act at most, only when her cache decision is priced or she is over
         let relaid_from = plain.relay(cost, sources, &HashMap::new())?.kept_blocks;
@@ -127,10 +127,12 @@ impl<T: Block> View<T> {
         // Where a checkpoint of her state stands in what the re-lay keeps as it was: her settled front, and her view's
         // end as the engine holds it (`view/settled.rs`: a hybrid mind resumes only from a checkpoint). The engine
         // keeps more (the view end before, a ladder below); it does not publish them, so a cut is priced from the
-        // ones her view names and never cheaper than it is.
-        let slot = |events: usize| Slot::try_from(events).ok().filter(|at| *at <= relaid_from);
+        // ones her view names and never cheaper than it is. None stands past what the engine holds of her view.
+        let slot = |events: usize| Slot::try_from(events.min(self.sent_events)).ok().filter(|at| *at <= relaid_from);
         let resume = Resume::Checkpoints([slot(self.settled), slot(self.sent_events)].into_iter().flatten().collect()); // cold: two slots, once per priced decision
-        Ok(Cached { situation: Situation { items, now, hold, life, allowed: rung(allowed), relaid_from, resume }, slots })
+        // This act included: she holds her view through it whatever is decided.
+        let acts = rereads.epoch_acts() + 1;
+        Ok(Cached { situation: Situation { items, now, hold, acts, allowed: rung(allowed), relaid_from, resume }, slots })
     }
 
     /// Carry out a cache decision: a start that keeps every item of `sources` at the level her view holds it, each item
@@ -181,7 +183,7 @@ mod tests {
         }
         let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
         view.sent();
-        let unpriced = |allowed| Pricing { allowed, hold: None, life: None };
+        let unpriced = |allowed| Pricing { allowed, hold: None };
         let cached = view.cached(&crate::cost::Chars, &[&intro, &results], unpriced(10_000))?;
         let settled = cached.settled();
         assert_eq!(settled.action, Action::Collapse { from: 1 }, "unpriced, oldest first: the first item that frees anything");
@@ -221,7 +223,7 @@ mod tests {
         assert!(view.chars() < summarized, "the collapse freed what it priced: {} of {summarized}", view.chars());
         assert_eq!(relaid.kept_blocks, 0, "the cut is at the lowered entry");
         // Priced again, nothing is left to lower: the decision cannot repeat.
-        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None, life: None })?;
+        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None })?;
         assert!(cached.lowers(&cached.settled().lowered).get(&b).is_none(), "an item at its pointer is not lowered again");
         Ok(())
     }
@@ -244,13 +246,13 @@ mod tests {
             view.advance(&[&results]);
             view.sent();
             let held = view.chars();
-            let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None, life: None })?;
+            let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None })?;
             let settled = cached.settled();
             let lowers = cached.lowers(&settled.lowered);
             view.relay(&crate::cost::Chars, &[&results], &lowers)?;
             assert_eq!((view.chars(), view.chars()), (held - settled.cost.frees as usize, settled.cost.holds as usize), "at {allowed}: her view holds what the decision predicted");
             // Laid down, it is what a re-lay lays down: decided again on the same sources, nothing is left to do.
-            let again = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None, life: None })?;
+            let again = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed, hold: None })?;
             assert_eq!((again.situation.relaid(), again.situation.relaid_from as usize, again.settled().action), (again.situation.held(), again.situation.items.len(), Action::Keep), "at {allowed}: a second re-lay changes nothing");
             assert!(view.render().any(|text| text.len() == 1_000 && text.starts_with('c')), "at {allowed}: her newest is not lowered for room the old version gave back");
             let whole = view.render().any(|text| text.len() == 20_000);
@@ -278,7 +280,7 @@ mod tests {
         view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(key("results", "a"), Level::Summary)]))?;
         view.sent();
         let restored: View<String> = serde_json::from_str(&serde_json::to_string(&view)?)?; // boundary: disk format, the checkpoint a restored view reads back
-        let cached = restored.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 1_000_000, hold: None, life: None })?;
+        let cached = restored.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 1_000_000, hold: None })?;
         assert_eq!((cached.situation.relaid(), cached.situation.relaid_from as usize), (cached.situation.held(), cached.situation.items.len()));
         assert_eq!(cached.settled().action, Action::Keep);
         Ok(())
@@ -295,12 +297,51 @@ mod tests {
         view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(key("results", "a"), Level::Summary)]))?;
         view.sent();
         let held = view.chars();
-        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 80, hold: None, life: None })?;
+        let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 80, hold: None })?;
         let settled = cached.settled();
         assert_eq!(settled.action, Action::Collapse { from: 0 });
         view.relay(&crate::cost::Chars, &[&results], &cached.lowers(&settled.lowered))?;
         assert_eq!(view.chars(), held - settled.cost.frees as usize, "her view holds what the decision predicted");
         assert!(view.render().any(|text| text == "newest"), "her newest is laid down as it was");
+        Ok(())
+    }
+
+    // what this catches: a view priced as held by the engine after another of her views was served on the stream that
+    // held it (Benchy, the M5, 2026-12-24 22:59:34Z: priced as holding 228,690 tokens of a room's view; the engine
+    // shared 9,771 with it and laid the whole view down again). Held, dropping a superseded version waits until holding
+    // it can have paid for the re-prefill; displaced, the same re-lay costs none and is taken, and what the two views
+    // begin with alike is still held.
+    #[test]
+    fn a_view_another_displaced_prices_its_re_lay_at_no_re_prefill() -> Result<(), GrantMismatch> {
+        let mut intro = Fake::new("intro", 0);
+        intro.push("a", &"a".repeat(1_000));
+        let mut results = Fake::new("results", 0);
+        results.push("b", &"b".repeat(20_000));
+        results.push("c", &"c".repeat(1_000));
+        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
+        view.sent();
+        results.push("b", &"B".repeat(20_000));
+        view.advance(&[&intro, &results]);
+        view.sent();
+        // One held token costs 0.02 prefill tokens an act at any context.
+        let pricing = Pricing { allowed: 1_000_000, hold: Some(continuum_sage::decide::cases::start::Holding { per_token_s: 0.02, prefill_intercept_s: 1.0, prefill_slope_s: 0.0 }) };
+        let held = view.cached(&crate::cost::Chars, &[&intro, &results], pricing)?;
+        assert_eq!(held.settled().action, Action::Keep, "held: what dropping 20,000 saves an act has not paid for laying her view down again");
+        // Her view of another room, beginning with the same block, is served on the same stream.
+        let mut elsewhere = Fake::new("elsewhere", 0);
+        elsewhere.push("z", &"z".repeat(5_000));
+        let (other, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &elsewhere], all)?;
+        let before = view.held_total(&crate::cost::Chars);
+        assert!(view.displaced_by(&other), "it held more than the two begin with alike");
+        assert_eq!((before, view.held_total(&crate::cost::Chars)), (42_000, 1_000), "a window keeps only what the engine still holds of it");
+        assert!(!view.displaced_by(&other), "displaced once: nothing more is lost");
+        let displaced = view.cached(&crate::cost::Chars, &[&intro, &results], pricing)?;
+        let mut standing = displaced.situation.items.iter().map(|item| item.standing);
+        assert_eq!(standing.next(), Some(Standing::Sent), "what both views begin with is still held");
+        assert!(standing.all(|standing| standing == Standing::Arriving), "the rest is laid down again whatever she does");
+        assert_eq!(view.held_events(), (1, 4), "one event of the four her view has");
+        let settled = displaced.settled();
+        assert_eq!((settled.action, settled.cost.reprefills), (Action::Relay, 0), "displaced: the superseded version goes at no re-prefill");
         Ok(())
     }
 }
