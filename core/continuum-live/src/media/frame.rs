@@ -17,7 +17,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
-use super::image_ops::{scale_crop, CropRect, DestSize};
+use super::image_ops::{encode_png, scale_crop, scale_crop_image, CropRect, DestSize, ImageOpError};
+use super::plane_ops;
+use super::frame_block::Lease;
 
 /// The tier a describe reads from — ~480w (the perception buffer's ambient
 /// class): a VL vision tower downsamples to a fixed grid, so full-res input
@@ -51,17 +53,40 @@ pub trait FrameDescriber: Send + Sync {
 /// frame, so many `MediaFrame` handles to the same content share one cache.
 #[derive(Clone)]
 pub struct MediaFrame {
-    /// sha256-hex of the source bytes — the content address AND the SharedCompute
-    /// scope under which every derivative of this frame is cached.
+    /// The SharedCompute scope under which every derivative of this frame is cached: sha256-hex of the bytes
+    /// for an encoded source, the frame's identity for a call frame (never a hash of its planes).
     content_hash: String,
-    /// The encoded source bytes (a PNG/JPEG today). `Arc` so decoding/transform
-    /// futures borrow it without copying the blob.
-    source: Arc<Vec<u8>>,
+    source: Source,
 }
+
+/// Where a frame's pixels are.
+#[derive(Clone)]
+enum Source {
+    /// Encoded image bytes (a PNG/JPEG attachment). `Arc` so transform futures borrow it without copying.
+    Encoded(Arc<Vec<u8>>),
+    /// A call frame's decoder planes, held where the bridge wrote them (NATIVE-FRAME-TRANSPORT.md).
+    Planes(Lease),
+    /// A call frame whose hold was given back: its warmed cells remain, a cold one cannot be made.
+    Released,
+}
+
+/// What a cold cell of a frame with no pixels left answers.
+const RELEASED: &str = "the frame's planes were given back before this was asked of it";
 
 /// `SharedCompute` returns `None` when a (scope, key) cell was cached as a different
 /// type; frame cells are keyed per result type, so that is a wiring bug: surface it as
 /// the cell's own typed `Err` rather than a panic.
+/// The frame held as planes, as an upright RGB picture.
+fn upright(lease: &Lease) -> Result<image::DynamicImage, ImageOpError> {
+    Ok(plane_ops::upright_rgb(lease)?)
+}
+
+/// A derivative as its cache cell holds it: the cell is shared by every reader as text, so the typed cause is
+/// worded here, once, and nowhere below.
+fn cached<T>(made: Result<T, ImageOpError>) -> Result<T, String> {
+    made.map_err(|cause| cause.to_string())
+}
+
 fn type_clash<T>(key: &str) -> Arc<Result<T, String>> {
     Arc::new(Err(format!("shared-compute cell '{key}' holds a different type")))
 }
@@ -72,8 +97,70 @@ impl MediaFrame {
         let content_hash = sha256_hex(&source);
         Self {
             content_hash,
-            source: Arc::new(source),
+            source: Source::Encoded(Arc::new(source)),
         }
+    }
+
+    /// A call frame held as the planes its decoder made. The call and the publication it came from, with the
+    /// frame's generation, sequence and local admission identify its derivatives across reconnects.
+    pub fn from_planes(lease: Lease, call: uuid::Uuid, track: &str) -> Self {
+        let id = lease.frame().desc.id;
+        Self {
+            content_hash: format!("frame:{call}:{track}:{}:{}:{}", id.generation.0, id.seq.0, lease.admission()),
+            source: Source::Planes(lease),
+        }
+    }
+
+    /// The hold on a call frame's planes, while it has one: what a native reader takes instead of an image.
+    pub fn planes(&self) -> Option<&Lease> {
+        match &self.source {
+            Source::Planes(lease) => Some(lease),
+            Source::Encoded(_) | Source::Released => None,
+        }
+    }
+
+    /// This frame without its hold on the planes: its scope and warmed cells, nothing else. A frame that was
+    /// never planes is itself.
+    pub fn released(&self) -> Self {
+        let source = match &self.source {
+            Source::Planes(_) | Source::Released => Source::Released,
+            Source::Encoded(bytes) => Source::Encoded(Arc::clone(bytes)),
+        };
+        Self { content_hash: self.content_hash.clone(), source }
+    }
+
+    /// The encoded source, where the frame has one (an attachment), shared by `Arc`.
+    pub fn encoded(&self) -> Option<&Arc<Vec<u8>>> {
+        match &self.source {
+            Source::Encoded(bytes) => Some(bytes),
+            Source::Planes(_) | Source::Released => None,
+        }
+    }
+
+    /// Bytes this frame itself keeps in memory. A call frame's planes are its block owner's, counted there.
+    pub fn held_bytes(&self) -> u64 {
+        match &self.source {
+            Source::Encoded(bytes) => bytes.len() as u64,
+            Source::Planes(_) | Source::Released => 0,
+        }
+    }
+
+    /// The frame at its own size as encoded image bytes with their mime: the source itself for an encoded
+    /// frame (`mime` is the caller's), a PNG made once per frame for a call frame.
+    pub async fn full(&self, compute: &SharedCompute, mime: &str) -> Arc<Result<(Arc<Vec<u8>>, String), String>> {
+        let source = self.source.clone();
+        let mime = mime.to_string();
+        compute
+            .get_or_compute(&self.content_hash, FULL_KEY, async move {
+                match source {
+                    Source::Encoded(bytes) => Ok((bytes, mime)),
+                    Source::Planes(lease) => cached(upright(&lease).and_then(|picture| encode_png(&picture)))
+                        .map(|png| (Arc::new(png), "image/png".to_string())),
+                    Source::Released => Err(RELEASED.to_string()),
+                }
+            })
+            .await
+            .unwrap_or_else(|| type_clash(FULL_KEY)) // unwrap_or: a cell cached as another type is reported as a typed Err
     }
 
     /// The content address (sha256-hex) — the SharedCompute scope for this frame's
@@ -82,12 +169,6 @@ impl MediaFrame {
         &self.content_hash
     }
 
-    /// The source bytes, shared by `Arc` (zero-copy). This is the FULL-resolution
-    /// derivative — a native-vision persona with room in its window gets these
-    /// exact bytes, no scale, no clamp ([[perception-feedback-must-not-blow-rag]]).
-    pub fn source(&self) -> Arc<Vec<u8>> {
-        Arc::clone(&self.source)
-    }
 
     /// The text DESCRIPTION of this frame — the sensory-bridge derivative, computed
     /// at most ONCE per content hash and shared as `Arc<Result<..>>`. Every persona
@@ -110,17 +191,20 @@ impl MediaFrame {
         // pixel audit): a VL model's vision tower downsamples to a fixed grid
         // anyway, and the warm path computes this exact scaled cell right before
         // the describe — full-res only base64-inflated a multi-MB source into
-        // the request JSON for zero fidelity gain. Fall back to the source ONLY
-        // when scaling itself failed (a corrupt frame should still fail loudly
-        // through the describer's own error, not silently skip description).
+        // the request JSON for zero fidelity gain. An encoded frame whose scaling
+        // failed hands the describer its source, so a corrupt image fails loudly
+        // through the describer's own error; a call frame has no encoded source,
+        // and its scaling error is the description's error.
         let scaled = self.scaled(compute, None, DESCRIBE_TIER).await;
-        let (source, mime) = match &*scaled {
+        let image = match (&*scaled, &self.source) {
             // scale_crop always encodes PNG, regardless of the source format.
-            Ok(bytes) => (Arc::new(bytes.clone()), "image/png".to_string()),
-            Err(_) => (Arc::clone(&self.source), mime.to_string()),
+            (Ok(bytes), _) => Ok((Arc::new(bytes.clone()), "image/png".to_string())),
+            (Err(_), Source::Encoded(bytes)) => Ok((Arc::clone(bytes), mime.to_string())),
+            (Err(why), Source::Planes(_) | Source::Released) => Err(why.clone()),
         };
         compute
             .get_or_compute(&self.content_hash, DESCRIBE_KEY, async move {
+                let (source, mime) = image?;
                 describer.describe(&source, &mime).await
             })
             .await
@@ -153,10 +237,16 @@ impl MediaFrame {
         dest: DestSize,
     ) -> Arc<Result<Vec<u8>, String>> {
         let key = derivative_key(crop, dest);
-        let source = Arc::clone(&self.source);
+        let source = self.source.clone();
         compute
             .get_or_compute(&self.content_hash, &key, async move {
-                scale_crop(&source, crop, dest)
+                match source {
+                    Source::Encoded(bytes) => cached(scale_crop(&bytes, crop, dest)),
+                    Source::Planes(lease) => {
+                        cached(upright(&lease).and_then(|picture| scale_crop_image(picture, crop, dest)))
+                    }
+                    Source::Released => Err(RELEASED.to_string()),
+                }
             })
             .await
             .unwrap_or_else(|| type_clash(&key)) // unwrap_or: a cell cached as another type is reported as a typed Err
@@ -193,10 +283,19 @@ impl MediaFrame {
     /// gates the expensive describe (universal, any view). Cheap enough to warm alongside
     /// the thumbnail; the diff itself is inline ([`image_ops::luma_mean_abs_delta`]).
     pub async fn signature(&self, compute: &SharedCompute) -> Arc<Result<Vec<u8>, String>> {
-        let source = Arc::clone(&self.source);
+        let source = self.source.clone();
         compute
             .get_or_compute(&self.content_hash, SIGNATURE_KEY, async move {
-                super::image_ops::luma_signature(&source, super::image_ops::SIGNATURE_SIZE)
+                use super::image_ops::{luma_signature, luma_signature_of, SIGNATURE_SIZE};
+                match source {
+                    Source::Encoded(bytes) => cached(luma_signature(&bytes, SIGNATURE_SIZE)),
+                    Source::Planes(lease) => cached(
+                        plane_ops::upright_luma(&lease)
+                            .map_err(ImageOpError::from)
+                            .and_then(|luma| luma_signature_of(&luma, SIGNATURE_SIZE)),
+                    ),
+                    Source::Released => Err(RELEASED.to_string()),
+                }
             })
             .await
             .unwrap_or_else(|| type_clash(SIGNATURE_KEY)) // unwrap_or: a cell cached as another type is reported as a typed Err
@@ -234,6 +333,8 @@ const DESCRIBE_KEY: &str = "describe";
 /// The SharedCompute key for the perceptual-change signature cell within a frame's scope.
 /// One fingerprint per content hash — shared by every watcher of the same frame.
 const SIGNATURE_KEY: &str = "signature";
+/// The SharedCompute key for the frame at its own size as encoded bytes.
+const FULL_KEY: &str = "full";
 
 /// The SharedCompute key for one scaled derivative within a frame's scope —
 /// stable and unique per `(crop, dest)` so identical requests share a cell.

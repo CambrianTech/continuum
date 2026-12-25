@@ -210,13 +210,15 @@ owed only when the queue's room holds one job). Over the ten hours before, that 
 lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
 `learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
 
-**One shadow for all of her streams** (Fable and Codex, 2026-12-19; proposal, not built). Her shadow is a part of
-her genome (above), so it is one per mind. The engine does not keep it that way: her in-work shadow lives in each
-engine stream's unit (`driver.rs`: `PersonaUnit<.., InWork, ..>`), and its optimizer block and kept pair are keyed
-by the stream's id. With two streams a mind (her own and her mind room's) that is two optimizer histories, and what
-she learns thinking privately never reaches her acting (the M5, probes kept to 2026-12-19 02:40Z:
-`learning.in_work.committed` 54, 90 and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own).
-With a stream per activity (THE-WHOLE-MIND §7, "Order of work" step 2) it would be one history per activity.
+**One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
+so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
+hers (`driver.rs` `shadows`, `driver/in_work.rs`), and her kept pair is one per mind and model
+(`driver/in_work/kept.rs`). Before that it lived in each engine stream's unit, keyed by the stream's id: with two
+streams a mind (her own and her mind room's) that was two optimizer histories, and what she learned thinking
+privately never reached her acting (the M5, probes kept to 2026-12-19 02:40Z: `learning.in_work.committed` 54, 90
+and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own). Since 2026-12-25 each activity
+continues its own stream (THE-WHOLE-MIND §7, "The engine cut"), which that keying would have made one history per
+activity. The seated-lesson rule below is built as marked; provenance and sealing are still proposal.
 
 The rule: everything she lives is hers to learn from, her private reflection included (Joel, 2026-12-19: "Having a
 mind room learn is ideal"), and what she learns is hers in every activity.
@@ -227,7 +229,13 @@ mind room learn is ideal"), and what she learns is hers in every activity.
   goes. At a prefill step the driver attaches her one shadow to whichever stream of hers is bound.
 - *A seated lesson* binds a stream of hers that holds the lesson's context (`lesson_stream::place_of` decides, as
   today, over her bound streams), otherwise the lesson's own stream. It never creates a stream under her persona
-  id to learn on, and "the stream she last used" is not evidence that it holds the context.
+  id to learn on, and "the stream she last used" is not evidence that it holds the context. Built 2026-12-25
+  (`driver/learning.rs` `learn_placed`): it binds the stream she is on (`residents::Hosted::on`, the one her last
+  admitted turn continued), `place_of` decides there, and a lesson lived in another activity prefills on its own
+  stream under the genes of the one she is on. A seat told before any turn of hers on this Core is not measured: it
+  waits in the driver holding nothing (`measure_placed`, counted by `learning.seat.awaits_her_turn`), and her first
+  admitted turn measures it, so nothing is refused and nothing is told again. Open (card 08981f5c): `place_of` over
+  every stream of hers, and the lesson carrying the stream and applied genes of the turn it was lived in.
 - *Provenance rides with what is learned.* Each committed step records the stream it came from and whether that
   stream was private. The record commits atomically with the kept pair, and follows everything derived from it:
   moments, checkpoints, snapshots, generations.
@@ -383,9 +391,12 @@ executing turn. Verify that origin on the published envelope through tool dispat
 An incidental cross-post to another participant leaves Kimi's own teaching activity idle.
 
 Delivery and cache residency have separate tests. At that revision `continuum_base::mind_room::stream_of` gives
-the private mind room its own stream and maps all public rooms to the persona stream. For the focus switch,
-warm a public work view, run a teaching turn in another public room, then return to work. Check the selected
-stream, retained prefix, replayed rows, private provenance and peak resident bytes across both switches.
+the private mind room its own stream and maps all public rooms to the persona stream; since 2026-12-25 each room
+of hers has its own (`mind_room::Stream::of`). For the focus switch, warm a public work view, run a teaching turn
+in another public room, then return to work. Check the selected stream, retained prefix, replayed rows, private
+provenance and peak resident bytes across both switches. The engine's validator
+(`a_mind_moving_between_two_rooms_resumes_each_rooms_own_context`, the 0.8B) covers the selected stream and the
+retained prefix; replayed rows, private provenance and peak resident bytes are still to read on a live node.
 
 The first replay exercises delivery: one addressed question wakes the teaching activity once, one linked answer
 resumes work once, and delivery of either event again after reconnect causes no further wake. Her ordinary posts

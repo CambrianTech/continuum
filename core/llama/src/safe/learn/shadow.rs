@@ -28,6 +28,96 @@ struct Sink {
     data: *mut c_void,
 }
 
+/// What a throw said, for one call (`learn_boundary.h` `continuum_thrown`): native code copies it here while the
+/// exception lives, so this call reads its own, never one a previous call left. The text stays on this node (its
+/// log); a refusal carries only [`Throw`].
+#[repr(C)]
+struct Thrown {
+    text: [c_char; 256],
+    len: usize,
+    truncated: bool,
+    kind: c_int,
+}
+
+impl Thrown {
+    fn new() -> Self {
+        Self { text: [0; 256], len: 0, truncated: false, kind: 0 }
+    }
+
+    /// The text native code copied: `len` bytes, which it keeps within the buffer.
+    fn text(&self) -> Vec<u8> {
+        self.text.iter().take(self.len).map(|c| c.to_ne_bytes()[0]).collect()
+    }
+
+    /// The throw as a refusal may carry it, its text written to this node's own log under the same fingerprint: a
+    /// tracing warning with no probe class, so neither the probe ledger nor `debug/probes` streams carry it. The log's
+    /// writer is the node's (the core's is non-blocking, `tracing_init.rs`), never this thread's stderr, which stalled
+    /// the engine thread that called native code whenever its pipe was full (Codex on #6511, card 09c48e30). The line is
+    /// one line whatever the text holds (control characters escaped). Whether the line persists is the log's (its
+    /// filters, a lossy queue, the disk), so the refusal says only that the warning was handed over, never that it is kept.
+    fn exported(&self, step: &'static str) -> Throw {
+        let text = self.text();
+        let kind = ThrowKind::of(self.kind);
+        let fingerprint = fnv1a(&text);
+        let cut = if self.truncated { " (cut at its buffer)" } else { "" };
+        let said = String::from_utf8_lossy(&text);
+        tracing::warn!("[learn boundary] {step} threw {kind:?} #{fingerprint:08x}{cut}: {}", said.escape_debug());
+        Throw { kind, fingerprint }
+    }
+}
+
+/// A std::exception's family (`learn_boundary.h` `continuum_thrown_kind`): the standard's hierarchy, the same on
+/// every compiler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThrowKind {
+    OutOfRange,
+    Length,
+    InvalidArgument,
+    Domain,
+    Logic,
+    System,
+    Range,
+    Overflow,
+    Underflow,
+    Runtime,
+    /// A std::exception of none of the families above.
+    Other,
+    /// A family number the boundary and this crate disagree on.
+    Unknown(c_int),
+}
+
+impl ThrowKind {
+    fn of(kind: c_int) -> Self {
+        match kind {
+            0 => Self::Other,
+            1 => Self::OutOfRange,
+            2 => Self::Length,
+            3 => Self::InvalidArgument,
+            4 => Self::Domain,
+            5 => Self::Logic,
+            6 => Self::System,
+            7 => Self::Range,
+            8 => Self::Overflow,
+            9 => Self::Underflow,
+            10 => Self::Runtime,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+/// What a refusal says of a throw: its family and a fingerprint of its text, which finds the text in the node's log
+/// and tells a repeat from a new failure. Never the text: it can name any path on any OS (Codex on #6511).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Throw {
+    pub(crate) kind: ThrowKind,
+    pub(crate) fingerprint: u32,
+}
+
+/// FNV-1a over `bytes`: a stable 32-bit name for a text, not a secret.
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193))
+}
+
 /// A fresh shadow's geometry as the boundary takes it.
 #[repr(C)]
 struct Fresh {
@@ -36,15 +126,24 @@ struct Fresh {
     targets: *const c_char,
     seed: u32,
     top_layers: i32,
+    /// where the adapter is written; empty to measure only
+    path: *const c_char,
+}
+
+/// Where a shadow's optimizer state is written, and the binding it is written under.
+#[repr(C)]
+struct ShadowFile {
+    path: *const c_char,
+    binding: *const c_char,
 }
 
 extern "C" {
-    fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, channels: *const Channels) -> c_int;
-    fn continuum_adapter_file_finite(path: *const c_char, channels: *const Channels) -> c_int;
-    fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, channels: *const Channels) -> c_int;
-    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, channels: *const Channels) -> c_int;
-    fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, channels: *const Channels) -> c_int;
-    fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, into: *const StateFile, channels: *const Channels) -> c_int;
+    fn continuum_lora_write_fresh(model: *const sys::llama_model, fresh: *const Fresh, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    fn continuum_adapter_file_finite(path: *const c_char, thrown: *mut Thrown) -> c_int;
+    fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, file: *const ShadowFile, thrown: *mut Thrown) -> c_int;
 }
 
 /// What a boundary call answered. A failure is not an answer: [`call`] returns it as the `Err` it is, with the reason
@@ -54,22 +153,43 @@ enum Answer {
     Done,
     /// Native code refused: the caller names why (its own failure string, read now, is this call's).
     Refused,
+    NoMemory,
+    /// A std::exception: its family and fingerprint ([`Throw`]).
+    Threw(Throw),
+    /// A throw that was not a std::exception: there is no text to carry.
+    ThrewForeign,
+    /// A code this crate does not know: the boundary and this crate disagree.
+    Unknown(c_int),
 }
 
-/// Make one boundary call (learn_boundary.cpp `continuum_outcome`): handed its [`Channels`] (`sink`, null for a call
-/// that measures nothing, and the [`Said`] native code fills when it fails), it answers done or refused, or fails by
-/// `step`'s name with what native code said.
-fn call(step: &'static str, sink: *const Sink, native: impl FnOnce(*const Channels) -> c_int) -> Result<Answer, LearnRefusal> {
-    let mut said: Option<String> = None;
-    let channels = Channels { sink, said: Said { text: said_text, data: std::ptr::from_mut(&mut said).cast() } };
-    let failed = |message: String| Err(LearnRefusal { step, message });
-    match (native(&channels), said) {
-        (0, _) => Ok(Answer::Done),
-        (1, _) => Ok(Answer::Refused),
-        (2, _) => failed("native code could not allocate what it needed: the step is refused and the core keeps running".to_owned()),
-        (3, Some(what)) => failed(format!("native code threw: {what}; the step is refused and the core keeps running")),
-        (3, None) => failed("native code threw something that is not a std::exception: the step is refused and the core keeps running".to_owned()),
-        (other, _) => failed(format!("native code returned outcome {other}, which this crate does not know")),
+impl Native {
+    /// Run one boundary call, handed this call's own [`Thrown`], and read what it did.
+    fn call(step: &'static str, boundary: impl FnOnce(*mut Thrown) -> c_int) -> Self {
+        let mut thrown = Thrown::new();
+        match boundary(&mut thrown) {
+            0 => Self::Done,
+            1 => Self::Refused,
+            2 => Self::NoMemory,
+            3 => Self::Threw(thrown.exported(step)),
+            4 => Self::ThrewForeign,
+            other => Self::Unknown(other),
+        }
+    }
+
+    /// The refusal a native failure is, by `step`'s name; `None` for a call that ran or refused (a
+    /// refusal's reason is native code's own, current for this call).
+    pub(crate) fn failed(self, step: &'static str) -> Option<LearnRefusal> {
+        let message = match self {
+            Self::Done | Self::Refused => return None,
+            Self::NoMemory => "native code could not allocate what it needed: the step is refused and the core keeps running".to_owned(),
+            Self::Threw(throw) => format!(
+                "native code threw a {:?} exception (#{:08x}, its text handed to this node's log as a warning under that fingerprint): the step is refused and the core keeps running",
+                throw.kind, throw.fingerprint
+            ),
+            Self::ThrewForeign => "native code threw something that is not a std::exception, so it carries no text: the step is refused and the core keeps running".to_owned(),
+            Self::Unknown(code) => format!("native code returned outcome {code}, which this crate does not know"),
+        };
+        Some(LearnRefusal { step, message })
     }
 }
 
@@ -116,10 +236,14 @@ struct Measured {
 impl Measured {
     /// Measure through `measure`, handed the sink that fills this: the rows; `refused` when native
     /// code refused; or a refusal naming the roles nobody can lease against.
-    fn through(step: &'static str, measure: impl FnOnce(*const Channels) -> c_int, refused: impl FnOnce() -> LearnRefusal) -> Result<Vec<MemoryRow>, LearnRefusal> {
+    fn through(step: &'static str, measure: impl FnOnce(*const Sink, *mut Thrown) -> c_int, refused: impl FnOnce() -> LearnRefusal) -> Result<Vec<MemoryRow>, LearnRefusal> {
         let mut measured = Measured::default();
         let sink = Sink { row: measured_row, data: std::ptr::from_mut(&mut measured).cast() };
-        if call(step, &sink, measure)? == Answer::Refused {
+        let native = Native::call(step, |thrown| measure(&sink, thrown));
+        if let Some(failed) = native.failed(step) {
+            return Err(failed); // the rows measured before the failure are dropped with `measured`
+        }
+        if native == Native::Refused {
             return Err(refused());
         }
         if measured.lost > 0 {
@@ -190,7 +314,7 @@ impl Model {
         let step = "measure_fresh_shadow";
         let fresh = FreshText::of(geometry, step)?;
         let empty = c_path(Path::new(""), step)?;
-        Measured::through(step, |channels| unsafe { continuum_lora_write_fresh(self.as_ptr(), empty.as_ptr(), &fresh.native(), channels) }, || LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model)".into() })
+        Measured::through(step, |sink, thrown| unsafe { continuum_lora_write_fresh(self.as_ptr(), &fresh.native(&empty), sink, thrown) }, || LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model)".into() })
     }
 
     /// Write a fresh shadow at `path`: it leaves the model's output unchanged until its first
@@ -199,9 +323,9 @@ impl Model {
         let step = "write_fresh_shadow";
         let fresh = FreshText::of(geometry, step)?;
         let path = c_path(path, step)?;
-        match call(step, std::ptr::null(), |channels| unsafe { continuum_lora_write_fresh(self.as_ptr(), path.as_ptr(), &fresh.native(), channels) })? {
-            Answer::Done => Ok(()),
-            Answer::Refused => Err(LearnRefusal { step, message: "native code refused the fresh adapter (no target matched this model, or the write failed)".into() }),
+        let native = Native::call(step, |thrown| unsafe { continuum_lora_write_fresh(self.as_ptr(), &fresh.native(&path), std::ptr::null(), thrown) });
+        if let Some(failed) = native.failed(step) {
+            return Err(failed);
         }
     }
 
@@ -221,7 +345,7 @@ impl Model {
     pub fn measure_adapter(&self, path: &Path) -> Result<Vec<MemoryRow>, LearnRefusal> {
         let step = "measure_adapter";
         let path = c_path(path, step)?;
-        Measured::through(step, |channels| unsafe { continuum_adapter_measure(self.as_ptr(), path.as_ptr(), channels) }, || LearnRefusal { step, message: "native code could not measure the adapter (it does not fit this model, or could not be read)".into() })
+        Measured::through(step, |sink, thrown| unsafe { continuum_adapter_measure(self.as_ptr(), path.as_ptr(), sink, thrown) }, || LearnRefusal { step, message: "native code could not measure the adapter (it does not fit this model, or could not be read)".into() })
     }
 }
 
@@ -246,9 +370,14 @@ impl LoraAdapter {
     }
 }
 
-/// Whether the adapter file at `path` holds only finite weights; a file that cannot be read is no answer, it fails.
+/// Whether the adapter file at `path` holds only finite weights; a throw while reading it is a refusal of `step`, never
+/// read as "not finite".
 fn finite(path: &CStr, step: &'static str) -> Result<bool, LearnRefusal> {
-    Ok(call(step, std::ptr::null(), |channels| unsafe { continuum_adapter_file_finite(path.as_ptr(), channels) })? == Answer::Done)
+    let native = Native::call(step, |thrown| unsafe { continuum_adapter_file_finite(path.as_ptr(), thrown) });
+    match native.failed(step) {
+        Some(failed) => Err(failed),
+        None => Ok(native == Native::Done),
+    }
 }
 
 /// A fresh geometry's text, kept alive while native code reads it.
@@ -269,8 +398,8 @@ impl FreshText {
         Ok(Self { targets, rank, alpha: geometry.alpha, seed: geometry.seed, top_layers })
     }
 
-    fn native(&self) -> Fresh {
-        Fresh { rank: self.rank, alpha: self.alpha, targets: self.targets.as_ptr(), seed: self.seed, top_layers: self.top_layers }
+    fn native(&self, path: &CStr) -> Fresh {
+        Fresh { rank: self.rank, alpha: self.alpha, targets: self.targets.as_ptr(), seed: self.seed, top_layers: self.top_layers, path: path.as_ptr() }
     }
 }
 
@@ -285,7 +414,7 @@ impl Learner<'_, '_> {
     pub fn cost(&mut self, shadow: &Shadow, tile: NonZeroU32, reply: NonZeroU32, lesson: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
         let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
         let ctx = self.ctx.as_ptr();
-        let rows = Measured::through("learn_cost", |channels| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), channels) }, || self.refusal("learn_cost"))?;
+        let rows = Measured::through("learn_cost", |sink, thrown| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink, thrown) }, || self.refusal("learn_cost"))?;
         let growths = MemoryRow::growths(&rows);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);
@@ -298,7 +427,7 @@ impl Learner<'_, '_> {
     pub fn in_place_cost(&mut self, shadow: &Shadow, rows: NonZeroU32, context: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
         let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
         let ctx = self.ctx.as_ptr();
-        let measured = Measured::through("in_place_cost", |channels| unsafe { continuum_opt_in_place_cost(ctx, params, rows.get(), context.get(), channels) }, || self.refusal("in_place_cost"))?;
+        let measured = Measured::through("in_place_cost", |sink, thrown| unsafe { continuum_opt_in_place_cost(ctx, params, rows.get(), context.get(), sink, thrown) }, || self.refusal("in_place_cost"))?;
         let growths = MemoryRow::growths(&measured);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = measured.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);
@@ -316,9 +445,11 @@ impl Learner<'_, '_> {
         }
         let optimizer = c_path(&into.join("optimizer.gguf"), step)?;
         let binding = CString::new(binding).map_err(|_| LearnRefusal { step, message: "a binding with a NUL".into() })?;
-        let ctx = self.ctx.as_ptr();
-        let into = StateFile { path: optimizer.as_ptr(), binding: binding.as_ptr() };
-        if call("shadow_state_write", std::ptr::null(), |channels| unsafe { continuum_opt_shadow_state_write_path(ctx, adapter.ptr.as_ptr(), &into, channels) })? == Answer::Refused {
+        let native = Native::call("shadow_state_write", |thrown| unsafe { continuum_opt_shadow_state_write_path(self.ctx.as_ptr(), adapter.ptr.as_ptr(), &ShadowFile { path: optimizer.as_ptr(), binding: binding.as_ptr() }, thrown) });
+        if let Some(failed) = native.failed("shadow_state_write") {
+            return Err(failed);
+        }
+        if native == Native::Refused {
             return Err(self.refusal("shadow_state_write"));
         }
         let steps = unsafe { sys::llama_opt_shadow_steps(self.ctx.as_ptr(), adapter.ptr.as_ptr()) };
@@ -329,6 +460,134 @@ impl Learner<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" {
+        // learn_boundary_probe.cpp: measures one row, then does what `act` says, through the boundary's one guard.
+        fn continuum_boundary_probe(act: c_int, said: *const c_char, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    }
+    const DONE: c_int = 0;
+    const REFUSE: c_int = 1;
+    const THROW: c_int = 2;
+    const THROW_FOREIGN: c_int = 3;
+    const NO_MEMORY: c_int = 4;
+    const OUT_OF_RANGE: c_int = 5;
+    const OWN_TYPE: c_int = 6;
+
+    /// One probe call through [`Measured::through`], the path every measurement takes.
+    fn probe(act: c_int, said: &str) -> Result<Vec<MemoryRow>, LearnRefusal> {
+        let said = CString::new(said).expect("test: no NUL in the probe text"); // expect: the test's own precondition
+        Measured::through("probe", |sink, thrown| unsafe { continuum_boundary_probe(act, said.as_ptr(), sink, thrown) }, || LearnRefusal { step: "probe", message: "refused".into() })
+    }
+
+    /// The refusal a throw of `act` saying `said` is.
+    fn threw(act: c_int, said: &str) -> String {
+        probe(act, said).expect_err("test: a throw is a refusal").message // expect: the test's own precondition
+    }
+
+    fn named(kind: &str, said: &str) -> String {
+        format!(
+            "native code threw a {kind} exception (#{:08x}, its text handed to this node's log as a warning under that fingerprint): the step is refused and the core keeps running",
+            fnv1a(said.as_bytes())
+        )
+    }
+
+    // what this catches: a throw's cause dropped at the boundary, so every failure reads "native code threw" (the M5,
+    // 2026-12-22 02:25Z and 02:37Z, learn_cost), and a row measured before the throw kept as if the measure ran.
+    #[test]
+    fn a_throw_is_refused_by_its_family_and_fingerprint_and_its_rows_are_dropped() {
+        assert_eq!(threw(THROW, "first failure"), named("Runtime", "first failure"));
+        assert_eq!(probe(DONE, "").map(|rows| rows.len()).map_err(|refused| refused.message), Ok(1), "the next call on the same thread runs and keeps its row");
+        assert_eq!(probe(REFUSE, "").map_err(|refused| refused.message), Err("refused".to_owned()), "a refusal is not a throw and carries nothing of the last one");
+        assert_eq!(threw(OUT_OF_RANGE, "index 9"), named("OutOfRange", "index 9"), "the most derived family, the same on every compiler");
+        assert_eq!(threw(OWN_TYPE, "own"), named("Runtime", "own"), "a type of native code's own reads as the standard family it derives from");
+        assert!(threw(THROW_FOREIGN, "").contains("not a std::exception"));
+        assert!(threw(NO_MEMORY, "").contains("could not allocate"));
+        assert_ne!(named("Runtime", "a"), named("Runtime", "b"), "two texts are told apart");
+    }
+
+    // what this catches: a private path leaving the node in a refusal, on any OS, whole or cut (Codex on #6511).
+    #[test]
+    fn no_part_of_a_thrown_text_leaves_the_node() {
+        let texts = [
+            "cannot open /Users/someone/.continuum/minds/a/adapter.gguf".to_owned(),
+            r"cannot open C:\Users\someone\AppData\continuum\adapter.gguf".to_owned(),
+            r"cannot open \\server\share\someone\adapter.gguf".to_owned(),
+            "cannot open \"/Users/some one/My Minds/adapter.gguf\"".to_owned(),
+            format!("cannot open /Users/someone/{}/secret-folder", "deep/".repeat(60)),
+        ];
+        for text in &texts {
+            let message = threw(THROW, text);
+            for private in ["someone", "Users", "server", "some one", "My Minds", "secret", "adapter.gguf", "AppData"] {
+                assert!(!message.contains(private), "{private:?} left the node in {message:?}");
+            }
+        }
+    }
+
+    /// A node log that keeps what it is handed, for a subscriber the test installs.
+    #[derive(Clone, Default)]
+    struct Kept(std::sync::Arc<parking_lot::Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Kept;
+        fn make_writer(&'a self) -> Kept {
+            self.clone()
+        }
+    }
+
+    /// A Thrown as native code leaves it after a runtime_error saying `said`.
+    fn thrown(said: &[u8]) -> Thrown {
+        let mut thrown = Thrown::new();
+        for (at, byte) in said.iter().enumerate() {
+            thrown.text[at] = c_char::from_ne_bytes([*byte]);
+        }
+        thrown.len = said.len();
+        thrown.kind = 10;
+        thrown
+    }
+
+    // what this catches: a text with a line break splitting the node's log line (Codex on 6f896c574a), the text reaching
+    // the probe ledger (no probe class on its event), and the thrown text (which can name any path) reaching the refusal.
+    #[test]
+    fn the_log_line_is_one_line_and_the_refusal_holds_no_text() {
+        let log = Kept::default();
+        let node = tracing_subscriber::fmt().with_writer(Kept(std::sync::Arc::clone(&log.0))).with_ansi(false).finish();
+        let throw = tracing::subscriber::with_default(node, || thrown(b"/private/two\nlines\x1b[0m").exported("probe"));
+        let kept = log.0.lock();
+        let line = std::str::from_utf8(&kept).expect("test: the line is text"); // expect: the test's own precondition
+        assert_eq!(line.matches('\n').count(), 1, "one line, ended once: {line:?}");
+        assert!(line.contains(r"/private/two\nlines\u{1b}[0m"), "escaped: {line:?}");
+        assert!(!line.contains("probe_class"), "a log line, not a probe: {line:?}");
+        let message = Native::Threw(throw).failed("probe").expect("test: a throw is a refusal").message; // expect: the test's own precondition
+        assert!(message.contains(&format!("#{:08x}", throw.fingerprint)), "{message}");
+        assert!(!message.contains("/private") && !message.contains("lines"), "no thrown text in the refusal: {message}");
+    }
+
+    // what this catches: one thread reading another's throw, which a shared last-error slot would hand it.
+    #[test]
+    fn concurrent_throws_each_read_their_own() {
+        let threads: Vec<_> = (0..8)
+            .map(|at| {
+                std::thread::spawn(move || {
+                    for turn in 0..200 {
+                        let said = format!("thread {at} turn {turn}");
+                        assert_eq!(threw(THROW, &said), named("Runtime", &said));
+                        assert_eq!(probe(DONE, "").map(|rows| rows.len()).map_err(|refused| refused.message), Ok(1));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("test: a probe thread panicked"); // expect: the test's own precondition
+        }
+    }
 
     /// A GGUF of one F32 tensor holding `weights`, as an adapter file is laid out.
     fn gguf(weights: [f32; 2]) -> Vec<u8> {
@@ -356,18 +615,13 @@ mod tests {
         let native = c_path(&path, "test").expect("test: a path"); // expect: the test's own precondition
         let read = |bytes: &[u8]| {
             std::fs::write(&path, bytes).expect("test: written"); // expect: the test's own precondition
-            finite(&native, "test")
+            finite(&native, "test").expect("test: the read did not throw") // expect: the test's own precondition
         };
         let whole = gguf([1.0, -2.5]);
         let found = [read(&whole), read(&gguf([1.0, f32::NAN])), read(&gguf([f32::INFINITY, 0.0]))].map(|answer| answer.expect("test: a readable file answers"));
         let cut = read(&whole[..20]);
         std::fs::remove_file(&path).expect("test: removed"); // expect: the test's own precondition
-        assert_eq!(found, [true, false, false], "finite, NaN, infinite");
-        // what this catches (Joel 2026-12-21, card 31bcb228): a native failure read as an answer, or its reason dropped.
-        // A file that cannot be read is no "not finite": it fails, and says what native code threw, through `call`.
-        for failed in [cut, finite(&native, "test")] {
-            let refusal = failed.expect_err("test: an unreadable file is a failure, not an answer");
-            assert!(refusal.message.contains("native code threw: the adapter file could not be read;"), "{}", refusal.message);
-        }
+        assert_eq!(found, [true, false, false, false], "finite, NaN, infinite, cut short");
+        assert!(!finite(&native, "test").expect("test: the read did not throw"), "a file that is not there"); // expect: the test's own precondition
     }
 }

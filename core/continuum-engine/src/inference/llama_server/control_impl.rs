@@ -2,6 +2,8 @@
 use super::*;
 #[async_trait]
 impl LlamaServerControl for LlamaServerProcess {
+    fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
+
     fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
         crate::inference::llama_server::StreamLayout::Roster
     }

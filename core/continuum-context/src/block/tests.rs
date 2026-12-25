@@ -72,21 +72,12 @@ fn encoders() -> (Arc<Bytewise>, Arc<Lengthwise>, Encoders) {
 /// A birth for test block `id`, keeping its last four states.
 fn birth(id: u128, kind: Kind, encoders: &Encoders, cache: &Arc<dyn Watch>) -> Birth {
     let Some(keep) = std::num::NonZeroUsize::new(4) else { panic!("four is not zero") };
-    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, under: None, encoders: encoders.clone(), regions: Arc::new(Heap), cache: Arc::clone(cache), frame: 0, keep }
+    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, under: None, encoders: encoders.clone(), regions: Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram)), cache: Arc::clone(cache), frame: 0, keep }
 }
 
 /// A cache that keeps only what the blocks tell it, as the one every block of a test shares.
 fn heard() -> Arc<dyn Watch> {
     Arc::new(Heard::default())
-}
-
-/// Host memory for tests, a page per region at least.
-struct Heap;
-
-impl Regions for Heap {
-    fn region(&self, bytes: usize) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
-        continuum_blocks::Region::host(continuum_blocks::TierKind::Ram, bytes.next_multiple_of(4096), 4096)
-    }
 }
 
 /// The block a test birth made: a refused place fails the test with why.
@@ -363,6 +354,14 @@ impl Regions for Mapped {
     fn region(&self, bytes: usize) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
         let n = self.opened.fetch_add(1, Ordering::Relaxed);
         continuum_blocks::Region::mapped(continuum_blocks::TierKind::Ram, &self.dir.path().join(n.to_string()), bytes.next_multiple_of(16 * 1024))
+    }
+
+    fn opened(&self, mapping: continuum_blocks::MappedRegion) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
+        Ok(continuum_blocks::Region::opened(continuum_blocks::TierKind::Ram, mapping))
+    }
+
+    fn held(&self, bytes: usize) -> Result<continuum_blocks::Hold, continuum_blocks::RegionRefusal> {
+        Ok(continuum_blocks::Hold::of(continuum_blocks::TierKind::Ram, bytes, ()))
     }
 }
 

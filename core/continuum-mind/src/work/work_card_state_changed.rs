@@ -37,13 +37,11 @@ pub(super) async fn resolve_card_id(
             shown.resolve_in(&horizon)
                 .map_err(|e| CommandError::Invalid(e.to_string()))
         }
-        Err(BoardReadTimedOut { waited_ms }) => {
-            // The named outcome is the returned error itself — it carries waited_ms to the
-            // CLI, so no log statement duplicates it (log_statements only falls).
-            Err(CommandError::Internal(format!(
-                "board read for card resolution timed out after {} ms — a subscribed room's board did not respond; retry the operation",
-                waited_ms
-            )))
+        Err(BoardReadTimedOut { waited_ms, blocked_room }) => {
+            // Typed so a caller can branch on the timeout itself (retry, back off) instead of
+            // parsing prose; Display carries the wait and — when the per-room probe named it —
+            // the room whose board was still being read. No log statement duplicates it.
+            Err(CommandError::TimedOut { waited_ms, blocked_room })
         }
     }
 }
@@ -78,15 +76,6 @@ pub(super) async fn resolve_claim_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<ClaimId, CommandError> {
-    resolve_claim_id_inner(airc, s).await
-}
-
-
-/// Generic bounded claim resolution with enhanced error hint.
-async fn resolve_claim_id_inner(
-    airc: &std::sync::Arc<airc_lib::Airc>,
-    s: &str,
-) -> Result<ClaimId, CommandError> {
     let shown = Shown::<ClaimId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
     if let Some(id) = shown.full() { return Ok(id); }
     match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
@@ -98,13 +87,12 @@ async fn resolve_claim_id_inner(
                     other => other,
                 })
         }
-        Err(BoardReadTimedOut { waited_ms }) => {
-            // The named outcome is the returned error itself — it carries waited_ms to the
-            // CLI, so no log statement duplicates it (log_statements only falls).
-            Err(CommandError::Internal(format!(
-                "board read for claim resolution timed out after {} ms — a subscribed room's board did not respond; if this was your claim it may have expired (re-claim the card to retry)",
-                waited_ms
-            )))
+        Err(BoardReadTimedOut { waited_ms, blocked_room }) => {
+            // Typed so a caller can branch on the timeout itself instead of parsing prose. The
+            // old edge speculated "your claim may have expired" here — but a read failure is not
+            // evidence of expiry; the miss path (claim_gone_hint / not_found_in) says that where
+            // it is actually true. No log statement duplicates this outcome.
+            Err(CommandError::TimedOut { waited_ms, blocked_room })
         }
     }
 }

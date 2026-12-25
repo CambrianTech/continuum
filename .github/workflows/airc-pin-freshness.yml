@@ -31,6 +31,11 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      # Stage 1 of this check IS tools/manifest-gen's pin_fresh_parse.rs (card b7388d91,
+      # follow-up to #6412): a parser or dep change there can break the binary, so it must
+      # re-run the same suite.
+      - 'tools/manifest-gen/Cargo.toml'
+      - 'tools/manifest-gen/src/pin_fresh_parse.rs'
       - 'tools/scripts/check-airc-pin-fresh.sh'
       - 'tools/scripts/tests/check-airc-pin-fresh.test.sh'
       - '.github/workflows/airc-pin-freshness.yml'

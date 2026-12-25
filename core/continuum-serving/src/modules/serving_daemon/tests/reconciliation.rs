@@ -486,6 +486,7 @@ async fn reconcile_is_noop_when_already_serving() {
         vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     });
     let budget = HostBudget {
         usable_bytes: 45 * GB,
@@ -609,6 +610,7 @@ async fn no_plan_publishes_empty_snapshot() {
         vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     });
     let budget = HostBudget {
         usable_bytes: 45 * GB,

@@ -7,8 +7,9 @@
 //! The ladder holds one rule, no count: a rung goes when the gap its removal leaves is no wider than its upper
 //! neighbour's depth below her end. Each rung then covers no more than its own depth, so a change at depth `d` below
 //! her end re-prefills at most about `2d` (plus one rung's spacing near the end), and a context of `n` tokens keeps
-//! about `log2(n / spacing)` rungs: ~8 at 154k, each ~63 MiB on the M5's Qwen3.6-35B-A3B (30 recurrent layers of a
-//! 32x128x128 f32 state and a 3x8192 conv row, its GGUF header), counted in her footprint like every checkpoint.
+//! about `log2(n / spacing)` rungs: ~8 at 154k, each a header plus one committed extent of her slab (card
+//! ef91d28c) — no owned buffer per rung, and the bytes weigh where her slab lies. A point that leaves the ladder
+//! returns its run to the slab with its dropped body; nothing outlives its rung.
 
 use std::time::Duration;
 

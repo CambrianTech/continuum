@@ -194,9 +194,43 @@ async fn her_deadline_calls_her_once_and_stops_when_she_takes_it() {
     };
     kimi.tell(Sensed::Continuation { continuation: Some(continuation), dir: kimi.home.clone(), saved }).await;
     assert!(answer.await.is_ok());
-    assert_eq!(kimi.next_wake().await, Some(Wake::Continuation), "her deadline passed");
-    kimi.tell(Sensed::Took(Wake::Continuation)).await;
+    let first = kimi.next_wake().await;
+    assert!(matches!(first, Some(Wake::Continuation { .. })));
+    if let Some(wake) = first { kimi.tell(Sensed::Took(wake)).await; }
     assert_eq!(kimi.next_wake().await, None, "taken: it stops calling");
+    // The same saved plan stays visible after the turn. Only its deadline was consumed.
+    kimi.tell(Sensed::Turned).await;
+    kimi.tell(Sensed::TurnEnded(crate::persona::perception_region::TurnEnd::Went)).await;
+    let wake = kimi.next_wake().await;
+    assert_eq!(wake, Some(Wake::Own), "the served deadline must not mask her own time");
+}
+
+// what this catches: a delayed take of the first plan silencing a replacement due at the same time.
+#[test]
+fn a_late_acknowledgment_cannot_consume_a_replacement_with_the_same_deadline() {
+    let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
+    let mut region = PerceptionRegion::boot(PeerId::from_uuid(KIMI), dir.path(), 1_000);
+    let plan = |note: &str| Continuation {
+        activity: ROOM_A,
+        note: note.into(),
+        expectation: Some(Expectation { text: "review".into(), by_ms: Some(1), verdict: None }),
+        written_at_ms: 0,
+    };
+    region.set_continuation(Some(plan("first")));
+    let first = region.wake_for(2);
+    assert!(matches!(first, Some(Wake::Continuation { .. })));
+    region.set_continuation(Some(plan("replacement")));
+    let replacement = region.wake_for(2);
+    assert_ne!(first, replacement);
+    if let Some(Wake::Continuation { plan }) = first {
+        region.take_deadline(plan);
+    }
+    assert_eq!(region.wake_for(2), replacement);
+    assert!(matches!(replacement, Some(Wake::Continuation { .. })));
+    if let Some(Wake::Continuation { plan }) = replacement {
+        region.take_deadline(plan);
+    }
+    assert_eq!(region.wake_for(2), Some(Wake::Own));
 }
 
 // what this catches: the ordering the turn's pinned thread rests on (Codex on the thread design). A

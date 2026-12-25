@@ -244,6 +244,8 @@ pub enum SeatState {
     /// Released: native code freed its optimizer and the engine dropped its last reference to the
     /// shadow before saying so; the trainer may release every guard.
     Released,
+    /// Release failed. The engine still holds the shadow and a later explicit release may retry.
+    ReleaseRefused { why: Arc<str> },
     /// A step's restoration was not confirmed: the engine holds the seat until it proves the
     /// optimizer and workspace released.
     Quarantined { why: Arc<str> },

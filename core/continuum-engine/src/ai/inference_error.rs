@@ -141,6 +141,11 @@ pub enum InferenceError {
     /// for another base): permanent for the unchanged request, so it is refused, never resent (the M5,
     /// 2026-12-16: qwen35moe genes asked of a Qwen4 engine).
     GeneUnloadable(GeneRefusal),
+
+    /// The caller's `tool_choice` demanded a call (required, or a named function) and the turn ended without
+    /// the one it asked for. Never answered as a finished turn and never repaired by writing a call for her.
+    /// PERMANENT for the unchanged request when its token limit cut it; said to the caller either way.
+    CallOwed(crate::inference::native_tool_calls::CallOwed),
 }
 
 /// Why a gene a request wears cannot be loaded as asked: permanent until the request names another file.
@@ -180,6 +185,7 @@ impl InferenceError {
             Self::ContinuationLost(_) => false,
             Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
             Self::GeneUnloadable(_) => false,
+            Self::CallOwed(_) => false,
             Self::Unavailable(_) | Self::Transient(_) | Self::StreamCut { .. } => true,
         }
     }
@@ -279,6 +285,7 @@ impl fmt::Display for InferenceError {
             ),
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
             Self::GeneUnloadable(refused) => write!(f, "a gene she wears would not load: {refused}"),
+            Self::CallOwed(owed) => write!(f, "{owed}"),
             Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
             Self::NoPlace { bytes, tier, consumer } => write!(f, "the board has no room for {bytes} bytes of {consumer} on {tier:?}"),
         }
@@ -286,6 +293,12 @@ impl fmt::Display for InferenceError {
 }
 
 impl std::error::Error for InferenceError {}
+
+impl From<crate::inference::native_tool_calls::CallOwed> for InferenceError {
+    fn from(owed: crate::inference::native_tool_calls::CallOwed) -> Self {
+        Self::CallOwed(owed)
+    }
+}
 
 impl From<llama::ChatRefusal> for InferenceError {
     fn from(refused: llama::ChatRefusal) -> Self {

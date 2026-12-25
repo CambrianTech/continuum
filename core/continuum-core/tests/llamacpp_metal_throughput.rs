@@ -129,7 +129,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     let warm_result = backend
         .submit_for_persona(
             GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
-            None,
+            continuum_core::inference::backends::persona_scheduler::TurnStream::OneOff,
             TurnPrompt { text: PromptText::Whole { text: "Reply OK.", stable_prefix: None, settled_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], Vec::new())
         .expect("submit test turn")
         .collect()
@@ -149,7 +149,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
             GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
-            None,
+            continuum_core::inference::backends::persona_scheduler::TurnStream::OneOff,
             TurnPrompt { text: PromptText::Whole { text: "Count from 1 to 50, separated by commas.", stable_prefix: None, settled_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() },
             100,
             backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"),

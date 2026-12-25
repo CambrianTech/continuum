@@ -13,7 +13,7 @@
 //!   - a pool whose batch is slower than a stream each, or decodes another mind's cells: the same batch is run a
 //!     third time with every mind a sequence of one pool (`KvLayout::Pool`).
 //!
-//! cargo run --release --features metal,test-fixtures --example persona_batch -- <model.gguf> <minds> <prompt_tokens> <decode_tokens> [adapter.gguf ...]
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_batch -- <model.gguf> <minds> <prompt_tokens> <decode_tokens> [adapter.gguf ...]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

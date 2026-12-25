@@ -268,3 +268,65 @@ fn only_a_finish_the_engine_reported_is_an_answer() {
         assert_eq!(Anthropic::answer(&response, finish, "m")["stop_reason"], anthropic);
     }
 }
+
+// what this catches: absent timing becomes a false cache miss. A measured
+// cold start must remain distinguishable in every protocol.
+#[test]
+fn cache_usage_keeps_the_difference_between_unknown_cold_and_reused() {
+    for cached in [None, Some(0), Some(93)] {
+        let mut answer = tool_answer();
+        answer.timing = cached.map(|cached_tokens| continuum_engine::ai::types::GenerationTiming {
+            cached_tokens,
+            prefill_tokens: 120 - cached_tokens,
+            ..Default::default()
+        });
+        let msg = Anthropic::answer(&answer, Finish::ToolUse, "msg_1");
+        let chat = Chat::answer(&answer, Finish::ToolUse, "chatcmpl_1");
+        let response = Responses::answer(&answer, Finish::ToolUse, "resp_1");
+        let expected = cached.map(|n| json!(n));
+        assert_eq!(msg.pointer("/usage/cache_read_input_tokens"), expected.as_ref());
+        assert_eq!(chat.pointer("/usage/prompt_tokens_details/cached_tokens"), expected.as_ref());
+        assert_eq!(response.pointer("/usage/input_tokens_details/cached_tokens"), expected.as_ref());
+        if let Some(n) = cached {
+            assert_eq!(msg["usage"]["input_tokens"], 120 - n);
+        }
+    }
+}
+
+// what this catches: an impossible choice reaching the engine as a 502 or silently becoming auto.
+#[test]
+fn forced_calls_require_an_unambiguous_target() {
+    let tool = json!({"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}});
+    let named = |name: &str| json!({"type": "function", "function": {"name": name}});
+    let decode = |tools: Value, choice: Value| {
+        Chat::decode(json!({
+            "model": "qwen", "messages": [{"role": "user", "content": "go"}],
+            "tools": tools, "tool_choice": choice,
+        }))
+    };
+    assert!(decode(json!([]), json!("required")).is_err());
+    assert!(decode(json!([tool, tool]), named("read")).is_err());
+    assert!(decode(json!([tool]), named("read")).is_ok());
+    assert!(decode(json!([tool]), named("unknown")).is_err());
+}
+
+#[test]
+fn chat_carries_the_clients_thinking_choice() {
+    use continuum_engine::ai::types::{Think, ThinkBudget};
+    for stream in [false, true] {
+        let body = || json!({"model":"m","messages":[{"role":"user","content":"hi"}],"stream":stream});
+        for (value, expected) in [(json!(false), Think::Budget(ThinkBudget(0))), (json!(true), Think::ModelDefault), (Value::Null, Think::ModelDefault)] {
+            let mut request = body();
+            request["chat_template_kwargs"] = json!({"enable_thinking":value});
+            let call = Chat::decode(request).expect("valid thinking option");
+            assert_eq!(call.terms.think, expected);
+            assert_eq!(call.stream, stream);
+        }
+        assert_eq!(Chat::decode(body()).expect("default").terms.think, Think::ModelDefault);
+        for invalid in [json!(false), json!({"enable_thinking":"false"}), json!({"enable_thinking":0})] {
+            let mut request = body();
+            request["chat_template_kwargs"] = invalid;
+            assert!(Chat::decode(request).is_err());
+        }
+    }
+}

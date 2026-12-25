@@ -32,7 +32,7 @@ impl BoardLog for Log {
     }
 }
 
-fn opened(title: &str) -> WorkEvent {
+pub(super) fn opened(title: &str) -> WorkEvent {
     WorkEvent::CardCreated(CardCreated {
         card_id: WorkCardId::new(),
         repo: RepoId::new("acme/continuum").expect("a well-formed repo id"), // JUSTIFIED: a literal

@@ -93,7 +93,7 @@ async fn qwen35_persona_style_chat_produces_coherent_short_reply() {
     let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
             GenerationAllocation::new(std::num::NonZeroU32::new(context_length).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
-            None,
+            continuum_core::inference::backends::persona_scheduler::TurnStream::OneOff,
             TurnPrompt { text: PromptText::Whole { text: &prompt, stable_prefix: None, settled_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() }, 2500, backend.turn_sampler(None, &sampling, None).expect("plain sampler"), &stop, Vec::new())
         .expect("submit test turn")
         .collect()
@@ -165,7 +165,7 @@ async fn qwen35_scheduler_json_grammar_returns_object() {
     let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
             GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
-            None,
+            continuum_core::inference::backends::persona_scheduler::TurnStream::OneOff,
             TurnPrompt { text: PromptText::Whole { text: &prompt, stable_prefix: None, settled_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() },
             128,
             backend.turn_sampler(None, &sampling, None).expect("plain sampler"),

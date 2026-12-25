@@ -196,3 +196,22 @@ fn generations_served_inside_an_open_turn_are_progress_not_a_stall() {
     let verdict = judge(&mut state, &policy(), &silent, span(2), &stream());
     assert!(matches!(verdict, Verdict::Stalled { .. }), "{verdict:?}");
 }
+
+// what this catches (card 421fa7ee): Benchy on the M5, 2026-12-24. Her NoPlace refusal was resumed at 21:08Z;
+// when the window closed she had been prefilling a 365,105-token prompt for ~19 minutes with nothing completed —
+// a long cold prefill, not parked work. The node overlays what its engine measured onto her stalled alarm, and
+// the line names the prefill beside whatever else it says.
+#[test]
+fn an_alarm_names_the_in_flight_prefill_as_a_stalls_cause() {
+    let (mut ledger, mut state) = (ResidentLedger::default(), ServiceState::default());
+    let started = span(1).start_ms - 900_000;
+    let window = ledger.close(span(1), Some(started));
+    let verdict = judge(&mut state, &policy(), &window, span(1), &stream());
+    assert!(matches!(verdict, Verdict::Stalled { .. }), "{verdict:?}");
+    let mut alarm = ResidentAlarm::of(Uuid::from_u128(0x421f), "Benchy", &window, span(1), &verdict)
+        .expect("a stall raises an alarm");
+    assert_eq!(alarm.in_flight_prefill, None, "the window alone never claims a prefill; the node overlays it");
+
+    alarm.in_flight_prefill = Some(InFlightPrefill { fresh_tokens: 334_357, prompt_tokens: 365_105 });
+    assert_eq!(alarm.line(), "Benchy stalled: 1 asked, 0 completed, prefilling 334357 fresh of 365105 prompt tokens, one turn in flight 4500 s");
+}

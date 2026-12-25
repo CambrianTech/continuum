@@ -11,7 +11,7 @@
 //! view host memory (CUDA: her KV in VRAM) her rows travel in her record and no KV file moves; the same
 //! generation check and continuity hold.
 //!
-//! cargo run --release --features metal,test-fixtures --example persona_handoff -- <model.gguf> <prompt_tokens> <decode_tokens>
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_handoff -- <model.gguf> <prompt_tokens> <decode_tokens>
 
 use std::path::Path;
 use std::time::Instant;

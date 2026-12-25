@@ -44,31 +44,48 @@ pub struct DestSize {
 ///
 /// Fails loud on a decode error, a zero destination, or a crop rect outside the
 /// source bounds (never silently clamps the crop — a bad rect is a caller bug).
-pub fn scale_crop(src: &[u8], crop: Option<CropRect>, dest: DestSize) -> Result<Vec<u8>, String> {
-    if dest.width == 0 || dest.height == 0 {
-        return Err(format!(
-            "scale_crop: destination must be non-zero, got {}x{}",
-            dest.width, dest.height
-        ));
-    }
+pub fn scale_crop(src: &[u8], crop: Option<CropRect>, dest: DestSize) -> Result<Vec<u8>, ImageOpError> {
+    scale_crop_image(image::load_from_memory(src).map_err(ImageOpError::Decode)?, crop, dest)
+}
 
-    let img = image::load_from_memory(src)
-        .map_err(|e| format!("scale_crop: could not decode source image: {e}"))?;
+/// Why a picture could not be made. A caller matches the cause; `Display` has the words.
+#[derive(Debug, thiserror::Error)]
+pub enum ImageOpError {
+    #[error("the destination must be non-zero, got {}x{}", .0.width, .0.height)]
+    ZeroDest(DestSize),
+    #[error("the crop must be non-zero, got {}x{}", .0.width, .0.height)]
+    ZeroCrop(CropRect),
+    #[error("the crop rect ({},{} {}x{}) is outside the {}x{} source", .crop.x, .crop.y, .crop.width, .crop.height, .within.0, .within.1)]
+    CropOutside { crop: CropRect, within: (u32, u32) },
+    #[error("could not decode the source image: {0}")]
+    Decode(#[source] image::ImageError),
+    #[error("could not encode PNG: {0}")]
+    Encode(#[source] image::ImageError),
+    #[error(transparent)]
+    Planes(#[from] super::plane_ops::PlaneError),
+}
+
+/// `img` as PNG bytes.
+pub fn encode_png(img: &image::DynamicImage) -> Result<Vec<u8>, ImageOpError> {
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Png).map_err(ImageOpError::Encode)?;
+    Ok(out.into_inner())
+}
+
+/// [`scale_crop`] from a picture already in memory (a frame held as planes has no encoded source to decode).
+pub fn scale_crop_image(img: image::DynamicImage, crop: Option<CropRect>, dest: DestSize) -> Result<Vec<u8>, ImageOpError> {
+    if dest.width == 0 || dest.height == 0 {
+        return Err(ImageOpError::ZeroDest(dest));
+    }
 
     let source = match crop {
         Some(rect) => {
-            let (w, h) = img.dimensions();
+            let within = img.dimensions();
             if rect.width == 0 || rect.height == 0 {
-                return Err(format!(
-                    "scale_crop: crop must be non-zero, got {}x{}",
-                    rect.width, rect.height
-                ));
+                return Err(ImageOpError::ZeroCrop(rect));
             }
-            if rect.x + rect.width > w || rect.y + rect.height > h {
-                return Err(format!(
-                    "scale_crop: crop rect ({},{} {}x{}) is outside the {}x{} source",
-                    rect.x, rect.y, rect.width, rect.height, w, h
-                ));
+            if rect.x + rect.width > within.0 || rect.y + rect.height > within.1 {
+                return Err(ImageOpError::CropOutside { crop: rect, within });
             }
             img.crop_imm(rect.x, rect.y, rect.width, rect.height)
         }
@@ -81,11 +98,7 @@ pub fn scale_crop(src: &[u8], crop: Option<CropRect>, dest: DestSize) -> Result<
         image::imageops::FilterType::Lanczos3,
     );
 
-    let mut out = Cursor::new(Vec::new());
-    scaled
-        .write_to(&mut out, ImageFormat::Png)
-        .map_err(|e| format!("scale_crop: could not encode PNG: {e}"))?;
-    Ok(out.into_inner())
+    encode_png(&scaled)
 }
 
 /// The perceptual-change SIGNATURE grid — a tiny luma (grayscale) downscale. 16×12 ≈
@@ -102,15 +115,15 @@ pub const SIGNATURE_SIZE: DestSize = DestSize {
 /// perceptual fingerprint for change detection. No PNG re-encode (unlike [`scale_crop`]):
 /// the raw luma is what a diff compares directly. Pure + deterministic; the caching on
 /// the content hash wraps this, so it runs once per frame and is shared.
-pub fn luma_signature(src: &[u8], size: DestSize) -> Result<Vec<u8>, String> {
+pub fn luma_signature(src: &[u8], size: DestSize) -> Result<Vec<u8>, ImageOpError> {
+    luma_signature_of(&image::load_from_memory(src).map_err(ImageOpError::Decode)?, size)
+}
+
+/// [`luma_signature`] from a picture already in memory.
+pub fn luma_signature_of(img: &image::DynamicImage, size: DestSize) -> Result<Vec<u8>, ImageOpError> {
     if size.width == 0 || size.height == 0 {
-        return Err(format!(
-            "luma_signature: size must be non-zero, got {}x{}",
-            size.width, size.height
-        ));
+        return Err(ImageOpError::ZeroDest(size));
     }
-    let img = image::load_from_memory(src)
-        .map_err(|e| format!("luma_signature: could not decode source image: {e}"))?;
     // Triangle (bilinear) is plenty for a fingerprint and cheaper than Lanczos3.
     let small = img.resize_exact(
         size.width,
@@ -257,7 +270,7 @@ mod tests {
             },
         )
         .expect_err("zero dest must error");
-        assert!(err.contains("non-zero"), "{err}");
+        assert!(matches!(err, ImageOpError::ZeroDest(DestSize { width: 0, height: 10 })), "{err}");
     }
 
     // what this catches: a crop outside the source bounds fails loud (never
@@ -279,7 +292,7 @@ mod tests {
             },
         )
         .expect_err("out-of-bounds crop must error");
-        assert!(err.contains("outside"), "{err}");
+        assert!(matches!(err, ImageOpError::CropOutside { within: (10, 10), .. }), "{err}");
     }
 
     // what this catches: garbage bytes fail loud at decode, not a panic.
@@ -294,6 +307,6 @@ mod tests {
             },
         )
         .expect_err("garbage must error");
-        assert!(err.contains("decode"), "{err}");
+        assert!(matches!(err, ImageOpError::Decode(_)), "{err}");
     }
 }

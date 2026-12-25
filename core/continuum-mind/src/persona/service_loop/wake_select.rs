@@ -80,7 +80,7 @@ pub(super) async fn await_wake(
                 mind.perceive_recheck = Some((tokio::time::Instant::now() + PERCEIVE_SETTLE, activity));
                 Wake::Idle
             }
-            Some(taken @ (Calls::Continuation | Calls::Resume)) => {
+            Some(taken @ (Calls::Continuation { .. } | Calls::Resume)) => {
                 let why = if taken == Calls::Resume { "resume" } else { "continuation" };
                 her_senses_took(me, taken).await;
                 Wake::Mind { why, room: her_continuation_room(me, (opts.now_ms)()) }

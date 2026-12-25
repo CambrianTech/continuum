@@ -13,10 +13,13 @@ impl DataState {
         handle: &str,
         collection: &str,
     ) -> Result<Arc<Vec<CachedVector>>, String> {
+        // `resolve_handle` returns this state's binding, pinned at first resolution (cards b52c14ed/20b8245a):
+        // a mid-run home re-pin must not move the corpus onto another file than the open store's.
         let scope = self.resolve_handle(handle)?;
         self.vector_cache
             .get_or_try_compute(&scope, collection, async {
                 let adapter = self.adapter_for_backend(handle, scope.clone()).await?;
+                // bounded: one immutable snapshot cell per (scope, collection) — cache invalidation detaches the cell and only a newer snapshot of the same collection replaces it
                 let result = adapter
                     .query(StorageQuery {
                         collection: collection.to_owned(),

@@ -257,6 +257,24 @@ impl RecallFaculty {
     }
 }
 
+/// Recall left `memories` unjudged this tick because the embedder gave no vector (for the query, so
+/// none were judged, or for these candidates). Counts and the cause's kind only, never a memory's text.
+fn recall_unjudged(persona_id: Uuid, memories: usize, why: &crate::ai::embedding::EmbedUnavailable, no_query: bool) {
+    let cause = match why {
+        crate::ai::embedding::EmbedUnavailable::Failed(_) => "embedder_failed",
+        crate::ai::embedding::EmbedUnavailable::Miscounted { .. } => "embedder_miscounted",
+        crate::ai::embedding::EmbedUnavailable::Degenerate => "embedder_degenerate",
+    };
+    continuum_base::probe!(
+        class = "recall.unjudged",
+        persona_id = %persona_id,
+        memories = memories,
+        no_query = no_query,
+        cause = cause,
+        "recall left memories unjudged: the embedder gave no vector, so their relevance is unknown this tick"
+    );
+}
+
 /// Strip the monotonic `[action #N] ` recency stamp that `WorkingMemory::record_action`
 /// prepends, returning the raw observation head the entry carries. The head is the
 /// first `WM_ACTION_HEAD_CHARS` of the SAME observation string whose full form is the
@@ -367,6 +385,22 @@ impl Faculty for RecallFaculty {
                 let cand_futs =
                     join_all(candidates.iter().map(|(e, _)| embedder.embed(&e.content)));
                 let (query, cand_embeds) = join(query_fut, cand_futs).await;
+                // A text the embedder gave no vector for has UNKNOWN relevance: it is not judged this
+                // tick, never scored as a cosine of 0 and called irrelevant (the M5, 2026-12-22: 2,205
+                // refused recall embeds in 110 minutes, each read as "nothing relevant"). With no
+                // query vector nothing is judged; a candidate with none sits this tick out. Both are
+                // said by the probe below, by count, and retried on the next tick.
+                let query = match query {
+                    Ok(query) => query,
+                    Err(unavailable) => {
+                        recall_unjudged(self.persona_id, candidates.len(), &unavailable, true);
+                        return None;
+                    }
+                };
+                let unjudged = cand_embeds.iter().filter_map(|embedded| embedded.as_ref().err()).fold((0usize, None), |(n, _), why| (n + 1, Some(why)));
+                if let (n, Some(why)) = unjudged {
+                    recall_unjudged(self.persona_id, n, why, false);
+                }
                 // Rank + gate through the adapter (content never crosses the seam —
                 // embeddings and usage signals only, so no ranker CAN regress to
                 // string matching).
@@ -374,11 +408,11 @@ impl Faculty for RecallFaculty {
                     cand_embeds
                         .iter()
                         .zip(candidates.iter())
-                        .map(|(emb, (_, salience))| {
-                            crate::cognition::recall_ranker::RecallCandidate {
+                        .filter_map(|(emb, (_, salience))| {
+                            emb.as_ref().ok().map(|emb| crate::cognition::recall_ranker::RecallCandidate {
                                 embedding: emb.as_slice(),
                                 salience: *salience,
-                            }
+                            })
                         })
                         .collect();
                 let ranker: Arc<dyn crate::cognition::recall_ranker::RecallRanker> = match &self.ranker {
@@ -417,8 +451,12 @@ impl Faculty for RecallFaculty {
                         },
                     )
                     .await;
+                // the verdicts are for the judged candidates, in order
                 let mut s: Vec<(f32, Engram, f32, bool, f32)> = candidates
                     .into_iter()
+                    .zip(&cand_embeds)
+                    .filter(|(_, embedded)| embedded.is_ok())
+                    .map(|(candidate, _)| candidate)
                     .zip(verdicts)
                     .map(|((engram, salience), v)| {
                         (v.score, engram, salience, v.passes, v.attention_bid)

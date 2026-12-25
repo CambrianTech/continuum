@@ -297,7 +297,7 @@ impl ActionCommand for WorkList {
                         // The person, not the hex: a published name when known, "an
                         // unnamed peer" otherwise (its handle in owner_id), `YOU` when hers.
                         owner: holder.owner.map(|_| holder.display.clone()),
-                        owner_id: holder.owner.filter(|_| !holder.is_self).map(|o| o.as_uuid()),
+                        owner_id: holder.owner.filter(|_| !holder.is_self()).map(|o| o.as_uuid()),
                         // Never offered to the mind whose work it judges (card 0174211f).
                         claimable: holder.claimable() && !judges_her_own(c),
                         lease: holder.lease_word().map(str::to_string),

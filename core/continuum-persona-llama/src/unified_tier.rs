@@ -36,7 +36,7 @@ pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
-pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, Leaving, Lost, Restored, Seal, TakenBack};
+pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, Seal, SealedName, TakenBack};
 pub use learn::LearnReply;
 
 
@@ -453,8 +453,14 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         }
         if blocks.saved != Saved::Never {
             // the KV pager brings a parked mind's pages back ahead of her bind; one it had not is brought by the bind
-            if blocks.native.residency().resident() == Some(false) {
-                continuum_base::probe!(class = "persona.kv_pager.missed", key = ?mind.persona, bytes = blocks.reached,
+            // what her bind requests is only the pages let go, never her whole reach (the M5 12-21: every miss said 6.6 GB)
+            // unreadable, her bind requests every page, so her whole reach is the miss and the row says why
+            let missed = match blocks.native.residency().pages() {
+                Ok(pages) => pages.iter().filter(|page| !page.resident).fold((0u64, 0u64, None), |(bytes, n, why), page| (bytes + page.bytes, n + 1, why)),
+                Err(unread) => (blocks.reached, 0, Some(unread)),
+            };
+            if let (bytes @ 1.., pages, why) = missed {
+                continuum_base::probe!(class = "persona.kv_pager.missed", key = ?mind.persona, bytes = bytes, pages = pages, reached = blocks.reached, unread = ?why,
                     "a mind bound before the KV pager brought her pages back: her bind requests them");
             }
             blocks.native.bind(self.ctx, stream.seq(), owner_of(mind)).map_err(|e| bind_refused(mind, e))?;
@@ -641,6 +647,9 @@ impl Execute for UnifiedTier<'_, '_> {
     /// Her recurrent rows copied out where she stands; her attention KV stays in place (the fork's
     /// `llama_persona_checkpoint_*`). Its buffers are reused take after take.
     type Checkpoint = PersonaCheckpoint;
+    /// What her take left of her rows (card ef91d28c): a committed extent, nothing written for a sequence that has
+    /// decoded nothing, or the ordinary take's whole point.
+    type KeptTake = kept::KeptTake;
 
     fn checkpoint(&mut self, mind: MindId, into: &mut PersonaCheckpoint) -> Result<u32, TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
@@ -649,10 +658,40 @@ impl Execute for UnifiedTier<'_, '_> {
         into.pos().ok_or_else(|| refused(mind, "her checkpoint holds no position"))
     }
 
+    fn checkpoint_into(&mut self, mind: MindId, into: &mut PersonaCheckpoint, blocks: &mut Blocks) -> Result<(u32, KeptTake), TierRefusal> {
+        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        // A context with no recurrent rows takes ordinarily: there is nothing to reserve and her handle holds the whole
+        // point. `rows_bytes` is the exact length a take of this memory needs (UNIFIED-PAGING.md, "The capture API").
+        if PersonaCheckpoint::rows_bytes(&mut *self.ctx) == 0 {
+            into.take(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))?;
+            return Ok((into.pos().ok_or_else(|| refused(mind, "her checkpoint holds no position"))?, KeptTake::Ordinary));
+        }
+        // The reservation lends one extent's worth of room in her own slab. The fork binds its row destinations there for
+        // this call only and proves every tensor still views its span before unbinding (a row that went to a buffer of
+        // its own is a refusal, never a silent second copy): the handle keeps her header and no pointer into a slab that
+        // may move. It waits for her sequence's last work first (llama_device_fences).
+        let mut room = blocks.reserve_kept().map_err(|refusal| TierRefusal { tier: TIER, mind, reason: "her slab had no room for the take", native: Native::Reported(refusal.to_string()) })?; // cold: only when her slab has no room — a refusal path, once per failed take
+        let taken = match into.take_into(&mut *self.ctx, stream.seq(), owner_of(mind), room.bytes_mut()).map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))? {
+            llama::Kept::Rows => KeptTake::Rows(room.commit()),
+            // A sequence that has decoded nothing holds no recurrent rows: the take wrote nothing and `room`'s drop
+            // returns its run to the slab. Her point is a header with no extent, rewinding from zero bytes.
+            llama::Kept::Stateless => KeptTake::Stateless,
+        };
+        Ok((into.pos().ok_or_else(|| refused(mind, "her checkpoint holds no position"))?, taken))
+    }
+
     fn rewind(&mut self, mind: MindId, from: &PersonaCheckpoint) -> Result<(), TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
         // the fork waits for her sequence's last work before writing her rows back (llama_device_fences)
         from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
+    }
+
+    fn rewind_from(&mut self, mind: MindId, from: &mut PersonaCheckpoint, src: &[u8]) -> Result<(), TierRefusal> {
+        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        // the fork waits for her sequence's last work before writing her rows back (llama_device_fences); `src` is the
+        // bytes of one of her extents, held by the caller for this call — empty where the point was taken without state,
+        // and such a point rewinds from no bytes and refuses any.
+        from.rewind_from(&mut *self.ctx, stream.seq(), owner_of(mind), src).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
     }
 
     fn share(&mut self, donor: MindId, her: MindId, head: &PersonaCheckpoint) -> Result<u32, TierRefusal> {

@@ -157,4 +157,22 @@ mod tests {
         let starved = turn_of(None, false, true, &[], &metrics, 0, 600_000);
         assert_eq!((starved.completion, starved.refusal), (None, Some(Refusal::LaneStarved)));
     }
+
+    // what this catches (card 421fa7ee): a refusal resumed before the window closed must not keep her stall record
+    // parked — resume_input emits "resumed" through note_transition, and that transition clears the ledger's custody,
+    // so the next close reads her as running rather than waiting on a change that already happened.
+    #[test]
+    fn a_resumed_refusal_clears_the_parked_ledger_before_the_window_closes() {
+        let persona = Uuid::from_u128(0x421f_e7ee); // unique to this test: LEDGERS is process-wide
+        LEDGERS.entry(persona).or_default().note(Turn { completion: None, refusal: Some(Refusal::NoPlace { bytes: 66_228 }) });
+        let parked = LEDGERS.get_mut(&persona).expect("her ledger").close(Window { start_ms: 0, end_ms: 60_000 }, None);
+        assert!(parked.parked, "the refusal parks her until a transition clears it");
+
+        let refusal = CapacityRefusal::from(CapacityCause::NoPlace { bytes: 66_228 });
+        assert!(refusal.note_transition(Some(persona), Uuid::from_u128(7), "resumed", "room"));
+
+        let resumed = LEDGERS.get_mut(&persona).expect("her ledger").close(Window { start_ms: 60_000, end_ms: 120_000 }, None);
+        assert!(!resumed.parked, "a resumed refusal must not keep the stall record parked");
+        LEDGERS.remove(&persona);
+    }
 }

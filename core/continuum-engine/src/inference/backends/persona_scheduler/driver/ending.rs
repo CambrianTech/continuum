@@ -56,6 +56,11 @@ impl Driver<'_, '_> {
             self.withdraw(turn.id); // her turn ended before her bind: nothing is held for her arrival
         }
         crate::inference::llama_server::engine_ended(turn.req.request);
+        // Her prefill watch ends with her turn (card 421fa7ee / #6580): every admitted turn leaves through here, so a
+        // cancelled or replaced mid-prefill stops being named at once instead of until an unrelated timeout. This is the
+        // one request-checked clear — a decode landing calls it too (driver/prefill_rate.rs), and for an answered turn
+        // it finds nothing left to remove. Only the row this request marked goes: a replacement's own progress survives.
+        crate::inference::prefill_watch::note_ended(turn.id.0, turn.req.request);
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
                 self.mark_answered(&turn);
@@ -73,7 +78,9 @@ impl Driver<'_, '_> {
             }
         };
         self.finish_one_off(&turn);
-        self.hosted.ended(turn.id, turn.answer, std::time::Instant::now(), &self.lane);
+        if let Some(owner) = turn.owner() {
+            self.hosted.ended(owner, turn.answer, std::time::Instant::now(), &self.lane);
+        }
         self.emit.send(emit::Out::End { answer: turn.answer, event });
     }
 
@@ -86,8 +93,8 @@ impl Driver<'_, '_> {
     /// A resident's answered `turn`: her blocks end with its generation now, so an act that follows it appends after it
     /// (`History::follows`), across a swap and a restart alike.
     fn mark_answered(&mut self, turn: &Turn) {
-        if turn.one_off {
-            return; // a one-off's blocks are released with its turn: nothing follows it
+        if !turn.tenure().resident() {
+            return; // only a resident's act is followed (`Prompt::After`): a one-off's blocks end with it, a session resends whole
         }
         let request = turn.req.request;
         match self.ending_mind(turn) {
@@ -102,7 +109,7 @@ impl Driver<'_, '_> {
     /// handed over was that turn's, past where her next prompt diverged.
     fn withdraw_view(&mut self, turn: &Turn) {
         let Some(end) = turn.boundaries.view else { return };
-        if turn.one_off || !turn.spent.advanced_view {
+        if !turn.tenure().resident() || !turn.spent.advanced_view {
             return;
         }
         if let Some(her) = self.ending_mind(turn) {

@@ -61,10 +61,12 @@ pub(super) async fn run_turn_cycle(
     // flip clears her KV); a changed set waits for her view's next start (card
     // c4905d7f). Unreadable: the genome she has. The receipt names the genes that ran
     // (GenerationReceipt::genes).
-    // Nothing said (a wake briefing alone): no line to choose by, so her genes stay as they are.
-    if let Some(need) = crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered) {
-        cycle.compose_genes(ctx.identity.peer_id.as_uuid(), &ctx.identity.agent_name, need).await;
-    }
+    // Nothing said (a wake briefing alone): no line to choose by, so her genes stay as the blocks of the
+    // activity this turn continues hold them (each activity of hers its own stream, `mind_room::Stream::of`).
+    cycle.ask_genes(match crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered) {
+        Some(need) => crate::cognition::genome_slot::Asked::By(need.to_owned()),
+        None => crate::cognition::genome_slot::Asked::Kept,
+    });
     // Run the mind over the metadata-rich burst built above
     // (WHO/WHEN/WHAT per inbox item, own posts attributed, room as the
     // WHERE). Recall (the persona's own memories) is injected by the
