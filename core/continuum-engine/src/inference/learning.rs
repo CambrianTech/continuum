@@ -190,11 +190,13 @@ pub struct Lesson {
 /// What the engine says on [`LEARNING_SAID`], in the order it happened to each seat. The stream is
 /// bounded by what the trainer told: the engine says one state per Measure, Load, Seat and Release, one outcome
 /// per Learn and one per Checkpoint, and nothing on its own, so the trainer that tells at its own
-/// cadence also sets how much can wait in it. A Generation answers the Checkpoints of its seat in
-/// the order they were told.
+/// cadence also sets how much can wait in it. A Learn whose reply began says what its walk cost just before its
+/// outcome. A Generation answers the Checkpoints of its seat in the order they were told.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     Seat { seat: SeatId, state: SeatState },
+    /// What the walk of `step`'s reply cost the Core, said before its outcome.
+    Walked { seat: SeatId, step: StepId, walked: Walked },
     Step { seat: SeatId, step: StepId, outcome: StepOutcome },
     Generation { seat: SeatId, outcome: GenerationOutcome },
 }
@@ -247,6 +249,16 @@ pub enum OptimizerStart {
     /// It starts cold: a fresh shadow, or a generation whose weights were reloaded with cold moments
     /// (one saved without optimizer state, or any generation until the optimizer restore lands).
     Cold,
+}
+
+/// What a lesson's walk cost: its units, the Core visits they ran in, and their own time on the Core. The time the
+/// walk was open between visits, while turns were served, is not in `compute`: a seat's tenure is its compute, never
+/// the wall time its lesson spanned (Cormac, card d9dc6a8b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Walked {
+    pub units: u32,
+    pub visits: u32,
+    pub compute: std::time::Duration,
 }
 
 /// What one step did to the seat's shadow.

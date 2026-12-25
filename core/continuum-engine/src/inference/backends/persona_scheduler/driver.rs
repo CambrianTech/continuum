@@ -152,6 +152,7 @@ pub(in crate::inference::backends::persona_scheduler) mod history;
 mod lane;
 mod learning;
 mod lesson_stream;
+mod walk;
 mod in_work;
 mod basis;
 mod divergence;
@@ -502,11 +503,11 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         let holding = driver.holding();
         // Learning runs between two steps: on a Core no turn can step (none is left, or every one waits for room), until a
         // request arrives; beside turns, once its share of the Core has paid for it (`LaneCore::learning_owed`), and then
-        // to its end: cut short by whatever arrived, its work was lost and it started over at the next.
+        // for one unit of the lesson's walk, which stays open for the next visit (`walk`): nothing it did is lost.
         let idle = (turns.is_empty() || driver.arrival.asleep) && requests.is_empty();
         if !holding && driver.learning.waiting() && (idle || driver.lane.learning_owed()) {
             busy.begin(Doing::Learning);
-            driver.learn_next(&mut || !idle || requests.is_empty(), !idle);
+            driver.learn_next(&mut || requests.is_empty(), !idle);
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {

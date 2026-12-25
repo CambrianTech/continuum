@@ -106,8 +106,8 @@ fn main() -> Result<(), Failure> {
             let reply = Reply { seq: 0, n_cached: prompt.len() as i32 - 1, tokens: &tokens, labels: &labels, restore: &[last] };
             let mut learner = Learner::new(&mut ctx);
             let mut run = learner.begin(&shadow, Box::new(Admits), &reply).map_err(|refused| refused.refusal)?;
-            while let Progress::More = run.step()? {}
-            match run.finish() {
+            while let Progress::More = run.step(&mut learner)? {}
+            match run.finish(&mut learner) {
                 Finished::Learned { loss, .. } => {
                     let loss = loss.ok_or("a learned reply reported no loss")?;
                     if round == 0 && lesson_loss == 0.0 {

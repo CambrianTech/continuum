@@ -90,6 +90,14 @@ impl Learner<'_, '_> {
     }
 }
 
+impl Learner<'_, '_> {
+    /// What the last step of the open walk or reply did: the rows it decoded and the rows it trained.
+    pub fn last_unit(&mut self) -> (u32, u32) {
+        let unit = unsafe { sys::llama_opt_learn_last_unit(self.ctx.as_ptr()) };
+        (unit.decoded, unit.trained)
+    }
+}
+
 impl Walking {
     /// The sequence it walks.
     pub fn seq(&self) -> i32 {

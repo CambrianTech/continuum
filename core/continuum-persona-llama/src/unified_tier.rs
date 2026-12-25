@@ -234,6 +234,8 @@ pub struct UnifiedTier<'c, 'm> {
     observe: continuum_flow::dataflow::Reader<continuum_sage::component::Observe>,
     /// The shadow the context trains (the fork selects one): the last lesson.s, kept selected across steps.
     training: Option<Arc<llama::Shadow>>,
+    /// The reply open on the context between two of its units (`Learns::learn_begin`), if one is.
+    learning: Option<learn::Open>,
 }
 
 /// A submitted step: its landed flag, and the mind it was submitted for (a failure is reported as hers).
@@ -305,7 +307,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let views = PersonaBlocks::storage_viewable(ctx);
         let storage = if views { PersonaBlocks::storage_bytes(ctx) as u64 } else { 0 }; // usize to u64: lossless
         let page_rows = PersonaBlocks::page_rows(ctx);
-        Self { ctx, streams, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
+        Self { ctx, streams, learning: None, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).

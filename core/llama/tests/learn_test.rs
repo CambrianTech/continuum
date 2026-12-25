@@ -130,12 +130,12 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
         let run = learner.begin(&shadow, Box::new(Open), &reply).map_err(|refused| refused.refusal).expect("test: the reply begins");
         let mut run = run;
         loop {
-            match run.step().expect("test: a chunk runs") {
+            match run.step(&mut learner).expect("test: a chunk runs") {
                 llama::Progress::More => {}
                 llama::Progress::Done => break,
             }
         }
-        match run.finish() {
+        match run.finish(&mut learner) {
             Finished::Learned { steps, loss, .. } => {
                 eprintln!("round {round}: {steps} step(s), loss {loss:?}");
                 losses.push(loss.expect("test: a learned reply reports its loss"));
