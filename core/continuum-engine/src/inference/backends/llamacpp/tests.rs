@@ -378,11 +378,11 @@
             }
         }
 
-        /// The next thing the engine said that is not a walk's cost (`Said::Walked`, read by `next_walked`).
+        /// The next thing the engine said that is not a cost (`Said::Walked`, `Said::Worked`).
         async fn next(heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>) -> Said {
             loop {
                 match next_said(heard).await {
-                    Said::Walked { .. } => {}
+                    Said::Walked { .. } | Said::Worked { .. } => {}
                     said => return said,
                 }
             }
@@ -647,6 +647,7 @@
                             }
                             // a turn waited between two batches of its context: told again
                             Said::Step { outcome: StepOutcome::Unchanged, .. } => break,
+                            Said::Worked { .. } => {} // the seat's own, said just after its Seated
                             other => panic!("expected Walked then Learned, heard {other:?}"),
                         }
                     }
@@ -701,7 +702,7 @@
                     loop {
                         match next_said(&mut heard).await {
                             Said::Seat { state: SeatState::Released, .. } => break,
-                            Said::Walked { .. } => {}
+                            Said::Walked { .. } | Said::Worked { .. } => {}
                             Said::Step { outcome, .. } => ends.push(outcome),
                             other => panic!("a released walk ends and its seat is released, heard {other:?}"),
                         }
