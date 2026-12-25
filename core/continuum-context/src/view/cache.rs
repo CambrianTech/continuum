@@ -93,8 +93,7 @@ impl<T: Block> View<T> {
         // said block 8 where the re-lay kept 78 to 90 (Aiko, the M5, 2026-12-13), and one that priced her items as she
         // held them missed that a re-lay lays a repeat or a paged read down whole (Aiko again, 2026-12-19 19:52Z).
         let now: u64 = self.epoch.events().iter().map(|event| u64::from(rung(cost.block(&event.text)))).sum();
-        // An item the engine holds in any form re-prefills when it is laid down again; one that never left, or that
-        // another of her views replaced on their stream (`View::displaced_by`), is an arrival.
+        // An item the engine holds in any form re-prefills when it is laid down again; one never sent is an arrival.
         let sent: std::collections::HashSet<&SourceId> = self.epoch.events().iter().take(self.sent_events).map(|event| &event.source).collect();
         let mut plain = self.clone(); // cold: one copy an act at most, only when her cache decision is priced or she is over
         let relaid_from = plain.relay(cost, sources, &HashMap::new())?.kept_blocks;
@@ -303,45 +302,6 @@ mod tests {
         view.relay(&crate::cost::Chars, &[&results], &cached.lowers(&settled.lowered))?;
         assert_eq!(view.chars(), held - settled.cost.frees as usize, "her view holds what the decision predicted");
         assert!(view.render().any(|text| text == "newest"), "her newest is laid down as it was");
-        Ok(())
-    }
-
-    // what this catches: a view priced as held by the engine after another of her views was served on the stream that
-    // held it (Benchy, the M5, 2026-12-24 22:59:34Z: priced as holding 228,690 tokens of a room's view; the engine
-    // shared 9,771 with it and laid the whole view down again). Held, dropping a superseded version waits until holding
-    // it can have paid for the re-prefill; displaced, the same re-lay costs none and is taken, and what the two views
-    // begin with alike is still held.
-    #[test]
-    fn a_view_another_displaced_prices_its_re_lay_at_no_re_prefill() -> Result<(), GrantMismatch> {
-        let mut intro = Fake::new("intro", 0);
-        intro.push("a", &"a".repeat(1_000));
-        let mut results = Fake::new("results", 0);
-        results.push("b", &"b".repeat(20_000));
-        results.push("c", &"c".repeat(1_000));
-        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
-        view.sent();
-        results.push("b", &"B".repeat(20_000));
-        view.advance(&[&intro, &results]);
-        view.sent();
-        // One held token costs 0.02 prefill tokens an act at any context.
-        let pricing = Pricing { allowed: 1_000_000, hold: Some(continuum_sage::decide::cases::start::Holding { per_token_s: 0.02, prefill_intercept_s: 1.0, prefill_slope_s: 0.0 }) };
-        let held = view.cached(&crate::cost::Chars, &[&intro, &results], pricing)?;
-        assert_eq!(held.settled().action, Action::Keep, "held: what dropping 20,000 saves an act has not paid for laying her view down again");
-        // Her view of another room, beginning with the same block, is served on the same stream.
-        let mut elsewhere = Fake::new("elsewhere", 0);
-        elsewhere.push("z", &"z".repeat(5_000));
-        let (other, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &elsewhere], all)?;
-        let before = view.held_total(&crate::cost::Chars);
-        assert!(view.displaced_by(&other), "it held more than the two begin with alike");
-        assert_eq!((before, view.held_total(&crate::cost::Chars)), (42_000, 1_000), "a window keeps only what the engine still holds of it");
-        assert!(!view.displaced_by(&other), "displaced once: nothing more is lost");
-        let displaced = view.cached(&crate::cost::Chars, &[&intro, &results], pricing)?;
-        let mut standing = displaced.situation.items.iter().map(|item| item.standing);
-        assert_eq!(standing.next(), Some(Standing::Sent), "what both views begin with is still held");
-        assert!(standing.all(|standing| standing == Standing::Arriving), "the rest is laid down again whatever she does");
-        assert_eq!(view.held_events(), (1, 4), "one event of the four her view has");
-        let settled = displaced.settled();
-        assert_eq!((settled.action, settled.cost.reprefills), (Action::Relay, 0), "displaced: the superseded version goes at no re-prefill");
         Ok(())
     }
 }

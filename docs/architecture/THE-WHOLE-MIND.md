@@ -376,8 +376,9 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
 - The required-tail funding, checkpoint writes, flood fold and recall identity work of 2026-12-01.
 
 **What changes.**
-- `continuum_base::mind_room::stream_of` gives each activity its own stream. Today every public room maps to her
-  one stream, so switching rooms rewrites it (`persona.engine.diverged`).
+- `continuum_base::mind_room::Stream::of` gives each activity its own stream (built 2026-12-25, "The engine cut"
+  below). Until then every public room mapped to her one stream, so switching rooms rewrote it
+  (`persona.engine.diverged`).
 - An activity's view holds that activity only. The roster, the wall and other rooms' boards and lines leave
   every view and become strip lines.
 - Wakes come from attention over the parts' facts, never from every line. A flood (Soren's 14 identical posts on
@@ -438,22 +439,27 @@ and replayed before a resident gets it):
      time, measured.
    - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
      completes, so a late result cannot resurrect it or land on its replacement.
-   - *The engine cut, in two slices* (Fable and Codex, 2026-12-19; measured that night on the M5: Atlas moved between
-     two of his activities twice and the one stream re-read 447k and 517k tokens, about an hour each, and Benchy
-     252k). **Slice A** changes no key: `Stream` says the room its turn runs in, and each stop saves `served-rooms`
-     (`persona_scheduler/preserve/served_rooms.rs`) before its manifest: for each preserved stream, the room whose
-     turn last changed its blocks, bound to that stop's generation. A crash between the two writes leaves entries no
-     manifest names, and the standing generation's entries are carried in the same save. **Slice B** gives an open
-     room its own stream id, `v5(namespace, persona + room)`, with the persona still its owner; with the core down,
-     her persona-keyed files (record, KV, tokens, checkpoints, held view) are renamed to that room's stream only
-     where `served-rooms` names the room for the exact generation and owner and model match, idempotent after a
-     partial rename; with no such entry nothing is renamed or deleted and that activity starts once from nothing.
-     An owner's window grant and service share do not grow with her activities, a cold stream takes no sequence
-     until it is bound, past lane decisions are never rewritten, and the answer sequence stays the completion
-     identity. Codex owns the seams that take a stream id where the owner is meant (`hosted.admitted`,
-     `hosted.ended`, the residents' horizon, the lane's same-id dedup for overlapping calls on two streams of one
-     owner). Checked: A to B to A on one owner with distinct KV and each return reusing its own prefix, again
-     after a restart; two owners in one room; five activities on one owner.
+   - *The engine cut* (Fable and Codex, 2026-12-19; measured that night on the M5: Atlas moved between two of his
+     activities twice and the one stream re-read 447k and 517k tokens, about an hour each, and Benchy 252k; again
+     2026-12-25 01:24-03:49Z on 1e81f975e6: 16 moves between two rooms were 539,039 of the 1,065,479 tokens the Core
+     prefilled fresh, and each move cut her view to 24k-37k tokens from 103k-148k). **Built 2026-12-25:** an open
+     room's stream id is `v5(namespace, persona + room)` with the persona still its owner
+     (`mind_room::Stream::of`), and her act's request names her activity's room, so a view and the stream that holds
+     it are one to one. Nothing is migrated and no saved format changed: each activity starts once from nothing, and
+     her old persona-keyed stream is continued by no turn again (its files stay until streams are retired by priced
+     residency, card e4c347b2). The slice that recorded which room a persona-keyed stream last served
+     (`served-rooms`) and the record of one view replacing another on a shared stream (`View::displaced_by`) are
+     deleted with the sharing they described. The seams that took a stream id where the owner is meant now say the
+     owner: a resident's turn on whichever stream is admitted and ended under her (`hosted.admitted`,
+     `hosted.ended`), the horizon names every stream a turn of her hosting continued, her slack on the one she is on
+     (`driver/residents.rs`), her genes are composed against what the blocks of the turn's stream hold and a turn
+     with nothing said keeps them (`genome_slot::Asked`), and a seated lesson binds the stream she is on
+     (IN-PROCESS-LEARNING, "One shadow for all of her streams"). Still open, Codex's: the lane offers the oldest
+     turn of each stream, so two streams of one owner can both be offered (card 5734fdef); an owner's service share
+     must not grow with her activities. Validator: `a_mind_moving_between_two_rooms_resumes_each_rooms_own_context`
+     (0.8B, Metal): A, B, A, B on one owner, each return reusing its own room's view (106 of 144 tokens; 1 of 144
+     on the one-stream mapping), a first turn in a room and another mind in the same room reusing nothing. Not yet
+     checked: the same across a restart, and five activities on one owner.
    - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
      view and compatible visibility and content. Otherwise her sealed history is kept and each activity's view
      is rebuilt cold, with the original checkpoint left intact until the new one is published. Legacy persona KV

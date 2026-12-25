@@ -227,7 +227,6 @@ impl WorkingMemory {
             actions: records,
             thoughts: self.thoughts(),
             context_views: self.views.lock().iter().map(|(activity, view)| (*activity, view.clone())).collect(),
-            legacy_view: None,
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
@@ -283,15 +282,6 @@ impl WorkingMemory {
     /// it chose a head loses nothing (Codex's review of 14dc1da320).
     pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
         self.held_tools.lock().clone()
-    }
-
-    /// Change her kept views where they are: each as its last act left it, or as a restart restored it and no act
-    /// has resumed it yet. What the next checkpoint holds, and what an act resuming one takes.
-    pub(crate) fn change_views(&self, mut change: impl FnMut(continuum_persona_engine::protocol::ActivityId, &mut ContextView)) {
-        self.touch();
-        for (activity, view) in self.views.lock().iter_mut() {
-            change(*activity, view);
-        }
     }
 
     /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
@@ -366,10 +356,6 @@ impl WorkingMemory {
         *self.actions.lock() = action_log::ActionLog::from_records(records);
         *self.last_action.lock() = snap.last_action;
         *self.receipt_children.lock() = snap.receipt_children;
-        if snap.legacy_view.is_some() {
-            continuum_base::probe!(class = "persona.view.legacy_dropped",
-                "a checkpoint from before activities held one view: dropped, never bound to an activity; each activity's view starts cold");
-        }
         *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
         *self.held_tools.lock() = snap.held_tools;

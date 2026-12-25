@@ -277,7 +277,7 @@ pointer swap in `UnifiedTier`, `PersonaUnit` as a whole value per stream. What t
 | Designed object | In code today | What moving onto it deletes |
 |---|---|---|
 | Persona, one object owning her mind and her streams | none: `PersonaContext`, `PersonaSlot`, `PersonaCognition`, two workspace cycles and her units sit in separate global tables; 68 or more process-wide tables are keyed by persona id | the tables; the mind cycle built beside the live cycle |
-| Activity, the same object as a Positron tab | none: `ActivityId(room)` in the mind, a stream uuid typed `PersonaId` in the engine (`mind_room::stream_of`), `NavTab.id: String` in Positron | `stream_of`; the three keyings |
+| Activity, the same object as a Positron tab | none: `ActivityId(room)` in the mind, a stream uuid typed `PersonaId` in the engine (`mind_room::Stream::of`: one for each room of hers since 2026-12-25), `NavTab.id: String` in Positron | `Stream::of`; the three keyings |
 | The seam, `protocol::Command`/`Event` | defined, no caller; her prompt crosses as text with a uuid | `HeldViews`, `generated_turn::Turns`, the prompt-prefix statics, re-tokenizing what the engine holds |
 | `Lifecycle` from the node down | `suspend` only, leaf implementations in tests only; stop and resume hand-written in the driver; four writers, four formats, four triggers at restart | `Driver::suspend`/`preserve`/`resume`, `save_volatile`, `mind-state.json` and the demand files as separate writers |
 | Her unit's learning part | the unit type `()`; state in `Driver.learning` and a custody static | the side state |
@@ -442,7 +442,9 @@ new kind of activity is a new room.
 
 **Steps, each run live on a node and measured before it is shared.** Measure: re-prefilled tokens per activity
 switch (gate: no more than the switched-to activity's own new tail), and her view's head identical across activities.
-1. A turn names its activity; the engine keys by it (replaces `continuum_base::mind_room::stream_of`).
+1. A turn names its activity; the engine keys by it. Built 2026-12-25 on today's key: her act's request names her
+   activity's room and `continuum_base::mind_room::Stream::of` gives each room of hers its own stream
+   (THE-WHOLE-MIND §7, "The engine cut"); the typed `ActivityId` across the seam is step 5's.
 2. Her mind room's id is a minted UUIDv7 kept in her home; `mind_room_id`'s namespace derivation goes.
 3. One working memory: her mind room's turns run on her one cycle; entries carry visibility; the mind cycle goes.
 4. A view per activity over the shared head; a new activity's stream is a clone of her head's blocks.
@@ -614,28 +616,15 @@ window a step while a start shrinks it; residency keeps warm the KV of a context
   within the acts she already held her view is still taken at her next act: 187,705 freed for 7,115 (22:52:10Z) and
   341,880 for 61,502 (Aiko 22:07:23Z) each pay after 4 to 5 acts. What the re-lay lays down again goes as low as it is
   worth in the same decision at no further cost, so nothing is left for her next act to lower.
-- **A view says what the engine holds of it, and every reader takes it from the view (2026-12-24).** One stream holds
-  one prompt. Until each room has its own stream (§5.1), every room of a mind but her mind room continues one stream
-  (`mind_room::Stream::of`), so a prompt for one room replaces what the engine held of her view of another: the engine
-  keeps only the tokens the two begin with alike. Her view records it where her prompt reaches the engine, answered or
-  failed after it may have been prefilled, the same line that leaves her tail offered (`view_reached_engine`,
-  `View::displaced_by`): her other views on that stream are held only as far as they begin like it, and a tail one of
-  them offered and never had answered is judged afresh. Two readers were wrong before this, both reading the view's
-  count of what its own last prompt carried:
-  - the window price holds what her view sent, because it is resident and costs no prefill (`priced::least`,
-    `View::held_total`). So it could choose no window smaller than a view the engine had replaced: Benchy, the M5,
-    22:55:33Z, held 192,904 tokens at 265 predicted seconds an act for a room whose view counted 93,553 held, two
-    minutes after it chose 66,738 at 24.8 s in a room it had just collapsed (value per second 0.038 against 1.63);
-    23:25:07Z 267,163 at 428 s; Atlas 23:17:19Z 425,736 at 475 s;
-  - the cache decision prices a cut's re-prefill from what is held (`Standing::Sent`). Four of that day's ten
-    collapses were on a view another room's had replaced (Benchy 22:55:33Z, 22:59:34Z, 23:07:18Z; Atlas 23:17:19Z:
-    the view counted 93,553 to 287,331 tokens held, the engine shared 9,739 to 10,298), so they cost no re-prefill
-    and saved 56k to 170k tokens of it each; priced as held, the break-even rule above alone kept such views whole
-    (5fb3dd5d68, 23:34:30Z to 23:49:30Z: 15 completions against 24 in the 15 minutes before, four room switches
-    rewrote 270,130 held tokens, prefill p50 3.1 s against 0.8 s).
-  Told what is held, the price chooses her window as it does for any view not yet sent, a view larger than it starts
-  over inside it, and a view that fits drops what it stopped using at no re-prefill. Every act names what the engine
-  holds of her view going in (`delib.view.advance`: `held_events` of `events`).
+- **A view says what the engine holds of it, and every reader takes it from the view.** One stream holds one prompt,
+  and each room of a mind continues a stream of its own (`mind_room::Stream::of`, 2026-12-25), so what the engine holds
+  of a view is what that view's last prompt carried: no other view can replace it. Two readers take it from the view
+  (`View::held_total`, `Standing::Sent`): the window price, which holds what is resident because it costs no prefill,
+  and the cache decision, which prices a cut's re-prefill from what is held. While every open room of a mind shared
+  one stream both were wrong (Benchy, the M5, 2026-12-24 22:55:33Z: a window held at 192,904 tokens and 265 predicted
+  seconds an act for a view the engine shared 9,739 tokens of; four of that day's ten collapses priced a re-prefill
+  that was free), and the record that corrected them (`View::displaced_by`) went with the sharing. Every act names
+  what the engine holds of her view going in (`delib.view.advance`: `held_events` of `events`).
 - **Who keeps what:** `priced::hold` prices her act's window and never decides her view; `depth`, `readmit`'s
   threshold, `turnover_due` and `eviction_pays` become the `priced` policy and leave; the faculty renders what the view
   answers. Residency and prefetch read the same `ActTime` for her, so the KV cache and the context cache price one

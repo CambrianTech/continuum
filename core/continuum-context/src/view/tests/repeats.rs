@@ -348,22 +348,6 @@ fn a_withdrawn_tail_does_not_advance_her_view() -> Result<(), GrantMismatch> {
     Ok(())
 }
 
-// what this catches: a tail offered and never answered held as sent after another of her views took the stream that
-// held it. The engine holds none of it then, and holding it said her whole view was held again, so her next act there
-// planned a window around a view the engine had replaced (the M5, 2026-12-24).
-#[test]
-fn a_displaced_view_does_not_hold_the_tail_it_offered() -> Result<(), GrantMismatch> {
-    let mut acts = Acts(Vec::new());
-    let (mut view, judged, _) = offered_act_2(&mut acts)?;
-    let before = rendered(&view);
-    view.offer_tail(judged);
-    let (other, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&Acts(Vec::new())], all_full)?;
-    assert!(view.displaced_by(&other), "it held a view and an offered tail");
-    assert!(view.hold_offered().is_none(), "the engine holds none of the tail");
-    assert_eq!((rendered(&view), view.held_total(&crate::cost::Chars)), (before, 0), "her view stands as it was, held only as far as the head both begin with");
-    Ok(())
-}
-
 // what this catches: a restart between the send and the answer losing the offered tail, so the resumed act re-orders
 // what the engine's saved page holds.
 #[test]

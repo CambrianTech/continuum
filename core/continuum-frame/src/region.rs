@@ -25,7 +25,34 @@ pub struct Edges {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Region(Edges);
 
+use std::num::NonZeroU32;
+
+/// A requested crop in upright pixels. The origin is inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PixelCrop {
+    pub left: u32,
+    pub top: u32,
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
 impl Region {
+    /// Both texture samplers and strided readers use these bounds.
+    /// Round each edge to the nearest boundary and keep at least one pixel.
+    pub fn pixels(self, (wide, tall): (NonZeroU32, NonZeroU32)) -> PixelCrop {
+        let edges = self.edges();
+        // an edge is 0 to 1 (`Region::new`), so each product is 0 to the extent
+        let at = |edge: f32, extent: NonZeroU32| (f64::from(edge) * f64::from(extent.get())).round() as u32;
+        let span = |low: f32, high: f32, extent: NonZeroU32| {
+            let from = at(low, extent).min(extent.get() - 1);
+            let until = at(high, extent).max(from + 1);
+            (from, NonZeroU32::MIN.saturating_add(until - from - 1))
+        };
+        let (left, width) = span(edges.left, edges.right, wide);
+        let (top, height) = span(edges.top, edges.bottom, tall);
+        PixelCrop { left, top, width, height }
+    }
+
     /// The whole surface.
     pub const WHOLE: Region = Region(Edges { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 });
 
@@ -51,6 +78,19 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upright_crop_rounds_once_and_never_reaches_past_the_last_pixel() {
+        let w = NonZeroU32::new(463).unwrap();
+        let h = NonZeroU32::new(370).unwrap();
+        assert_eq!(Region::WHOLE.pixels((w,h)), PixelCrop { left: 0, top: 0, width: w, height: h });
+        let corner = Region::new(Edges { left: 0.99999, top: 0.99999, right: 1.0, bottom: 1.0 }).unwrap();
+        assert_eq!(corner.pixels((w,h)), PixelCrop { left:462, top:369, width:NonZeroU32::MIN, height:NonZeroU32::MIN });
+        for x in 0..463 {
+            let strip = Region::new(Edges { left:x as f32/463.0, right:(x+1) as f32/463.0, top:0.0, bottom:1.0 }).unwrap();
+            assert_eq!(strip.pixels((w,h)), PixelCrop { left:x, top:0, width:NonZeroU32::MIN, height:h });
+        }
+    }
 
     // what this catches: a region a kernel would sample outside its texture or divide by: every such input is
     // refused here, once, so no backend validates it again.

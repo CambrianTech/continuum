@@ -37,14 +37,22 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
 
 The Core is modeled on a CPU core: minds are processes, and a mind's native state (KV rows, recurrent state) is her
 register file.
-- **One context, one stream, one bound occupant** (`continuum-persona-llama/src/unified_tier.rs`, `STREAMS = 1`).
-  Every other mind's state stays in her own storage, as she left it.
+- **One context, a stream for each bound mind**, each at her whole window (open question 1). The lane's pick leads
+  the step; every unbound mind's state stays in her own storage, as she left it.
+- **Who gives up a stream is one rule** (`persona_scheduler/driver/arrival.rs`, `leaver`), whether the mind coming in
+  is short of bytes (the pager's hint) or of a stream: the bound mind whose next step is farthest leaves, read from
+  the lane's own picture at that step. A mind with no turn in flight goes first, the longest unserved before the
+  rest; then one whose turn waits to lead a step; a mind decoding goes last, because she steps with every batch
+  while she is bound. The switch once took the active mind out every time: on the M5 (2026-12-25 02:37-02:52Z,
+  1bce59ecd3) four idle minds kept four of five streams while the four at work traded the fifth, 1,130 binds into a
+  full pool, no step carrying two minds, 38 tok/s in all.
 - **A switch is a transfer**: a pointer on unified memory (0.01 ms on the 35B, KV and recurrent state), DMA
   overlapped with decode on a discrete GPU, one block to flash. Never a copy loop, never an encoding
   (UNIFIED-PAGING.md, "A mind's memory").
 - **One mind or a batch per step, by measured cost.** Batched decode in one graph measured faster at every depth on
   the 0.5B (aggregate for 1/2/4 minds: 194/389/784 tok/s at 2k, 156/203/264 at 30k). A batch needs each member's
-  state bound at once, which the one-stream Core does not yet do (open question 1).
+  state bound at once: every bound mind mid-decode steps with the lead (`driver/batch_step.rs`), and a prefill chunk
+  carries them too, so the minds at work have to stay bound together (the rule above).
 - How many Cores a node has is its measured capability: one on the M5.
 
 ## Where it stands
@@ -69,7 +77,7 @@ Delete: `continuum_sage::slice::{Slicer, Lane, Control, Tuner}`. The engine does
 envelope; `slice::sim`, `slice::trace` and `slice::room` stay as the simulator.
 
 Delete: the llama-server serving planner's slots (Joel, 2026-12-05: "When they run literally concurrently in llama
-parallel > 1 is forbidden and slow"). The Core is one stream with the whole window, and a mind is swapped in, never
+parallel > 1 is forbidden and slow"). Each bound mind's stream is her whole window, and a mind is swapped in, never
 given a share. The planner still models parallel slots: `planning/serving_plan` (`plan_serving`, `max_lanes`) and
 `window_allocator` count "lanes", `warm_slots`, `per_slot_floor` and `lane_cap`, divide the window per lane, and the
 in-process engine launches at that divided window (`in_process_engine::launch_for`); `lane_args` still builds
@@ -235,7 +243,11 @@ an own-time wake, an ambient-line gate) was on that park. The seam that replaces
 - **Her need enters admission, not a request.** Each resident hosted here is a lane candidate at all times, carrying
   her folded need (her parts' `Need`, MIND-PARTS §4) and her first-eligible time (aging is real only from it). Need
   changes are coalesced while one is outstanding; one arbiter, the lane, the only readiness path (Codex).
-- **The lane publishes its horizon** (`readiness::HORIZON`): the minds that may step soon, with their slack.
+- **The lane publishes its horizon** (`readiness::HORIZON`): the minds that may step soon, with their slack. A
+  resident is one candidate on many streams, one for each activity of hers (2026-12-25): her turn on whichever of
+  them is admitted and ended under her, and the horizon names every stream a turn of her hosting continued, her
+  slack on the one she is on and no bound on her others, each with its own frames unserved, so the pager keeps the
+  stream she is on warmest and lets her coldest go first (`driver/residents.rs`).
 - **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
   holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
   graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether

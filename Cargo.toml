@@ -42,6 +42,7 @@ members = [
     "core/continuum-frame",
     "core/continuum-host",
     "core/continuum-fetch",
+    "core/continuum-frame-block",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
@@ -61,7 +62,6 @@ members = [
     "core/continuum-flow",
     "core/continuum-git",
     "core/continuum-saved-state",
-    "core/livekit-bridge",
     "core/step-replay",
     "core/tool-working-set",
     "apps/cli",
@@ -70,6 +70,7 @@ members = [
     "core/continuum-blocks",
     "core/continuum-context",
     "core/continuum-pass",
+    "core/livekit-bridge",
     "core/continuum-persona-llama",
 
     # On the kernel, below the engine.
@@ -122,6 +123,7 @@ continuum-base = { path = "core/continuum-base" }
 continuum-bridge-protocol = { path = "core/livekit-protocol" }
 continuum-contest = { path = "core/continuum-contest" }
 continuum-frame = { path = "core/continuum-frame" }
+continuum-frame-block = { path = "core/continuum-frame-block" }
 continuum-host = { path = "core/continuum-host" }
 continuum-fetch = { path = "core/continuum-fetch" }
 continuum-orm-derive = { path = "core/continuum-orm-derive" }

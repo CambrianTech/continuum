@@ -331,6 +331,7 @@ continuum-engine = { workspace = true, features = ["test-fixtures"] }
 continuum-serving = { workspace = true, features = ["test-fixtures"] }
 continuum-hands = { workspace = true, features = ["test-fixtures"] }
 continuum-live = { workspace = true, features = ["test-fixtures"] }
+continuum-frame = { workspace = true } # the frame ids a perception test names
 continuum-mind = { workspace = true, features = ["test-fixtures"] }
 continuum-dreaming = { workspace = true, features = ["test-fixtures"] }
 continuum-genome = { workspace = true, features = ["test-fixtures"] }

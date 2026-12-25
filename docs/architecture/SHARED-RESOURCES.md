@@ -97,7 +97,11 @@ h.granted()              // read at its next yield point; fit the work to it (a 
 
 **The governor holds every concern and decides by four things it alone knows:**
 - **Fit.** Floors first in priority order, then wants, by the flexbox; a holding above its grant is shrunk by the
-  block layer, a holding below its want is grown when no wait needs the room (control both ways).
+  block layer, a holding below its want is grown when no wait needs the room (control both ways). **An offer is a
+  grant:** the room offered is the one rule's (`continuum-sage` `place/ledger/room.rs`), asked for no owner: the
+  place's free room bounded by the pool it draws on, less every floor still lacking on that memory, and only when no
+  wait is on that memory. On the M5 on 2026-12-25 the offer read VRAM's own account alone and gave one workspace
+  32,259,458,976 B on a host with 8 GB not resident, 56 s after that workspace measured a need of 6.7 GB.
 - **Transfer.** Where a byte sits is decided by what it costs to bring back: the measured link (pointer on unified
   memory, pinned DMA on a discrete GPU, flash), and how soon the run queue says it is needed. The block layer reports
   the cost; the governor uses it.
@@ -106,6 +110,17 @@ h.granted()              // read at its next yield point; fit the work to it (a 
   slice in due course. That is learning as PWM: a duty cycle, never a refusal.
 - **What is actually held.** Measured from the allocator and the OS (resident pages, VRAM), never a holder's word;
   a concern that has not stated a need is fixed: unknown is never room.
+
+**Floors first holds where room is answered (2026-12-25).** A budget can fall under what is already charged, because
+memory outside the ledger became resident. An owner is then still granted what its own floor lacks, from what
+elastic holdings keep past their floors (`place/ledger/room.rs`): they run on their floors, and that room is the
+law's to ask back. An owner with no floor, and anything past a floor, has only the room anyone has. Measured on the
+M5 (f14fa0611e, 00:21-00:50Z): a seat's workspace lease held the law's offer of 10,148,517,624 B while the host went
+from 39.8 to 61.3 GB, and the embed lane's context leases were refused 450 times at 0 available inside the floor its
+residency reserves, so recall judged no memory. Still to build (card 7deb6212): a budget that falls under what is
+charged asks elastic holdings back (today only a prioritized wait does, so a consumer that takes rather than waits
+never gets room back); an offer of room is bounded by the pool and net of the floors owed; and a lease's holder
+declares it landed (no production caller today, so every lease is counted on top of what is resident).
 
 **Simple parts, composed (Joel, 2026-12-07: "a persona's implementation of these methods calling down their mind
 parts... it lets each part stay simple").** Complexity is compressed by recycling one contract at every level, never
