@@ -157,6 +157,18 @@ select_core_features() {
       case "$platform" in MINGW*|MSYS*|CYGWIN*) published="$(published_node_features "Windows-NVIDIA x86_64")" ;; esac
       ;;
   esac
+  # A Mac's avatar frames are converted by the metal backend's adapter (continuum-live,
+  # live/video/metal_gpu_convert, in a build with avatar-3d, livekit-webrtc and metal) and
+  # published through the IOSurface bridge it fills. A Mac build with avatars and calls but
+  # no `metal` has the bridge and nothing filling it, so it is refused here, by name.
+  case "$platform" in
+    Darwin*)
+      if _core_features_subset "livekit-webrtc,avatar-3d" "$node" && ! _core_features_subset "metal" "$gpu"; then
+        echo "✗ CONTINUUM_NODE_FEATURES names avatar-3d with livekit-webrtc, and this Mac builds without \`metal\` ($gpu): its avatar frame converter is the metal backend's. Host calls without avatar-3d here." >&2
+        return 1
+      fi
+      ;;
+  esac
   CONTINUUM_FEATURES="$(_core_feature_flags "$gpu" "$node")"
   # A published core carries its platform's published profile. A node hosting a subset of
   # it (headless included) runs that core as is — compiled-in calls it does not host cost
