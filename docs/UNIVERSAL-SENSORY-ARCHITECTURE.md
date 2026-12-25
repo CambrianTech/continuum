@@ -155,8 +155,8 @@ everyone, at thumbnail or full detail.
 
 The first adapter here was a JPEG store (`VideoFrameCapture`, read by `voice/snapshot-room` and
 `voice/snapshot-participant`). Its writer was removed on 2026-10-22 (#5273), so from then on the
-two commands could only fail; both were deleted on 2026-12-25 (card d61edd6f). The store itself
-(`live/video/capture.rs`) has no caller left and goes with card b9a9733c.
+two commands could only fail; the store and both commands were deleted on 2026-12-25 (card
+d61edd6f).
 
 ## Audio Source Adapters
 
