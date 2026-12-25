@@ -10,6 +10,7 @@ crate::action_command! {
     pub struct VisionCacheStats { cache: Arc<VisionCache> }
     name: "vision/cache-stats",
     access: AiSafe,
+    effect: Observes,
     params: VisionStatsParams,
     output: VisionCacheStatsResult,
     run(this, _ctx, _p) => {

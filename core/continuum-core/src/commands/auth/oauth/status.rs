@@ -13,6 +13,7 @@ crate::action_command! {
     pub struct AuthOauthStatus { service: Arc<ExternalWebviewAuthService> }
     name: "auth/oauth/status",
     access: AiSafe,
+    effect: Observes,
     params: AuthProviderRef,
     output: TokenStatus,
     run(this, _ctx, p) => {
