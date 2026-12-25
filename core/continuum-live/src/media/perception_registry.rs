@@ -255,7 +255,8 @@ mod tests {
         let mut replacement = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();
         let frame = MediaFrame::from_planes(replacement.shoot(1, 235).unwrap(), call, "camera");
         assert_eq!(frame.planes().unwrap().frame().desc.id, id);
-        let shared = MediaFrame::from_planes(frame.planes().unwrap().clone(), call, "camera");
+        let lease = frame.planes().unwrap().clone();
+        let shared = MediaFrame::from_planes(lease, call, "camera");
         assert_eq!(frame.content_hash(), shared.content_hash(), "one cache key across viewers");
         drop(shared);
         // Do not rely on a close event to clear the previous cache entry.

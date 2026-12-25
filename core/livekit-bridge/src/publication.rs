@@ -91,7 +91,8 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut tracks = Subscriptions::default();
         for id in [1, 2] {
-            let channel = Channel::new(id, tx.clone());
+            let queue = tx.clone();
+            let channel = Channel::new(id, queue);
             tracks.start(id, async move {
                 channel
                     .send(Outbound::Payload(MediaKind::AudioPcm, id, vec![0, 0]))

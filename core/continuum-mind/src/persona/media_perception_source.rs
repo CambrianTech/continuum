@@ -219,7 +219,9 @@ mod tests {
         let mut camera = crate::media::frame_block::camera(continuum_frame::SourceId(1), size, 2).unwrap();
         let mut show = |seq, y| {
             let frame = MediaFrame::from_planes(camera.shoot(seq, y).unwrap(), source.call, &source.track);
-            buffer.observe(source.clone(), frame, compute.clone(), None, "", seq);
+            let kept = source.clone();
+            let shared = compute.clone();
+            buffer.observe(kept, frame, shared, None, "", seq);
             let percept = buffer.current_percepts(source.room, &compute).pop().unwrap();
             let item = MediaPerceptionSource::make_item(&percept).unwrap();
             assert!(percept.thumbnail.is_none() && percept.description.is_none());

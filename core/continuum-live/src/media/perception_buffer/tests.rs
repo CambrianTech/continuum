@@ -624,7 +624,9 @@
         for seq in 1..=9 {
             let y = if seq % 2 == 0 { 235 } else { 16 };
             let frame = shot(&mut camera, seq, y);
-            buffer.observe(track.clone(), frame, compute.clone(), None, "", seq * 1000);
+            let kept = track.clone();
+            let shared = compute.clone();
+            buffer.observe(kept, frame, shared, None, "", seq * 1000);
             let mut heads = buffer.current_percepts(track.room, &compute);
             assert_eq!(heads.len(), 1);
             let head = heads.pop().unwrap();
@@ -652,7 +654,8 @@
             let frame = MediaFrame::from_planes(
                 camera.shoot(i as u64 + 1, 100).unwrap(), track.call, &track.track,
             );
-            buffer.seed_frame_for_test(track.clone(), frame);
+            let kept = track.clone();
+            buffer.seed_frame_for_test(kept, frame);
         }
         let room = main.room;
         let selected = buffer.observations(room, &LookScope::Track(screen.clone()));
@@ -673,8 +676,9 @@
         let buffer = PerceptionBuffer::new(AMBIENT);
         let mut camera = camera(2);
         let track = source("alice");
-        buffer.seed_frame_for_test(track.clone(), shot(&mut camera, 1, 120));
-        let images = buffer.look(uuid::Uuid::nil(), track.room, LookScope::Everyone,
+        let room = track.room;
+        buffer.seed_frame_for_test(track, shot(&mut camera, 1, 120));
+        let images = buffer.look(uuid::Uuid::nil(), room, LookScope::Everyone,
             LookFidelity::Full, &SharedCompute::new()).await;
         assert!(images.is_empty());
     }
