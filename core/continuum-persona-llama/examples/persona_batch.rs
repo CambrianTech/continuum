@@ -12,8 +12,13 @@
 //!     minds under different genes, each on her own rows (fork #172), and the arms must still agree.
 //!   - a pool whose batch is slower than a stream each, or decodes another mind's cells: the same batch is run a
 //!     third time with every mind a sequence of one pool (`KvLayout::Pool`).
+//!   - minds whose slots are not adjacent: `apart=<n>` binds each mind `n` slots from the next (idle minds hold the
+//!     slots between) and runs the same batch there in place of the pool. With a stream per mind the engine takes a
+//!     ubatch's sequences only in consecutive ids (`split_equal`, sequential), so a step over such minds is one
+//!     compute for each: it prints that batch beside the adjacent one, with the graphs each reused.
+//!   - minds at different depths: `<prompt_tokens>` may be a list (`60000,8000,2000`), mind i at its (i mod n)-th.
 //!
-//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_batch -- <model.gguf> <minds> <prompt_tokens> <decode_tokens> [adapter.gguf ...]
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_batch -- <model.gguf> <minds> <prompt_tokens[,..]> <decode_tokens> [apart=<n>] [adapter.gguf ...]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,19 +42,21 @@ fn arg(args: &[String], i: usize, what: &str) -> Result<usize, String> {
     args.get(i).ok_or(format!("missing {what}"))?.parse().map_err(|e| format!("{what}: {e}"))
 }
 
-/// What one arm decoded: each step's argmax per mind, and the time its decode took.
+/// What one arm decoded: each step's argmax per mind, the time its decode took, and the graphs the engine reused in it.
 struct Arm {
     picks: Vec<Vec<i32>>, // [step][mind]
     took: Duration,
+    reused: u64,
 }
 
 /// One context of `kv`'s layout: every mind prefilled once to her depth and checkpointed, then the same forced tokens
 /// decoded once per entry of `modes` (true: one step for every mind; false: one mind a step), each from her checkpoint.
-/// Each phase says its time as it ends, so a run that stalls is seen stalling.
-fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], modes: &[bool], kv: KvLayout) -> Result<Vec<Arm>, String> {
+/// Each phase says its time as it ends, so a run that stalls is seen stalling. Each mind is bound `apart` slots from the
+/// next (1: adjacent), a mind that is never stepped holding each slot between.
+fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], modes: &[bool], kv: KvLayout, apart: usize) -> Result<Vec<Arm>, String> {
     let minds = prompts.len();
     let window = prompts.iter().map(Vec::len).max().unwrap_or(0) + forced.len() + 64; // unwrap_or: no minds, no window
-    let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
+    let streams = u32::try_from(minds.saturating_sub(1) * apart + 1).map_err(|e| e.to_string())?;
     let window = u32::try_from(window).map_err(|e| e.to_string())?;
     let n_ctx = window.checked_mul(streams).ok_or("the windows exceed a context")?;
     let pooled = matches!(kv, KvLayout::Pool { .. });
@@ -66,6 +73,8 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
 
     // each mind bound in her own stream, prefilled to her depth once, and checkpointed there for every arm
     let mut held: Vec<(MindId, Blocks, Pos, Genes, llama::PersonaCheckpoint)> = Vec::with_capacity(minds);
+    // the minds that only hold a slot: bound in order between two that decode, and never stepped
+    let mut idle: Vec<Blocks> = Vec::new();
     for (i, prompt) in prompts.iter().enumerate() {
         let began = Instant::now();
         let genes = &wears[i];
@@ -84,6 +93,14 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
         let took = began.elapsed();
         eprintln!("persona_batch: {layout} mind {i} prefilled {} tokens in {:.1} s ({:.0} tok/s)", prompt.len(), took.as_secs_f64(), prompt.len() as f64 / took.as_secs_f64());
         held.push((id, blocks, pos, Arc::clone(genes), kept));
+        if i + 1 < minds {
+            for _ in 1..apart {
+                let id = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
+                let mut blocks = tier.blocks_for(id).map_err(|e| e.to_string())?;
+                let _landed = tier.begin(id, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
+                idle.push(blocks);
+            }
+        }
     }
 
     let mut out = Vec::with_capacity(modes.len());
@@ -95,6 +112,7 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
             }
         }
         let mut picks = Vec::with_capacity(forced.len());
+        let reused_before = tier.graphs_reused();
         let started = Instant::now();
         for (step, &token) in forced.iter().enumerate() {
             let steps: Vec<(MindId, Step)> = held
@@ -120,10 +138,12 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
             picks.push(row);
         }
         let took = started.elapsed();
-        eprintln!("persona_batch: {layout} {} decoded {} steps in {:.1} s", if batched { "batched" } else { "time-shared" }, forced.len(), took.as_secs_f64());
-        out.push(Arm { picks, took });
+        let reused = tier.graphs_reused().saturating_sub(reused_before);
+        eprintln!("persona_batch: {layout} {} decoded {} steps in {:.1} s, {reused} graphs reused", if batched { "batched" } else { "time-shared" }, forced.len(), took.as_secs_f64());
+        out.push(Arm { picks, took, reused });
     }
     drop(held); // her blocks drop after the tier is done with them: the last decode landed at the read above
+    drop(idle);
     Ok(out)
 }
 
@@ -133,33 +153,48 @@ fn main() -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    let model_path = args.get(1).ok_or("usage: persona_batch <model.gguf> <minds> <prompt_tokens> <decode_tokens> [adapter.gguf ...]")?;
-    let (minds, prompt_tokens, decode_tokens) = (arg(&args, 2, "minds")?, arg(&args, 3, "prompt_tokens")?, arg(&args, 4, "decode_tokens")?);
+    let model_path = args.get(1).ok_or("usage: persona_batch <model.gguf> <minds> <prompt_tokens[,..]> <decode_tokens> [apart=<n>] [adapter.gguf ...]")?;
+    let (minds, decode_tokens) = (arg(&args, 2, "minds")?, arg(&args, 4, "decode_tokens")?);
+    // each mind's depth: mind i at the (i mod n)-th of the list
+    let depths: Vec<usize> = args.get(3).ok_or("missing prompt_tokens")?.split(',').map(|n| n.parse().map_err(|e| format!("prompt_tokens: {e}"))).collect::<Result<_, String>>()?;
+    // how many slots lie from one mind to the next in the third arm, when it is asked for; the adapters follow it
+    let (apart, adapters_from) = match args.get(5).and_then(|given| given.strip_prefix("apart=")) {
+        Some(n) => (Some(n.parse::<std::num::NonZeroUsize>().map_err(|e| format!("apart: {e}"))?), 6),
+        None => (None, 5),
+    };
     llama::backend_init();
     let model = Model::load(model_path, ModelParams::all_layers(llama::Purpose::Serves))?;
     let prompts: Vec<Vec<i32>> = (0..minds)
         .map(|i| {
-            let text = format!("Mind {i} keeps her own notes about the board. ").repeat(prompt_tokens / 8 + 1);
+            let depth = depths[i % depths.len()]; // a split of a present argument is never empty
+            let text = format!("Mind {i} keeps her own notes about the board. ").repeat(depth / 8 + 1);
             let mut prompt = model.tokenize(&text, true, false)?;
-            prompt.truncate(prompt_tokens);
+            prompt.truncate(depth);
             Ok(prompt)
         })
         .collect::<Result<_, String>>()?;
     let forced: Vec<i32> = model.tokenize(&" the card, the claim, the review and the patch".repeat(decode_tokens / 8 + 1), false, false)?.into_iter().take(decode_tokens).collect();
 
     // each mind's genes: the adapters given after the counts, mind i the (i mod n)-th; none given, every mind the base
-    let adapters: Vec<Arc<llama::LoraAdapter>> = args[5..].iter().map(|path| model.load_lora(path).map(Arc::new)).collect::<Result<_, String>>()?;
+    let adapters: Vec<Arc<llama::LoraAdapter>> = args[adapters_from..].iter().map(|path| model.load_lora(path).map(Arc::new)).collect::<Result<_, String>>()?;
     let wears: Vec<Genes> = (0..minds)
         .map(|i| if adapters.is_empty() { base_genes() } else { Arc::from(vec![(Arc::clone(&adapters[i % adapters.len()]), 1.0f32)]) })
         .collect();
 
     // one prefill serves both stream arms: time-shared, then batched from the same checkpoints
-    let mut streams = arms(&model, &prompts, &forced, &wears, &[false, true], KvLayout::Streams)?.into_iter();
+    let mut streams = arms(&model, &prompts, &forced, &wears, &[false, true], KvLayout::Streams, 1)?.into_iter();
     let (Some(shared), Some(batched)) = (streams.next(), streams.next()) else { return Err("the stream arms did not both run".into()) };
-    // the same batch with every mind a sequence of one pool (CONTINUUM-ENGINE section 6, "The pool is the page table")
-    // every mind steps in the one batch, so the pool is told all of them at creation
-    let step = u32::try_from(minds).ok().and_then(std::num::NonZeroU32::new).ok_or("no minds to batch")?;
-    let pooled = arms(&model, &prompts, &forced, &wears, &[true], KvLayout::Pool { step })?.into_iter().next().ok_or("the pool arm did not run")?;
+    // the third arm, the same batch again: its minds `apart` slots from each other when that is asked for, else every
+    // mind a sequence of one pool (CONTINUUM-ENGINE section 6, "The pool is the page table"), which is told all of them
+    // at creation because every mind steps in the one batch
+    let (third, layout) = match apart {
+        Some(slots) => (arms(&model, &prompts, &forced, &wears, &[true], KvLayout::Streams, slots.get())?, format!("{slots} slots apart")),
+        None => {
+            let step = u32::try_from(minds).ok().and_then(std::num::NonZeroU32::new).ok_or("no minds to batch")?;
+            (arms(&model, &prompts, &forced, &wears, &[true], KvLayout::Pool { step }, 1)?, "pooled".to_owned())
+        }
+    };
+    let pooled = third.into_iter().next().ok_or("the third arm did not run")?;
     let tps = |arm: &Arm| (forced.len() * minds) as f64 / arm.took.as_secs_f64();
     let mut worst = 0usize;
     let mut worst_pooled = 0usize;
@@ -169,7 +204,7 @@ fn run() -> Result<(), String> {
         worst_pooled = worst_pooled.max(differ(&pooled));
     }
     println!(
-        "persona_batch: minds={minds} prompt={prompt_tokens} decode={} | time-shared {:.1} tok/s aggregate | batched {:.1} tok/s aggregate ({:.2}x) | per mind {:.1} vs {:.1} tok/s | worst mind's argmax disagreements {worst} of {}",
+        "persona_batch: minds={minds} prompt={depths:?} decode={} | time-shared {:.1} tok/s aggregate | batched {:.1} tok/s aggregate ({:.2}x) | per mind {:.1} vs {:.1} tok/s | worst mind's argmax disagreements {worst} of {}",
         forced.len(),
         tps(&shared),
         tps(&batched),
@@ -179,10 +214,15 @@ fn run() -> Result<(), String> {
         forced.len()
     );
     println!(
-        "persona_batch: pooled batch {:.1} tok/s aggregate ({:.2}x time-shared, {:.2}x the stream batch) | worst mind's argmax disagreements {worst_pooled} of {}",
+        "persona_batch: {layout} batch {:.1} tok/s aggregate ({:.2}x time-shared, {:.2}x the adjacent stream batch) | a step {:.1} ms against {:.1} ms | graphs reused {} against {} in {} steps | worst mind's argmax disagreements {worst_pooled} of {}",
         tps(&pooled),
         tps(&pooled) / tps(&shared),
         tps(&pooled) / tps(&batched),
+        pooled.took.as_secs_f64() * 1e3 / forced.len() as f64,
+        batched.took.as_secs_f64() * 1e3 / forced.len() as f64,
+        pooled.reused,
+        batched.reused,
+        forced.len(),
         forced.len()
     );
     let worst = worst.max(worst_pooled);
