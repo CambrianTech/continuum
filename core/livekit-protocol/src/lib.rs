@@ -281,6 +281,24 @@ pub struct BridgeResponse {
     /// Command-specific response data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
+    /// Why a `StartListener` did not join, when it did not: what the core acts on. `error` is the same
+    /// refusal in words, for its log only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_refused: Option<JoinRefused>,
+}
+
+/// Why the bridge did not join a call's listener room. The bridge asks its server once for each `StartListener`
+/// and says which of these the answer was; whether and when the room is asked for again is the core's, which
+/// holds the calls that want one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRefused {
+    /// No server answered, or the one that did could not serve. Asked again it may join; `after` is how long
+    /// the SDK itself waits on a silent server, so asking sooner than that asks one that had no time to answer.
+    Unavailable { after: std::time::Duration },
+    /// The server answered and refused this join, or it could not be asked as written (its address, its
+    /// token): the same request gets the same answer.
+    Rejected,
 }
 
 // =============================================================================

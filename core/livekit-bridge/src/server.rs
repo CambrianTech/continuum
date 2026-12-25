@@ -275,6 +275,7 @@ fn handle_client(
                             success: true,
                             error: None,
                             data: Some(serde_json::json!({ "opened": true })),
+                            join_refused: None,
                         };
                         let resp_json = serde_json::to_vec(&response).unwrap_or_default();
                         let resp_frame = continuum_bridge_protocol::encode_frame(&resp_json, None);
@@ -338,10 +339,18 @@ async fn dispatch_command(
             manager.leave_all(&call_id).await;
             Ok(serde_json::json!({ "left_all": true }))
         }
-        BridgeCommand::StartListener { call_id } => manager
-            .start_listener(&call_id)
-            .await
-            .map(|_| serde_json::json!({ "listening": true })),
+        BridgeCommand::StartListener { call_id } => match manager.start_listener(&call_id).await {
+            Ok(()) => Ok(serde_json::json!({ "listening": true })),
+            Err(refusal) => {
+                return BridgeResponse {
+                    request_id,
+                    success: false,
+                    error: Some(refusal.why),
+                    data: None,
+                    join_refused: Some(refusal.refused),
+                }
+            }
+        },
         BridgeCommand::StopListener { call_id } => {
             manager.stop_listener(&call_id).await;
             Ok(serde_json::json!({ "stopped": true }))
@@ -412,12 +421,14 @@ async fn dispatch_command(
             success: true,
             error: None,
             data: Some(data),
+            join_refused: None,
         },
         Err(e) => BridgeResponse {
             request_id,
             success: false,
             error: Some(e),
             data: None,
+            join_refused: None,
         },
     }
 }

@@ -22,6 +22,7 @@
 
 mod agent;
 mod camera;
+mod join_refused;
 mod listeners;
 #[cfg(target_os = "macos")]
 mod mac_planes;

@@ -15,9 +15,10 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit_api::access_token::{AccessToken, VideoGrants};
 
 use continuum_bridge_protocol::{
-    ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
+    JoinRefused, ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
 };
 
+use crate::join_refused::Refusal;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -340,23 +341,41 @@ impl AgentManager {
 
     /// Start STT listener — subscribes to human audio tracks and streams
     /// raw PCM back to core via the audio_tx channel.
-    pub async fn start_listener(&self, call_id: &str) -> Result<(), String> {
+    pub async fn start_listener(&self, call_id: &str) -> Result<(), Refusal> {
+        // The core holds a call's room from `ListenerReady` to its `RoomDisconnected`, so a room already held
+        // says it again: a core that asks for a room the bridge is in has lost one of the two.
+        let ready = || {
+            let _ = self.audio_tx.send(EventWithPayload {
+                event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
+                    call_id: call_id.to_string(),
+                },
+                binary: None,
+            });
+        };
         if self.listeners.holds(call_id).await {
             info!(
                 "🎤 STT listener already active for {}",
                 &call_id[..8.min(call_id.len())]
             );
+            ready();
             return Ok(());
         }
 
         let listener_id = format!("stt-{}", &call_id[..8.min(call_id.len())]);
         let metadata = ParticipantMetadata::new(ParticipantRole::SttListener);
-        let token = generate_token(&listener_id, "STT", call_id, true, &metadata)?;
+        // A token that could not be made: no server is asked, and asking again makes the same one.
+        let token = generate_token(&listener_id, "STT", call_id, true, &metadata)
+            .map_err(|why| Refusal { refused: JoinRefused::Rejected, why })?;
 
-        let (room, mut room_events) =
-            Room::connect(&self.livekit_url, &token, RoomOptions::default())
-                .await
-                .map_err(|e| format!("Failed to connect STT listener: {}", e))?;
+        // One try for one command. The core holds the calls that want a room and asks again on its own clock;
+        // the SDK's retries would be a second owner of that, back to back with no wait, while every other
+        // command waits behind this one.
+        let mut options = RoomOptions::default();
+        options.join_retries = 0;
+        let patience = options.connect_timeout;
+        let (room, mut room_events) = Room::connect(&self.livekit_url, &token, options)
+            .await
+            .map_err(|e| Refusal::of(&e, patience))?;
 
         info!(
             "🎤 STT listener connected to room '{}'",
@@ -364,14 +383,7 @@ impl AgentManager {
         );
 
         let serving = self.listeners.admit(call_id, room).await;
-
-        // Notify core that listener is ready
-        let _ = self.audio_tx.send(EventWithPayload {
-            event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
-                call_id: call_id.to_string(),
-            },
-            binary: None,
-        });
+        ready();
 
         let audio_tx = self.audio_tx.clone();
         let listeners = Arc::clone(&self.listeners);

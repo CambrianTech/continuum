@@ -77,6 +77,7 @@ impl Connection {
                 success: false,
                 error: Some("the bridge connection ended before it answered".to_string()),
                 data: None,
+                join_refused: None,
             });
             request.signal.notify_all();
         }
