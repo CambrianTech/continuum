@@ -549,6 +549,47 @@
             }
         }
 
+        // what this catches (the M5, 2026-12-25 15:47Z): a seat whose load, seating and lessons wait for a Core with no
+        // generation on it. Two minds decode in one batch and each begins her next turn as she ends the last, so there is
+        // always one; the seat is loaded, seated, learns and is released beside them, and both go on answering.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "runs on real weights (test_model); run explicitly"]
+        async fn a_seat_learns_beside_minds_who_never_stop_generating() {
+            let (backend, allocation, _started) = serving(test_model(), 2048, std::num::NonZeroU32::MIN.saturating_add(2)).await;
+            let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+            let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero"))); // expect: a nonzero literal
+            let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero")); // expect: a nonzero literal
+            let (one, other) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+            let turn = |who: uuid::Uuid| {
+                let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
+                let text = super::PromptText::Whole { text: "<|im_start|>user\nTell me about rivers.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None };
+                let prompt = TurnPrompt { text, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+                backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 64, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
+            };
+            turn(one).collect().await.expect("test: her first turn answers"); // expect: the test's own precondition
+            let learning = std::sync::atomic::AtomicBool::new(true);
+            let goes_on = |who: uuid::Uuid| {
+                let (turn, learning) = (&turn, &learning);
+                async move {
+                    let mut answered = 0;
+                    while learning.load(Ordering::SeqCst) {
+                        turn(who).collect().await.expect("test: she answers beside the seat"); // expect: the test's own precondition
+                        answered += 1;
+                    }
+                    answered
+                }
+            };
+            let began = std::time::Instant::now();
+            let seat = async {
+                learned(&backend, &mut heard, Learns { mind: one, steps: 3, into: None }).await;
+                learning.store(false, Ordering::SeqCst);
+                began.elapsed()
+            };
+            let (hers, others, took) = tokio::join!(goes_on(one), goes_on(other), seat);
+            eprintln!("three steps learned in {took:?} beside {hers} and {others} turns");
+            assert!(hers > 0 && others > 0, "both minds went on answering: {hers} and {others}");
+        }
+
         /// What a shadow learns: whose, how many steps (each must say Learned), and where its generation
         /// is saved, when it is.
         struct Learns<'a> {
@@ -569,11 +610,14 @@
             let Said::Seat { state: SeatState::Loaded { lesson_rows: within, reply_rows: tile, .. }, .. } = next(heard).await else { panic!("expected Loaded") };
             assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted::default()) })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }));
-            for _ in 0..steps {
+            let mut committed = 0;
+            while committed < steps {
                 let step = StepId(uuid::Uuid::new_v4());
                 assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
                 match next(heard).await {
-                    Said::Step { outcome: StepOutcome::Learned { .. }, .. } => {}
+                    Said::Step { outcome: StepOutcome::Learned { .. }, .. } => committed += 1,
+                    // a turn waits: one visit's rows of its context are kept on its stream, and it is told again
+                    Said::Step { outcome: StepOutcome::Unchanged, .. } => {}
                     other => panic!("expected Learned, heard {other:?}"),
                 }
             }
