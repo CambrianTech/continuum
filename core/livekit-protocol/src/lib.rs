@@ -222,8 +222,10 @@ pub enum BridgeEvent {
     /// STT listener ready for a call.
     ListenerReady { call_id: String },
 
-    /// LiveKit room closed/disconnected.
-    RoomDisconnected { call_id: String, reason: String },
+    /// A call's listener is out of its room. The bridge has forgotten that room by the time it says so, so a
+    /// `StartListener` after this joins anew. `end` is what the core acts on; `reason` is the SDK's name for
+    /// it, for the log only.
+    RoomDisconnected { call_id: String, end: RoomEnd, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -245,6 +247,23 @@ pub enum BridgeEvent {
 
     /// Participant snapshot response.
     ParticipantSnapshot { json: String },
+}
+
+/// Why a room connection ended, as the one thing the core decides from it: whether what it wanted of that room
+/// is asked for again. The bridge reads the SDK's reason once and says which of these it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomEnd {
+    /// The connection failed and the SDK's own reconnection gave up, or the server said to come back: the room
+    /// is joined again while the call is wanted.
+    Lost,
+    /// The bridge closed it, on the core's `StopListener`.
+    Closed,
+    /// Another connection joined under this identity and holds it now: joining again would take it back from
+    /// a live holder, which would do the same.
+    Replaced,
+    /// The room, or this participant's place in it, was ended on the server.
+    Ended,
 }
 
 // =============================================================================

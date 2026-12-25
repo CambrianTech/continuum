@@ -26,6 +26,7 @@ mod listeners;
 #[cfg(target_os = "macos")]
 mod mac_planes;
 mod publication;
+mod room_end;
 mod frame_probe;
 mod server;
 

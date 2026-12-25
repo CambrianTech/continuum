@@ -448,6 +448,7 @@ impl AgentManager {
                         let _ = audio_tx.send(EventWithPayload {
                             event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
                                 call_id: call_id_owned.clone(),
+                                end: crate::room_end::room_end(reason),
                                 reason: format!("{:?}", reason),
                             },
                             binary: None,

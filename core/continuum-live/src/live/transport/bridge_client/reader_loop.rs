@@ -561,9 +561,14 @@ fn handle_bridge_event(
                 continuum_base::shown_text::shown_text(&call_id)
             );
         }
-        BridgeEvent::RoomDisconnected { call_id, reason } => {
+        BridgeEvent::RoomDisconnected {
+            call_id,
+            end,
+            reason,
+        } => {
             clog_warn!(
-                "🌉 Bridge: room disconnected for call {}: {}",
+                "🌉 Bridge: room {:?} for call {}: {}",
+                end,
                 continuum_base::shown_text::shown_text(&call_id),
                 reason
             );
