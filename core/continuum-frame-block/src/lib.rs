@@ -395,9 +395,6 @@ mod tests {
         assert_eq!(released.lock().unwrap().len(), 2);
     }
 
-    // what this catches: a frame written past its slot or read past its decoder's buffer. A frame larger than
-    // the block was made for, a plane shorter than its layout and the wrong number of planes are each refused
-    // by name with nothing written.
     // what this catches: an opening read off the wire binding, which a reconnect can repeat, and a close that
     // ends whatever the publication shows. Two readers of one announced block (the same file, source and
     // generation, as a second connection maps it) are two openings, a clone is its reader's, and a lease is of
@@ -420,6 +417,9 @@ mod tests {
         assert_eq!([Close::Ended, Close::Stale, Close::Unshown].into_iter().max(), Some(Close::Stale));
     }
 
+    // what this catches: a frame written past its slot or read past its decoder's buffer. A frame larger than
+    // the block was made for, a plane shorter than its layout and the wrong number of planes are each refused
+    // by name with nothing written.
     #[test]
     fn a_frame_that_does_not_fit_is_skipped_by_name() {
         let dir = tempfile::tempdir().unwrap();
