@@ -117,6 +117,7 @@ impl UnifiedTier<'_, '_> {
         if profiled {
             self.ctx.profile_next_graph(); // observed at Kernels: this timed step runs per op (UNIFIED-PAGING, the first step after a bind)
         }
+        self.shared_steps += u64::from(steps.len() > 1);
         let submitted = std::time::Instant::now();
         let decoded = self.ctx.decode(&self.batch);
         let submit = submitted.elapsed();
