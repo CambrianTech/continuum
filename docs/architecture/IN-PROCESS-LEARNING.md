@@ -191,10 +191,10 @@ are ordinary tools there, with no grant to ask for. They act on the same state, 
 captured failure replays faithfully and one thing can be varied at a time.
 
 **Where a lesson learns today** (`driver/lesson_stream.rs`, 2026-12-11). Until `LivedSpan` exists, one rule in the
-driver keeps her live tail untouched: a lesson whose whole context she holds, and past which she holds nothing the
-engine cannot put back exactly (on a hybrid: only the lesson's own reply), learns on her own sequence (her cache,
-nothing prefilled); every other lesson learns on a stream of its own, a pool sequence bound beside her as a one-off
-under its seat's id, with her genes and her shadow. Its context is prefilled there, forward only, in batches that
+driver keeps her live tail untouched: every lesson learns on a stream of its own, a pool sequence bound beside her
+as a one-off under its seat's id, with her genes and her shadow. (Until 2026-12-25 a lesson whose whole context she
+held learned on her own sequence; 0 of 672 lessons on two nodes' journals took that place, and with her turns served
+between a walk's units her turn would decode into rows the reply still owned, so it is deleted.) Its context is prefilled there, forward only, in batches that
 yield to a waiting turn and keep what they decoded on that stream. Her history is never cut for a lesson, so the
 refusal `WouldCutHerContext` (#6286; 7 of every 8 seated corrections on the M5, 2026-12-11) is deleted. Open: the
 stream prefills its whole context once, because her prefix is not forked into it (a hybrid needs a recurrent
@@ -617,7 +617,7 @@ replaces.
 **What runs today, and what it is not yet (2026-12-25).** The first live lessons on the M5's 35B held the Core for
 their whole walk: 241.7 s and 246.3 s, a turn's service gap 265.6 s behind the second, because beside turns the
 blocking loop ran every unit in one visit. That one item of the deletion list went early, ahead of slice 3:
-`Learns::learn` and its `go_on` are replaced by `learn_begin` / `learn_unit` / `learn_drain`, the tier that owns
+`Learns::learn` and its `go_on` are replaced by `learn_begin` / `learn_unit` / `learn_cancel`, the tier that owns
 the context keeps the open reply, and the driver keeps a `Walk` between Core visits (`driver/walk.rs`): one unit per
 visit while a turn waits, paused and never drained, its sequence parked by the turn's ordinary switch and bound back
 for its next unit. When a visit comes is the lane's (`LaneCore::learning_owed`), and each visit's measured time is
@@ -631,8 +631,16 @@ Two things the first live walk and its review taught (the M5, 2026-12-25 19:04-1
   its walk and her routing pin with her at her save and bind (`llama-context-learn-park.cpp`); nothing pins a seat.
   The first live walk came back on another sequence under a reply that still named its first, and was quarantined.
   A step while she is out answers its own status (`LLAMA_OPT_LEARN_AWAY`, the reply open); a walk whose sequence
-  cannot be bound back ends where she is (`Learns::learn_end_away`, `Finished::Away`): nothing applied, the context
+  cannot be bound back ends where she is (`Learns::learn_cancel`, `Finished::Away`): nothing applied, the context
   free for its next lesson, the lesson's stream ended with it.
+- **A walk is cancelled where it is, never drained and then bound.** A drain while her mind is out ends the native
+  reply, and a step after that fails; read as an unconfirmed restoration it quarantined the context, which nothing
+  clears before the engine restarts (Cormac on #6591, run on the fork at de5db7018f). A Release told for a parked
+  walk's seat, and the engine's end, call the one verb `learn_cancel`: bound, it drains and restores; out, it ends
+  there. `LearnRun::drain` asks native code whether the reply survived (`llama_opt_learn_open`), so a run cannot
+  stay Running over a reply that is gone.
+- **A walk's compute is its units' own time.** `Walked.compute` sums what the engine measured for each unit;
+  binding its stream back is `Walked.moving`. The lane is charged the whole visit; a seat's tenure only its units.
 - **One shadow is selected while a walk is open.** Her rows served meanwhile carry no in-work labels (the driver asks
   the tier whether a reply is open; the tier refuses a second selection), and learn again when the walk ends.
 

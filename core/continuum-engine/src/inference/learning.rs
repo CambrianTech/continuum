@@ -251,9 +251,10 @@ pub enum OptimizerStart {
     Cold,
 }
 
-/// What a lesson's walk cost: its units, the Core visits they ran in, and their own time on the Core. The time the
-/// walk was open between visits, while turns were served, is not in `compute`: a seat's tenure is its compute, never
-/// the wall time its lesson spanned (Cormac, card d9dc6a8b).
+/// What a lesson's walk cost: its units, the Core visits they ran in, and their own time on the Core as the engine
+/// measured each. Neither the time the walk was open between visits, while turns were served, nor the time its
+/// visits spent binding its stream back (`moving`) is in `compute`: a seat's tenure is its compute, never the wall
+/// time its lesson spanned or what the node's swaps cost (Cormac, card d9dc6a8b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Walked {
     pub units: u32,
@@ -261,6 +262,8 @@ pub struct Walked {
     /// The steps turns took while it was open: what leaving the Core between its units gave them.
     pub beside: u32,
     pub compute: std::time::Duration,
+    /// Its visits' time apart from its units: binding its stream back.
+    pub moving: std::time::Duration,
 }
 
 /// What one step did to the seat's shadow.

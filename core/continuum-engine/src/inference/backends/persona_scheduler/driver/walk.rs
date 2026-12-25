@@ -14,7 +14,13 @@
 //!
 //! While a walk is open the context's optimizer is its own (native code refuses a measure, a load, a checkpoint
 //! and a second reply), so every other learning job waits behind it. A Release told for its seat, and the engine
-//! ending, drain it: its remaining units only restore, and nothing commits.
+//! ending, cancel it where its stream is (`Learns::learn_cancel`): bound, its served tail is restored; parked, it
+//! ends there with nothing applied. It is never drained and then bound: native code ends a drained reply whose
+//! mind is saved out, and a step after that is a failure (Cormac on #6591).
+//!
+//! A walk is always on the lesson's own stream. A lesson once learned on her own sequence when she held its
+//! whole context (0 of 672 lessons on two nodes' journals, 2026-12-25); with turns served between its units,
+//! hers among them, her turn would decode into rows the reply still owned, so that place is gone.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,15 +32,6 @@ use llama::{Finished, Optimizer, Shadow};
 use super::learning::Job;
 use super::{Driver, Tenure};
 use crate::inference::learning::{say, Learning as Told, Said, SeatId, SeatState, StepId, StepOutcome, Walked};
-
-/// Where a walk's sequence is bound back for its next unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum On {
-    /// Her own sequence: she holds the lesson's whole context.
-    HerCache(PersonaId),
-    /// The seat's lesson stream.
-    ItsOwnStream,
-}
 
 /// The seat a walk learns for, out of the seats while its reply is open and put back when it ends.
 pub(super) struct Walker {
@@ -49,12 +46,13 @@ pub(super) struct Walker {
 pub(super) struct Walk {
     walker: Walker,
     step: StepId,
-    on: On,
-    /// The mind the tier learns it as: her, or the lesson stream.
+    /// The mind the tier learns it as: the seat's lesson stream.
     learns_as: MindId,
     began: Instant,
-    /// Its units' own time on the Core, apart from the time it spent parked between them.
+    /// Its units' own time on the Core, as the engine measured each.
     compute: Duration,
+    /// Its visits' time binding its stream back, apart from its units.
+    moving: Duration,
     visits: u32,
     beside: u32,
     units: u32,
@@ -68,8 +66,8 @@ impl Walk {
         self.beside += 1;
     }
 
-    pub(super) fn new(walker: Walker, step: StepId, on: On, learns_as: MindId) -> Self {
-        Self { walker, step, on, learns_as, began: Instant::now(), compute: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0 }
+    pub(super) fn new(walker: Walker, step: StepId, learns_as: MindId) -> Self {
+        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0 }
     }
 
     pub(super) fn seat(&self) -> SeatId {
@@ -98,12 +96,14 @@ impl Driver<'_, '_> {
     /// arrives (`go_on` false) or the reply ends.
     pub(super) fn walk_on(&mut self, mut walk: Walk, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         if self.learning.releases(walk.seat()) {
-            self.engine.learn_drain();
+            return self.cancel_walk(walk);
         }
         let visiting = Instant::now();
+        let mut units = Duration::ZERO;
         let visit = loop {
             match self.walk_unit(&walk) {
-                Ok(Unit::More { decoded, trained }) => {
+                Ok((Unit::More { decoded, trained }, took)) => {
+                    units += took;
                     walk.units += 1;
                     walk.decoded += u64::from(decoded);
                     walk.trained += u64::from(trained);
@@ -111,21 +111,25 @@ impl Driver<'_, '_> {
                         break Visit::Open;
                     }
                 }
-                Ok(Unit::Finished(finished)) => break ended(finished, walk.on),
+                Ok((Unit::Finished(finished), took)) => {
+                    units += took;
+                    break ended(finished);
+                }
                 // Her sequence could not be bound back, or the tier refused the unit: the reply ends where she is,
                 // so the context learns its next lesson. Were it left open (the tier says none was), the seat is
                 // quarantined with it.
                 Err(stuck) => {
                     let why: Arc<str> = stuck.to_string().into(); // cold: a walk that could not go on
-                    break match self.engine.learn_end_away() {
-                        Some(finished) => ended(finished, walk.on),
+                    break match self.engine.learn_cancel() {
+                        Some(finished) => ended(finished),
                         None => Visit::Ended(StepOutcome::Refused { why: Arc::clone(&why) }, Some(why)),
                     };
                 }
             }
         };
         let took = visiting.elapsed();
-        walk.compute += took;
+        walk.compute += units;
+        walk.moving += took.saturating_sub(units);
         walk.visits += 1;
         self.learning.optimized(took);
         match visit {
@@ -134,25 +138,36 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// The open walk run to its end now, drained: the engine is ending.
+    /// The open walk ended now: the engine is ending.
     pub(super) fn drain_walk(&mut self) {
         if let Some(walk) = self.learning.take_walk() {
-            self.engine.learn_drain();
-            self.walk_on(walk, &mut || true, false);
+            self.cancel_walk(walk);
         }
     }
 
-    fn walk_unit(&mut self, walk: &Walk) -> Result<Unit<Finished>, Stuck> {
-        match walk.on {
-            On::HerCache(hers) => self.switch_to(hers, Tenure::Resident)?,
-            On::ItsOwnStream => drop(self.bind_lesson_stream(walk.seat())?),
+    /// End `walk` where its stream is, without binding it: its seat is released, or the engine is ending.
+    fn cancel_walk(&mut self, walk: Walk) {
+        let cancelling = Instant::now();
+        let visit = match self.engine.learn_cancel() {
+            Some(finished) => ended(finished),
+            None => {
+                let why: Arc<str> = "the driver held a walk the tier had no reply for".into(); // cold: a cancelled walk
+                Visit::Ended(StepOutcome::Refused { why: Arc::clone(&why) }, Some(why))
+            }
+        };
+        self.learning.optimized(cancelling.elapsed());
+        if let Visit::Ended(outcome, quarantined) = visit {
+            self.end_walk(walk, outcome, quarantined);
         }
-        let (unit, _took) = self.engine.learn_unit()?;
-        Ok(unit)
+    }
+
+    fn walk_unit(&mut self, walk: &Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
+        drop(self.bind_lesson_stream(walk.seat())?);
+        Ok(self.engine.learn_unit()?)
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
-        let Walk { walker, step, on, learns_as, began, compute, visits, beside, units, decoded, trained } = walk;
+        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained } = walk;
         let quarantined = match self.engine.detach_shadow(learns_as) {
             Ok(()) => quarantined,
             Err(attached) => Some(attached.to_string().into()), // cold: a gene that would not come off
@@ -161,28 +176,27 @@ impl Driver<'_, '_> {
         if !matches!(outcome, StepOutcome::Unchanged) {
             self.end_lesson_stream(walker.seat);
         }
-        continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0, place = ?on,
+        continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0,
             units = units, visits = visits, beside = beside, decoded = decoded, trained = trained,
-            compute_ms = compute.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
+            compute_ms = compute.as_millis() as u64, moving_ms = moving.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
             "a lesson's walk ended: its units' own Core time apart from the time it was open");
         let seat = walker.seat;
         self.learning.seated_again(walker, quarantined.is_some());
         if let Some(why) = quarantined {
             say(Said::Seat { seat, state: SeatState::Quarantined { why } });
         }
-        say(Said::Walked { seat, step, walked: Walked { units, visits, beside, compute } });
+        say(Said::Walked { seat, step, walked: Walked { units, visits, beside, compute, moving } });
         say(Said::Step { seat, step, outcome });
     }
 }
 
-fn ended(finished: Finished, on: On) -> Visit {
+fn ended(finished: Finished) -> Visit {
     match finished {
-        // Ended while her sequence was out: nothing applied. The lesson's own stream ends with the walk; her own
-        // cache keeps rows past her served prefix that nobody restored, so there her seat is quarantined with them.
+        // Ended while its stream was out: nothing applied, and the lesson's stream ends with the walk. A graph that
+        // was mid-update leaves her shadow uncertain: the seat is quarantined with it.
         Finished::Away { uncertain, .. } => {
-            let why: Arc<str> = "her lesson's sequence could not be bound back: it ended there, nothing applied".into(); // cold: a walk that could not go on
-            let quarantined = (uncertain || matches!(on, On::HerCache(_))).then(|| Arc::clone(&why));
-            Visit::Ended(StepOutcome::Refused { why }, quarantined)
+            let why: Arc<str> = "her lesson ended while its stream was out: nothing applied".into(); // cold: a walk ended away
+            Visit::Ended(StepOutcome::Refused { why: Arc::clone(&why) }, uncertain.then_some(why))
         }
         Finished::Learned { steps, loss, .. } => Visit::Ended(StepOutcome::Learned { steps, loss }, None),
         Finished::Unchanged { .. } => Visit::Ended(StepOutcome::Unchanged, None),

@@ -115,14 +115,10 @@ pub trait Learns: Execute {
     /// Refused, the reply still open, when none is hers or she is not bound.
     fn learn_unit(&mut self, mind: MindId) -> Result<Unit<Self::Learned>, TierRefusal>;
 
-    /// Admit no further gradient to the open reply: its remaining units only restore her served tail, and what
-    /// committed stays committed. With none open, nothing.
-    fn learn_drain(&mut self);
-
-    /// End the open reply where its mind is, when she cannot be bound back for its next unit: saved out, it ends
-    /// there with nothing applied and nothing restored, and the context learns its next reply; still bound, it is
-    /// drained and restored. `None` when no reply is open.
-    fn learn_end_away(&mut self) -> Option<Self::Learned>;
+    /// End the open reply now, wherever its mind is: bound, no further gradient is admitted and her served tail is
+    /// restored, what committed staying committed; saved out, it ends there with nothing applied and nothing
+    /// restored. Either way the context learns its next reply. `None` when no reply is open.
+    fn learn_cancel(&mut self) -> Option<Self::Learned>;
 
     /// The mind whose reply is open here, if one is.
     fn learning(&self) -> Option<MindId>;
