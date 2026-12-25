@@ -5,7 +5,7 @@ mod synthesis;
 mod transcription;
 mod ambient;
 mod selftest;
-mod snapshots;
+mod cognitive_state;
 mod resources;
 
 #[async_trait]
@@ -65,8 +65,6 @@ impl ServiceModule for VoiceModule {
             "voice/poll-transcriptions" => self.cmd_poll_transcriptions(&p).await,
             "voice/ambient-remove" => self.cmd_ambient_remove(&p).await,
             "voice/set-cognitive-state" => self.cmd_set_cognitive_state(&p).await,
-            "voice/snapshot-room" => self.cmd_snapshot_room(&p).await,
-            "voice/snapshot-participant" => self.cmd_snapshot_participant(&p).await,
             "voice/resource-status" => self.cmd_resource_status(&p).await,
             "voice/resource-unload" => self.cmd_resource_unload(&p).await,
 

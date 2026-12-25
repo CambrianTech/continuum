@@ -7,8 +7,7 @@
 //!          voice/test-audio-generate,
 //!          voice/inject-audio, voice/ambient-add, voice/ambient-inject,
 //!          voice/ambient-remove, voice/poll-transcriptions,
-//!          voice/set-cognitive-state,
-//!          voice/snapshot-room, voice/snapshot-participant
+//!          voice/set-cognitive-state
 //!
 //! Priority: Realtime — voice operations are time-critical.
 
