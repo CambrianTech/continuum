@@ -20,11 +20,13 @@ pub(super) fn observe(turn: &super::Turn, from: Option<usize>) {
     match phase {
         Phase::Prefilling { pos } if from / MARK != pos / MARK => {
             let fresh = pos.saturating_sub(reused) as u64;
+            crate::inference::prefill_watch::note_progress(mind.0, fresh, prompt as u64);
             continuum_base::probe!(class = "core.prefill.progress", persona = %mind.0, fresh, ms, prompt = prompt as u64,
                 "a prefill crossed a mark: its fresh tokens and time so far");
         }
         Phase::Decoding { .. } => {
             let fresh = prompt.saturating_sub(reused) as u64;
+            crate::inference::prefill_watch::note_landed(mind.0);
             continuum_base::probe!(class = "core.prefill.done", persona = %mind.0, fresh, ms, prompt = prompt as u64,
                 "a prefill landed: its fresh tokens and time");
         }

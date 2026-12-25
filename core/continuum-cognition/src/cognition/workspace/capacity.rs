@@ -89,6 +89,15 @@ impl From<IrreducibleShortfall> for CapacityRefusal {
 impl CapacityRefusal {
     pub fn note_transition(&self, persona: Option<uuid::Uuid>, room: uuid::Uuid,
         phase: &'static str, reason: &'static str) -> bool {
+        if phase == "resumed" {
+            // Resumption clears custody whatever receipt this projection emits first (the dedup below guards
+            // only the probe row): a parked stall record must not outlive her loop running again — card
+            // 421fa7ee, whose window was judged "no place … parked" six minutes after she resumed and began
+            // prefilling. resume_input emits this transition; stop() unparks on its own for the stopped path.
+            if let Some(persona) = persona {
+                crate::cognition::resident_service::unpark(persona);
+            }
+        }
         let bit = if phase == "parked" { 1 } else { 2 };
         if self.receipt_state.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit != 0 {
             return false;
