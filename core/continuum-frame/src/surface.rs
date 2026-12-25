@@ -31,7 +31,8 @@ pub struct FrameId {
     pub seq: CaptureSeq,
 }
 
-/// How the producer says the surface must be turned to be upright. Applied in the fit pass, never by a copy.
+/// How the producer says the surface must be turned to be upright: CLOCKWISE by this much, as WebRTC's
+/// `VideoRotation` (R90: the stored left edge is the upright top). Applied in the fit pass, never by a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rotation {
     R0,

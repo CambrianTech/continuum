@@ -29,7 +29,7 @@ use continuum_frame::Pixels;
 use crate::resample::{Filter, Lattice, Taps};
 use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Sealed, Slot};
 
-mod frame; // where a frame's planes lie, and the samples a part covers
+pub(crate) mod frame; // where a frame's planes lie, and the samples a part covers
 pub mod planes; // luma and chroma made colour at the projector's size
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod proof; // the frames, shapes and engine results every device is checked against

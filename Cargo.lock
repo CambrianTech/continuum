@@ -3021,6 +3021,7 @@ dependencies = [
  "continuum-engine",
  "continuum-experience",
  "continuum-flow",
+ "continuum-frame",
  "continuum-gateway",
  "continuum-genome",
  "continuum-git",
@@ -3286,6 +3287,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-frame-block"
+version = "0.1.0"
+dependencies = [
+ "continuum-frame",
+ "continuum-host",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "continuum-gateway"
 version = "0.1.0"
 dependencies = [
@@ -3522,8 +3533,12 @@ dependencies = [
  "candle-core",
  "candle-transformers",
  "continuum-base",
+ "continuum-blocks",
  "continuum-bridge-protocol",
  "continuum-engine",
+ "continuum-frame",
+ "continuum-frame-block",
+ "continuum-host",
  "continuum-kernel",
  "crossbeam-channel",
  "dirs 5.0.1",
@@ -3609,6 +3624,7 @@ dependencies = [
  "continuum-engine",
  "continuum-experience",
  "continuum-flow",
+ "continuum-frame",
  "continuum-genome",
  "continuum-grounding",
  "continuum-hands",
@@ -7265,14 +7281,18 @@ dependencies = [
 name = "livekit-bridge"
 version = "0.1.0"
 dependencies = [
+ "continuum-base",
  "continuum-bridge-protocol",
+ "continuum-frame",
+ "continuum-frame-block",
+ "continuum-pass",
  "futures-util",
- "image",
  "livekit",
  "livekit-api",
  "parking_lot",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tracing",

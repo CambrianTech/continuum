@@ -6,8 +6,13 @@ use crate::resources::daemon::DaemonConfig;
 use crate::resources::governor::GovernorConfig;
 
 fn daemon(ram: u64, disk: u64) -> Arc<ResourceDaemon> {
+    board(ResourceKind::Ram, ram, disk)
+}
+
+/// A board with `bytes` on the memory axis `memory` and `disk` on the temp volume.
+fn board(memory: ResourceKind, bytes: u64, disk: u64) -> Arc<ResourceDaemon> {
     ResourceDaemon::start(
-        vec![Arc::new(MockCapacitySource::new(ResourceKind::Ram, ram)), Arc::new(MockCapacitySource::new(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), disk))],
+        vec![Arc::new(MockCapacitySource::new(memory, bytes)), Arc::new(MockCapacitySource::new(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), disk))],
         vec![],
         DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
     )
@@ -75,4 +80,62 @@ async fn room_is_read_on_the_refused_tier_never_on_free_disk() {
     let daemon = daemon(16 * 1024, 1 << 30);
     assert!(!room_for(&daemon, "genes", TierKind::Ram, 64 * 1024), "memory is short, however much disk is free");
     assert!(room_for(&daemon, "genes", TierKind::Ram, 8 * 1024), "room on the refused tier wakes it");
+}
+
+// what this catches: a mapping another process made (a camera's frame block) held by the core outside the one
+// ledger, admitted with no memory for it, or still charged after its last holder dropped. It is leased as memory
+// only (its drive bytes are its maker's), refused whole when memory has no room, and its lease goes with the region.
+#[tokio::test]
+async fn a_mapping_another_holder_made_is_charged_as_memory_and_refused_without_room() {
+    use continuum_blocks::{MappedRegion, RegionRefusal};
+    let daemon = daemon(64 * 1024, 1 << 20);
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let made = |name: &str, bytes: usize| match MappedRegion::create(&dir.path().join(name), bytes) {
+        Ok(made) => made,
+        Err(refused) => panic!("test: the maker's mapping: {refused}"),
+    };
+    let (_block, _large) = (made("block", 48 * 1024), made("large", 32 * 1024));
+    let open = |name: &str, bytes: usize| match MappedRegion::open(&dir.path().join(name), bytes) {
+        Ok(opened) => opened,
+        Err(refused) => panic!("test: opening the maker's file: {refused}"),
+    };
+    let Ok(held) = topology.opened(open("block", 48 * 1024)) else { panic!("test: memory has room") };
+    assert_eq!((held.tier(), held.len()), (TierKind::Ram, 48 * 1024));
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, disk)), (48 * 1024, 0), "memory only: the file is its maker's");
+    let refused = topology.opened(open("large", 32 * 1024));
+    assert!(matches!(refused, Err(RegionRefusal::NoRoom { bytes: 32768, tier: TierKind::Ram })), "16 KiB of memory left: not admitted");
+    assert_eq!(granted(&daemon, ResourceKind::Ram), 48 * 1024, "a refused mapping holds nothing");
+    drop(held);
+    assert_eq!(granted(&daemon, ResourceKind::Ram), 0, "the lease went with the region");
+}
+
+// what this catches: device memory an adapter allocates itself (a discrete device's upload of a frame, a
+// submission's workspace) held outside the one ledger, admitted with no room, released while a holder still
+// reads it, or one generation's release taking another's claim. A hold is a lease on the node's memory axis and
+// on nothing else (no scratch, no host bytes); refused whole when the axis is short; a shared hold goes back
+// with its LAST holder; two uploads are two claims, each released by its own drop.
+#[tokio::test]
+async fn memory_a_device_allocates_is_a_claim_released_by_its_last_holder() {
+    use continuum_blocks::RegionRefusal;
+    let daemon = board(ResourceKind::Vram, 64 * 1024, 1 << 20);
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Vram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let Ok(upload) = topology.held(40 * 1024) else { panic!("test: the device axis has room") };
+    assert_eq!((upload.tier(), upload.bytes()), (TierKind::Vram, 40 * 1024));
+    assert_eq!((granted(&daemon, ResourceKind::Vram), granted(&daemon, disk)), (40 * 1024, 0), "device memory only: no backing on a drive");
+    assert!(matches!(topology.held(32 * 1024), Err(RegionRefusal::NoRoom { bytes: 32768, tier: TierKind::Vram })), "24 KiB left: refused before anything is allocated");
+    assert!(matches!(topology.held(0), Err(RegionRefusal::Empty)));
+    assert_eq!(granted(&daemon, ResourceKind::Vram), 40 * 1024, "a refused hold holds nothing");
+    let (first, second) = (Arc::new(upload), topology.held(16 * 1024));
+    let Ok(newer) = second else { panic!("test: the next generation's upload fits beside the first") };
+    let reader = Arc::clone(&first);
+    drop(first);
+    assert_eq!(granted(&daemon, ResourceKind::Vram), 56 * 1024, "a submission still reads the upload: its claim stays");
+    drop(newer);
+    assert_eq!(granted(&daemon, ResourceKind::Vram), 40 * 1024, "the newer generation's release took only its own claim");
+    drop(reader);
+    assert_eq!(granted(&daemon, ResourceKind::Vram), 0, "the last holder gone: the claim went with it");
 }

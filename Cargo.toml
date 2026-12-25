@@ -41,6 +41,7 @@ members = [
     "core/continuum-contest",
     "core/continuum-frame",
     "core/continuum-host",
+    "core/continuum-frame-block",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
@@ -121,6 +122,7 @@ continuum-base = { path = "core/continuum-base" }
 continuum-bridge-protocol = { path = "core/livekit-protocol" }
 continuum-contest = { path = "core/continuum-contest" }
 continuum-frame = { path = "core/continuum-frame" }
+continuum-frame-block = { path = "core/continuum-frame-block" }
 continuum-host = { path = "core/continuum-host" }
 continuum-orm-derive = { path = "core/continuum-orm-derive" }
 continuum-persona-engine = { path = "core/continuum-persona-engine" }

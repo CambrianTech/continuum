@@ -81,9 +81,11 @@ impl TurnBlocks {
     /// The runtime for `model`'s spans. Token ids are host bytes the CPU reads into each batch, so their forms live on
     /// host memory (`Ram`) whatever the device; a region the board cannot keep in memory goes to the flash scratch.
     pub fn of(model: Arc<Model>) -> Result<Self, TurnBlockRefused> {
-        let daemon = continuum_kernel::resources::ResourceDaemon::global().ok_or(TurnBlockRefused::NoBoard)?;
-        let flash = continuum_kernel::resources::topology::scratches().map_err(TurnBlockRefused::Flash)?;
-        let topology = continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash);
+        use continuum_kernel::resources::topology::{NoNode, Topology};
+        let topology = Topology::node(continuum_blocks::TierKind::Ram).map_err(|no| match no {
+            NoNode::Board => TurnBlockRefused::NoBoard,
+            NoNode::Flash(why) => TurnBlockRefused::Flash(why),
+        })?;
         Self::with(model, Arc::new(topology))
     }
 

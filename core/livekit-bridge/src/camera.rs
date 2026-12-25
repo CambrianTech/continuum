@@ -1,0 +1,482 @@
+//! One producer per subscribed camera. Open, frame headers and close share a
+//! FIFO so that a resize cannot overtake the last header of an older binding.
+mod cadence;
+mod luma;
+use crate::frame_probe::FrameProbe;
+use continuum_bridge_protocol::{BridgeEvent, MappedBlock, MediaKind};
+use continuum_frame::{
+    CaptureSeq, CaptureTime, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated,
+    Yuv,
+};
+use continuum_frame_block::{header, slot_bytes, NewBlock, Plane, Release, Shot, Skipped, Writer};
+use futures_util::StreamExt;
+use livekit::{
+    prelude::RemoteVideoTrack,
+    webrtc::{
+        video_frame::{VideoBuffer, VideoRotation},
+        video_stream::native::NativeVideoStream,
+    },
+};
+use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    io,
+    num::NonZeroU32,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::mpsc;
+use tracing::warn;
+
+use crate::publication::Outbound;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Form {
+    Full,
+    Luma,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct MappingKey {
+    channel: u16,
+    generation: Generation,
+    form: Form,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Cameras {
+    workers: Arc<Mutex<HashMap<u16, mpsc::UnboundedSender<Feedback>>>>,
+    pending: Arc<Mutex<HashMap<MappingKey, tempfile::TempDir>>>,
+}
+enum Feedback {
+    Released(Release),
+    Refused(Generation, Form),
+}
+
+impl Cameras {
+    // A track can disappear before core even sees Open. Keep the name alive
+    // independently of its writer until that particular mapping is resolved.
+    pub fn mapped(&self, form: Form, channel: u16, payload: &[u8]) {
+        let answer = match header::parse_mapped(channel, payload) {
+            Ok(answer) => answer,
+            Err(e) => {
+                warn!(channel, "invalid camera acknowledgement: {e}");
+                return;
+            }
+        };
+        let dir = self.pending.lock().remove(&MappingKey {
+            channel,
+            generation: answer.generation,
+            form,
+        });
+        let Some(dir) = dir else { return };
+        if !answer.mapped {
+            warn!(
+                channel,
+                generation = answer.generation.0,
+                "camera mapping refused"
+            );
+            if let Some(tx) = self.workers.lock().get(&channel) {
+                let _ = tx.send(Feedback::Refused(answer.generation, form));
+            }
+        }
+        if let Err(e) = dir.close() {
+            warn!(channel, "retiring camera name: {e}")
+        }
+    }
+
+    pub fn release(&self, channel: u16, payload: &[u8]) {
+        match header::parse_release(channel, payload) {
+            Ok(r) => {
+                if let Some(tx) = self.workers.lock().get(&channel) {
+                    let _ = tx.send(Feedback::Released(r));
+                }
+            }
+            Err(e) => warn!(channel, "invalid camera release: {e}"),
+        }
+    }
+}
+
+pub(crate) struct Track {
+    pub call_id: String,
+    pub speaker_id: String,
+    pub speaker_name: String,
+    pub track_sid: String,
+}
+
+#[derive(PartialEq)]
+struct Layout {
+    width: u32,
+    height: u32,
+    rotation: Rotation,
+    pixels: Pixels,
+    strides: [u32; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    full: bool,
+    luma: bool,
+}
+
+struct Camera {
+    channel: u16,
+    track: Track,
+    tx: crate::publication::Channel,
+    routes: Cameras,
+    luma: Option<luma::Ring>,
+    block: Option<(Layout, Writer)>,
+    dir: std::path::PathBuf,
+    probe: FrameProbe,
+}
+impl Drop for Camera {
+    fn drop(&mut self) {
+        self.routes.workers.lock().remove(&self.channel);
+        self.retire();
+    }
+}
+
+impl Camera {
+    fn feedback(&mut self, reply: Feedback) {
+        let Some((_, w)) = &mut self.block else {
+            return;
+        };
+        match reply {
+            Feedback::Released(r) => {
+                w.release(r);
+            }
+            Feedback::Refused(g, form) if g == w.generation() => match form {
+                Form::Full => self.retire(),
+                Form::Luma => self.luma = None,
+            },
+            Feedback::Refused(..) => {}
+        }
+    }
+    fn retire(&mut self) {
+        self.luma = None;
+        if let Some((_, w)) = self.block.take() {
+            tracing::info!(channel=self.channel,counts=?w.counts(),window=?self.probe,"camera block retired");
+            drop(w);
+        }
+    }
+    fn send(&self, item: Outbound) -> io::Result<()> {
+        self.tx.send(item)
+    }
+    fn bind(&mut self, layout: Layout, shot: &Shot<'_>) -> io::Result<()> {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs();
+        let epoch = u32::try_from(now).map_err(io::Error::other)?;
+        let last = LAST
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_add(1).map(|v| v.max(epoch))
+            })
+            .map_err(|_| io::Error::other("camera generation exhausted"))?;
+        let generation = (last + 1).max(epoch);
+        // One head, one held by inference, one writable.
+        let name = tempfile::tempdir_in(&self.dir)?;
+        let w = Writer::create(NewBlock {
+            path: name.path().join(generation.to_string()),
+            source: SourceId(self.channel.into()),
+            generation: Generation(generation),
+            slots: 3,
+            slot_len: slot_bytes(
+                shot.pixels,
+                shot.size,
+                &layout.strides[..shot.pixels.planes()],
+            )
+            .ok_or_else(|| io::Error::other("camera layout overflow"))?,
+        })?;
+        let path = w
+            .path()
+            .to_str()
+            .ok_or_else(|| io::Error::other("camera path is not UTF-8"))?
+            .to_owned();
+        let open = BridgeEvent::MediaChannelOpened {
+            channel: self.channel,
+            kind: MediaKind::VideoBlock,
+            call_id: self.track.call_id.clone(),
+            speaker_id: self.track.speaker_id.clone(),
+            speaker_name: self.track.speaker_name.clone(),
+            track_sid: self.track.track_sid.clone(),
+            block: Some(MappedBlock {
+                path,
+                len: w.mapped_len(),
+                generation,
+            }),
+        };
+        self.announce(Form::Full, w.generation(), name, open)?;
+        self.retire();
+        self.block = Some((layout, w));
+        Ok(())
+    }
+
+    fn announce(
+        &self,
+        form: Form,
+        generation: Generation,
+        name: tempfile::TempDir,
+        open: BridgeEvent,
+    ) -> io::Result<()> {
+        let control = Outbound::control(open)?;
+        let key = MappingKey {
+            channel: self.channel,
+            generation,
+            form,
+        };
+        self.routes.pending.lock().insert(key, name);
+        if let Err(e) = self.send(control) {
+            self.routes.pending.lock().remove(&key);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn capture(
+        &mut self,
+        buffer: &dyn VideoBuffer,
+        seq: CaptureSeq,
+        at: i64,
+        rotation: VideoRotation,
+        sample: Sample,
+    ) -> io::Result<()> {
+        let captured_at = CaptureTime(at.try_into().map_err(io::Error::other)?);
+        let dim = |v| NonZeroU32::new(v).ok_or_else(|| io::Error::other("empty camera frame"));
+        let size = (dim(buffer.width())?, dim(buffer.height())?);
+        let rotation = match rotation {
+            VideoRotation::VideoRotation0 => Rotation::R0,
+            VideoRotation::VideoRotation90 => Rotation::R90,
+            VideoRotation::VideoRotation180 => Rotation::R180,
+            VideoRotation::VideoRotation270 => Rotation::R270,
+        };
+        let colour = Yuv {
+            matrix: Matrix::Bt601,
+            range: Range::Limited,
+            siting: Siting::Left,
+            stated: Stated::CodecDefault,
+        };
+
+        let mut deliver = |size, pixels, planes: &[Plane<'_>], read| {
+            self.publish(
+                Shot {
+                    seq,
+                    captured_at,
+                    size,
+                    rotation,
+                    pixels,
+                    planes,
+                },
+                sample,
+                read,
+            )
+        };
+        if let Some(n) = buffer.as_nv12() {
+            let (y, uv) = n.data();
+            let (sy, suv) = n.strides();
+            return deliver(
+                size,
+                Pixels::Nv12(colour),
+                &[
+                    Plane {
+                        bytes: y,
+                        stride: sy,
+                    },
+                    Plane {
+                        bytes: uv,
+                        stride: suv,
+                    },
+                ],
+                Duration::ZERO,
+            );
+        }
+        if let Some(i) = buffer.as_i420() {
+            let (y, u, v) = i.data();
+            let (sy, su, sv) = i.strides();
+            return deliver(
+                size,
+                Pixels::I420(colour),
+                &[
+                    Plane {
+                        bytes: y,
+                        stride: sy,
+                    },
+                    Plane {
+                        bytes: u,
+                        stride: su,
+                    },
+                    Plane {
+                        bytes: v,
+                        stride: sv,
+                    },
+                ],
+                Duration::ZERO,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        if buffer.as_native().is_some() {
+            let start = Instant::now();
+            return crate::mac_planes::planes(buffer, |p| {
+                let size = (dim(p.size.0)?, dim(p.size.1)?);
+                let planes = [
+                    Plane {
+                        bytes: p.y,
+                        stride: u32::try_from(p.y_stride).map_err(io::Error::other)?,
+                    },
+                    Plane {
+                        bytes: p.cbcr,
+                        stride: u32::try_from(p.cbcr_stride).map_err(io::Error::other)?,
+                    },
+                ];
+                deliver(size, Pixels::Nv12(p.yuv), &planes, start.elapsed())
+            })
+            .map_err(io::Error::other)?;
+        }
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("camera layout {:?}", buffer.buffer_type()),
+        ))
+    }
+
+    fn publish(&mut self, shot: Shot<'_>, sample: Sample, read: Duration) -> io::Result<()> {
+        let mut strides = [0; 3];
+        for (stride, plane) in strides.iter_mut().zip(shot.planes) {
+            *stride = plane.stride;
+        }
+        let layout = Layout {
+            width: shot.size.0.get(),
+            height: shot.size.1.get(),
+            rotation: shot.rotation,
+            pixels: shot.pixels,
+            strides,
+        };
+        if !self
+            .block
+            .as_ref()
+            .is_some_and(|(prior, _)| prior == &layout)
+        {
+            self.bind(layout, &shot)?;
+            if sample.luma {
+                if let Err(e) = self.open_luma() {
+                    if e.kind() == io::ErrorKind::BrokenPipe {
+                        return Err(e);
+                    }
+                    warn!(channel = self.channel, "camera luma mapping: {e}");
+                }
+            }
+        }
+        let full_frame = sample.full && self.write_full(&shot, read)?;
+        if sample.luma {
+            self.reduce_into_ring(
+                continuum_frame::LumaEntry {
+                    seq: shot.seq,
+                    captured_at: shot.captured_at,
+                    full_frame,
+                },
+                |plan, slot| {
+                    continuum_pass::luma::reduce(plan, shot.planes[0].bytes, slot.luma())
+                        .map_err(io::Error::other)
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn write_full(&mut self, shot: &Shot<'_>, read: Duration) -> io::Result<bool> {
+        let (_, writer) = self
+            .block
+            .as_mut()
+            .ok_or_else(|| io::Error::other("camera unbound"))?;
+        let start = Instant::now();
+        let frame = writer.write(shot);
+        let elapsed = start.elapsed();
+        match frame {
+            Ok(frame) => {
+                let mut payload = Vec::new();
+                header::encode_frame_into(&mut payload, &frame);
+                self.send(Outbound::Payload(
+                    MediaKind::VideoBlock,
+                    self.channel,
+                    payload,
+                ))?;
+                self.probe.sampled(self.channel, true, elapsed, read);
+                Ok(true)
+            }
+            Err(Skipped::Held) => {
+                self.probe.sampled(self.channel, false, elapsed, read);
+                Ok(false)
+            }
+            Err(e) => Err(io::Error::other(e)),
+        }
+    }
+}
+
+pub(crate) async fn forward(
+    routes: Cameras,
+    channel: u16,
+    video: RemoteVideoTrack,
+    tx: mpsc::UnboundedSender<Outbound>,
+    track: Track,
+) {
+    let dir = continuum_base::home::continuum_home()
+        .map_err(io::Error::other)
+        .and_then(|home| {
+            let root = home.join("sockets/frames");
+            std::fs::create_dir_all(&root)?;
+            Ok(root)
+        });
+    let dir = match dir {
+        Ok(d) => d,
+        Err(e) => {
+            warn!(channel, "camera storage: {e}");
+            return;
+        }
+    };
+    let (release, mut released) = mpsc::unbounded_channel();
+    match routes.workers.lock().entry(channel) {
+        std::collections::hash_map::Entry::Vacant(v) => {
+            v.insert(release);
+        }
+        _ => {
+            warn!(channel, "camera channel already bound");
+            return;
+        }
+    }
+    let mut camera = Camera {
+        channel,
+        track,
+        tx: crate::publication::Channel::new(channel, tx),
+        routes,
+        luma: None,
+        block: None,
+        dir,
+        probe: FrameProbe::default(),
+    };
+    let mut video = std::pin::pin!(NativeVideoStream::new(video.rtc_track()));
+    let mut full = cadence::Cadence::new(Duration::from_secs(1));
+    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(luma::HZ));
+    let mut seq = 0;
+    loop {
+        tokio::select! {
+            Some(reply)=released.recv()=>camera.feedback(reply),
+            frame=video.next()=>{
+                let Some(frame)=frame else{break};
+                seq+=1;
+                camera.probe.arrived(frame.buffer.buffer_type());
+                let now = Instant::now();
+                if !peripheral.due(now) {continue}
+                let full = full.due(now);
+                if let Err(e)=camera.capture(frame.buffer.as_ref(),CaptureSeq(seq),frame.timestamp_us,frame.rotation, Sample {full, luma:true}){
+                    warn!(channel,"camera capture: {e}");
+                    if e.kind()==io::ErrorKind::BrokenPipe {break}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,4 +13,15 @@ impl Regions for Pages {
         };
         Region::host(self.0, bytes.next_multiple_of(page), page)
     }
+
+    fn opened(&self, mapping: crate::MappedRegion) -> Result<Region, RegionRefusal> {
+        Ok(Region::opened(self.0, mapping))
+    }
+
+    fn held(&self, bytes: usize) -> Result<crate::Hold, RegionRefusal> {
+        match bytes {
+            0 => Err(RegionRefusal::Empty),
+            bytes => Ok(crate::Hold::of(self.0, bytes, ())),
+        }
+    }
 }

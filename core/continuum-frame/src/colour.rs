@@ -28,13 +28,17 @@ pub enum Range {
 }
 
 /// Where a half-size chroma sample sits against the luma samples it covers.
+///
+/// In luma coordinates where luma pixel `i` spans `[i, i + 1)`, chroma sample `(j, k)` covers luma columns
+/// `2j, 2j + 1` and rows `2k, 2k + 1`, and sits at the point given on each variant. A fit pass samples chroma at
+/// that point; reading every layout as [`Siting::Center`] shifts colour by up to half a luma pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Siting {
-    /// Between the two columns and the two rows.
+    /// Between the two columns and the two rows: `(2j + 1, 2k + 1)`. JPEG and MPEG-1.
     Center,
-    /// On the left column, between the two rows.
+    /// On the left column's centre, between the two rows: `(2j + 0.5, 2k + 1)`. MPEG-2, H.264 and H.265 by default.
     Left,
-    /// On the top-left luma sample.
+    /// On the top-left luma sample's centre: `(2j + 0.5, 2k + 0.5)`. BT.2020 and HDR video.
     TopLeft,
 }
 

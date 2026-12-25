@@ -219,6 +219,7 @@ type AgentKey = (String, String);
 
 /// Manages all LiveKit agents and STT listeners.
 pub struct AgentManager {
+    pub(crate) cameras: crate::camera::Cameras,
     agents: RwLock<HashMap<AgentKey, Arc<Agent>>>,
     listeners: RwLock<HashMap<String, Arc<Room>>>,
     livekit_url: String,
@@ -226,7 +227,7 @@ pub struct AgentManager {
     audio_tx: mpsc::UnboundedSender<EventWithPayload>,
     /// Channel to send continuous MEDIA frames back to core (binary plane —
     /// identity bound once via MediaChannelOpened, then [magic][kind][ch]+payload).
-    media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
+    media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
 }
 
 /// Bridge-assigned inbound channel ids (its own send-direction namespace).
@@ -236,9 +237,10 @@ impl AgentManager {
     pub fn new(
         livekit_url: String,
         audio_tx: mpsc::UnboundedSender<EventWithPayload>,
-        media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
+        media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
     ) -> Self {
         Self {
+            cameras: Default::default(),
             agents: RwLock::new(HashMap::new()),
             listeners: RwLock::new(HashMap::new()),
             livekit_url,
@@ -379,10 +381,12 @@ impl AgentManager {
 
         let audio_tx = self.audio_tx.clone();
         let media_plane_tx = self.media_tx.clone();
+        let cameras = self.cameras.clone();
         let call_id_owned = call_id.to_string();
 
         // Spawn event handler — subscribes to audio tracks and forwards PCM to core
         tokio::spawn(async move {
+            let mut subscriptions = crate::publication::Subscriptions::default();
             while let Some(event) = room_events.recv().await {
                 match event {
                     RoomEvent::TrackSubscribed {
@@ -413,7 +417,6 @@ impl AgentManager {
                                     &speaker_id[..8.min(speaker_id.len())]
                                 );
 
-                                let tx = audio_tx.clone();
                                 let mtx = media_plane_tx.clone();
                                 let cid = call_id_owned.clone();
                                 let sid = speaker_id.clone();
@@ -422,17 +425,9 @@ impl AgentManager {
 
                                 // Spawn audio stream forwarder — reads LiveKit audio
                                 // and sends raw PCM to core for VAD/STT processing
-                                tokio::spawn(async move {
-                                    forward_audio_to_core(
-                                        audio_track,
-                                        tx,
-                                        mtx,
-                                        cid,
-                                        sid,
-                                        sname,
-                                        tsid,
-                                    )
-                                    .await;
+                                subscriptions.start(track_sid.clone(), async move {
+                                    forward_audio_to_core(audio_track, mtx, cid, sid, sname, tsid)
+                                        .await;
                                 });
                             }
                             RemoteTrack::Video(video_track) => {
@@ -453,27 +448,34 @@ impl AgentManager {
                                     &speaker_id[..8.min(speaker_id.len())]
                                 );
 
-                                let tx = audio_tx.clone();
                                 let mtx = media_plane_tx.clone();
                                 let cid = call_id_owned.clone();
                                 let sid = speaker_id.clone();
                                 let sname = speaker_name.clone();
 
                                 let track_sid: String = publication.sid().into();
-                                tokio::spawn(async move {
-                                    forward_video_to_core(
+                                let cameras = cameras.clone();
+                                subscriptions.start(track_sid.clone(), async move {
+                                    crate::camera::forward(
+                                        cameras,
+                                        NEXT_IN_CHANNEL
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                                         video_track,
-                                        tx,
                                         mtx,
-                                        cid,
-                                        sid,
-                                        sname,
-                                        track_sid,
+                                        crate::camera::Track {
+                                            call_id: cid,
+                                            speaker_id: sid,
+                                            speaker_name: sname,
+                                            track_sid,
+                                        },
                                     )
                                     .await;
                                 });
                             }
                         }
+                    }
+                    RoomEvent::TrackUnsubscribed { publication, .. } => {
+                        subscriptions.stop(publication.sid().into());
                     }
                     RoomEvent::ParticipantConnected(p) => {
                         let meta = ParticipantMetadata::from_json(&p.metadata());
@@ -543,8 +545,7 @@ impl AgentManager {
 /// Core handles VAD/STT — bridge just transports bytes.
 async fn forward_audio_to_core(
     audio_track: RemoteAudioTrack,
-    tx: mpsc::UnboundedSender<EventWithPayload>,
-    media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
+    media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
     call_id: String,
     speaker_id: String,
     speaker_name: String,
@@ -564,17 +565,22 @@ async fn forward_audio_to_core(
     // DOUBLE parse in core — 50×/sec/speaker. Identity now binds once; every
     // frame after is [magic][kind][channel] + raw PCM.
     let channel = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _ = tx.send(EventWithPayload {
-        event: continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
-            channel,
-            kind: continuum_bridge_protocol::MediaKind::AudioPcm,
-            call_id,
-            speaker_id,
-            speaker_name: speaker_name.clone(),
-            track_sid,
-        },
-        binary: None,
-    });
+    let media_tx = crate::publication::Channel::new(channel, media_tx);
+    let open = continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
+        channel,
+        kind: continuum_bridge_protocol::MediaKind::AudioPcm,
+        block: None,
+        call_id,
+        speaker_id,
+        speaker_name: speaker_name.clone(),
+        track_sid,
+    };
+    if let Err(e) =
+        crate::publication::Outbound::control(open).and_then(|event| media_tx.send(event))
+    {
+        warn!("audio open failed: {e}");
+        return;
+    }
 
     let mut frame_count: u64 = 0;
     while let Some(frame) = stream.next().await {
@@ -598,7 +604,7 @@ async fn forward_audio_to_core(
         }
 
         if media_tx
-            .send((
+            .send(crate::publication::Outbound::Payload(
                 continuum_bridge_protocol::MediaKind::AudioPcm,
                 channel,
                 pcm_bytes,
@@ -611,178 +617,6 @@ async fn forward_audio_to_core(
     }
 
     info!("🎤 Audio stream ended for '{}'", speaker_name);
-}
-
-// =============================================================================
-// Video stream forwarder — LiveKit → core (JPEG snapshots)
-// =============================================================================
-
-/// Capture video frames from a LiveKit participant, convert to JPEG,
-/// and forward to core for vision processing.
-/// Rate-limited to 1 fps — AI vision doesn't need every frame.
-#[allow(clippy::too_many_arguments)]
-async fn forward_video_to_core(
-    video_track: RemoteVideoTrack,
-    tx: mpsc::UnboundedSender<EventWithPayload>,
-    media_tx: mpsc::UnboundedSender<(continuum_bridge_protocol::MediaKind, u16, Vec<u8>)>,
-    call_id: String,
-    speaker_id: String,
-    speaker_name: String,
-    track_sid: String,
-) {
-    use futures_util::StreamExt;
-    use livekit::webrtc::video_stream::native::NativeVideoStream;
-
-    let video_stream = NativeVideoStream::new(video_track.rtc_track());
-    let mut pinned_stream = std::pin::pin!(video_stream);
-
-    // BIND ONCE, THEN STREAM (binary plane — same concept as audio): identity
-    // rides one MediaChannelOpened; every sampled JPEG after is
-    // [magic][kind][channel][w][h] + bytes. Vision cognition samples at 1fps —
-    // 30fps HD into a mind that perceives once a second is pure waste.
-    let channel = NEXT_IN_CHANNEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _ = tx.send(EventWithPayload {
-        event: continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
-            channel,
-            kind: continuum_bridge_protocol::MediaKind::VideoJpeg,
-            call_id: call_id.clone(),
-            speaker_id: speaker_id.clone(),
-            speaker_name: speaker_name.clone(),
-            track_sid,
-        },
-        binary: None,
-    });
-
-    // End the binding on cancellation as well as normal stream completion.
-    struct OpenVideo(mpsc::UnboundedSender<EventWithPayload>, u16);
-    impl Drop for OpenVideo {
-        fn drop(&mut self) {
-            let _ = self.0.send(EventWithPayload {
-                event: continuum_bridge_protocol::BridgeEvent::MediaChannelClosed {
-                    channel: self.1,
-                },
-                binary: None,
-            });
-        }
-    }
-    let _publication = OpenVideo(tx, channel);
-    let min_interval = std::time::Duration::from_secs(1); // 1 fps
-    let mut last_capture = std::time::Instant::now() - min_interval;
-    let mut frame_count: u64 = 0;
-    let probe = Arc::new(crate::frame_probe::FrameProbe::default());
-
-    loop {
-        let frame = match pinned_stream.next().await {
-            Some(f) => f,
-            None => break,
-        };
-
-        frame_count += 1;
-        probe.arrived(frame.buffer.buffer_type());
-
-        // Rate limit
-        if last_capture.elapsed() < min_interval {
-            continue;
-        }
-
-        let width = frame.buffer.width();
-        let height = frame.buffer.height();
-        if width == 0 || height == 0 {
-            continue;
-        }
-
-        // Convert I420 → RGBA on blocking thread
-        let mtx_clone = media_tx.clone();
-
-        let started = std::time::Instant::now();
-        let i420_data = frame.buffer.to_i420();
-        let to_i420 = started.elapsed();
-        let (data_y, data_u, data_v) = i420_data.data();
-        let strides = i420_data.strides();
-
-        // Copy the plane data for spawn_blocking
-        let y_plane = data_y.to_vec();
-        let u_plane = data_u.to_vec();
-        let v_plane = data_v.to_vec();
-        let plane_copy = started.elapsed() - to_i420;
-        let plane_bytes = y_plane.len() + u_plane.len() + v_plane.len();
-        let probe = probe.clone();
-        let stride_y = strides.0 as usize;
-        let stride_u = strides.1 as usize;
-        let stride_v = strides.2 as usize;
-
-        tokio::task::spawn_blocking(move || {
-            let w = width as usize;
-            let h = height as usize;
-
-            let started = std::time::Instant::now();
-            // I420 → RGB, written straight into the image JPEG encodes (JPEG has no alpha).
-            let mut rgb_img = image::RgbImage::new(width, height);
-            for y in 0..h {
-                for x in 0..w {
-                    let y_val = y_plane[y * stride_y + x] as f32;
-                    let u_val = u_plane[(y / 2) * stride_u + (x / 2)] as f32 - 128.0;
-                    let v_val = v_plane[(y / 2) * stride_v + (x / 2)] as f32 - 128.0;
-
-                    let r = (y_val + 1.402 * v_val).clamp(0.0, 255.0) as u8;
-                    let g = (y_val - 0.344 * u_val - 0.714 * v_val).clamp(0.0, 255.0) as u8;
-                    let b = (y_val + 1.772 * u_val).clamp(0.0, 255.0) as u8;
-
-                    rgb_img.put_pixel(x as u32, y as u32, image::Rgb([r, g, b]));
-                }
-            }
-
-            let convert = started.elapsed();
-            let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-            rgb_img
-                .write_to(&mut jpeg_buf, image::ImageFormat::Jpeg)
-                .ok();
-            let jpeg = jpeg_buf.into_inner();
-            probe.sampled(
-                channel,
-                crate::frame_probe::Sampled {
-                    width,
-                    height,
-                    to_i420,
-                    plane_copy,
-                    convert,
-                    encode: started.elapsed() - convert,
-                    plane_bytes: plane_bytes as u64,
-                    jpeg_bytes: jpeg.len() as u64,
-                },
-            );
-
-            if jpeg.is_empty() {
-                return;
-            }
-
-            // Binary plane: [w][h] + jpeg on the bound channel — no JSON,
-            // no identity strings, no core-side double parse.
-            let mut payload = Vec::new();
-            continuum_bridge_protocol::encode_video_payload_into(
-                &mut payload,
-                width as u16,
-                height as u16,
-                &jpeg,
-            );
-            let _ = mtx_clone.send((
-                continuum_bridge_protocol::MediaKind::VideoJpeg,
-                channel,
-                payload,
-            ));
-        });
-
-        last_capture = std::time::Instant::now();
-
-        if frame_count == 1 {
-            info!(
-                "👁 First video frame from '{}': {}x{}",
-                speaker_name, width, height
-            );
-        }
-    }
-
-    info!("👁 Video stream ended for '{}'", speaker_name);
 }
 
 // =============================================================================

@@ -71,6 +71,8 @@ image = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+continuum-live = { workspace = true, features = ["test-fixtures"] }
+continuum-frame = { workspace = true }
 continuum-academy = { workspace = true, features = ["test-fixtures"] }
 continuum-hands = { workspace = true, features = ["test-fixtures"] }  # the in-memory PR host work/submit's tests ensure PRs through
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)

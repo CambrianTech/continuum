@@ -62,20 +62,12 @@ impl Framed {
     /// surface, never less than one pixel, so a part made from pixel counts over the upright size is exactly
     /// those pixels; they are then found where the turn stores them.
     pub(super) fn covered(&self) -> Covered {
-        let edges = self.part.edges();
-        // an edge is 0 to 1 (`Region::new`), so each product is 0 to the extent
-        let at = |edge: f32, extent: NonZeroU32| (f64::from(edge) * f64::from(extent.get())).round() as u32;
-        let span = |low: f32, high: f32, extent: NonZeroU32| {
-            let from = at(low, extent).min(extent.get() - 1);
-            let until = at(high, extent).max(from + 1);
-            (from, NonZeroU32::MIN.saturating_add(until - from - 1))
-        };
         let (stored_wide, stored_tall) = self.size;
         let (wide, tall) = match self.rotation {
             Rotation::R0 | Rotation::R180 => (stored_wide, stored_tall),
             Rotation::R90 | Rotation::R270 => (stored_tall, stored_wide),
         };
-        let ((left, width), (top, height)) = (span(edges.left, edges.right, wide), span(edges.top, edges.bottom, tall));
+        let continuum_frame::PixelCrop { left, top, width, height } = self.part.pixels((wide, tall));
         // a span ends inside its extent, so what lies past it is not negative
         let past = |extent: NonZeroU32, from: u32, length: NonZeroU32| extent.get() - from - length.get();
         match self.rotation {
@@ -133,14 +125,14 @@ impl Reads {
 /// One axis of a plane as a pass reads it: the part among its samples as the upright picture sees them, and
 /// whether its bytes lie in the other order (so its taps are made for the picture, then reversed).
 #[derive(Clone, Copy)]
-pub(super) struct Reading {
+pub(crate) struct Reading {
     pub lattice: Lattice,
     pub backwards: bool,
 }
 
 /// A plane's stored axes as the two passes read them: the axis the across pass resamples, then the one the down
 /// pass does. A quarter turn swaps them, and an axis the turn reverses is seen flipped and read backwards.
-pub(super) fn upright(turn: Rotation, across: Lattice, down: Lattice) -> (Reading, Reading) {
+pub(crate) fn upright(turn: Rotation, across: Lattice, down: Lattice) -> (Reading, Reading) {
     let (as_stored, reversed) = (|lattice| Reading { lattice, backwards: false }, |lattice: Lattice| Reading { lattice: lattice.flipped(), backwards: true });
     match turn {
         Rotation::R0 => (as_stored(across), as_stored(down)),

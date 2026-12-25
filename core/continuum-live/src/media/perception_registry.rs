@@ -84,6 +84,23 @@ impl PerceptionRegistry {
         self.buffers.lock().remove(persona_id);
     }
 
+    /// Hand `viewer` the planes of `frame`: a clone of the hold its perception buffer has, to keep until the
+    /// viewer's last reader of them completes. The frame was put in this viewer's buffer only because the
+    /// viewer was in its call's audience when it was captured; that is checked AGAIN here, now, so a viewer
+    /// who has since left is refused the pixels however it came by the id. Takes two short locks and reads
+    /// no file or socket.
+    pub fn acquire(&self, viewer: Uuid, room: Uuid, view: &super::Observation) -> Result<super::frame_block::Lease, Refused> {
+        let buffer = self.get(&viewer).ok_or(Refused::NoSuchViewer)?;
+        if view.source().room != room {
+            return Err(Refused::WrongRoom);
+        }
+        let lease = buffer.head_planes(view).ok_or(Refused::NotHeld)?;
+        if !in_audience(view.source().call, viewer).ok_or(Refused::NoAudience)? {
+            return Err(Refused::NotInAudience);
+        }
+        Ok(lease)
+    }
+
     /// Total RAM held across every persona's perception rings — the perception subsystem's
     /// footprint reported to the resource governor (see `modules::perception_consumer`).
     pub fn total_resident_bytes(&self) -> u64 {
@@ -109,6 +126,38 @@ impl PerceptionRegistry {
         }
         freed
     }
+}
+
+/// Why a viewer was not handed a frame's planes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    #[error("the viewer has no perception buffer")]
+    NoSuchViewer,
+    #[error("the selected frame belongs to another room")]
+    WrongRoom,
+    #[error("the frame is not the newest of any source this viewer sees: it was superseded, or its track closed")]
+    NotHeld,
+    #[error("no call audience is installed, so nobody can be shown a frame")]
+    NoAudience,
+    #[error("the viewer is not in the frame's call now")]
+    NotInAudience,
+}
+
+/// Whether a viewer is in a call's video audience now. Installed once by the owner of the calls.
+type Audience = Box<dyn Fn(Uuid, Uuid) -> bool + Send + Sync>;
+static AUDIENCE: OnceLock<Audience> = OnceLock::new();
+
+/// Install the check [`PerceptionRegistry::acquire`] makes at acquisition: `(call, viewer)` is in the call's
+/// video audience at this moment. Returns whether this was the first install; a second is not taken.
+pub fn install_audience(check: impl Fn(Uuid, Uuid) -> bool + Send + Sync + 'static) -> bool {
+    AUDIENCE.set(Box::new(check)).is_ok()
+}
+
+/// Whether `viewer` is in `call`'s video audience now; `None` when no audience check is installed. The one
+/// check every reader of a call's pixels makes at the moment it reads (full frames here, recent luma in
+/// `luma_ring`).
+pub(crate) fn in_audience(call: Uuid, viewer: Uuid) -> Option<bool> {
+    AUDIENCE.get().map(|audience| audience(call, viewer))
 }
 
 /// Process-global perception registry. Same `OnceLock` shape as
@@ -169,5 +218,53 @@ mod tests {
     #[test]
     fn global_registry_is_a_stable_singleton() {
         assert!(Arc::ptr_eq(&registry(), &registry()));
+    }
+
+    // what this catches: a frame id used as permission. A viewer is handed the planes of the newest frame in
+    // its own buffer only while it is in that frame's call NOW: one who has left, one with no buffer, and an
+    // id that was superseded are each refused by name. (The one test that installs the process's audience.)
+    #[test]
+    fn a_viewer_is_handed_planes_only_while_it_is_in_the_frames_call() {
+        use crate::media::{frame_block, LookScope, MediaFrame, VideoSource};
+        let (present, left, call) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(7));
+        assert!(install_audience(move |of_call, viewer| of_call == call && viewer == present));
+        let reg = PerceptionRegistry::new();
+        let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
+        let mut camera = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();
+        let source = || VideoSource { room: Uuid::from_u128(5), call, participant: "human".into(), track: "camera".into() };
+        // each viewer's buffer holds the newest frame it was given: its own hold on its own frame
+        let mut seed = |viewer: Uuid, seq: u64| {
+            let frame = MediaFrame::from_planes(camera.shoot(seq, 128).unwrap(), call, "camera");
+            let id = frame.planes().unwrap().frame().desc.id;
+            reg.handle(viewer).seed_frame_for_test(source(), frame);
+            id
+        };
+        let id = seed(present, 1);
+        seed(left, 2);
+        let room = source().room;
+        let select = |viewer| reg.handle(viewer).observations(room, &LookScope::Track(source())).pop().unwrap();
+        let view = select(present);
+        assert!(reg.handle(present).observations(Uuid::nil(), &LookScope::Everyone).is_empty());
+        assert_eq!(reg.acquire(present, room, &view).map(|lease| lease.frame().desc.id), Ok(id));
+        assert_eq!(reg.acquire(present, Uuid::nil(), &view).err(), Some(Refused::WrongRoom));
+        assert_eq!(reg.acquire(left, room, &select(left)).err(), Some(Refused::NotInAudience));
+        assert_eq!(reg.acquire(Uuid::from_u128(3), room, &view).err(), Some(Refused::NoSuchViewer));
+
+        // A replacement bridge can reuse all three wire ids. The request
+        // must never silently receive the replacement's different pixels.
+        let mut replacement = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();
+        let frame = MediaFrame::from_planes(replacement.shoot(1, 235).unwrap(), call, "camera");
+        assert_eq!(frame.planes().unwrap().frame().desc.id, id);
+        let shared = MediaFrame::from_planes(frame.planes().unwrap().clone(), call, "camera");
+        assert_eq!(frame.content_hash(), shared.content_hash(), "one cache key across viewers");
+        drop(shared);
+        // Do not rely on a close event to clear the previous cache entry.
+        reg.handle(present).seed_frame_for_test(source(), frame);
+        assert_eq!(reg.acquire(present, room, &view).err(), Some(Refused::NotHeld));
+        let next = select(present);
+        let held = reg.acquire(present, room, &next).unwrap();
+        seed(present, 3);
+        assert_eq!(reg.acquire(present, room, &next).err(), Some(Refused::NotHeld));
+        assert_eq!(held.plane(0).unwrap()[0], 235);
     }
 }

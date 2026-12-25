@@ -1,0 +1,110 @@
+//! Every subscribed track owns its forwarder. Audio and video use the same
+//! queue for opening, streaming and closing, even on cancellation.
+use continuum_bridge_protocol::{BridgeEvent, MediaKind};
+use std::{collections::HashMap, future::Future, io};
+use tokio::sync::mpsc;
+pub(crate) enum Outbound {
+    Control(Vec<u8>),
+    Payload(MediaKind, u16, Vec<u8>),
+}
+impl Outbound {
+    pub(crate) fn control(event: BridgeEvent) -> io::Result<Self> {
+        let json = serde_json::to_vec(&event)?;
+        Ok(Self::Control(continuum_bridge_protocol::encode_frame(
+            &json, None,
+        )))
+    }
+    pub fn encode_into(self, buf: &mut Vec<u8>) {
+        match self {
+            Self::Control(bytes) => *buf = bytes,
+            Self::Payload(kind, channel, bytes) => {
+                continuum_bridge_protocol::encode_media_frame_into(buf, kind, channel, &bytes)
+            }
+        }
+    }
+}
+pub(crate) struct Channel {
+    id: u16,
+    queue: mpsc::UnboundedSender<Outbound>,
+    opened: std::cell::Cell<bool>,
+}
+impl Channel {
+    pub(crate) fn new(id: u16, queue: mpsc::UnboundedSender<Outbound>) -> Self {
+        Self {
+            id,
+            queue,
+            opened: std::cell::Cell::new(false),
+        }
+    }
+    pub(crate) fn send(&self, item: Outbound) -> io::Result<()> {
+        self.queue
+            .send(item)
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        self.opened.set(true);
+        Ok(())
+    }
+}
+impl Drop for Channel {
+    fn drop(&mut self) {
+        if self.opened.get() {
+            if let Ok(close) =
+                Outbound::control(BridgeEvent::MediaChannelClosed { channel: self.id })
+            {
+                let _ = self.queue.send(close);
+            }
+        }
+    }
+}
+
+struct Forwarder(tokio::task::JoinHandle<()>);
+impl Drop for Forwarder {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Subscriptions(HashMap<String, Forwarder>);
+impl Subscriptions {
+    pub(crate) fn start(&mut self, track: String, task: impl Future<Output = ()> + Send + 'static) {
+        self.0.insert(track, Forwarder(tokio::spawn(task)));
+    }
+    pub(crate) fn stop(&mut self, track: String) {
+        self.0.remove(&track);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn unsubscribing_ends_even_a_silent_track_and_room_exit_ends_the_rest() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tracks = Subscriptions::default();
+        for id in [1, 2] {
+            let channel = Channel::new(id, tx.clone());
+            tracks.start(id.to_string(), async move {
+                channel
+                    .send(Outbound::Payload(MediaKind::AudioPcm, id, vec![0, 0]))
+                    .unwrap();
+                std::future::pending::<()>().await;
+                drop(channel);
+            });
+        }
+        for _ in 0..2 {
+            assert!(matches!(rx.recv().await, Some(Outbound::Payload(..))));
+        }
+        let mut closed = async |id| {
+            let Some(Outbound::Control(bytes)) = rx.recv().await else {
+                panic!("missing close")
+            };
+            assert!(
+                matches!(serde_json::from_slice(&bytes[4..]).unwrap(),BridgeEvent::MediaChannelClosed{channel} if channel==id)
+            );
+        };
+        tracks.stop("1".into());
+        closed(1).await;
+        drop(tracks);
+        closed(2).await;
+    }
+}

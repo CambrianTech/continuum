@@ -26,15 +26,20 @@
 
 pub mod artifact;
 pub mod frame;
+pub mod frame_block; // the camera's block, mapped and claimed
 pub mod image_ops;
+pub mod luma_ring;
 pub mod perception_buffer;
+mod plane_ops;
 pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
 
 pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{
-    LookFidelity, LookImage, LookScope, ParticipantId, Percept, PerceptionBuffer, VideoSource,
+    LookFidelity, LookImage, LookScope, Observation, ParticipantId, Percept, PerceptionBuffer, VideoSource,
 };
-pub use perception_registry::{registry as perception_registry, AMBIENT_PERCEPTION_SIZE};
+pub use perception_registry::{
+    install_audience, registry as perception_registry, Refused as FrameRefused, AMBIENT_PERCEPTION_SIZE,
+};
 pub use projection::{project_image, MediaResolution, ProjectedMedia};

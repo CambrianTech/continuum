@@ -14,13 +14,12 @@
 //!      livekit-server --dev
 //!    (installed at /opt/homebrew/bin/livekit-server; `--dev` listens on :7880)
 //!
-//! 2. The bridge, pointed at the same socket dir + server URL:
-//!      export CONTINUUM_SOCKET_DIR="$HOME/.continuum/sockets"
+//! 2. The bridge, on the socket the core looks for (under the continuum home) and the same server URL:
 //!      export LIVEKIT_URL="ws://localhost:7880"
 //!      export LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret
-//!      cargo run -p livekit-bridge --release
+//!      cargo run -p livekit-bridge --release -- "$HOME/.continuum/sockets/livekit-bridge.sock"
 //!
-//! 3. This example (same CONTINUUM_SOCKET_DIR + LIVEKIT_URL):
+//! 3. This example (same continuum home):
 //!      export CARGO_TARGET_DIR="$HOME/.continuum/cache/cargo-target"
 //!      cargo run --example avatar_livekit --features metal,accelerate -- [identity] [room] [secs]
 //!
@@ -65,7 +64,11 @@ async fn main() -> Result<(), String> {
 
     let manager = Arc::new(LiveKitAgentManager::new());
     println!("🎬 avatar_livekit: identity='{identity}' room='{room}' secs={secs}");
-    println!("   bridge/livekit target: {}", manager.url());
+    // The bridge process holds the LiveKit address (its own LIVEKIT_URL); this example only tells the viewer
+    // which one to paste, when this shell knows it.
+    let livekit = std::env::var("LIVEKIT_URL").ok();
+    let livekit = livekit.as_deref().map_or("the LIVEKIT_URL the bridge was started with", |url| url);
+    println!("   bridge/livekit target: {livekit}");
 
     // Boot Bevy up front so the first slot allocation isn't also paying cold
     // engine startup. (get_or_init spins the dedicated render thread.)
@@ -103,8 +106,7 @@ async fn main() -> Result<(), String> {
         "     lk token create --api-key devkey --api-secret secret \\\n         --join --room {room} --identity viewer --valid-for 24h"
     );
     println!(
-        "   then paste token + {} into https://meet.livekit.io",
-        manager.url()
+        "   then paste token + {livekit} into https://meet.livekit.io"
     );
     println!("\n   streaming for {secs}s (Ctrl-C to stop early)…");
 

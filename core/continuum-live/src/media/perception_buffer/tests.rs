@@ -247,7 +247,7 @@
 
         // SOURCE + THUMBNAIL: one image, at the ambient size, satisfied ASAP (awaited).
         let a = buffer
-            .look(uuid::Uuid::from_u128(11),
+            .look(uuid::Uuid::nil(), uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Thumbnail,
                 &compute,
@@ -264,7 +264,7 @@
 
         // PREFER-WARM / compute-once: a second identical pull returns the SAME shared Arc.
         let a2 = buffer
-            .look(uuid::Uuid::from_u128(11),
+            .look(uuid::Uuid::nil(), uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Thumbnail,
                 &compute,
@@ -281,7 +281,7 @@
             height: 72,
         };
         let r = buffer
-            .look(uuid::Uuid::from_u128(11),
+            .look(uuid::Uuid::nil(), uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Res(hi),
                 &compute,
@@ -301,7 +301,7 @@
 
         // FULL: the raw source bytes (original 120×90).
         let f = buffer
-            .look(uuid::Uuid::from_u128(11),
+            .look(uuid::Uuid::nil(), uuid::Uuid::from_u128(11),
                 LookScope::Source("alice".into()),
                 LookFidelity::Full,
                 &compute,
@@ -317,7 +317,7 @@
 
         // GROUP (Everyone) + THUMBNAIL: the contact-sheet — one image per source.
         let group = buffer
-            .look(uuid::Uuid::from_u128(11), LookScope::Everyone, LookFidelity::Thumbnail, &compute)
+            .look(uuid::Uuid::nil(), uuid::Uuid::from_u128(11), LookScope::Everyone, LookFidelity::Thumbnail, &compute)
             .await;
         assert_eq!(
             group.len(),
@@ -327,7 +327,7 @@
 
         // Unknown source → empty (never a fabricated look).
         assert!(buffer
-            .look(uuid::Uuid::from_u128(11),
+            .look(uuid::Uuid::nil(), uuid::Uuid::from_u128(11),
                 LookScope::Source("nobody".into()),
                 LookFidelity::Thumbnail,
                 &compute
@@ -424,7 +424,7 @@
         }
         assert_eq!(buffer.current_percepts(camera.room, &compute).len(), 2);
         assert_eq!(buffer.current_percepts(other.room, &compute).len(), 1);
-        let views = buffer.look(camera.room, LookScope::Source("alice".into()), LookFidelity::Full, &compute).await;
+        let views = buffer.look(uuid::Uuid::nil(), camera.room, LookScope::Source("alice".into()), LookFidelity::Full, &compute).await;
         assert_eq!(views.len(), 2);
         assert!(views.iter().all(|v| v.source == screen || v.source == camera));
         buffer.close_track(screen.call, &screen.track);
@@ -550,4 +550,131 @@
                 .is_some(),
             "warm reopens after the in-flight one finishes"
         );
+    }
+
+    fn camera(slots: u8) -> crate::media::frame_block::Camera {
+        let size = std::num::NonZeroU32::new(16).zip(std::num::NonZeroU32::new(12)).unwrap();
+        crate::media::frame_block::camera(continuum_frame::SourceId(1), size, slots).unwrap()
+    }
+
+    fn shot(camera: &mut crate::media::frame_block::Camera, seq: u64, luma: u8) -> MediaFrame {
+        MediaFrame::from_planes(camera.shoot(seq, luma).unwrap(), uuid::Uuid::from_u128(12), "camera")
+    }
+
+    // what this catches: a window of history pinning the producer's slots. Only a source's newest frame
+    // holds its planes; the frame it replaces keeps the thumbnail it warmed and gives its hold back, so a
+    // two-slot camera keeps writing while the buffer's ring fills; and a cold cell of a frame whose planes
+    // are gone is an error by name, never an empty image.
+    #[tokio::test]
+    async fn only_the_newest_frame_holds_planes_and_a_superseded_one_keeps_what_it_warmed() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let compute = SharedCompute::new();
+        let mut camera = camera(2);
+        let first = shot(&mut camera, 1, 235);
+        assert!(first.scaled(&compute, None, AMBIENT).await.is_ok());
+        buffer.seed_frame_for_test(source("alice"), first);
+        let selected = buffer.observations(source("alice").room, &LookScope::Everyone).pop().unwrap();
+        assert!(buffer.head_planes(&selected).is_some());
+
+        let second = shot(&mut camera, 2, 16);
+        buffer.seed_frame_for_test(source("alice"), second);
+        assert!(buffer.head_planes(&selected).is_none(), "a superseded frame's id is not a hold");
+        let history: Vec<MediaFrame> = buffer.rings.lock()[&source("alice")].window(2).cloned().collect();
+        let (head, superseded) = (&history[0], &history[1]);
+        assert!(head.planes().is_some() && superseded.planes().is_none());
+        assert!(superseded.scaled_if_ready(&compute, None, AMBIENT).is_some(), "the warmed thumbnail remains");
+        let cold = superseded.scaled(&compute, None, DestSize { width: 4, height: 3 }).await;
+        assert!(matches!(&*cold, Err(why) if why.contains("given back")), "{cold:?}");
+        drop(history);
+
+        for seq in 3..9 {
+            let next = shot(&mut camera, seq, 16);
+            buffer.seed_frame_for_test(source("alice"), next);
+        }
+        assert_eq!(camera.skipped_held(), 0, "every superseded frame gave its slot back");
+    }
+
+    // what this catches: a call frame shown in the wrong colours. Limited-range luma 235 with neutral chroma
+    // is white and 16 is black through continuum-frame's matrix; the path this replaced wrote the samples
+    // as if they were full range (235 stayed grey 235). The change fingerprint is the luma itself.
+    #[tokio::test]
+    async fn a_frame_held_as_planes_is_seen_in_its_own_colours() {
+        let compute = SharedCompute::new();
+        let mut camera = camera(2);
+        for (seq, luma, rgb) in [(1, 235u8, [255u8, 255, 255]), (2, 16, [0, 0, 0])] {
+            let frame = shot(&mut camera, seq, luma);
+            let thumbnail = frame.scaled(&compute, None, AMBIENT).await;
+            let picture = image::load_from_memory(thumbnail.as_ref().as_ref().unwrap()).unwrap().to_rgb8();
+            assert_eq!((picture.width(), picture.height()), (AMBIENT.width, AMBIENT.height));
+            assert!(picture.pixels().all(|pixel| pixel.0 == rgb), "luma {luma}");
+            let signature = frame.signature(&compute).await;
+            assert!(signature.as_ref().as_ref().unwrap().iter().all(|sample| *sample == luma));
+        }
+    }
+
+    // Normal ingest, with no async runtime. A native head must not launch
+    // a thumbnail, signature or caption job just to make this frame addressable.
+    #[test]
+    fn native_heads_are_available_without_encoding_or_pinning_history() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let compute = Arc::new(SharedCompute::new());
+        let mut camera = camera(2);
+        let track = source("alice");
+        let mut previous = None;
+        for seq in 1..=9 {
+            let y = if seq % 2 == 0 { 235 } else { 16 };
+            let frame = shot(&mut camera, seq, y);
+            buffer.observe(track.clone(), frame, compute.clone(), None, "", seq * 1000);
+            let mut heads = buffer.current_percepts(track.room, &compute);
+            assert_eq!(heads.len(), 1);
+            let head = heads.pop().unwrap();
+            assert!(head.has_any());
+            assert!(head.thumbnail.is_none() && head.description.is_none());
+            let observation = head.observation.unwrap();
+            assert_eq!(observation.source(), &track);
+            assert_eq!(buffer.head_planes(&observation).unwrap().plane(0).unwrap()[0], y);
+            if let Some(old) = previous.replace(observation) {
+                assert!(buffer.head_planes(&old).is_none());
+            }
+        }
+        assert_eq!(camera.skipped_held(), 0);
+    }
+
+    #[test]
+    fn select_one_publication_across_calls_without_holding_a_slot() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let mut camera = camera(5);
+        let main = source("alice");
+        let screen = VideoSource { track: "screen".into(), ..main.clone() };
+        let other = VideoSource { call: uuid::Uuid::from_u128(41), ..main.clone() };
+        let bob = source("bob");
+        for (i, track) in [&other, &screen, &main, &bob].into_iter().enumerate() {
+            let frame = MediaFrame::from_planes(
+                camera.shoot(i as u64 + 1, 100).unwrap(), track.call, &track.track,
+            );
+            buffer.seed_frame_for_test(track.clone(), frame);
+        }
+        let room = main.room;
+        let selected = buffer.observations(room, &LookScope::Track(screen.clone()));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].source(), &screen);
+        assert!(buffer.observations(uuid::Uuid::nil(), &LookScope::Track(main.clone())).is_empty());
+        let alice = buffer.observations(room, &LookScope::Source("alice".into()));
+        let sources: Vec<_> = alice.iter().map(Observation::source).collect();
+        assert_eq!(sources, [&main, &screen, &other]);
+        assert_eq!(buffer.observations(room, &LookScope::Everyone).len(), 4);
+        buffer.remove(&screen);
+        assert!(buffer.head_planes(&selected[0]).is_none());
+        assert!(buffer.observations(room, &LookScope::Track(screen)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn wire_look_cannot_expose_a_native_camera_outside_its_audience() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let mut camera = camera(2);
+        let track = source("alice");
+        buffer.seed_frame_for_test(track.clone(), shot(&mut camera, 1, 120));
+        let images = buffer.look(uuid::Uuid::nil(), track.room, LookScope::Everyone,
+            LookFidelity::Full, &SharedCompute::new()).await;
+        assert!(images.is_empty());
     }
