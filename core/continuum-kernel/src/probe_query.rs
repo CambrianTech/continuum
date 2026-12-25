@@ -923,8 +923,13 @@ mod tests {
             writeln!(f, "{}", row("persona.act.observed", 6_000, "fresh", ("v", "c"))).unwrap();
         }
         // Force the file's mtime to epoch+1s: far older than every row and older than `since`.
-        File::open(&live)
-            .expect("reopen")
+        // The reopen needs WRITE access: Windows grants SetFileTime only on a handle with
+        // FILE_WRITE_ATTRIBUTES, so a read-only `File::open` here dies PermissionDenied —
+        // on exactly the platform where Codex measured the bug (Sahar's Windows run, 18:42Z).
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&live)
+            .expect("reopen for mtime")
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
             .expect("set mtime");
 
