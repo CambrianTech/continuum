@@ -8,9 +8,8 @@
 
 use std::sync::Arc;
 
-use super::super::seat_run::tile_cost::TileCost;
-
 use crate::genome::learner::seat::LeasedMemory;
+use crate::inference::learning::TileLine;
 use crate::resources::{Elastic, GrowDue, Grown, Holder, LeaseGuard, ReclaimOutcome, ReclaimStatus, ResourceDaemon, ResourceKind, ShrinkDue};
 
 /// The holder of one seat's elastic workspace lease: answers the governor at once, never waits.
@@ -49,11 +48,11 @@ pub(super) fn device_guard(leased: &mut LeasedMemory) -> Option<&mut LeaseGuard>
 }
 
 /// At a lesson boundary: settle a shrink the coming lesson honours (resident at what it is sized within), then declare
-/// the lease's floor, want and priority anew. The floor is one row and the want her widest tile (`TileCost::span`;
+/// the lease's floor, want and priority anew. The floor is one row and the want her widest tile (`TileLine::span`;
 /// wanting the whole lesson, her context included, grew one seat's workspace to 24.8 GB on the M5 12-08 17:58:52Z), the
 /// priority the bucket's pending rows (lower gives back first and grows last; below the fixed holding's top rank).
-pub(super) fn declare(daemon: &ResourceDaemon, holder: &Arc<LessonLease>, guard: &mut LeaseGuard, cost: TileCost, pending: usize) {
-    let Some(span) = cost.span() else { return };
+pub(super) fn declare(daemon: &ResourceDaemon, holder: &Arc<LessonLease>, guard: &mut LeaseGuard, tiles: TileLine, pending: usize) {
+    let span = tiles.span();
     let asked = holder.asked.lock().take(); // taken out: the holder lock is released before the governor runs
     if let Some(due) = asked {
         // settled at what is resident, never at the target asked: the shared compute buffer only grows (ggml's allocator
@@ -73,17 +72,24 @@ pub(super) fn declare(daemon: &ResourceDaemon, holder: &Arc<LessonLease>, guard:
 }
 
 /// At `held`'s lesson boundary: its workspace lease declared anew, and the bytes the coming lesson's tile is sized
-/// within (none when nothing varies: the tile stays as priced).
-pub(super) fn at_boundary(daemon: &ResourceDaemon, held: &mut super::EngineSeat, pending: usize) -> u64 {
-    let Some(cost) = held.run.cost() else { return 0 };
-    let Some(guard) = held.run.workspace_mut().and_then(device_guard) else { return 0 };
-    declare(daemon, &held.lease, guard, cost, pending);
-    held.lease.within(guard)
+/// within. `None` when no lease of hers varies (her tile takes nothing serving does not hold, or she was seated without
+/// reserving): the tile stays as priced. Told as 0 bytes held, a seat without a lease learned one row at a time.
+pub(super) fn at_boundary(daemon: &ResourceDaemon, held: &mut super::EngineSeat, pending: usize) -> Option<u64> {
+    let tiles = held.run.tile_line()?;
+    let guard = held.run.workspace_mut().and_then(device_guard)?;
+    declare(daemon, &held.lease, guard, tiles, pending);
+    Some(held.lease.within(guard))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::seat_run::tile_cost::tests::cost;
+    use crate::inference::learning::TileLine;
+
+    /// A tile priced at `row` bytes a row, from one row to `widest`.
+    fn tiles(row: u64, widest: u32) -> TileLine {
+        let widest = std::num::NonZeroU32::new(widest).expect("test: nonzero"); // expect: the test's own precondition
+        TileLine::new((std::num::NonZeroU32::MIN, row), (widest, row * u64::from(widest.get())))
+    }
 
     // what this catches (Codex's gate on the elastic lease, 12-08 17:17Z): a lease that only shrinks trends to its
     // floor, one that only grows to its want. Through the governor: room offered grows it to its want; a turn that
@@ -99,11 +105,11 @@ mod tests {
         let req = |consumer: &str, bytes, policy| LeaseRequest { consumer_id: consumer.into(), kind: ResourceKind::Vram, bytes, ttl_ms: u64::MAX, reclaim_policy: policy };
         let mut guard = daemon.acquire_guarded(&req("learning:her:workspace", 400, ReclaimPolicy::Graceful)).expect("test: her workspace fits");
         let holder = Arc::new(LessonLease::default());
-        let cost = cost(4, 400, 10); // 100 bytes a row, her widest tile 10: want 1,000
+        let tiles = tiles(100, 10); // want 1,000
 
-        declare(&daemon, &holder, &mut guard, cost, 1);
+        declare(&daemon, &holder, &mut guard, tiles, 1);
         assert_eq!(guard.bytes(), 1_000, "room no one waits for is offered: she grows to her want");
-        assert_eq!(cost.within(holder.within(&guard)).get(), 10, "her next tile is her widest");
+        assert_eq!(tiles.rows_within(holder.within(&guard)).get(), 10, "her next tile is her widest");
 
         let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
         turn.prioritize(200);
@@ -111,7 +117,7 @@ mod tests {
         assert_eq!(guard.bytes(), 1_000, "deferred: the lesson in flight keeps what it holds");
         let asked = holder.asked.lock().clone().expect("test: the law asked");
 
-        declare(&daemon, &holder, &mut guard, cost, 1);
+        declare(&daemon, &holder, &mut guard, tiles, 1);
         assert_eq!(guard.bytes(), 1_000, "settled at what is resident, never claimed freed at the target asked");
         assert!(turn.granted().is_none(), "nothing was given back: the turn still waits for real room");
         assert_eq!(guard.complete_shrink(&asked, 0).expect("test: held"), Completed::Outdated, "a repeat frees nothing twice");
@@ -132,7 +138,7 @@ mod tests {
             .expect("test: her workspace fits");
         let holder = Arc::new(LessonLease::default());
         // one row measured at 100 bytes; her reply is 3 rows, read after a 165,255-row context
-        declare(&daemon, &holder, &mut guard, cost(1, 100, 3), 1);
+        declare(&daemon, &holder, &mut guard, tiles(100, 3), 1);
         assert_eq!(guard.bytes(), 300, "her reply's three rows, never her context's");
     }
 }

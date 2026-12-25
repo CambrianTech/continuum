@@ -23,10 +23,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::durable::Position;
-use tile_cost::TileCost;
 use crate::inference::learning::{
     Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, ReplyAdmission, Said,
-    Seat, SeatId, SeatState, StepId, StepOutcome, Unavailable,
+    Seat, SeatId, SeatState, StepId, StepOutcome, TileLine, Unavailable,
 };
 
 /// Where the seat stands, as the engine last said it.
@@ -139,12 +138,13 @@ pub(crate) struct SeatRun<G> {
     loaded: Option<LoadedFor>,
 }
 
-/// The lesson rows a seat was loaded within (every Learn renders its lesson within them), and what a tile of its reply
-/// takes (each lesson's is sized from what the workspace lease holds by it).
+/// The lesson rows a seat was loaded within (every Learn renders its lesson within them), the tile of its reply it was
+/// priced at, and what a tile's workspace takes at every size (each lesson's is sized by it from what its lease holds).
 #[derive(Clone, Copy)]
 struct LoadedFor {
     within: std::num::NonZeroU32,
-    cost: TileCost,
+    tile: std::num::NonZeroU32,
+    workspace: TileLine,
 }
 
 impl<G: Send> SeatRun<G> {
@@ -170,9 +170,9 @@ impl<G: Send> SeatRun<G> {
         self.workspace.as_mut()
     }
 
-    /// What a tile of its reply takes, once loaded: what the elastic lease is declared from.
-    pub(crate) fn cost(&self) -> Option<TileCost> {
-        self.loaded.map(|loaded| loaded.cost)
+    /// What a tile's workspace takes at every size, once loaded: what the elastic lease is declared from.
+    pub(crate) fn tile_line(&self) -> Option<TileLine> {
+        self.loaded.map(|loaded| loaded.workspace)
     }
 
     /// What each submission has learned since the newest saved generation.
@@ -197,7 +197,7 @@ impl<G: Send> SeatRun<G> {
     /// since, and a smaller tile of her reply learns the same step. `None` when its tile is one row already: a smaller
     /// fit cannot shrink it, and the seat waits for its memory instead.
     pub(crate) fn refit(&mut self, port: &dyn LearnPort, fit: Fit) -> Option<Result<(), NotTold>> {
-        if self.phase != Phase::Loaded || self.cost().is_none_or(|cost| cost.tile().get() == 1) {
+        if self.phase != Phase::Loaded || self.loaded.is_none_or(|loaded| loaded.tile.get() == 1) {
             return None;
         }
         Some(port.tell(Learning::Load { seat: self.seat, fit }).map_err(NotTold::from).map(|()| self.told(Phase::Loading)))
@@ -217,14 +217,19 @@ impl<G: Send> SeatRun<G> {
     }
 
     /// Learn the lesson at `position` (the example `position.learned` of its submission).
-    /// `held` is what her workspace lease holds now: the lesson's tile is sized from it.
-    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, held: u64, admission: Box<dyn ReplyAdmission>) -> Result<StepId, NotTold> {
+    /// `held` is what her elastic workspace holds now, which the lesson's tile is sized from; `None` when no lease of
+    /// hers varies, and the tile is the one she was priced at.
+    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, held: Option<u64>, admission: Box<dyn ReplyAdmission>) -> Result<StepId, NotTold> {
         if !self.ready() {
             return Err(NotTold::OutOfOrder("a lesson while not seated or another is in flight"));
         }
         let step = StepId(Uuid::new_v4());
-        let Some(LoadedFor { within, cost }) = self.loaded else { return Err(NotTold::OutOfOrder("a lesson before the seat was loaded")) };
-        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, tile: cost.within(held), admission }))?;
+        let Some(LoadedFor { within, tile, workspace }) = self.loaded else { return Err(NotTold::OutOfOrder("a lesson before the seat was loaded")) };
+        let tile = match held {
+            Some(held) => workspace.rows_within(held),
+            None => tile,
+        };
+        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, tile, admission }))?;
         self.in_flight = Some((step, position));
         Ok(step)
     }
@@ -279,9 +284,9 @@ impl<G: Send> SeatRun<G> {
                 self.phase = Phase::Measured;
                 Heard::LeaseWeights(weights.clone())
             }
-            SeatState::Loaded { price, widest, lesson_rows } => {
+            SeatState::Loaded { price, workspace, lesson_rows } => {
                 self.phase = Phase::Loaded;
-                self.loaded = Some(LoadedFor { within: *lesson_rows, cost: TileCost::of(price, *widest) });
+                self.loaded = Some(LoadedFor { within: *lesson_rows, tile: price.tile, workspace: *workspace });
                 Heard::LeaseSeat { optimizer: price.optimizer.clone(), workspace: price.workspace.clone() }
             }
             SeatState::Seated { optimizer } => {
@@ -402,8 +407,5 @@ impl<G: Send> SeatRun<G> {
         self.guards.len() + usize::from(self.workspace.is_some())
     }
 }
-
-pub(super) mod tile_cost;
-
 #[cfg(test)]
 mod tests;
