@@ -117,6 +117,9 @@ impl Walking {
         } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_DONE {
             self.ended = true;
             Progress::Done
+        } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_AWAY {
+            // her mind is saved out: nothing ran, and the walk is still open for her return
+            return Err(learner.refusal("walk_step"));
         } else {
             self.ended = true;
             return Err(learner.refusal("walk_step"));

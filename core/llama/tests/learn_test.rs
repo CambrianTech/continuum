@@ -143,6 +143,7 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
             Finished::Unchanged { .. } => panic!("round {round}: nothing committed"),
             Finished::Uncertain { steps, .. } => panic!("round {round}: uncertain after {steps} steps"),
             Finished::Failed { refusal, .. } => panic!("round {round}: failed: {refusal}"),
+            Finished::Away { .. } => panic!("round {round}: ended away, and she was never saved out"),
         }
     }
     drop(learner);

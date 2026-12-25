@@ -258,6 +258,8 @@ pub enum OptimizerStart {
 pub struct Walked {
     pub units: u32,
     pub visits: u32,
+    /// The steps turns took while it was open: what leaving the Core between its units gave them.
+    pub beside: u32,
     pub compute: std::time::Duration,
 }
 

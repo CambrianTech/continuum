@@ -133,6 +133,13 @@ impl Learning {
         self.optimized = Some(took);
     }
 
+    /// The lane chose a turn's step: counted on the walk open beside it, when one is.
+    pub(super) fn turn_stepped(&mut self) {
+        if let Some(walk) = &mut self.walk {
+            walk.turn_stepped();
+        }
+    }
+
     pub(super) fn keep_walk(&mut self, walk: Walk) {
         self.walk = Some(walk);
     }
@@ -157,8 +164,6 @@ impl Learning {
     /// for it there.
     #[must_use]
     fn await_her_turn(&mut self, sized: Measuring) -> Said {
-        continuum_base::probe!(class = "learning.seat.awaits_her_turn", seat = %sized.seat.0, persona = %sized.mind.0, waiting = self.unplaced.len() as u64 + 1,
-            "a seat told before any turn of hers on this Core: it is measured when her first turn of this hosting is admitted");
         let waits = Said::Seat { seat: sized.seat, state: SeatState::AwaitsHerTurn };
         self.unplaced.push(sized);
         waits

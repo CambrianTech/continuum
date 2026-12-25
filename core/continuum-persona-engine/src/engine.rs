@@ -486,6 +486,11 @@ where
         self.tier.learn_drain();
     }
 
+    /// End the open reply where its mind is (`Learns::learn_end_away`).
+    pub fn learn_end_away(&mut self) -> Option<T::Learned> {
+        self.tier.learn_end_away()
+    }
+
     /// The mind whose reply is open on the tier, if one is.
     pub fn learning(&self) -> Option<MindId> {
         self.tier.learning()

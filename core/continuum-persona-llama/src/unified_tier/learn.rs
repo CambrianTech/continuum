@@ -129,13 +129,16 @@ impl Learns for UnifiedTier<'_, '_> {
         if self.learning.as_ref().map(|open| open.mind) != Some(mind) {
             return Err(refused(mind, "no reply of hers is open on this context"));
         }
-        if self.stream_of(mind).is_none() {
+        let Some(stream) = self.stream_of(mind) else {
             return Err(refused(mind, "not bound"));
-        }
+        };
         self.settle()?;
         let Some(mut open) = self.learning.take() else {
             return Err(refused(mind, "no reply of hers is open on this context"));
         };
+        // Parked between two units she may be bound back to any stream; the fork's reply followed her there at her
+        // bind (llama-context-learn-park.cpp), and the run names it for whatever its end leaves uncertain.
+        open.run.bound_to(stream.seq());
         let mut learner = Learner::new(self.ctx);
         match open.run.step(&mut learner) {
             Ok(Progress::More) => {
@@ -152,6 +155,11 @@ impl Learns for UnifiedTier<'_, '_> {
         if let Some(open) = &mut self.learning {
             open.run.drain(&mut Learner::new(self.ctx));
         }
+    }
+
+    fn learn_end_away(&mut self) -> Option<Finished> {
+        let open = self.learning.take()?;
+        Some(open.run.end_away(&mut Learner::new(self.ctx)))
     }
 
     fn learning(&self) -> Option<MindId> {

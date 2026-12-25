@@ -569,6 +569,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             driver.arrival.asleep = driver.arrival.waits(); // only a turn waits, for room: the room's change wakes the queue
             continue;
         };
+        driver.learning.turn_stepped();
         busy.begin(match turns[index].phase {
             Phase::Decoding { .. } => Doing::Decode,
             Phase::Prefilling { .. } | Phase::Waiting => Doing::Prefill,

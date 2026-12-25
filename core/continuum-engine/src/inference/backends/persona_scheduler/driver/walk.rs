@@ -56,14 +56,20 @@ pub(super) struct Walk {
     /// Its units' own time on the Core, apart from the time it spent parked between them.
     compute: Duration,
     visits: u32,
+    beside: u32,
     units: u32,
     decoded: u64,
     trained: u64,
 }
 
 impl Walk {
+    /// A turn took a step while this walk was open.
+    pub(super) fn turn_stepped(&mut self) {
+        self.beside += 1;
+    }
+
     pub(super) fn new(walker: Walker, step: StepId, on: On, learns_as: MindId) -> Self {
-        Self { walker, step, on, learns_as, began: Instant::now(), compute: Duration::ZERO, visits: 0, units: 0, decoded: 0, trained: 0 }
+        Self { walker, step, on, learns_as, began: Instant::now(), compute: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0 }
     }
 
     pub(super) fn seat(&self) -> SeatId {
@@ -105,12 +111,16 @@ impl Driver<'_, '_> {
                         break Visit::Open;
                     }
                 }
-                Ok(Unit::Finished(finished)) => break ended(finished),
-                // Her sequence could not be bound back, or the tier refused the unit: the reply stays open on the
-                // context, so the seat is quarantined with it and no later reply begins there until it is recovered.
+                Ok(Unit::Finished(finished)) => break ended(finished, walk.on),
+                // Her sequence could not be bound back, or the tier refused the unit: the reply ends where she is,
+                // so the context learns its next lesson. Were it left open (the tier says none was), the seat is
+                // quarantined with it.
                 Err(stuck) => {
-                    let why: Arc<str> = stuck.to_string().into(); // cold: a quarantined seat
-                    break Visit::Ended(StepOutcome::Refused { why: Arc::clone(&why) }, Some(why));
+                    let why: Arc<str> = stuck.to_string().into(); // cold: a walk that could not go on
+                    break match self.engine.learn_end_away() {
+                        Some(finished) => ended(finished, walk.on),
+                        None => Visit::Ended(StepOutcome::Refused { why: Arc::clone(&why) }, Some(why)),
+                    };
                 }
             }
         };
@@ -142,7 +152,7 @@ impl Driver<'_, '_> {
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
-        let Walk { walker, step, on, learns_as, began, compute, visits, units, decoded, trained } = walk;
+        let Walk { walker, step, on, learns_as, began, compute, visits, beside, units, decoded, trained } = walk;
         let quarantined = match self.engine.detach_shadow(learns_as) {
             Ok(()) => quarantined,
             Err(attached) => Some(attached.to_string().into()), // cold: a gene that would not come off
@@ -152,7 +162,7 @@ impl Driver<'_, '_> {
             self.end_lesson_stream(walker.seat);
         }
         continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0, place = ?on,
-            units = units, visits = visits, decoded = decoded, trained = trained,
+            units = units, visits = visits, beside = beside, decoded = decoded, trained = trained,
             compute_ms = compute.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
             "a lesson's walk ended: its units' own Core time apart from the time it was open");
         let seat = walker.seat;
@@ -160,13 +170,20 @@ impl Driver<'_, '_> {
         if let Some(why) = quarantined {
             say(Said::Seat { seat, state: SeatState::Quarantined { why } });
         }
-        say(Said::Walked { seat, step, walked: Walked { units, visits, compute } });
+        say(Said::Walked { seat, step, walked: Walked { units, visits, beside, compute } });
         say(Said::Step { seat, step, outcome });
     }
 }
 
-fn ended(finished: Finished) -> Visit {
+fn ended(finished: Finished, on: On) -> Visit {
     match finished {
+        // Ended while her sequence was out: nothing applied. The lesson's own stream ends with the walk; her own
+        // cache keeps rows past her served prefix that nobody restored, so there her seat is quarantined with them.
+        Finished::Away { uncertain, .. } => {
+            let why: Arc<str> = "her lesson's sequence could not be bound back: it ended there, nothing applied".into(); // cold: a walk that could not go on
+            let quarantined = (uncertain || matches!(on, On::HerCache(_))).then(|| Arc::clone(&why));
+            Visit::Ended(StepOutcome::Refused { why }, quarantined)
+        }
         Finished::Learned { steps, loss, .. } => Visit::Ended(StepOutcome::Learned { steps, loss }, None),
         Finished::Unchanged { .. } => Visit::Ended(StepOutcome::Unchanged, None),
         Finished::Uncertain { steps, .. } => Visit::Ended(StepOutcome::Uncertain { steps }, None),

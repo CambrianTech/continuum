@@ -138,6 +138,10 @@ pub enum Finished {
     /// Not confirmed restored: the context is quarantined and keeps the admission (its bytes
     /// retained) until [`Learner::recover`] proves the optimizer and workspace released.
     Failed { refusal: LearnRefusal, seq: i32 },
+    /// Ended while her mind was saved out ([`LearnRun::end_away`]): it applied nothing and restored nothing, and
+    /// the context's optimizer is free for its next reply. Her owner empties what she holds past her served prefix.
+    /// `uncertain` as for [`Finished::Uncertain`]: a graph was mid-update, so her shadow is not to be kept.
+    Away { admission: Box<dyn ReplyAdmission>, uncertain: bool },
 }
 
 /// What a verified recovery hands back.
@@ -457,6 +461,12 @@ pub struct LearnRun {
 }
 
 impl LearnRun {
+    /// Her mind is bound to `seq` now: the sequence an uncertain end quarantines. The native reply follows her through
+    /// every save and bind by itself; this is only its name here.
+    pub fn bound_to(&mut self, seq: i32) {
+        self.seq = seq;
+    }
+
     /// Learn the reply through the exact walk in tiles of `rows` (the fork's `llama_opt_learn_tile`): each tile's
     /// forward, then the reverses last to first with gradients carried into the earlier tiles, one optimizer update,
     /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
@@ -519,6 +529,32 @@ impl LearnRun {
         }
     }
 
+    /// End the reply where its mind is. Saved out, native code ends it at the drain (the fork's
+    /// `llama-context-learn-park.cpp`): there is no sequence to restore, so nothing is. Still bound, it ends as
+    /// [`LearnRun::finish`] ends it. Native code's own status says which: a step answers Away only while she is out.
+    pub fn end_away(mut self, learner: &mut Learner<'_, '_>) -> Finished {
+        if !self.state.is_running() {
+            return self.finish(learner);
+        }
+        let ctx = learner.ctx.as_ptr();
+        let status = unsafe { sys::llama_opt_learn_step(ctx) };
+        if status != sys::llama_opt_learn_status_LLAMA_OPT_LEARN_AWAY {
+            self.reconciled(learner);
+            // its end, if this step was one, is kept in the state: finish reads it and never steps past it
+            if let Err(refusal) = self.observe(learner, status, "learn_step") {
+                learner.quarantine_after(&refusal, self.seq);
+                return Finished::Failed { refusal, seq: self.seq };
+            }
+            return self.finish(learner);
+        }
+        unsafe { sys::llama_opt_learn_drain(ctx) };
+        learner.reconcile();
+        let quarantined = unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
+        let uncertain = quarantined || learner.accounting().is_some();
+        self.state = RunState::Away; // the native reply is gone: the result is this run's to free
+        Finished::Away { admission: learner.reclaim(), uncertain }
+    }
+
     fn run_out(&mut self, learner: &mut Learner<'_, '_>) -> Result<(), LearnRefusal> {
         if self.state.is_running() {
             self.drain(learner);
@@ -536,6 +572,8 @@ impl LearnRun {
             Status::More
         } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_DONE {
             Status::Done
+        } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_AWAY {
+            Status::Away
         } else {
             Status::Failed
         };
@@ -564,6 +602,8 @@ enum Status {
     More,
     Done,
     Failed,
+    /// Her mind is saved out: nothing ran and the reply is still open.
+    Away,
 }
 
 /// A run's state. A failure is terminal and kept apart from a confirmed restoration, so neither a
@@ -573,6 +613,8 @@ enum RunState {
     Running,
     Restored,
     Failed(LearnRefusal),
+    /// Ended while her mind was saved out.
+    Away,
 }
 
 impl RunState {
@@ -586,6 +628,7 @@ impl RunState {
             Self::Running => None,
             Self::Restored => Some(Ok(Progress::Done)),
             Self::Failed(refusal) => Some(Err(refusal.clone())),
+            Self::Away => Some(Err(LearnRefusal { step: "learn_step", message: "the reply ended while its mind was saved out".into() })),
         }
     }
 
@@ -601,6 +644,8 @@ impl RunState {
                 *self = Self::Failed(refusal.clone());
                 Err(refusal)
             }
+            // refused, and still running: the reply is open for her return
+            Status::Away => Err(refusal()),
         }
     }
 }

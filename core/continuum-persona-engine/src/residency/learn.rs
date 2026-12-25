@@ -119,6 +119,11 @@ pub trait Learns: Execute {
     /// committed stays committed. With none open, nothing.
     fn learn_drain(&mut self);
 
+    /// End the open reply where its mind is, when she cannot be bound back for its next unit: saved out, it ends
+    /// there with nothing applied and nothing restored, and the context learns its next reply; still bound, it is
+    /// drained and restored. `None` when no reply is open.
+    fn learn_end_away(&mut self) -> Option<Self::Learned>;
+
     /// The mind whose reply is open here, if one is.
     fn learning(&self) -> Option<MindId>;
 }

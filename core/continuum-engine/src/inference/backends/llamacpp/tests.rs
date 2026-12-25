@@ -421,7 +421,7 @@
                 backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
             };
             let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
-            turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
+            asked(&backend, allocation, her, prompt).await;
 
             let seat = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: "validator".into(), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
@@ -655,7 +655,6 @@
                 steps
             };
             let (answered, beside) = tokio::join!(asks, beside);
-            eprintln!("alone {alone:?}\nbeside {answered} turns {beside:?}");
             assert!(alone.iter().all(|(_, walked)| walked.units > 3), "her reply walks in several units: {alone:?}");
             assert!(answered > 0, "the other mind was answered while the seat learned");
             assert!(beside.iter().any(|(_, walked)| walked.visits > 1), "a walk left the Core between its units: {beside:?}");

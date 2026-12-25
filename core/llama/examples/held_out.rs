@@ -118,6 +118,7 @@ fn main() -> Result<(), Failure> {
                 Finished::Unchanged { .. } => return Err(format!("round {round}: nothing committed").into()),
                 Finished::Uncertain { steps, .. } => return Err(format!("round {round}: uncertain after {steps} steps").into()),
                 Finished::Failed { refusal, .. } => return Err(format!("round {round}: {refusal}").into()),
+                Finished::Away { .. } => return Err(format!("round {round}: ended away, and she was never saved out").into()),
             }
         }
         println!("round {round} lesson {:.6}", lesson_loss / LESSONS.len() as f64);
