@@ -308,7 +308,7 @@ mod tests {
         assert!(looks.back(Some((Came::Done, Step::Leave("gone".into()))), now));
         assert!(looks.back(Some((Came::Refused, join("a"))), now));
         assert!(looks.back(Some((Came::Done, join("b"))), now));
-        assert_eq!(looks.passed_over(), [Step::Leave("gone".into()), join("a"), join("b")].into());
+        assert_eq!(looks.passed_over(), HashSet::from([Step::Leave("gone".into()), join("a"), join("b")]));
         // nothing was left to ask: the look is over, and `a` waits for a change
         assert!(!looks.back(None, now));
         assert!(looks.changed());
@@ -330,7 +330,7 @@ mod tests {
 
         assert!(!looks.changed());
         assert!(looks.back(Some((Came::Done, join("b"))), now));
-        assert_eq!(looks.passed_over(), [join("b")].into(), "the step the bridge did is not");
+        assert_eq!(looks.passed_over(), HashSet::from([join("b")]), "the step the bridge did is not");
 
         assert!(!looks.changed());
         assert!(looks.back(None, now), "nothing was left to ask, and something changed: read again");
@@ -350,11 +350,11 @@ mod tests {
         assert!(!looks.back(None, now));
         // something else changes while the wait runs
         assert!(looks.changed());
-        assert_eq!(looks.passed_over(), [join("a")].into());
+        assert_eq!(looks.passed_over(), HashSet::from([join("a")]));
         assert!(!looks.back(None, now));
 
         looks.waited(now + wait - Duration::from_millis(1));
-        assert_eq!(looks.passed_over(), [join("a")].into(), "not before its wait has passed");
+        assert_eq!(looks.passed_over(), HashSet::from([join("a")]), "not before its wait has passed");
         looks.waited(now + wait);
         assert!(looks.passed_over().is_empty());
         assert_eq!(looks.next_wait(now + wait), None);
