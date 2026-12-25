@@ -725,7 +725,8 @@ mod tests {
     fn test_avatar_model_path() {
         let path = avatar_model_path("vroid-female-base.vrm");
         assert_eq!(
-            path, std::path::Path::new("models/avatars/vroid-female-base.vrm")
+            path.to_str().unwrap(),
+            "models/avatars/vroid-female-base.vrm"
         );
     }
 
