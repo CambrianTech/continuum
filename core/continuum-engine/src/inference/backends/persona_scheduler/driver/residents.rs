@@ -10,6 +10,10 @@
 //! her queue are hers, whichever stream a turn continues, and the Core steps a stream. So the horizon said on the
 //! node at each change, for the readiness parts, names her streams: every one a turn of this hosting continued, her
 //! slack on the one she is on.
+//!
+//! Which stream she is on is said by her own admitted turn and by nothing else: a mind no hosting was said for is on
+//! her turn's stream all the same, so her lessons find her there. Her hosting adds what only her mind can say, her need
+//! and since when she waits; without it she is not on the horizon and her turn keeps the request's own need and age.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
@@ -41,13 +45,19 @@ pub(super) struct Hers {
     pub(super) submitted: Instant,
 }
 
-struct Entry {
+/// What her mind said of her hosting here.
+struct Standing {
     need: Urgency,
     revision: NeedRevision,
-    /// Which hosting of hers this entry is: a rehost is a new entry, never a need change of the old one.
+    /// Which hosting of hers this is: a rehost is a new one, never a need change of the old one.
     epoch: HostEpoch,
     /// When she last became eligible: hosted, or her previous turn ended.
     eligible_since: Instant,
+}
+
+struct Entry {
+    /// `None` for a mind only her turns speak for: she is on their streams, and never on the horizon.
+    hosting: Option<Standing>,
     stage: Stage,
     /// Every stream of hers a turn of this hosting continued, the one she is on last. Her next turn continues one of
     /// them or starts another, and which is known only when it is admitted.
@@ -55,6 +65,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// A mind whose turn came before any hosting of hers was said.
+    fn of_her_turns() -> Self {
+        Self { hosting: None, stage: Stage::Preparing, streams: Vec::new() }
+    }
+
     /// The turn she steps continues `stream`: the one she is on. Whether that changes what the horizon says of her.
     fn on(&mut self, stream: PersonaId) -> bool {
         if self.streams.last() == Some(&stream) {
@@ -113,28 +128,30 @@ impl Hosted {
         let mut retuned = Vec::new();
         for Changed { persona, hosting, revision, epoch } in changes {
             let id = PersonaId(persona);
-            match (hosting, self.entries.get_mut(&id)) {
+            let need = match hosting {
+                Hosting::Hosted { need } => need,
                 // a turn in flight ends by its own completion; her entry goes now
-                (Hosting::Unhosted, _) => {
+                Hosting::Unhosted => {
                     self.entries.remove(&id);
+                    continue;
                 }
-                (Hosting::Hosted { need }, Some(entry)) if entry.epoch == epoch => {
-                    if revision > entry.revision {
-                        entry.need = need;
-                        entry.revision = revision;
+            };
+            let entry = self.entries.entry(id).or_insert_with(Entry::of_her_turns);
+            match &mut entry.hosting {
+                Some(held) if held.epoch == epoch => {
+                    if revision > held.revision {
+                        held.need = need;
+                        held.revision = revision;
                         if let Stage::Executable(turns) = &entry.stage {
                             retuned.extend(turns.iter().map(|hers| (hers.answer, need)));
                         }
                     } // else: a drain never goes back past what is held
                 }
-                // first hosted, or hosted again (between two drains too): a new entry; her old turns end as their own,
-                // and the streams she continued are still hers
-                (Hosting::Hosted { need }, known) => {
-                    let streams = match known {
-                        Some(was) => std::mem::take(&mut was.streams),
-                        None => Vec::new(),
-                    };
-                    self.entries.insert(id, Entry { need, revision, epoch, eligible_since: now, stage: Stage::Preparing, streams });
+                // first hosted, or hosted again (between two drains too): a new hosting; her old turns end as their
+                // own, and the streams she continued are still hers
+                hosting => {
+                    *hosting = Some(Standing { need, revision, epoch, eligible_since: now });
+                    entry.stage = Stage::Preparing;
                 }
             }
         }
@@ -142,30 +159,31 @@ impl Hosted {
         retuned
     }
 
-    /// `owner`'s turn `hers` is admitted: hers from now until it ends, at her folded need, whichever stream of hers
-    /// it continues. The first of her queue takes her eligibility age (composing included) and is the stream she is
-    /// on; a later one waits in her queue from its submission. `None` for a mind not hosted here.
+    /// `owner`'s turn `hers` is admitted: hers from now until it ends, whichever stream of hers it continues, and that is
+    /// where she is, hosted or not. For a hosted mind, what the lane takes from her hosting: her folded need, and for the
+    /// first of her queue her eligibility age (composing included); a later one waits from its submission.
     pub(super) fn admitted(&mut self, owner: PersonaId, hers: Hers, now: Instant, served: &impl Served<PersonaId>) -> Option<Eligible> {
-        let entry = self.entries.get_mut(&owner)?;
-        let (since, changed) = match &mut entry.stage {
+        let entry = self.entries.entry(owner).or_insert_with(Entry::of_her_turns);
+        let (first, changed) = match &mut entry.stage {
             Stage::Preparing => {
                 entry.stage = Stage::Executable(VecDeque::from([hers]));
-                (entry.eligible_since, entry.on(hers.stream))
+                (true, entry.on(hers.stream))
             }
             Stage::Executable(turns) => {
                 turns.push_back(hers);
-                (hers.submitted, entry.waits_on(hers.stream))
+                (false, entry.waits_on(hers.stream))
             }
         };
-        let eligible = Eligible { since, need: entry.need };
+        let standing = entry.hosting.as_ref()?;
+        let eligible = Eligible { since: if first { standing.eligible_since } else { hers.submitted }, need: standing.need };
         if changed {
             self.say(now, served);
         }
         Some(eligible)
     }
 
-    /// The stream of hers `owner` is on: the one her last admitted turn continues. `None` for a mind not hosted here,
-    /// or one no turn of this hosting has come from.
+    /// The stream of hers `owner` is on: the one her last admitted turn continues. `None` for a mind no turn has come
+    /// from here, or whose hosting ended since.
     pub(super) fn on(&self, owner: PersonaId) -> Option<PersonaId> {
         self.entries.get(&owner)?.streams.last().copied()
     }
@@ -179,11 +197,16 @@ impl Hosted {
         let Some(at) = turns.iter().position(|held| held.answer == answer) else { return };
         turns.remove(at);
         let changed = match turns.front().copied() {
-            Some(next) => entry.on(next.stream),
+            Some(next) => entry.on(next.stream) && entry.hosting.is_some(),
             None => {
                 entry.stage = Stage::Preparing;
-                entry.eligible_since = now;
-                true
+                match &mut entry.hosting {
+                    Some(standing) => {
+                        standing.eligible_since = now;
+                        true
+                    }
+                    None => false, // she was never on the horizon: her turn's end changes nothing it says
+                }
             }
         };
         if changed {
@@ -197,8 +220,8 @@ impl Hosted {
     /// hosting has come from has no stream to ready yet.
     fn horizon(&self, now: Instant, served: &impl Served<PersonaId>) -> Horizon<PersonaId> {
         let mut minds: Vec<Upcoming<PersonaId>> = Vec::new(); // cold: said at a change of need, hosting, queue or the Core's mind
-        for entry in self.entries.values() {
-            let hers = slack(entry.need, now.saturating_duration_since(entry.eligible_since));
+        for (entry, standing) in self.entries.values().filter_map(|entry| Some((entry, entry.hosting.as_ref()?))) {
+            let hers = slack(standing.need, now.saturating_duration_since(standing.eligible_since));
             let on = entry.streams.last();
             minds.extend(entry.streams.iter().map(|stream| Upcoming { mind: *stream, slack: if Some(stream) == on { hers } else { Slack::Unbounded }, unserved: served.unserved(stream) }));
         }
@@ -394,6 +417,36 @@ mod tests {
         let ended_at = rehosted_at + Duration::from_millis(9);
         hosted.ended(AIKO, b, ended_at, &Unstepped);
         assert_eq!(admit(&mut hosted, AIKO, turn(AnswerSeq(3), AIKO_HERE, ended_at)).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
+    }
+
+    // what this catches (card f95fb201; the M5 and the IntelMac, 2026-12-25): where she is read from her hosting, which
+    // no mind says in production, so no seat was ever measured and no seated lesson learned from #6574 on. Her admitted
+    // turn alone says it; a mind with no hosting keeps the request's own need and age, and is not on the horizon.
+    #[test]
+    fn her_admitted_turn_says_where_she_is_whether_or_not_her_hosting_was_said() {
+        let registry = leaked(Registry::default());
+        let bus = leaked(Bus::new());
+        let at = Instant::now();
+        let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), Box::new(|| true), at, &Unstepped);
+        let (a, b) = (AnswerSeq(1), AnswerSeq(2));
+        assert_eq!(hosted.on(AIKO), None, "no turn of hers yet");
+        assert_eq!(admit(&mut hosted, AIKO, turn(a, AIKO_HERE, at)), None, "no hosting was said: the lane takes the request's own need and age");
+        assert_eq!(hosted.on(AIKO), Some(AIKO_HERE));
+        admit(&mut hosted, AIKO, turn(b, AIKO_THERE, at));
+        assert_eq!(hosted.on(AIKO), Some(AIKO_HERE), "a turn waiting behind the one she steps does not move her");
+        hosted.ended(AIKO, a, at, &Unstepped);
+        assert_eq!(hosted.on(AIKO), Some(AIKO_THERE), "she steps the next of her queue");
+        hosted.ended(AIKO, b, at, &Unstepped);
+        assert_eq!(hosted.on(AIKO), Some(AIKO_THERE), "between her turns she is where her last one was");
+        hosted.say(at, &Unstepped);
+        assert_eq!(said(bus), Vec::new(), "only a hosted mind is on the horizon");
+
+        // her hosting, said after her turns: aged from it, and still where her turns put her
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
+        let hosted_at = at + Duration::from_millis(4);
+        hosted.fold(hosted_at, &Unstepped);
+        assert_eq!(said(bus), vec![(AIKO_THERE, true), (AIKO_HERE, false)]);
+        assert_eq!(admit(&mut hosted, AIKO, turn(AnswerSeq(3), AIKO_THERE, hosted_at)), Some(Eligible { since: hosted_at, need: Urgency::Want }));
     }
 
     // what this catches: a resident's second admitted turn that no entry owns, so A's end makes her Preparing while B

@@ -247,7 +247,9 @@ an own-time wake, an ambient-line gate) was on that park. The seam that replaces
   resident is one candidate on many streams, one for each activity of hers (2026-12-25): her turn on whichever of
   them is admitted and ended under her, and the horizon names every stream a turn of her hosting continued, her
   slack on the one she is on and no bound on her others, each with its own frames unserved, so the pager keeps the
-  stream she is on warmest and lets her coldest go first (`driver/residents.rs`).
+  stream she is on warmest and lets her coldest go first (`driver/residents.rs`). Not live yet: nothing in
+  production says a mind's hosting (`inference::resident_need`), so the horizon is empty and a turn is aged from its
+  submission at the request's own need. Where she is does not wait for it: her admitted turn says that.
 - **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
   holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
   graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether
