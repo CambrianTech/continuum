@@ -370,7 +370,12 @@ Joel, 2026-12-19: "minds not being attached and in charge of their own destiny i
 Use the architecture we built. It's meant for this signaling." Slice 4 below already deletes
 `DreamConsolidationRegion`; this is the part of it that can land first, because it is what stalls serving today.
 
-Today (`continuum-academy` `dream_consolidation/`, read 2026-12-19 at 9e7bf008d6):
+Done since (#6507, 5217013abd): the hand spawn, the 90 s timeout around a card-boundary pass and its retry are gone.
+Left: a review is still sent with no persona and no room (`distiller.rs`, `room_id: None`, `persona_id: None`), and
+`REVIEW_RECOVERY_IO_BUDGET` still wraps a recovery in a timeout. That is why it is still a one-off to the lane, and
+one waited 15,423 s for its first step on the M5 (2026-12-25, b25fb1774d); #6583 pays dreams a share of the Core.
+
+As it was (`continuum-academy` `dream_consolidation/`, read 2026-12-19 at 9e7bf008d6):
 - `consolidate.rs:217` hand-spawns the pass with `tokio::spawn`;
 - a card-boundary pass is wrapped in `tokio::time::timeout(CARD_BOUNDARY_PASS_SECS = 90)` (`region.rs:215`). When it
   fires the pass's future is dropped, so every response it was waiting on loses its receiver while its request
@@ -399,8 +404,8 @@ The shape, all of it existing owners:
 - **What she may learn from it** follows "One shadow for all of her streams" above: a dream is hers, and what it
   teaches is hers in every activity.
 
-Deleted with it: the spawn and its permit, `CARD_BOUNDARY_PASS_SECS`, `dream.review_boundary_retry`, the idle wait
-and its test hook, the persona-less submit, `REVIEW_RECOVERY_IO_BUDGET`. Owners: Fable (the part, the stream arm, the
+Still to delete with it: the persona-less submit and `REVIEW_RECOVERY_IO_BUDGET`. The spawn, `CARD_BOUNDARY_PASS_SECS`
+and `dream.review_boundary_retry` are deleted (#6507). Owners: Fable (the part, the stream arm, the
 distiller), Codex (the lane's background share, the release of closed callers).
 
 Checked before it is deployed (Codex, 2026-12-19): the dream stream's id is the same after a restart and resumes

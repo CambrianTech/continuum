@@ -251,7 +251,7 @@ per chip) and a prebuilt worker, not read yet. What the wrapper does show:
   (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M, 16.76 GB), which contradicts the blog's "supported on llama.cpp" for
   1.5 until a 1.5 GGUF is found.
 The ExecuTorch sources read the same day (sparse clone, a sonnet agent's read, nothing built or run; its citations,
-not yet checked by us; kept at `scratchpad/executorch-muse` for the session only):
+not yet checked by us):
 - **Their Apple kernels cover small row counts, not prefill.** The generated Metal attention is swept for 1 to 64
   rows; "larger prefill chunks fall back to MLX" scaled-dot-product attention, and the pinned 4-bit-weight linears
   cover 2 to 16 rows. So their M5 Max prefill (0.8K to 1.5K tok/s) is mostly MLX's stock path, and it is about what

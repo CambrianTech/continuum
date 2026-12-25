@@ -122,7 +122,11 @@ life"), so it is cached, paged, persisted, swapped and priced by the same contro
 part. A new part is `MindPart` plus its topics, its handler and its forms; anything more is a missing piece of the
 parent.
 
-**Parts make progress independently.** Her parts subscribe on her bus and work at their own cadence.
+**Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it
+needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or
+waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never
+in the way. This is why a part is cheap to add.
+
 She chooses which activities matter and how to learn from them. The lane and placer report service and
 memory costs and share the available resources across minds. A slow recall, a dream in progress or a
 prediction that has yet to arrive leaves other parts free to act on what they know.
