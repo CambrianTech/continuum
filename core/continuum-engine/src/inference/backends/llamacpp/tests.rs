@@ -171,16 +171,33 @@
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn a_short_turn_never_waits_out_another_minds_long_one() {
+        short_beside_long(continuum_sage::component::Urgency::Want).await;
+    }
+
+    // what this catches (the M5 and the 5090, 2026-12-25: Content one-offs waited 230-604 s for the Core while residents
+    // at Want waited 1.3-1.8 s, and one past its first token went 63-79 s between tokens): a background turn stepped
+    // only when no mind's act is ready. On one stream, beside a resident's long answer at Want, a short turn at Content
+    // is paid the background class's share of the Core and finishes while the long one still decodes.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
+    async fn a_short_background_turn_never_waits_out_a_residents_long_one() {
+        short_beside_long(continuum_sage::component::Urgency::Content).await;
+    }
+
+    /// A long answer at Want is decoding on the one stream when a short turn arrives at `urgency`: the short one
+    /// finishes first.
+    async fn short_beside_long(urgency: continuum_sage::component::Urgency) {
         let path = test_model();
         let (backend, allocation, _started) = serving(&path, 2048, std::num::NonZeroU32::MIN).await;
-        let turn = |text: &'static str, tokens: usize| {
+        let turn = |asks: Asks| {
+            let Asks { text, tokens, urgency } = asks;
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency, request: crate::ai::RequestId::mint() };
             { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), prompt, tokens, sampler, &[], Vec::new()).expect("test: the turn submits") } // expect: the test's own precondition
         };
-        let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
+        let mut long = turn(Asks { text: "<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", tokens: 256, urgency: continuum_sage::component::Urgency::Want });
         long.until_first_token().await; // her turn is running: the next turn arrives while she decodes
-        let short = turn("<|im_start|>user\nSay hi.<|im_end|>\n<|im_start|>assistant\n", 8);
+        let short = turn(Asks { text: "<|im_start|>user\nSay hi.<|im_end|>\n<|im_start|>assistant\n", tokens: 8, urgency });
         // the order the two completion events arrive in, never a stopwatch
         let finished = std::sync::atomic::AtomicU8::new(0);
         let rank = || finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -188,6 +205,13 @@
         let ((long_answer, long_rank), (short_answer, short_rank)) = (long, short);
         eprintln!("long: {} tokens in {:?} (engine); short: {} tokens in {:?} (engine); finished first: {}", long_answer.facts.generated, long_answer.facts.elapsed, short_answer.facts.generated, short_answer.facts.elapsed, if short_rank < long_rank { "short" } else { "long" });
         assert!(short_rank < long_rank, "the short turn finished while the long one still decoded");
+    }
+
+    /// What a test's turn asks: its prompt, how many tokens it may answer in, and how urgent it is.
+    struct Asks {
+        text: &'static str,
+        tokens: usize,
+        urgency: continuum_sage::component::Urgency,
     }
 
     /// A turn's whole answer, or the test ends: every engine test here waits on a turn this way.
