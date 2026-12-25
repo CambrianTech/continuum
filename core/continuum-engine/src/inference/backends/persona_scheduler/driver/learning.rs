@@ -13,7 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
-use continuum_persona_engine::residency::LessonRows;
+use continuum_persona_engine::residency::{LessonRows, Price};
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
 use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
@@ -384,16 +384,18 @@ impl Driver<'_, '_> {
             return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
         }
         match measured {
-            Ok((optimizer, workspace, rows)) => {
-                let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
-                continuum_base::probe!(class = "learning.seat.measured", persona = %persona.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
+            Ok(Fitted { price, widest }) => {
+                let rows = || price.optimizer.iter().chain(&price.workspace);
+                let bytes = |role: llama::MemoryRole| rows().filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
+                continuum_base::probe!(class = "learning.seat.measured", persona = %persona.0, tile = price.tile.get(), widest = widest.get(),
+                    reply_rows = entry_rows.reply().get(), lesson_rows = entry_rows.whole().get(),
                     optimizer_device = bytes(llama::MemoryRole::OptimizerStatic), workspace_required = bytes(llama::MemoryRole::SharedComputeRequired),
                     workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
-                    host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
+                    host = rows().filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
                     "what one learning step was measured to need, by role: where its memory goes");
-                // her whole reply kept: a refit measures from it again, and it bounds what an elastic workspace wants
+                // her whole reply kept: a refit measures from it again
                 self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Loaded { shadow } });
-                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole(), reply: entry_rows.reply() } });
+                say(Said::Seat { seat, state: SeatState::Loaded { price, widest, lesson_rows: entry_rows.whole() } });
             }
             Err(refusal) => {
                 // Detached: the last reference goes before the trainer hears nothing remains.
@@ -403,22 +405,19 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// Measure `shadow`'s optimizer and workspace for the largest tile of her reply that `fit` holds, her whole lesson
-    /// read: the reply learns in tiles of that many rows through the exact walk (`LearnRun::tile`), the same update as
-    /// one graph, so a short fit is met by a smaller tile, never by cutting what she reads. Each probe is scaled down by
-    /// the measured overshoot and is at most half the last, so they end at a one-row tile, at most log2(reply) + 1 of
-    /// them, each a dry run that allocates nothing. (The 5090 12-08: Kimi's 3,059-row correction measured as one graph
-    /// asked 12.90 GB of workspace growth with 30 MB grantable.)
-    fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<(Vec<llama::MemoryRow>, Vec<llama::MemoryRow>, LessonRows), continuum_persona_engine::residency::TierRefusal> {
-        let mut rows = rows;
-        loop {
-            let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, rows)?;
-            let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| LessonRows::new(smaller_tile(rows.reply(), over)?, rows.whole()));
-            match smaller {
-                Some(next) => rows = next,
-                None => return Ok((optimizer, workspace, rows)),
-            }
+    /// Price `shadow` for the largest tile of her reply that `fit` holds, her whole lesson read: the reply learns in
+    /// tiles of that many rows through the exact walk (`LearnRun::tile`), the same update as one graph, so a short fit
+    /// is met by a smaller tile, never by cutting what she reads. The first price is for the widest tile the engine
+    /// runs. Each after it is scaled down by the measured overshoot and is at most half the last, so they end at a
+    /// one-row tile, at most log2(widest) + 1 of them, each a dry run that allocates nothing. (The 5090 12-08: Kimi's
+    /// 3,059-row correction measured as one graph asked 12.90 GB of workspace growth with 30 MB grantable.)
+    fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<Fitted, continuum_persona_engine::residency::TierRefusal> {
+        let mut price = self.engine.measure_shadow(mind, shadow, rows, rows.reply())?;
+        let widest = price.tile;
+        while let Some(tile) = fit.overshoot(&[&price.optimizer, &price.workspace]).and_then(|over| smaller_tile(price.tile, over)) {
+            price = self.engine.measure_shadow(mind, shadow, rows, tile)?;
         }
+        Ok(Fitted { price, widest })
     }
 
     fn seat(&mut self, seated: Seat) {
@@ -652,6 +651,12 @@ impl From<&str> for Unbrought {
     fn from(why: &str) -> Self {
         Unbrought::Refused(why.to_string()) // cold: a mind that could not be brought
     }
+}
+
+/// A seat's price within its fit, and the widest tile her reply runs when more is held.
+struct Fitted {
+    price: Price<llama::MemoryRow>,
+    widest: std::num::NonZeroU32,
 }
 
 /// A seated lesson's inputs: whose, how long a lesson it was measured for, its shadow and its tokens.

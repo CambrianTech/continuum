@@ -54,7 +54,6 @@ The form on canary at 5138272ccc cannot work on an edge node:
 
 | Defect | Where | Receipt |
 |---|---|---|
-| A lesson is priced as one whole-reply graph, and only its context is shrunk. Its reply, which carries the cost, is never shrunk | `driver/learning.rs:277` (`measure_within`), `Learner::measure` (`continuum_opt_measure_shadow_graph`) | 5090, Kimi: 63,831,450,752, 72,566,913,152, 88,837,678,208 and 809,395,386,624 bytes asked of 34,190,917,632 (#6293, build 2154, 2026-11-27); 1.897 TB before the CUDA kernel |
 | The bytes follow the reply, not the context | `core/llama/examples/lesson_size.rs` (M5, 35B, native attention backward) | reply:lesson 64:4096 1.72 GB, 256:4096 3.88 GB, 784:4096 10.10 GB, 784:16384 10.15 GB, 2048:4096 24.98 GB, 2048:16384 25.09 GB: about 12.2 MB per trained row |
 | A lesson runs as one blocking loop on the engine thread, outside the lane | `unified_tier/learn.rs` (`learn`: `run.step()` until done, a `go_on` callback) | the lane never sees a learn unit |
 | Memory is decided in the leaves: the trainer leases weights, optimizer and workspace itself and hands a `Fit` down | `inference/learning.rs` (`Load { fit }`), `training_trigger/{on_engine,seat_run}.rs` | a second picture of one memory beside the authority's |
@@ -365,6 +364,72 @@ so it learns through the same capture and the same sources.
 The node keeps no trainer. The trainer's journal holds accepted examples not yet learned (784 rows for Kimi's
 code/owner on the 5090). Each pending row migrates once into a capture and is offered by a course-room source, with
 the count per mind shown to Joel before the journal is deleted.
+
+### The dreamer is her part, and its only clock is her own events (first cut, 2026-12-19)
+
+Joel, 2026-12-19: "minds not being attached and in charge of their own destiny is insane"; "timers are bush league.
+Use the architecture we built. It's meant for this signaling." Slice 4 below already deletes
+`DreamConsolidationRegion`; this is the part of it that can land first, because it is what stalls serving today.
+
+Done since (#6507, 5217013abd): the hand spawn, the 90 s timeout around a card-boundary pass and its retry are gone.
+Left: a review is still sent with no persona and no room (`distiller.rs`, `room_id: None`, `persona_id: None`), and
+`REVIEW_RECOVERY_IO_BUDGET` still wraps a recovery in a timeout. That is why it is still a one-off to the lane, and
+one waited 15,423 s for its first step on the M5 (2026-12-25, b25fb1774d); #6583 pays dreams a share of the Core.
+
+As it was (`continuum-academy` `dream_consolidation/`, read 2026-12-19 at 9e7bf008d6):
+- `consolidate.rs:217` hand-spawns the pass with `tokio::spawn`;
+- a card-boundary pass is wrapped in `tokio::time::timeout(CARD_BOUNDARY_PASS_SECS = 90)` (`region.rs:215`). When it
+  fires the pass's future is dropped, so every response it was waiting on loses its receiver while its request
+  stays queued in the engine, and the boundary is retried at the next tick;
+- `distiller.rs:417-425` sends each review with `persona_id: None` and `room_id: None` (a November workaround for a
+  dream overwriting her conversation's cache), so every review is a one-off on a stream nothing ever reuses.
+The M5, 14:35 to 15:47Z on 542554ce12: 109 dream admissions at a median 30.8 s apart, 416,486 prompt tokens, none
+served, queue depth 23 to 132, 109 `dream.review_boundary_retry timed_out=true`. The 5090 the same day: six reviews
+at 107k to 118k fresh tokens each, zero reused (Codex).
+
+The shape, all of it existing owners:
+- **A `MindPart` of hers** (`continuum-sage` `mind.rs`), her hippocampus's dreamer. It hears her card settling and
+  her own rest on her bus; it says the spans it offers (`LabelSource`, above) and the engrams it writes. No tick,
+  no region, no spawned task: the engine gives it its worker and queue.
+- **Its thinking is a turn of hers in her dream activity**, a room like any other (THE-WHOLE-MIND §7), with a stable
+  stream of its own (`continuum_base::mind_room::Stream`: one more arm, keyed by her and that room; it changes no
+  existing stream's id, so no cache goes cold and Codex's conditions for the per-room change do not bind it). Her
+  conversation's cache is untouched because it is a different stream, which is what the November workaround was
+  for. What a stable stream alone reuses is small (see the answer below): only the lens's system prompt is common
+  to two reviews.
+- **No timer and no retry.** A boundary is durable state that stays pending until its clusters are reviewed. The
+  part offers the work; the lane decides when it fits (THE-LANE-ON-SAGE.md: "The mind decides what to learn. The
+  lane decides when it fits"), in the background class with aging, so it is never starved and never holds a waiting
+  turn. Results arrive as a stream it hears. If she turns to something else, the part closes its channel and the
+  driver releases the request (Codex's release of closed callers); nothing is dropped behind a queue.
+- **What she may learn from it** follows "One shadow for all of her streams" above: a dream is hers, and what it
+  teaches is hers in every activity.
+
+Still to delete with it: the persona-less submit and `REVIEW_RECOVERY_IO_BUDGET`. The spawn, `CARD_BOUNDARY_PASS_SECS`
+and `dream.review_boundary_retry` are deleted (#6507). Owners: Fable (the part, the stream arm, the
+distiller), Codex (the lane's background share, the release of closed callers).
+
+Checked before it is deployed (Codex, 2026-12-19): the dream stream's id is the same after a restart and resumes
+its saved context (a round trip of the persistent id); and the dreamer still hears her rest and new boundaries
+while a review is outstanding, which holds only if its subscriber never awaits a lane reply: a review's result is
+an event it hears, never a future it waits on.
+
+Gate, the M5, matched 15-minute windows before and after: dream reviews served above zero with none admitted as a
+one-off; their reuse measured (zero today); no boundary older than the window with clusters unreviewed while the
+lane had background share to give; residents' turn p50 and p90 not worse.
+
+**What a review's prompt is** (read at `distiller.rs:218-300` and `:459-472`, answering Codex): the lens's system
+prompt, then ONE user message: the cluster's engrams, each whole and numbered, up to a character budget, then her
+prior beliefs under the same budget. Two things follow:
+- the first engram always goes in whole, whatever its size (`observations_block`: "Always includes at least the
+  first engram"), so one engram that holds a transcript is a review of that transcript's size. Whether that is what
+  made the 5090's 107k to 118k reviews is read from the engram sizes of those clusters, not yet done;
+- nothing but the system prompt is common to two reviews, so every review is almost all fresh tokens on any stream.
+So the stream fixes the starvation and the timer, and the cost needs the chapter's own form: a dream's spans are
+rows she already holds (`LabelSource`, "from an exact checkpoint or prefilled from the engram"), named by handle,
+and a review reads them where they are instead of re-rendering her memories as text into a new prompt. Until then,
+an engram enters a review at the level its size allows (its summary with a handle, `continuum-context` `levels`),
+never whole past the review's room.
 
 ### Teaching as an activity
 

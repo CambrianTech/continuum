@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use continuum_persona_engine::persona::PersonaId;
+pub use continuum_persona_engine::residency::Price;
 use continuum_flow::dataflow::TopicName;
 use crate::resources::ResourceKind;
 // The seam's own vocabulary: a caller names the guards and the optimizer through it, never through llama.
@@ -219,18 +220,14 @@ pub enum SeatState {
     AwaitsHerTurn,
     /// Measured: lease `weights`, then tell Load. Nothing is allocated yet.
     Measured { weights: Vec<MemoryRow> },
-    /// Loaded (its weights held) and measured: lease `optimizer` and `workspace`, then tell Seat.
-    /// `workspace` is sized for a reply of up to `reply_rows` tokens in a lesson of `lesson_rows`
-    /// (within the Load's fit); a longer reply is [`StepOutcome::TooLong`], and every Learn carries
-    /// `lesson_rows` as its `within`.
+    /// Loaded (its weights held) and priced for the largest tile within the Load's fit: lease the price's
+    /// optimizer and workspace, then tell Seat. A reply longer than the seat was measured for is
+    /// [`StepOutcome::TooLong`], and every Learn carries `lesson_rows` as its `within`.
     Loaded {
-        optimizer: Vec<MemoryRow>,
-        workspace: Vec<MemoryRow>,
-        /// The tile measured within the fit: the reply rows one tile learns at once.
-        reply_rows: std::num::NonZeroU32,
+        price: Price<MemoryRow>,
+        /// The widest tile her reply runs, whatever its workspace holds: what an elastic workspace wants at most.
+        widest: std::num::NonZeroU32,
         lesson_rows: std::num::NonZeroU32,
-        /// Her whole reply: the most rows a tile can usefully learn at once, what an elastic workspace wants at most.
-        reply: std::num::NonZeroU32,
     },
     /// Retained: lessons may be learned into it.
     Seated { optimizer: OptimizerStart },

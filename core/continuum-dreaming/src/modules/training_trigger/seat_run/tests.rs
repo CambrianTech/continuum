@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::*;
-use crate::inference::learning::{BufferType, Optimizer, PersonaId, ShadowSource, Slot};
+use crate::inference::learning::{BufferType, Optimizer, PersonaId, Price, ShadowSource, Slot};
 use crate::inference::learning::FreshShadow;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,7 +88,7 @@ fn measured(port: &Port) -> SeatRun<G> {
 const ROOM: Fit = Fit { vram: u64::MAX, ram: u64::MAX };
 
 fn loaded() -> SeatState {
-    SeatState::Loaded { optimizer: Vec::new(), workspace: Vec::new(), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN, reply: NonZeroU32::MIN }
+    SeatState::Loaded { price: Price { tile: NonZeroU32::MIN, optimizer: Vec::new(), workspace: Vec::new() }, widest: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN }
 }
 
 fn lesson() -> Lesson {

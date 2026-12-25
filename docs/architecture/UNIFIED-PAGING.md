@@ -1084,6 +1084,86 @@ are read; an encoding exists only at a boundary outside us that demands one (a g
   re-tokenized; text and a tokenizer only for a credit whose tokens she never held;
 - already right: her prefill's labels are a span of her prompt's shared tokens; a stop's tokens file is raw i32.
 
+### Saved state is the same lifecycle: a kind is a block, the store is one of its media (Joel, 2026-12-19)
+
+"Lifecycle is really just part of the cache since disk is and it's really a natural part of ANYTHING needing state."
+"You just make each base object provide the lifecycle code and make the saver universal and easy to use." Two owners
+answer one question today, what of this object must survive and where it lives:
+- `continuum-saved-state`: a kind declares `KIND`, `FORMAT`, `Key`, `Contract`, `Value`, `RETENTION` and a `Medium`;
+  the trunk owns the envelope, the lock, generations, verdicts and the one in-memory copy. Its only medium is
+  `OwnedFile` (a whole small file replaced on each save). 12 kinds are on it.
+- `continuum-blocks`: a block declares its key, forms, parent and `Remake`; the controller owns its tier.
+The same fact is declared twice in two vocabularies: a `Rebuildable` kind is a block whose remake is `Rebuild`, and
+every other kind is `Remake::Only`. About 40 families of state are on neither (the 2026-12-19 audit in SAGE.md): rate
+and knee stores written as JSON, per-mind token histories, seven mind files, the lane's footprint, grid peers.
+
+**Cache and lifecycle are one system, and it serves information** (Joel, 2026-12-19: "the lifecycle and cache are
+really part of the same disk system. Disk is just cache levels too. It's more about information and keeping it fast,
+as secured and efficient as it needs to be ... Information all has requirements in how it's used"; "Your long waits
+have often been cache breakdowns, missing information between either swaps or restarts. The cache is intelligence
+and it supports the minds"). So a declaration states the information's requirements, and the one controller meets
+them on whatever tiers the node has:
+- *how fast it must come back* (her newest tail and record at once; a rate curve whenever);
+- *how secured it must be* (a private mind-room block sealed under her key on every tier, hashed sealed);
+- *how efficiently it may be held* (its cheaper forms, and whether it may be dropped and made again).
+**A long wait is a cache miss until shown otherwise.** Every re-prefill, cold start and rebuilt prompt is attributed
+to the information that was missing and the boundary that lost it (a swap, a restart, a view switch, a format the
+reader refused), as a typed miss on that block, counted. The 2026-12-19 receipts are all this shape: 109 dream
+reviews submitted under no persona, so nothing was ever reused; a view switch that re-read 102,780 of 113,078
+tokens; a collapse priced before the cut and paid twice. A miss class with no count is a hole in the cache, and the
+fix is always that the information gets an owner and a declaration, never a wait made shorter.
+
+**The requirements are the floor; the cache is learned, per mind** (Joel, 2026-12-19: "the intelligence makes it work
+for the minds not just the information requirements. There is a learning based cache system here"). What to keep
+close, lower or fetch ahead is decided by policies that learn from her own use, on the one owner we already have for
+that: a `decide` use case (`continuum-sage` `decide/`: a typed situation, an envelope, a policy chosen by name, the
+decision recorded, its outcome returned, and learners over those records: `linear_ucb`, `ridge`, `selection`,
+`replay`, `surprise`). Already learned from her own receipts: her re-read chance by age (`motion.rereads`), her
+epoch life, her act-time lines, the pager's start. **Found the same day: her view's collapse decision is not on that
+loop.** The lane decides through the decider (an algorithm by name, every decision captured); the collapse calls
+`Start::priced` with one policy wired in, records nothing, and its `Outcome` type has no producer. So when its
+prediction was wrong on the M5 (Aris, 16:47:50Z: 90,543 held predicted after the cut, 174,317 measured) nothing
+learned from it; an agent read a probe. Moving it onto the decider, with the measured outcome (re-prefilled, held
+after, re-reads, act seconds) returned for every decision, is the first step of "The 2026-12-19 audit" order that
+touches her view, and the same move applies to residency and to every later cache choice: a hand formula is the
+policy a learner must beat on her own records, never the last word.
+
+**The one shape.** An object that needs state declares it once, on its type; nothing else in the object mentions
+disk, a path, a save or a load:
+- *identity*: its typed key, and its parent in the tree (a mind's state under her; a node's under the node);
+- *what must survive*: `Only`, or how it is made again (`Rebuild`, `Fetch`) and so may be dropped;
+- *its bytes*: one typed value (small, replaced whole) or blocks in their consumer's layout (large, appended);
+- *what it is valid under*: its contract and its format number; a mismatch is a typed verdict, never a guess.
+
+**How the two owners become one.** `SavedState` keeps its trunk and gains a second medium, the block layer: a kind's
+envelope is a block whose key is (kind, key), whose remake comes from the kind (`Rebuildable` is derived from it, not
+declared beside it), and whose commit is this lifecycle's handover (written, flushed, the manifest published last).
+`OwnedFile` remains the medium for a node with no block controller running (a tool, a test). Then:
+- a stop, a pause, a swap-out and a demotion are one verb on one object, a move down a tier, and a start, a resume
+  and a swap-in are the move back; an object that survives a swap survives a restart by construction;
+- retention is the controller's worth and the drive budget, never a per-kind sweep;
+- a mind's generation (the history above) names her saved-state blocks beside her KV, so rollback restores all of
+  her together;
+- a format change is one bump on the kind with an offline migration, as now.
+
+**What it deletes, in the order it moves** (each a PR that removes more than it adds; `Only` state first verified
+byte for byte before its old writer goes):
+1. the rate, knee and footprint stores written as JSON by hand (rebuildable: the smallest risk, three writers);
+2. a mind's seven files and her token history (`preserve/mind_files.rs`): one declaration under her, in her
+   generation;
+3. the lane registry, the saved ledger, the working set and volatile checkpoint;
+4. grid peers, sentinel checkpoints, academy logs.
+Gate for each: the kind's round trip, a restart on the M5 and the 5090 that reads `Matched` for every key it had,
+and the old path's writer and reader gone in the same change.
+
+Conditions every move keeps (Codex, 2026-12-19):
+- a reused value keeps the model, device and geometry it was measured under in its contract: a footprint or rate
+  from another geometry reads as a mismatch, never as this one's;
+- a stopped or suspended writer, or a second live one, can never overwrite a newer generation: the commit is
+  refused by generation, not by arrival order;
+- decision history moves after the rebuildable stores, and its ordered evidence is retained until restore and
+  replay give the same result as before the move, including a crash in the middle of a demotion.
+
 ### Her K/V blocks on the lifecycle (Cormac, 2026-12-09; Fable accepted 18:23Z)
 
 **Inherits, adds no new root.**
