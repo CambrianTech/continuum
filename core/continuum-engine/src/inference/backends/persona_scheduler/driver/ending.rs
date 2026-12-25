@@ -56,6 +56,10 @@ impl Driver<'_, '_> {
             self.withdraw(turn.id); // her turn ended before her bind: nothing is held for her arrival
         }
         crate::inference::llama_server::engine_ended(turn.req.request);
+        // Her prefill watch ends with her turn (card 421fa7ee / #6580): every admitted turn leaves through here, so a
+        // cancelled or replaced mid-prefill stops being named at once instead of until an unrelated timeout. Only the
+        // row this request marked is removed — a replacement's own progress survives the older turn's ending.
+        crate::inference::prefill_watch::note_ended(turn.id.0, turn.req.request);
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
                 self.mark_answered(&turn);

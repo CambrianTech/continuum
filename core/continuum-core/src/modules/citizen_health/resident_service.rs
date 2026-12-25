@@ -121,10 +121,10 @@ fn probe(alarm: &ResidentAlarm) {
         Some(resident::Refusal::LaneStarved) => "lane_starved",
         None => "none",
     };
-    let (prefill_fresh_tokens, prefill_prompt_tokens) = match alarm.in_flight_prefill {
-        Some(prefill) => (prefill.fresh_tokens, prefill.prompt_tokens),
-        None => (0, 0), // 0 = she was not mid-prefill when the window closed
-    };
+    // absent measurements are emitted as null, never as a measured zero (Cormac on #6580): 0 fresh of 0 prompt
+    // reads as "she prefilled nothing", which is not what None says.
+    let prefill_fresh_tokens = alarm.in_flight_prefill.as_ref().map(|prefill| prefill.fresh_tokens);
+    let prefill_prompt_tokens = alarm.in_flight_prefill.as_ref().map(|prefill| prefill.prompt_tokens);
     match alarm.state {
         AlarmState::Stalled => continuum_base::probe!(
             class = "resident.stalled",
