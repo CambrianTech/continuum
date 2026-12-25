@@ -86,8 +86,8 @@ pub struct Mind<K> {
     /// Ready and waiting for the Core this long.
     pub waited: Duration,
     /// Her wait bound at this urgency (`Urgency::wait_bound`): before the next step would carry her past
-    /// it, the envelope steps her. `None` for background work, whose guarantee is its class's queue
-    /// staying in check (`Situation::background_owed`).
+    /// it, the envelope steps her. `None` for background work, whose guarantee is its class's equal share of the Core
+    /// (`Situation::background_owed`).
     pub deadline: Option<Duration>,
     pub phase: Phase,
     /// Her KV's depth in bytes, and how much of it is not resident: the block layer's facts, unseen until it reports her.
@@ -146,6 +146,18 @@ impl<K> Mind<K> {
         Some(self.overhead.value() + Duration::from_secs_f64(tokens * (token.as_secs_f64() + self.depth.value() * tokens / 2.0)))
     }
 
+    /// The prompt rows a step of hers moves in `time`, at least one and at most `batch`: [`Self::next_step`] read the
+    /// other way. One row before her Core has measured a prefill: that row measures it.
+    pub(super) fn rows_within(&self, time: Duration, batch: u32) -> NonZeroU32 {
+        let whole = NonZeroU32::new(batch).unwrap_or(NonZeroU32::MIN); // unwrap_or: a step carries at least one row
+        let Some(row) = self.step.measured().map(|row| row.as_secs_f64()).filter(|row| *row > 0.0) else { return NonZeroU32::MIN };
+        let left = time.saturating_sub(self.overhead.value()).as_secs_f64();
+        // depth/2 * rows^2 + row * rows = left
+        let depth = self.depth.value();
+        let rows = if depth > 0.0 { ((row * row + 2.0 * depth * left).sqrt() - row) / depth } else { left / row };
+        NonZeroU32::new(rows as u32).map_or(NonZeroU32::MIN, |rows| rows.min(whole)) // map_or: less than a row is owed, one is the least that advances her
+    }
+
     /// The time her features are measured against: her bound, or for background work the bound acts
     /// are held to, so every mind's times are on one scale.
     pub fn scale(&self) -> Duration {
@@ -162,8 +174,8 @@ pub struct Situation<K> {
     pub batch_width: u32,
     /// The tokens one engine step carries (its batch): a prefill step moves this many, or what she has left.
     pub batch_tokens: u32,
-    /// The background class (minds with no per-item bound) is owed a step: its served rate has fallen
-    /// behind its arrival rate, so its queue would grow (`lane_history::LaneHistory::background`).
+    /// The background turn served next ([`background_head`]) is owed a step now: the Core time that passed her by has
+    /// paid for one worth taking (`lane_core::Debt`).
     pub background_owed: bool,
 }
 
@@ -353,6 +365,49 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
     }
 }
 
+/// Where the background turn served next stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Head {
+    Running,
+    Ready(Slot),
+}
+
+/// The background turn served next: the one already on the Core, else the first offered, which is the first admitted
+/// (the driver offers turns in admission order), so she keeps her place across a refused step and one is finished
+/// before the next is begun. A mind who decodes on a stream rides every step and is passed over: only one who prefills,
+/// or decodes and was left out of the last round, needs the lead.
+pub fn background_head<K>(situation: &Situation<K>) -> Option<(Head, &Mind<K>)> {
+    let round = situation.ready.len() as u64 + 1; // usize to u64: lossless on every target we build
+    let needs_the_lead = |mind: &Mind<K>| {
+        mind.deadline.is_none()
+            && match (mind.phase, mind.unserved) {
+                (Phase::Prefill { .. }, _) | (Phase::Decode, Measured::Unmeasured) => true,
+                (Phase::Decode, Measured::Value(frames)) => frames > round,
+            }
+    };
+    let running = situation.running.as_ref().map(|mind| (Head::Running, mind));
+    running.into_iter().chain(situation.ready.iter().enumerate().map(|(slot, mind)| (Head::Ready(slot), mind))).find(|(_, mind)| needs_the_lead(mind))
+}
+
+/// The least Core time a background step is worth taking for: what it costs whatever it moves (her step's fixed part
+/// and both switches, hers in and the running mind's back), and the rows that length of visit is worth ([`visit`]: long
+/// enough that starting pays, short enough that the `acts` it holds up barely feel it).
+pub(super) fn background_price<K>(situation: &Situation<K>, acts: NonZeroU32, head: Head, mind: &Mind<K>) -> Duration {
+    let switches = match (head, &situation.running) {
+        (Head::Ready(_), Some(running)) => mind.switch_in.value() + running.switch_in.value(),
+        (Head::Ready(_), None) => mind.switch_in.value(),
+        (Head::Running, _) => Duration::ZERO,
+    };
+    let starting = mind.overhead.value() + switches;
+    // Before her fixed part is measured, two rows: one alone reads as the price of a row, so a class paying a row at a
+    // time would never learn that most of its step is fixed (simulated 2026-12-25: 5,000 rows in 423 s, one a step).
+    let least = match mind.overhead.measured() {
+        Some(_) => Duration::ZERO,
+        None => mind.step.value() * 2,
+    };
+    starting + visit(acts, starting, Urgency::act_bound()).max(least)
+}
+
 /// The share of her remaining phase a decision finished: `moved` of the `left` tokens she had when
 /// it was made (at most all of it; a remainder predicted short is finished, not exceeded).
 pub fn served(moved: u64, left: Known<u64>) -> Measured<f64> {
@@ -385,6 +440,17 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // rank's steps (earliest deadline first, counting the queue). Checked one at a time, a crowd
         // nearing the bound together each looked safe and overran by a step apiece (the M5, 2026-11-25
         // 20:54 to 21:04Z: 929 violations, p50 1.02 of the bound, twelve resident turns at once).
+        // Background work's guarantee, before any bound: the head of its queue leads the step her class has paid for by
+        // waiting. Ranked under the bounds it was no guarantee, since a crowd is always at its bound: the M5 on
+        // b25fb1774d, 2026-12-25 08:12-12:29Z, a dream review waited 15,423 s while 573 turns finished. What it takes
+        // from the acts is its equal share and no more (`lane_core::Debt`), in chunks cut to what is owed.
+        if situation.background_owed {
+            match background_head(situation) {
+                Some((Head::Running, _)) => return Gate::Forced(Action::Continue),
+                Some((Head::Ready(slot), _)) => return Gate::Forced(Action::Switch(slot)),
+                None => {} // nobody of the class needs the lead: the acts decide
+            }
+        }
         let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
         // Only minds with a per-item bound crowd it (`room`); background work has none.
         let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
@@ -400,37 +466,14 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             }
             return Gate::Forced(Action::Switch(slot));
         }
-        // Background work's guarantee: when its class is owed (served behind arrival, its queue would
-        // grow), it gets steps, but never in a mind's way (Joel, 2026-12-03: "Dreams aren't supposed to
-        // get in the way and she should still [get] inference time"). Taking every step while owed, a
-        // boot's burst of dreams held the Core for minutes: the M5 on 5ebf95e665, 08:08-08:14Z, 13 dream
-        // turns took 160 s of 201 s decoding and the residents' first turns took 292 s and 393 s (25 s
-        // on a free Core); in the first 15 min of every recorded boot the class was owed on about half
-        // the decisions. With a bounded mind running or ready, a decoding dream rides her step as a batch
-        // (one step, both advance); with none, the dream takes the Core.
         let bounded = |mind: &Mind<K>| mind.deadline.is_some();
-        // A dream never holds the Core from an act (idle priority): running, it yields at once to a mind
-        // with a bound, riding her step as a batch when both decode. Left to the policy until her bound, a
+        // A dream holds the Core from an act only while her class is owed (above): past that, running, it yields at once
+        // to a mind with a bound, riding her step as a batch when both decode. Left to the policy until her bound, a
         // dream's prefill was cut to the chunk her slack left (replay of session 8b3a9b3c, need-first: 83
         // tokens a step against 307, residents' p50 38 s against 23).
         if situation.running.as_ref().is_some_and(|running| !bounded(running)) {
             if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.pressed()) {
                 return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot), Action::Batch));
-            }
-        }
-        if situation.background_owed {
-            let dreams = || ready.iter().enumerate().filter(|(_, mind)| !bounded(mind));
-            if situation.running.as_ref().is_some_and(bounded) {
-                if let Some(batch) = dreams().max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
-                    return Gate::Forced(Action::Batch(batch));
-                }
-            } else if !ready.iter().any(bounded) {
-                if situation.running.is_some() {
-                    return Gate::Forced(Action::Continue);
-                }
-                if let Some((slot, _)) = dreams().max_by_key(|(_, mind)| mind.waited) {
-                    return Gate::Forced(Action::Switch(slot));
-                }
             }
         }
         // Priority classes, the bound as aging (CLAUDE.md goal 9): a policy chooses only among the most

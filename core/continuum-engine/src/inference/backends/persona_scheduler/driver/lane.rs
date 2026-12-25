@@ -105,6 +105,8 @@ pub(super) struct Lanes {
     core: LaneCore<PersonaId>,
     /// Ready slot `i` is turn `slots[i]`.
     slots: Vec<usize>,
+    /// The most prompt rows the step just picked may prefill (`lane_core::Step::rows`).
+    rows: Option<std::num::NonZeroU32>,
     /// The lane's clock: every time it reads is a `Duration` since this.
     origin: Instant,
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
@@ -127,6 +129,7 @@ impl Lanes {
         Ok(Self {
             core: LaneCore::new(decider),
             slots: Vec::new(), // cold: built once; refilled in place
+            rows: None,
             origin: Instant::now(),
             learned: None,
             kept_verdicts: 0,
@@ -172,6 +175,12 @@ impl Lanes {
     /// A verdict the saved state does not yet hold (its write failed or has not happened).
     fn unkept(&self) -> bool {
         self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
+    }
+
+    /// The most prompt rows the step just picked may prefill: a background turn's share while acts wait. `None`: the
+    /// whole batch.
+    pub(super) fn prefill_rows(&self) -> Option<std::num::NonZeroU32> {
+        self.rows
     }
 
     /// A learning job may run now (the background class is owed and the queue has room for one).
@@ -326,8 +335,12 @@ impl Driver<'_, '_> {
         }
         let step = match closed {
             Closed::Decided(step) => step,
-            Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
+            Closed::Undecided => {
+                lanes.rows = None;
+                return running.or_else(|| lanes.slots.first().copied());
+            }
         };
+        lanes.rows = step.rows;
         match step.action {
             lane::Action::Switch(slot) => lanes.slots.get(slot).copied(),
             lane::Action::Continue => running,
