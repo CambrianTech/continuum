@@ -458,4 +458,32 @@ mod held_off {
         assert!(!state.seated_on_engine(&key));
         assert_eq!(free_vram(&state), Some(1 << 30), "the granted reserve went back: the whole 1 GiB is free");
     }
+
+    // what this catches (card 347f2b07, read on #6574 fdbd0f2e71): a bucket granted its whole-seat ask and seated again
+    // for a mind with no turn on this Core yet. Her Measure waits on her, and the grant stayed pinned in her reserve,
+    // used by nobody, for as long as she rested. It goes back when the engine says she is waited for; the seat stays,
+    // and her Measured leases as a first seating does.
+    #[tokio::test]
+    async fn a_seat_that_awaits_her_first_turn_holds_no_reserve() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let free_vram = |state: &Arc<TrainingTriggerState>| state.authority.resources.board().kinds.iter().find(|k| k.kind == crate::resources::ResourceKind::Vram).map(|k| k.available_bytes);
+        let occupied = occupy(&state);
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        refused(&state, &key, &kept, 512 << 20).await;
+        drop(occupied); // the release grants her whole-seat ask
+        state.on_free(&port, "qwen").await;
+        let seat = kept.measured();
+        assert_eq!(free_vram(&state), Some(512 << 20), "seated again on her grant: 512 MiB is reserved for her");
+
+        state.on_said(&port, Said::Seat { seat, state: SeatState::AwaitsHerTurn }).await;
+        assert_eq!(free_vram(&state), Some(1 << 30), "she has not turned here: nothing is held for her");
+        assert!(state.seated_on_engine(&key), "the seat stays, waiting on her");
+        assert_eq!(kept.measured(), seat, "nothing more is told until she turns");
+
+        let weights = vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role: MemoryRole::Weights, bytes: 512 << 20, host: false }];
+        state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights } }).await;
+        assert!(matches!(kept.0.lock().last(), Some(Learning::Load { .. })), "her first turn measured her: her weights are leased and loaded");
+        assert_eq!(free_vram(&state), Some(512 << 20), "leased as a first seating leases");
+    }
 }
