@@ -4,8 +4,7 @@
 //!
 //! A seat goes Measure (a dry run: nothing allocated) → Load (its weights, then its optimizer and
 //! workspace measured) → Seat (retained under the optimizer lease) → Learn / Checkpoint → Release.
-//! A lesson learns on her own sequence when she holds its whole context and on its own stream otherwise
-//! (`lesson_stream`), as a walk of units the driver keeps open between visits (`walk`): a turn waiting pauses it
+//! A lesson learns on its seat's own stream (`lesson_stream`), as a walk of units the driver keeps open between visits (`walk`): a turn waiting pauses it
 //! after one unit, with what it did kept.
 
 use std::collections::{HashMap, VecDeque};
@@ -19,8 +18,7 @@ use continuum_persona_llama::LearnReply;
 use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
 use llama::{FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk as Planned};
 
-use super::lesson_stream::Place;
-use super::walk::{On, Walk, Walker};
+use super::walk::{Walk, Walker};
 use super::{Driver, Tenure};
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
@@ -582,7 +580,7 @@ impl Driver<'_, '_> {
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
         match self.learn_placed(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait) {
             // her reply is open: the seat is the walk's until it ends
-            Placed::Open { on, learns_as } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, on, learns_as), go_on, turns_wait),
+            Placed::Open { learns_as } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, learns_as), go_on, turns_wait),
             Placed::Ended(outcome) => {
                 // a lesson told again (Unchanged) finds what its stream prefilled; any other end is done with it
                 if !matches!(outcome, StepOutcome::Unchanged) {
@@ -616,33 +614,24 @@ impl Driver<'_, '_> {
         let Some(her) = self.engine.active_mut() else {
             return refused("she was not bound to learn".into());
         };
-        let place = match super::lesson_stream::place_of(her.parts().tokens.tokens(), seated.rendered, !self.model.has_recurrent_state()) {
-            Ok(place) => place,
+        let shared = match super::lesson_stream::shared_of(her.parts().tokens.tokens(), seated.rendered) {
+            Ok(shared) => shared,
             Err(why) => return refused(why.into()),
         };
-        let brought = match place {
-            // her cache: her state ends at the lesson's context, nothing prefilled
-            Place::HerCache => {
-                let context = seated.rendered.reply_from.saturating_sub(1);
-                self.reposition_to_served_prefix(context).map(|()| (hers, On::HerCache(hers))).map_err(|why| Unbrought::Refused(format!("her held prefix: {why}")))
-            }
-            Place::ItsOwnStream { shared, context, held } => {
-                let reply = seated.rendered.tokens.len().saturating_sub(seated.rendered.reply_from);
-                continuum_base::probe!(class = "learning.lesson.own_stream", seat = %seated.seat.0, persona = %seated.mind.0,
-                    shared = shared as u64, context = context as u64, held = held as u64, reply = reply as u64,
-                    "a lesson of another context learns on its own stream: her sequence is not cut");
-                let basis = her.parts().genome.clone();
-                match her.parts_mut().genome.held_or_loaded(self.model, &self.genes) {
-                    Ok(genes) => match self.bind_lesson_stream(seated.seat) {
-                        Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| (stream, On::ItsOwnStream)),
-                        Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
-                    },
-                    Err(why) => Err(Unbrought::Refused(why)),
-                }
-            }
+        let reply = seated.rendered.tokens.len().saturating_sub(seated.rendered.reply_from);
+        continuum_base::probe!(class = "learning.lesson.own_stream", seat = %seated.seat.0, persona = %seated.mind.0,
+            shared = shared.shared as u64, context = shared.context as u64, held = shared.held as u64, reply = reply as u64,
+            "a lesson learns on its own stream: her sequence is not cut, and her turns are served between its units");
+        let basis = her.parts().genome.clone();
+        let brought = match her.parts_mut().genome.held_or_loaded(self.model, &self.genes) {
+            Ok(genes) => match self.bind_lesson_stream(seated.seat) {
+                Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream),
+                Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
+            },
+            Err(why) => Err(Unbrought::Refused(why)),
         };
-        let (mind, on) = match brought {
-            Ok((bound, on)) => (mind_of(bound), on),
+        let mind = match brought {
+            Ok(bound) => mind_of(bound),
             // a turn waits: what was prefilled stays on the lesson's stream, so the lesson told again starts there
             Err(Unbrought::Yielded) => return Placed::Ended(StepOutcome::Unchanged),
             Err(Unbrought::Refused(why)) => return refused(format!("the lesson's context could not be reached: {why}")),
@@ -668,7 +657,7 @@ impl Driver<'_, '_> {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
         match self.engine.learn_begin(seated.shadow, &reply, admission) {
-            Ok(()) => Placed::Open { on, learns_as: mind },
+            Ok(()) => Placed::Open { learns_as: mind },
             // refused before any native state changed: the shadow comes off again
             Err((refusal, _admission)) => match self.engine.detach_shadow(mind) {
                 Ok(()) => refused(refusal.to_string()), // cold: a refused learning step
@@ -681,7 +670,7 @@ impl Driver<'_, '_> {
 /// Where a lesson was brought to.
 enum Placed {
     /// Her reply is begun and open on the tier: the walk works it.
-    Open { on: On, learns_as: MindId },
+    Open { learns_as: MindId },
     /// The lesson ended before its reply began.
     Ended(StepOutcome),
 }
@@ -723,7 +712,7 @@ struct Seated<'a> {
     rendered: &'a Rendered,
 }
 
-/// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
+/// Her reply on the sequence it learns on: from the longest prefix that sequence holds of the lesson (never past the
 /// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
 /// on every one whose next token is hers, and the tail she held past that prefix, restored after.
 fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::NonZeroU32) -> Option<LearnReply> {

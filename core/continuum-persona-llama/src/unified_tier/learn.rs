@@ -151,15 +151,9 @@ impl Learns for UnifiedTier<'_, '_> {
         }
     }
 
-    fn learn_drain(&mut self) {
-        if let Some(open) = &mut self.learning {
-            open.run.drain(&mut Learner::new(self.ctx));
-        }
-    }
-
-    fn learn_end_away(&mut self) -> Option<Finished> {
+    fn learn_cancel(&mut self) -> Option<Finished> {
         let open = self.learning.take()?;
-        Some(open.run.end_away(&mut Learner::new(self.ctx)))
+        Some(open.run.finish(&mut Learner::new(self.ctx)))
     }
 
     fn learning(&self) -> Option<MindId> {

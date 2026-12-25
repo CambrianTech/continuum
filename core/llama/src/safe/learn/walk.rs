@@ -147,8 +147,11 @@ impl Walking {
     }
 
     /// Stop it: no further gradient, and what remains only empties its sequence. Nothing commits.
-    pub fn cancel(self, learner: &mut Learner<'_, '_>) -> Result<Walked, LearnRefusal> {
-        unsafe { sys::llama_opt_learn_drain(learner.ctx.as_ptr()) };
+    pub fn cancel(mut self, learner: &mut Learner<'_, '_>) -> Result<Walked, LearnRefusal> {
+        let ctx = learner.ctx.as_ptr();
+        unsafe { sys::llama_opt_learn_drain(ctx) };
+        // its mind saved out, native code ended it at the drain: nothing is left to step
+        self.ended = self.ended || !unsafe { sys::llama_opt_learn_open(ctx) };
         self.finish(learner)
     }
 }

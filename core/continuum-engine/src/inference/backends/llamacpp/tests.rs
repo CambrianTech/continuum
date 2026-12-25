@@ -395,7 +395,7 @@
         fn lesson_answering(answer: &str) -> Lesson {
             Lesson {
                 // her framing is the system message her prompt carries: with none, the template adds its own default
-                // and the lesson would share one token with what she holds (so it would learn on its own stream, never her cache)
+                // and the lesson would share one token with what she holds
                 messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": answer})],
                 tools: None,
             }
@@ -604,7 +604,7 @@
             let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero"))); // expect: a nonzero literal
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero")); // expect: a nonzero literal
-            let (her, other) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+            let (her, other, third) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
             let hers = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             let theirs = RIVERS;
             asked(&backend, allocation, her, hers).await;
@@ -660,6 +660,43 @@
             assert!(beside.iter().any(|(_, walked)| walked.visits > 1), "a walk left the Core between its units: {beside:?}");
             for ((lone, _), (shared, _)) in alone.iter().zip(&beside) {
                 assert!((lone - shared).abs() <= 1e-4 * lone.abs(), "the same step beside turns as alone: {alone:?} against {beside:?}");
+            }
+            // what this catches (Cormac on #6591 at 666c2d718f): a Release told while the walk is parked with its
+            // stream out drained it and then bound it. Native code had ended the reply at the drain, the next step
+            // failed, and the context was quarantined: no seat learned again until the engine restarted. Each round
+            // tells a lesson to an idle engine (its walk opens), three minds ask at once on the two streams (the
+            // walk parks and its stream is taken), and its seat's Release is told once one of them is answered;
+            // rounds go on until one walk was cancelled with its stream out (Refused: nothing applied). Then a fresh
+            // seat learns the lone walk's three steps. (A Release told with the lesson cancels it bound: Unchanged.)
+            let (mut away, mut ends) = (false, Vec::new());
+            for _ in 0..16 {
+                let Seating { seat, within, .. } = seated(port, &mut heard, her, long()).await;
+                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step: StepId(uuid::Uuid::new_v4()), lesson: long(), within, tile, admission: Box::new(Open) })).is_ok());
+                let first_answered = async {
+                    asked(&backend, allocation, other, theirs).await;
+                    assert!(port.tell(Learning::Release { seat }).is_ok());
+                };
+                let asks = async { tokio::join!(first_answered, asked(&backend, allocation, her, hers), asked(&backend, allocation, third, theirs)) };
+                let released = async {
+                    loop {
+                        match next_said(&mut heard).await {
+                            Said::Seat { state: SeatState::Released, .. } => break,
+                            Said::Walked { .. } => {}
+                            Said::Step { outcome, .. } => ends.push(outcome),
+                            other => panic!("a released walk ends and its seat is released, heard {other:?}"),
+                        }
+                    }
+                };
+                tokio::join!(asks, released);
+                away = ends.iter().any(|outcome| matches!(outcome, StepOutcome::Refused { .. }));
+                if away {
+                    break;
+                }
+            }
+            assert!(away, "a Release found a walk parked with its stream out: {ends:?}");
+            let after = three(port, &mut heard, taught()).await;
+            for ((lone, _), (later, _)) in alone.iter().zip(&after) {
+                assert!((lone - later).abs() <= 1e-4 * lone.abs(), "a seat learns after a walk was released parked: {alone:?} against {after:?}");
             }
         }
 

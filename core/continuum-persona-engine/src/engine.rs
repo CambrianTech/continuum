@@ -481,14 +481,9 @@ where
         Ok((unit?, took))
     }
 
-    /// Admit no further gradient to the open reply (`Learns::learn_drain`).
-    pub fn learn_drain(&mut self) {
-        self.tier.learn_drain();
-    }
-
-    /// End the open reply where its mind is (`Learns::learn_end_away`).
-    pub fn learn_end_away(&mut self) -> Option<T::Learned> {
-        self.tier.learn_end_away()
+    /// End the open reply now, wherever its mind is (`Learns::learn_cancel`).
+    pub fn learn_cancel(&mut self) -> Option<T::Learned> {
+        self.tier.learn_cancel()
     }
 
     /// The mind whose reply is open on the tier, if one is.
