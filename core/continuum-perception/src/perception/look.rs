@@ -169,7 +169,7 @@ impl LookView {
                 Ok(view) => (Some(view), None),
                 Err(why) => (None, Some(why.to_string())),
             },
-            Err(why) => (None, Some(why.to_owned())),
+            Err(why) => (None, Some(why.to_string())),
         };
         LookView {
             participant: img.source.participant.to_string(),

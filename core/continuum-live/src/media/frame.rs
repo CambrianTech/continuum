@@ -460,12 +460,14 @@ mod tests {
     /// A describer that counts how many times it actually ran — proves the
     /// description cell computes once and shares. Returns a fixed string keyed on
     /// byte length so different content yields different descriptions.
-    struct CountingDescriber {
+    struct CountingDescriber<'a> {
+        expected: Option<&'a [u8]>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
     }
     #[async_trait]
-    impl FrameDescriber for CountingDescriber {
+    impl FrameDescriber for CountingDescriber<'_> {
         async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
+            if let Some(expected) = self.expected { assert!(std::ptr::eq(source, expected)); }
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(image::guess_format(source).unwrap().to_mime_type(), mime,
                 "description request MIME must identify the bytes actually sent");
@@ -473,24 +475,19 @@ mod tests {
         }
     }
 
+    // what this catches: cloning a thumbnail on a cold description or rebuilding an
+    // evicted thumbnail before checking whether its description is already cached.
     #[tokio::test]
     async fn a_cached_description_never_rebuilds_or_copies_its_thumbnail() {
-        struct Borrowed<'a>(&'a [u8]);
-        #[async_trait]
-        impl FrameDescriber for Borrowed<'_> {
-            async fn describe(&self, source: &[u8], _: &str) -> Result<String, String> {
-                assert!(std::ptr::eq(source, self.0));
-                Ok("seen".into())
-            }
-        }
         let cache = SharedCompute::new();
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(30, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let frame = MediaFrame::from_bytes(png.into_inner());
+        let frame = MediaFrame::from_bytes(png(30, 30));
         let scaled = frame.scaled(&cache, None, DESCRIBE_TIER).await;
-        let reader = Borrowed(scaled.as_ref().as_ref().unwrap());
+        let reader = CountingDescriber {
+            calls: Arc::default(),
+            expected: Some(scaled.as_ref().as_deref().expect("test thumbnail")),
+        };
         let first = frame.description(&cache, &reader, "image/png").await;
-        assert_eq!(first.as_ref().as_deref(), Ok("seen"));
+        assert!(first.is_ok());
         assert!(cache.invalidate(frame.content_hash(), &derivative_key(None, DESCRIBE_TIER)));
         let second = frame.description(&cache, &reader, "image/png").await;
         assert!(Arc::ptr_eq(&first, &second));
@@ -506,6 +503,7 @@ mod tests {
         let compute = SharedCompute::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let describer = CountingDescriber {
+            expected: None,
             calls: Arc::clone(&calls),
         };
         // Regression #4592: a JPEG source becomes a PNG derivative. Reusing
@@ -563,6 +561,7 @@ mod tests {
             height: 16,
         };
         let describer = CountingDescriber {
+            expected: None,
             calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
 

@@ -272,11 +272,20 @@ enum LookPixels {
     Full(Arc<Result<(Arc<Vec<u8>>, String), String>>),
 }
 
+/// Failure of the requested cache form. The cache owns the diagnostic.
+#[derive(Debug, thiserror::Error)]
+pub enum LookError<'a> {
+    #[error("{0}")]
+    Scaled(&'a str),
+    #[error("{0}")]
+    Full(&'a str),
+}
+
 impl LookImage {
-    pub fn bytes(&self) -> Result<&[u8], &str> {
+    pub fn bytes(&self) -> Result<&[u8], LookError<'_>> {
         match &self.pixels {
-            LookPixels::Scaled(cell) => cell.as_ref().as_deref().map_err(String::as_str),
-            LookPixels::Full(cell) => cell.as_ref().as_ref().map(|(pixels, _)| pixels.as_slice()).map_err(String::as_str),
+            LookPixels::Scaled(cell) => cell.as_ref().as_deref().map_err(|why| LookError::Scaled(why)),
+            LookPixels::Full(cell) => cell.as_ref().as_ref().map(|(pixels, _)| pixels.as_slice()).map_err(|why| LookError::Full(why)),
         }
     }
 }
