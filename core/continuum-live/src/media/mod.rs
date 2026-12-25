@@ -37,7 +37,7 @@ pub mod projection;
 
 pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{
-    LookFidelity, LookImage, LookScope, ParticipantId, Percept, PerceptionBuffer, VideoSource,
+    LookFidelity, LookImage, LookScope, Observation, ParticipantId, Percept, PerceptionBuffer, VideoSource,
 };
 pub use perception_registry::{
     install_audience, registry as perception_registry, Refused as FrameRefused, AMBIENT_PERCEPTION_SIZE,

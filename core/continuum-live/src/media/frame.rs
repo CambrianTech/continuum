@@ -102,11 +102,11 @@ impl MediaFrame {
     }
 
     /// A call frame held as the planes its decoder made. The call and the publication it came from, with the
-    /// frame's generation and sequence, are the frame's identity, which is its scope.
+    /// frame's generation, sequence and local admission identify its derivatives across reconnects.
     pub fn from_planes(lease: Lease, call: uuid::Uuid, track: &str) -> Self {
         let id = lease.frame().desc.id;
         Self {
-            content_hash: format!("frame:{call}:{track}:{}:{}", id.generation.0, id.seq.0),
+            content_hash: format!("frame:{call}:{track}:{}:{}:{}", id.generation.0, id.seq.0, lease.admission()),
             source: Source::Planes(lease),
         }
     }

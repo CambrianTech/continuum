@@ -34,6 +34,35 @@ pub struct VideoSource {
     pub track: Arc<str>,
 }
 
+/// One publication selected for a turn. Carries no bytes and pins no camera slots.
+/// Only the registry can turn this observation into a read after checking the audience.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    source: VideoSource,
+    surface: continuum_frame::SurfaceDesc,
+    admission: continuum_frame_block::Admission,
+}
+
+impl Observation {
+    fn at(source: &VideoSource, frame: &MediaFrame) -> Option<Self> {
+        let lease = frame.planes()?;
+        Some(Self { source: source.clone(), surface: lease.frame().desc, admission: lease.admission() })
+    }
+
+    /// Check current membership before announcing a source. Acquisition checks again.
+    pub fn visible_to(&self, viewer: uuid::Uuid) -> bool {
+        super::perception_registry::in_audience(self.source.call, viewer) == Some(true)
+    }
+
+    pub fn source(&self) -> &VideoSource {
+        &self.source
+    }
+
+    pub fn surface(&self) -> continuum_frame::SurfaceDesc {
+        self.surface
+    }
+}
+
 /// The MINIMUM spacing between expensive cell-warms (scale + LLM describe) per
 /// participant — the perception plane's sample rate, DECOUPLED from the media frame
 /// rate. A live call runs 30fps for smooth human video + avatars (the display plane);
@@ -168,6 +197,8 @@ impl Drop for WarmLease {
 /// silent placeholder ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone, Debug)]
 pub struct Percept {
+    /// Borrowable now. Does not pin the camera slot or start a derivative.
+    pub observation: Option<Observation>,
     pub source: VideoSource,
     pub content_hash: String,
     /// The ambient thumbnail cell (PNG bytes), if resolved.
@@ -180,7 +211,7 @@ impl Percept {
     /// Whether this participant has ANY resolved cell to perceive yet (else it's a known
     /// presence with nothing rendered this tick).
     pub fn has_any(&self) -> bool {
-        self.thumbnail.is_some() || self.description.is_some()
+        self.observation.is_some() || self.thumbnail.is_some() || self.description.is_some()
     }
 }
 
@@ -191,8 +222,20 @@ impl Percept {
 pub enum LookScope {
     /// One participant's most-current frame.
     Source(ParticipantId),
+    /// A single publication. A participant may have several cameras and calls.
+    Track(VideoSource),
     /// Every participant's most-current frame — the contact-sheet / gallery.
     Everyone,
+}
+
+impl LookScope {
+    fn includes(&self, room: uuid::Uuid, source: &VideoSource) -> bool {
+        source.room == room && match self {
+            Self::Source(id) => source.participant.as_ref() == id.as_str(),
+            Self::Track(track) => track == source,
+            Self::Everyone => true,
+        }
+    }
 }
 
 /// The image fidelity of a look. Higher-res is just a different SIZE on the same content
@@ -213,6 +256,7 @@ pub enum LookFidelity {
 /// fabricated image ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone)]
 pub struct LookImage {
+    observation: Option<Observation>,
     pub source: VideoSource,
     pub content_hash: String,
     pub fidelity: LookFidelity,
@@ -338,6 +382,12 @@ impl PerceptionBuffer {
             let ring = rings
                 .entry(source)
                 .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity));
+            // The decoder already publishes a peripheral luma stream. A native
+            // head is directly addressable. Only a consumer asks for a derivative.
+            if frame.planes().is_some() {
+                ring.push(frame);
+                return;
+            }
             ring.push(frame.clone());
             let changed = Self::changed(ring, &compute);
             let Some(lease) = self.should_warm(&mut ring.gate, now_ms, changed) else {
@@ -373,6 +423,7 @@ impl PerceptionBuffer {
         compute: &SharedCompute,
     ) -> Percept {
         Percept {
+            observation: Observation::at(source, frame),
             source: source.clone(),
             content_hash: frame.content_hash().to_string(),
             thumbnail: frame.scaled_if_ready(compute, None, self.ambient),
@@ -418,6 +469,7 @@ impl PerceptionBuffer {
     /// → empty (never a fabricated look).
     pub async fn look(
         &self,
+        viewer: uuid::Uuid,
         room: uuid::Uuid,
         scope: LookScope,
         fidelity: LookFidelity,
@@ -429,19 +481,18 @@ impl PerceptionBuffer {
             let rings = self.rings.lock();
             rings
                 .iter()
-                .filter(|(source, _)| {
-                    source.room == room
-                        && match &scope {
-                            LookScope::Source(id) => source.participant.as_ref() == id.as_str(),
-                            LookScope::Everyone => true,
-                        }
-                })
+                .filter(|(source, _)| scope.includes(room, source))
                 .filter_map(|(id, r)| r.head().cloned().map(|f| (id.clone(), f)))
                 .collect()
         };
 
         let mut out = Vec::with_capacity(targets.len());
         for (source, frame) in targets {
+            // An authenticated tool caller may have left a call since delivery.
+            let observation = Observation::at(&source, &frame);
+            if observation.as_ref().is_some_and(|view| !view.visible_to(viewer)) {
+                continue;
+            }
             let image = match fidelity {
                 LookFidelity::Thumbnail => frame.scaled(compute, None, self.ambient).await,
                 LookFidelity::Res(dest) => frame.scaled(compute, None, dest).await,
@@ -454,23 +505,38 @@ impl PerceptionBuffer {
                 }),
             };
             out.push(LookImage {
+                observation,
                 source,
                 content_hash: frame.content_hash().to_string(),
                 fidelity,
                 image,
             });
         }
+        // Membership can change while any of the gallery views resolves.
+        out.retain(|image| image.observation.as_ref().is_none_or(|view| view.visible_to(viewer)));
         out
     }
 
-    /// The hold on `frame`'s planes, with the publication it is of, while it is the newest frame of one of
-    /// this viewer's sources. `None` once it was superseded or its track closed: a frame id is not a hold.
-    pub fn head_planes(&self, frame: continuum_frame::FrameId) -> Option<(VideoSource, super::frame_block::Lease)> {
+    /// Take a coherent snapshot of the camera heads for this room. No image
+    /// conversion, description or device work runs under the ring lock.
+    pub fn observations(&self, room: uuid::Uuid, scope: &LookScope) -> Vec<Observation> {
+        let mut views: Vec<_> = self.rings.lock().iter()
+            .filter(|(source, _)| scope.includes(room, source))
+            .filter_map(|(source, ring)| Observation::at(source, ring.head()?))
+            .collect();
+        // Stable multimodal prompt order, independent of map iteration.
+        views.sort_unstable_by(|a, b| {
+            let a = a.source();
+            let b = b.source();
+            (a.call, &a.participant, &a.track).cmp(&(b.call, &b.participant, &b.track))
+        });
+        views
+    }
+
+    pub(super) fn head_planes(&self, view: &Observation) -> Option<super::frame_block::Lease> {
         let rings = self.rings.lock();
-        rings.iter().find_map(|(source, ring)| {
-            let lease = ring.head()?.planes()?;
-            (lease.frame().desc.id == frame).then(|| (source.clone(), lease.clone()))
-        })
+        let lease = rings.get(view.source())?.head()?.planes()?;
+        (lease.admission() == view.admission).then(|| lease.clone())
     }
 
     /// Total RAM held by this buffer's rings (frame source bytes) — the honest footprint

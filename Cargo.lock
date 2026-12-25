@@ -3625,6 +3625,7 @@ dependencies = [
  "continuum-engine",
  "continuum-experience",
  "continuum-flow",
+ "continuum-frame",
  "continuum-genome",
  "continuum-grounding",
  "continuum-hands",
@@ -7281,15 +7282,18 @@ dependencies = [
 name = "livekit-bridge"
 version = "0.1.0"
 dependencies = [
+ "continuum-base",
  "continuum-bridge-protocol",
  "continuum-frame",
+ "continuum-frame-block",
+ "continuum-pass",
  "futures-util",
- "image",
  "livekit",
  "livekit-api",
  "parking_lot",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tracing",

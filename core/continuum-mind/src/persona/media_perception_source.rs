@@ -53,6 +53,17 @@ impl MediaPerceptionSource {
     /// this participant yet — non-blocking: absent this delivery, present the next as its
     /// cells land. A failed cell (`Err`) is treated as not-yet (never a fabricated line).
     fn make_item(p: &Percept) -> Option<RagItem> {
+        if let Some(view) = &p.observation {
+            let source = view.source();
+            let who = continuum_base::shown_text::shown_text(&source.participant);
+            // The same camera keeps its place even when every pixel changes.
+            // A source announcement is not a claim that a model saw the pixels.
+            return Some(RagItem::whole(
+                format!("{}/{}", source.call, source.track),
+                format!("[camera available: {who}]"),
+                serde_json::json!({"participant":source.participant.as_ref(), "track":source.track.as_ref(), "call":source.call}),
+            ).with_pointer(format!("[{who} — {LOOK_COMMAND}]")));
+        }
         let has_ok_thumbnail = matches!(p.thumbnail.as_deref(), Some(Ok(_)));
         let content = match p.description.as_deref() {
             Some(Ok(desc)) if !desc.trim().is_empty() => {
@@ -117,6 +128,7 @@ impl RagSource for MediaPerceptionSource {
             .buffer
             .current_percepts(room.as_uuid(), &self.compute)
             .iter()
+            .filter(|p| p.observation.as_ref().is_none_or(|v| v.visible_to(self.persona_id)))
             .filter_map(Self::make_item)
             .collect();
         // Room-as-now, not a paginated history.
@@ -192,6 +204,36 @@ mod tests {
         )
     }
 
+    // A changing picture cannot invalidate an otherwise identical prompt or
+    // imply that inference has already consumed the image.
+    #[test]
+    fn new_pixels_keep_the_same_camera_announcement() {
+        use std::num::NonZeroU32;
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let compute = Arc::new(SharedCompute::new());
+        let source = crate::media::VideoSource {
+            room: Uuid::new_v4(), call: Uuid::new_v4(),
+            participant: "alice".into(), track: "camera".into(),
+        };
+        let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap();
+        let mut camera = crate::media::frame_block::camera(continuum_frame::SourceId(1), size, 2).unwrap();
+        let mut show = |seq, y| {
+            let frame = MediaFrame::from_planes(camera.shoot(seq, y).unwrap(), source.call, &source.track);
+            buffer.observe(source.clone(), frame, compute.clone(), None, "", seq);
+            let percept = buffer.current_percepts(source.room, &compute).pop().unwrap();
+            let item = MediaPerceptionSource::make_item(&percept).unwrap();
+            assert!(percept.thumbnail.is_none() && percept.description.is_none());
+            (percept.observation.unwrap().surface().id, item)
+        };
+        let (dark, a) = show(1, 16);
+        let (bright, b) = show(2, 235);
+        assert_ne!(dark, bright);
+        assert_eq!(a.key, b.key);
+        assert_eq!(a.content, b.content);
+        assert_eq!(a.metadata, b.metadata);
+        assert_eq!(a.pointer, b.pointer);
+        assert!(!a.content.contains("seeing"));
+    }
     // what this catches: a resolved percept becomes one "[seeing …] <desc>" item keyed by
     // participant with a summary and a pointer; wrong persona gets nothing. The core
     // deliver contract.

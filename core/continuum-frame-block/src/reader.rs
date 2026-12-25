@@ -136,6 +136,7 @@ impl<M: Mapping> Reader<M> {
             Some((_, None, false)) | None => {}
         }
         let held = Arc::new(Held {
+            admission: Admission::next(),
             block: self.0.clone(),
             frame: HostFrame { desc: frame.desc, arrived_at, planes },
             slot: frame.slot,
@@ -146,6 +147,7 @@ impl<M: Mapping> Reader<M> {
 }
 
 struct Held<M> {
+    admission: Admission,
     block: Arc<Block<M>>,
     frame: HostFrame,
     slot: Slot,
@@ -172,6 +174,31 @@ pub struct Binding<'a> {
 
 /// One frame's planes, held. Clone it to share the hold; the slot is given back when the last clone drops.
 pub struct Lease<M = MappedRegion>(Arc<Held<M>>);
+
+/// Process-local identity of one accepted header. Shared by all viewers and
+/// cache derivatives. A reconnect can reuse every field of a wire FrameId.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Admission(u64);
+
+impl Admission {
+    fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl std::fmt::Display for Admission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<M> Lease<M> {
+    pub fn admission(&self) -> Admission {
+        self.0.admission
+    }
+}
 
 impl<M> Clone for Lease<M> {
     fn clone(&self) -> Self {

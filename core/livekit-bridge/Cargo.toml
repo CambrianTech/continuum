@@ -31,8 +31,11 @@ serde_json = { workspace = true }
 tokio-stream = { workspace = true }
 futures-util = { workspace = true }
 
-# Image encoding (JPEG for vision snapshots)
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Native camera publications and shared GPU forms
+continuum-frame-block.workspace = true
+continuum-pass.workspace = true
+continuum-base.workspace = true
+tempfile.workspace = true
 
 # Logging
 tracing = { workspace = true }

@@ -20,7 +20,7 @@ mod reader;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
-pub use reader::{Announced, Binding, Lease, Reader, Refused};
+pub use reader::{Admission, Announced, Binding, Lease, Reader, Refused};
 pub use writer::{slot_bytes, Counts, NewBlock, Plane, Shot, Skipped, Writer};
 
 #[cfg(test)]

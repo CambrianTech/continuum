@@ -24,5 +24,5 @@ mod surface;
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
 pub use luma::{LumaEntry, LumaError, LumaGeometry, LumaLayout, SLOT_ALIGN, SLOT_CONTROL};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
-pub use region::{Edges, Region, RegionError};
+pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use surface::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};

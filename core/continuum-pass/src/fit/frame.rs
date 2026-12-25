@@ -62,20 +62,12 @@ impl Framed {
     /// surface, never less than one pixel, so a part made from pixel counts over the upright size is exactly
     /// those pixels; they are then found where the turn stores them.
     pub(super) fn covered(&self) -> Covered {
-        let edges = self.part.edges();
-        // an edge is 0 to 1 (`Region::new`), so each product is 0 to the extent
-        let at = |edge: f32, extent: NonZeroU32| (f64::from(edge) * f64::from(extent.get())).round() as u32;
-        let span = |low: f32, high: f32, extent: NonZeroU32| {
-            let from = at(low, extent).min(extent.get() - 1);
-            let until = at(high, extent).max(from + 1);
-            (from, NonZeroU32::MIN.saturating_add(until - from - 1))
-        };
         let (stored_wide, stored_tall) = self.size;
         let (wide, tall) = match self.rotation {
             Rotation::R0 | Rotation::R180 => (stored_wide, stored_tall),
             Rotation::R90 | Rotation::R270 => (stored_tall, stored_wide),
         };
-        let ((left, width), (top, height)) = (span(edges.left, edges.right, wide), span(edges.top, edges.bottom, tall));
+        let continuum_frame::PixelCrop { left, top, width, height } = self.part.pixels((wide, tall));
         // a span ends inside its extent, so what lies past it is not negative
         let past = |extent: NonZeroU32, from: u32, length: NonZeroU32| extent.get() - from - length.get();
         match self.rotation {
