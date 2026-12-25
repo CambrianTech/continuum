@@ -62,6 +62,13 @@ impl TileLine {
 }
 
 impl Fit {
+    /// Whether this fit holds `price`'s optimizer and workspace, of each kind; none when its rows overflow a byte
+    /// count.
+    pub fn holds(self, price: &Price<MemoryRow>) -> Option<bool> {
+        let bytes = |kind| leased(price.optimizer.iter().chain(&price.workspace), kind);
+        Some(bytes(ResourceKind::Vram)? <= self.vram && bytes(ResourceKind::Ram)? <= self.ram)
+    }
+
     /// The widest tile whose optimizer and workspace this fit holds, of each kind, between two prices; none when a
     /// price's rows overflow a byte count.
     pub fn tile(self, least: &Price<MemoryRow>, most: &Price<MemoryRow>) -> Option<NonZeroU32> {
@@ -115,5 +122,28 @@ mod tests {
         assert_eq!(tile(61, 101), rows(51), "the device holds the optimizer and 51 rows; what serving holds is not hers to pay");
         assert_eq!(tile(111, 21), rows(21), "the host is the shorter");
         assert_eq!(tile(0, 0), rows(1), "no room: one row, never none");
+        assert_eq!(Fit { vram: 111, ram: 101 }.holds(&most), Some(true));
+        assert_eq!(Fit { vram: 110, ram: 101 }.holds(&most), Some(false), "one byte short on the device");
+        assert_eq!(Fit { vram: 111, ram: 100 }.holds(&most), Some(false), "one byte short on the host");
+
+        // what this catches (Cormac on #6589): a cost with a step the line between the ends misses. Rows padded to
+        // 32: the line picks 65 rows for a fit that holds 64, and 65 price as 96. Made the upper end, that price
+        // solves to a tile the fit holds, and each round is strictly narrower.
+        let padded = |tile: u32| price(tile, 1_100 + 106 * u64::from(tile.div_ceil(32) * 32), 0);
+        let (least, mut most) = (padded(1), padded(512));
+        let fit = Fit { vram: 10 + 10_900, ram: 0 };
+        let mut tiles = Vec::new();
+        let fitted = loop {
+            let tile = fit.tile(&least, &most).expect("test: bytes a u64 counts"); // expect: the test's own precondition
+            tiles.push(tile.get());
+            let priced = padded(tile.get());
+            if fit.holds(&priced) == Some(true) || tile == least.tile {
+                break priced;
+            }
+            most = priced;
+        };
+        assert_eq!(fit.holds(&fitted), Some(true), "the price a seat loads at is within its fit: {tiles:?}");
+        assert!(tiles.windows(2).all(|pair| pair[1] < pair[0]), "each round strictly narrower: {tiles:?}");
+        assert_eq!(tiles, [65, 61], "the step was met, then cleared");
     }
 }

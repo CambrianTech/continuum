@@ -408,22 +408,33 @@ impl Driver<'_, '_> {
     /// Price `shadow` for the widest tile of her reply that `fit` holds, her whole lesson read: the reply learns in
     /// tiles of that many rows through the exact walk (`LearnRun::tile`), the same update as one graph, so a short fit
     /// is met by a smaller tile, never by cutting what she reads. Priced at both ends of what a tile can be, then at the
-    /// one between them that fits: at most three dry runs that allocate nothing. (The 5090 12-08: Kimi's 3,059-row
+    /// tile between them the line says fits. A tile priced past the fit (a cost with a step the line misses) becomes
+    /// the upper end and the line is solved again below it, so the price returned is within the fit or is one row:
+    /// returned unchecked, the trainer's lease refused it and its refit chose the same tile again, without end
+    /// (Cormac on #6589). Each round is strictly narrower and allocates nothing. (The 5090 12-08: Kimi's 3,059-row
     /// correction measured as one graph asked 12.90 GB of workspace growth with 30 MB grantable.)
     fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<Fitted, continuum_persona_engine::residency::TierRefusal> {
-        let most = self.engine.measure_shadow(mind, shadow, rows, rows.reply())?;
+        use continuum_persona_engine::residency::{Native, TierRefusal};
+        let overflows = || TierRefusal { tier: "unified", mind, reason: "her seat's price overflows a byte count", native: Native::NotAsked };
+        let widest = self.engine.measure_shadow(mind, shadow, rows, rows.reply())?;
         let least = self.engine.measure_shadow(mind, shadow, rows, std::num::NonZeroU32::MIN)?;
-        let (Some(tile), Some(workspace)) = (fit.tile(&least, &most), TileLine::workspace(&least, &most)) else {
-            use continuum_persona_engine::residency::{Native, TierRefusal};
-            return Err(TierRefusal { tier: "unified", mind, reason: "her seat's price overflows a byte count", native: Native::NotAsked });
+        let (workspace, widest_tile) = (TileLine::workspace(&least, &widest).ok_or_else(overflows)?, widest.tile);
+        let mut most = widest;
+        let price = loop {
+            let tile = fit.tile(&least, &most).ok_or_else(overflows)?;
+            if tile == most.tile {
+                break most; // the line holds it whole
+            }
+            if tile == least.tile {
+                break least; // one row, never none
+            }
+            let priced = self.engine.measure_shadow(mind, shadow, rows, tile)?;
+            if fit.holds(&priced).ok_or_else(overflows)? {
+                break priced;
+            }
+            most = priced;
         };
-        let widest = most.tile;
-        let price = match tile {
-            tile if tile == most.tile => most,
-            tile if tile == least.tile => least,
-            tile => self.engine.measure_shadow(mind, shadow, rows, tile)?,
-        };
-        Ok(Fitted { price, widest, workspace })
+        Ok(Fitted { price, widest: widest_tile, workspace })
     }
 
     fn seat(&mut self, seated: Seat) {
