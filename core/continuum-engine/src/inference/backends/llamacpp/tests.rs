@@ -1,6 +1,15 @@
 #![cfg(test)]
     use super::*;
 
+    // The one model every test here that runs on real weights uses: CONTINUUM_TEST_MODEL, or the small hybrid the
+    // validators keep (the architecture family the M5 serves). These tests run only when asked for, so a missing model
+    // fails: returning early read as a pass (the learning test on the M5, 2026-12-25).
+    fn test_model() -> std::path::PathBuf {
+        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(|| dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"), std::path::PathBuf::from); // expect: the test's own precondition
+        assert!(path.exists(), "no model at {}: put one there or name one in CONTINUUM_TEST_MODEL", path.display());
+        path
+    }
+
     // what this catches: the KV-per-token cost is derived from the model's
     // REAL dimensions (the rule behind task #46), not a hardcoded "typical"
     // number. A GQA model (n_head_kv << n_head) must cost far less than its
@@ -116,14 +125,10 @@
     // just after. Under the lane, B is stepped within her wait bound and finishes while A still decodes.
     //     cargo test -p continuum-engine --features llama/metal --lib a_short_turn_never -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn a_short_turn_never_waits_out_another_minds_long_one() {
-        let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf"); // expect: the test's own precondition
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
+        let path = test_model();
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
         let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
         let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
         started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
@@ -158,16 +163,11 @@
     // label; and a second call arriving while the first still runs writing over the first's context.
     //     cargo test -p continuum-engine --features llama/metal --lib an_external_session -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires a small chat GGUF: CONTINUUM_TEST_MODEL, or ~/.continuum/models/validators/qwen35-0.8b.gguf; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn an_external_session_keeps_its_context_between_calls_and_only_for_its_own_key() {
         use crate::inference::backends::persona_scheduler::TurnStream;
         use continuum_base::external_session::{ExternalKey, Principal, SessionId};
-        let default = || dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"); // expect: the test's own precondition
-        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(default, std::path::PathBuf::from);
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
+        let path = test_model();
         // the engine keeps minds' blocks in the node's registered persona-blocks directory and refuses to start without
         // one: this process registers a directory of its own, never the live node's
         // kept, not removed at the test's end: the engine's thread outlives this function with the blocks mapped, and
@@ -260,16 +260,11 @@
     // return.
     //     cargo test -p continuum-engine --features llama/metal --lib a_mind_moving_between_two_rooms -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires a small chat GGUF: CONTINUUM_TEST_MODEL, or ~/.continuum/models/validators/qwen35-0.8b.gguf; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn a_mind_moving_between_two_rooms_resumes_each_rooms_own_context() {
         use crate::inference::backends::persona_scheduler::TurnStream;
         use continuum_base::mind_room::Stream;
-        let default = || dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"); // expect: the test's own precondition
-        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(default, std::path::PathBuf::from);
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
+        let path = test_model();
         // its own block directory, kept: see `an_external_session_keeps_its_context_between_calls_and_only_for_its_own_key`
         let home = tempfile::tempdir().expect("test: a directory").keep(); // expect: the test's own precondition
         let blocks = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("persona-blocks", home);
@@ -377,14 +372,10 @@
         // that skips its measure before it allocates, a lesson that does not train, or a resident
         // whose next turn fails after she learned.
         #[tokio::test(flavor = "multi_thread")]
-        #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+        #[ignore = "runs on real weights (test_model); run explicitly"]
         async fn a_resident_learns_between_her_turns_through_the_learn_port() {
-            let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
-            if !path.exists() {
-                eprintln!("SKIPPED: {} not present", path.display());
-                return;
-            }
-            let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads");
+            let path = test_model();
+            let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads");
             let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN);
             let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
             started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
@@ -490,16 +481,11 @@
         // served prefix, more than nothing: never a cold replay. (How much the mind that never learned
         // reuses differs by architecture: a hybrid resumes only at a checkpoint.)
         //     cargo test -p continuum-engine --features metal --lib an_older_lesson -- --ignored --nocapture
-        //     CONTINUUM_LEARN_MODEL=<a hybrid GGUF> for the recurrent path
+        //     CONTINUUM_TEST_MODEL=<another GGUF> for another architecture
         #[tokio::test(flavor = "multi_thread")]
-        #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models, or CONTINUUM_LEARN_MODEL; run explicitly"]
+        #[ignore = "runs on real weights (test_model); run explicitly"]
         async fn an_older_lesson_learned_under_her_genes_leaves_her_answering_as_a_mind_that_never_learned() {
-            let default = || dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
-            let path = std::env::var_os("CONTINUUM_LEARN_MODEL").map_or_else(default, std::path::PathBuf::from);
-            if !path.exists() {
-                eprintln!("SKIPPED: {} not present", path.display());
-                return;
-            }
+            let path = test_model();
             eprintln!("model: {}", path.display());
             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads");
             let nonzero = |n| std::num::NonZeroU32::new(n).expect("test: nonzero");
@@ -615,14 +601,10 @@
     // rest after it must give exactly the tokens the whole prompt does, and her view's end, or her next
     // act's prefix stops matching what she holds.
     #[test]
-    #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     fn a_held_view_tokenizes_once_with_the_rest_as_the_whole_prompt_does() {
-        let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf"); // expect: the test's own precondition
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
+        let path = test_model();
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
         let generation = "<|im_start|>assistant\n";
         let prompt = format!("<|im_start|>system\nYou are Benchy, a resident.<|im_end|>\n<|im_start|>user\nRead core/src/lib.rs and say what it owns. 9b: ünïcode — fine.<|im_end|>\n{generation}");
         let view = &prompt[..prompt.len() - generation.len()];
@@ -642,14 +624,10 @@
     // exactly the whole prompt's tokens, and a prompt that no longer begins with the kept view (a new
     // epoch) is tokenized whole, never fed her old tokens.
     #[test]
-    #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     fn her_next_act_tokenizes_only_past_the_view_her_last_act_held() {
-        let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf"); // expect: the test's own precondition
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
+        let path = test_model();
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
         let views = crate::inference::backends::persona_scheduler::HeldViews::default();
         let her = uuid::Uuid::new_v4();
         let generation = "<|im_start|>assistant\n";
