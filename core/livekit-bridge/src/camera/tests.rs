@@ -323,7 +323,9 @@ fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() {
 // bridge), or a starting bridge removing the names of one that still runs beside it.
 #[test]
 fn a_gone_bridges_names_go_with_the_next_to_start_and_a_running_bridges_stay() {
+    // two bridges are two processes: each has its own connection to the core
     let (tx, _core) = mpsc::unbounded_channel();
+    let (gone_tx, _gone_core) = mpsc::unbounded_channel();
     let root = tempfile::tempdir().unwrap();
     let (running, _) = Cameras::join(root.path()).unwrap();
     let (gone, _) = Cameras::join(root.path()).unwrap();
@@ -334,9 +336,9 @@ fn a_gone_bridges_names_go_with_the_next_to_start_and_a_running_bridges_stay() {
         at: 1,
         rotation: VideoRotation::VideoRotation0,
     };
-    let mut theirs = fixture(tx.clone(), &running);
+    let mut theirs = fixture(tx, &running);
     theirs.capture(&image, stamp, Sample::Full).unwrap();
-    let mut left = fixture(tx, &gone);
+    let mut left = fixture(gone_tx, &gone);
     left.capture(&image, stamp, Sample::Full).unwrap();
     let names = |of: &Cameras| std::fs::read_dir(of.dir()).map(|names| names.count()).unwrap_or(0);
     assert_eq!((names(&running), names(&gone)), (1, 1));
