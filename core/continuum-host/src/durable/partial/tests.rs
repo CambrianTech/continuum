@@ -53,7 +53,7 @@ fn a_restart_with_a_hole_fetches_only_the_hole() {
     second.write_at(4, &whole[4..8]).unwrap();
     second.fence(4..8).unwrap();
     assert!(second.missing().is_empty());
-    second.publish(Path::new("model.gguf")).unwrap();
+    second.replace(Path::new("model.gguf")).unwrap();
 
     assert_eq!(std::fs::read(tmp.path().join("model.gguf")).unwrap(), whole);
     let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).filter(|n| is_partial_name(n)).collect();
@@ -86,39 +86,43 @@ fn a_changed_revision_starts_clean_and_the_sweep_keeps_live_and_wanted_partials(
     assert_eq!(Partial::open(&dir, new).unwrap().missing(), vec![4..12], "an idle wanted partial keeps its bytes");
 }
 
-// what this catches: nothing is placed unverified. An incomplete partial is refused and kept; a
-// complete one with wrong bytes is refused and forgotten, so the next open covers nothing rather
-// than resuming bytes that already failed; an occupied name is never overwritten.
+// regression for Fable's review of #6564 (aec2400c44): the downloader unlinked the older file and then
+// called the verb that hashes, so one damaged range left a node with neither revision of its model.
+// what this catches: nothing is placed unverified, and nothing gives way to it. An incomplete partial
+// is refused and kept; a complete one with wrong bytes is refused and forgotten, so the next open
+// covers nothing rather than resuming bytes that already failed, and the file that has the name is as
+// it was after both; the verified file takes the name from it in the one step.
 #[test]
-fn only_a_whole_file_with_its_own_digest_is_published() {
+fn only_a_whole_file_with_its_own_digest_takes_the_name_and_an_older_file_gives_way_only_to_it() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = held(&tmp);
     let identity = identity_of(b"exact");
 
+    let (name, named) = (Path::new("model.gguf"), tmp.path().join("model.gguf"));
+    std::fs::write(&named, b"an older revision").unwrap();
+
     let mut short = Partial::open(&dir, identity).unwrap();
     short.write_at(0, b"exa").unwrap();
     short.fence(0..3).unwrap();
-    assert!(matches!(short.publish(Path::new("out")), Err(PartialError::Incomplete { missing: 2 })));
+    assert!(matches!(short.replace(name), Err(PartialError::Incomplete { missing: 2 })));
+    assert_eq!(std::fs::read(&named).unwrap(), b"an older revision");
 
     let mut wrong = Partial::open(&dir, identity).unwrap();
-    assert_eq!(wrong.missing(), vec![3..5], "an incomplete publish keeps the partial");
+    assert_eq!(wrong.missing(), vec![3..5], "an incomplete placement keeps the partial");
     wrong.write_at(3, b"XX").unwrap();
     wrong.fence(3..5).unwrap();
-    assert!(matches!(wrong.publish(Path::new("out")), Err(PartialError::DigestMismatch)));
-    assert!(!tmp.path().join("out").exists());
+    assert!(matches!(wrong.replace(name), Err(PartialError::DigestMismatch)));
+    assert_eq!(std::fs::read(&named).unwrap(), b"an older revision", "bytes that failed their digest displaced nothing");
 
     let mut right = Partial::open(&dir, identity).unwrap();
     assert_eq!(right.missing(), vec![0..5], "bytes that failed their digest are not resumed");
     right.write_at(0, b"exact").unwrap();
     right.fence(0..5).unwrap();
-    std::fs::write(tmp.path().join("taken"), b"other").unwrap();
-    match right.publish(Path::new("taken")) {
-        Err(PartialError::Io(taken)) => assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists),
-        other => panic!("an occupied name must refuse, got {other:?}"),
-    }
-    assert_eq!(std::fs::read(tmp.path().join("taken")).unwrap(), b"other");
-    Partial::open(&dir, identity).unwrap().publish(Path::new("out")).unwrap();
-    assert_eq!(std::fs::read(tmp.path().join("out")).unwrap(), b"exact");
+    right.replace(name).unwrap();
+    assert_eq!(std::fs::read(&named).unwrap(), b"exact", "the older file gave way to the verified one");
+    assert!(!data_of(&tmp, &identity).exists() && !tmp.path().join(record_of(&identity)).exists());
+    whole(&dir, b"new").replace(Path::new("absent")).unwrap();
+    assert_eq!(std::fs::read(tmp.path().join("absent")).unwrap(), b"new", "a name no file has is taken the same way");
 }
 
 // what this catches: ranges join when they touch or overlap in any arrival order (a ranged fetch's
@@ -156,12 +160,14 @@ fn extents_join_in_any_order_and_a_bad_block_covers_nothing() {
     }
 }
 
-// regression for Codex's review of #6558 (e4c862a70a): a crash between the hard link and the removal
-// of the partial's names left a writable file aliasing the published one, and the next life wrote
-// into the published file before verifying anything ([1,2,3,4] became [42,2,3,4]).
-// what this catches: at every cut of a placement (sealed and not linked; linked with both names
-// left; linked with the writable name gone and the record left) the next life cannot write the
-// published bytes, and finishes the placement or starts a file of its own.
+// regression for Codex's review of #6558 (e4c862a70a): a placement by hard link, cut before the
+// partial's names were removed, left a writable file aliasing the published one, and the next life
+// wrote into the published file before verifying anything ([1,2,3,4] became [42,2,3,4]).
+// what this catches: at every cut of a placement (sealed and not yet renamed; renamed with the record
+// left) the next life cannot write the published bytes, and finishes the placement or starts a file
+// of its own. The bytes never have two names, so there is no third cut. A rename the OS refuses is
+// the first cut made by the OS: what has the name is as it was, and the verified bytes are kept,
+// sealed, for the next life (forgetting them would fetch a model's gigabytes again).
 #[test]
 fn a_crash_at_any_cut_of_a_placement_never_leaves_a_writable_alias() {
     let tmp = tempfile::tempdir().unwrap();
@@ -170,7 +176,7 @@ fn a_crash_at_any_cut_of_a_placement_never_leaves_a_writable_alias() {
     let identity = identity_of(&bytes);
     let out = tmp.path().join("out");
 
-    // cut 1: sealed, not yet linked
+    // cut 1: sealed, not yet renamed
     let mut dying = whole(&dir, &bytes);
     dying.seal().unwrap();
     drop(dying);
@@ -178,42 +184,48 @@ fn a_crash_at_any_cut_of_a_placement_never_leaves_a_writable_alias() {
     assert!(next.missing().is_empty());
     assert!(matches!(next.write_at(0, &[42]), Err(PartialError::Sealed)));
     assert!(matches!(next.fence(0..1), Err(PartialError::Sealed)));
-
-    // cut 2: linked, both of the partial's names left
-    next.place(Path::new("out")).unwrap();
     drop(next);
-    let next = Partial::open(&dir, identity).unwrap();
-    assert!(matches!(next.write_at(0, &[42]), Err(PartialError::Sealed)));
-    drop(next);
-    assert_eq!(std::fs::read(&out).unwrap(), bytes);
 
-    // cut 3: linked, the writable name removed, the record left
-    std::fs::remove_file(data_of(&tmp, &identity)).unwrap();
+    // cut 2: renamed onto its name, the record left
+    std::fs::rename(data_of(&tmp, &identity), &out).unwrap();
     let next = Partial::open(&dir, identity).unwrap();
     assert_eq!(next.missing(), vec![0..4], "a record whose file is gone describes nothing");
     next.write_at(0, &[42]).unwrap();
     drop(next);
     assert_eq!(std::fs::read(&out).unwrap(), bytes, "the new partial is its own file");
 
-    // and a life that died linked finishes: the name that is already this file is placed, not refused
+    // and a life that died sealed is finished by the next one, with nothing fetched again
     assert_eq!(sweep(&dir, &[]).unwrap(), 1);
     let mut dying = whole(&dir, b"more");
     dying.seal().unwrap();
-    dying.place(Path::new("more.bin")).unwrap();
     drop(dying);
-    Partial::open(&dir, identity_of(b"more")).unwrap().publish(Path::new("more.bin")).unwrap();
+    let next = Partial::open(&dir, identity_of(b"more")).unwrap();
+    assert!(next.missing().is_empty());
+    next.replace(Path::new("more.bin")).unwrap();
     assert_eq!(std::fs::read(tmp.path().join("more.bin")).unwrap(), b"more");
+
+    // a refused rename: Windows refuses while another process holds the older file open; on every
+    // OS a directory at the name refuses, which is what this fixture can make
+    std::fs::create_dir(tmp.path().join("held")).unwrap();
+    assert!(matches!(whole(&dir, b"kept").replace(Path::new("held")), Err(PartialError::Io(_))));
+    assert!(tmp.path().join("held").is_dir(), "what has the name is as it was");
+    let next = Partial::open(&dir, identity_of(b"kept")).unwrap();
+    assert!(next.missing().is_empty(), "a refused placement keeps the bytes it verified");
+    assert!(matches!(next.write_at(0, &[42]), Err(PartialError::Sealed)));
+    next.replace(Path::new("kept.bin")).unwrap();
+    assert_eq!(std::fs::read(tmp.path().join("kept.bin")).unwrap(), b"kept");
     assert!(!data_of(&tmp, &identity_of(b"more")).exists() && !tmp.path().join(record_of(&identity_of(b"more"))).exists());
 }
 
-// regression for Codex's second review of #6558 (07b4612bfa): linked with both names left, then the
-// seal record truncated or lost, read as "open, covering nothing" and write_at wrote through to the
-// published file; a wrong length resized a possibly linked file.
+// regression for Codex's second review of #6558 (07b4612bfa): a sealed file whose record was then
+// truncated or lost read as "open, covering nothing" and write_at wrote through to bytes that had a
+// second name (the published file, when placement was a hard link); a wrong length resized them.
 // what this catches: a file whose record is corrupt, missing or of another length is let go, never
-// written or resized, so the published bytes and length stand; a writer that has not fenced yet (a
-// file and no record) is still held, not replaced under it.
+// written or resized, so bytes nothing vouches for stand as they were (the fixture gives them a
+// second name to watch them by); a writer that has not fenced yet (a file and no record) is still
+// held, not replaced under it.
 #[test]
-fn a_linked_file_with_a_lost_or_corrupt_seal_is_never_written_or_resized() {
+fn a_file_with_a_lost_or_corrupt_seal_is_never_written_or_resized() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = held(&tmp);
     let bytes = [1u8, 2, 3, 4];
@@ -222,7 +234,8 @@ fn a_linked_file_with_a_lost_or_corrupt_seal_is_never_written_or_resized() {
     let linked = |dir: &Dir| {
         let mut dying = whole(dir, &bytes);
         dying.seal().unwrap();
-        dying.place(Path::new("out")).unwrap();
+        drop(dying);
+        std::fs::hard_link(data_of(&tmp, &identity), &out).unwrap();
     };
 
     linked(&dir);
@@ -238,7 +251,7 @@ fn a_linked_file_with_a_lost_or_corrupt_seal_is_never_written_or_resized() {
         assert_eq!(next.missing(), vec![0..4]);
         next.write_at(0, &[42]).unwrap();
         drop(next);
-        assert_eq!(std::fs::read(&out).unwrap(), bytes, "the published file is not the new partial");
+        assert_eq!(std::fs::read(&out).unwrap(), bytes, "the watched bytes are not the new partial's");
         std::fs::remove_file(&out).unwrap();
         assert_eq!(sweep(&dir, &[]).unwrap(), 1);
         linked(&dir);
@@ -278,5 +291,5 @@ fn a_truncated_or_missing_file_voids_its_record() {
     std::fs::remove_file(data_of(&tmp, &identity)).unwrap();
     let reopened = Partial::open(&dir, identity).unwrap();
     assert_eq!(reopened.missing(), vec![0..8], "a seal over a file that is gone seals nothing");
-    assert!(matches!(reopened.publish(Path::new("out")), Err(PartialError::Incomplete { missing: 8 })));
+    assert!(matches!(reopened.replace(Path::new("out")), Err(PartialError::Incomplete { missing: 8 })));
 }

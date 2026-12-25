@@ -259,16 +259,8 @@ impl Downloader {
         }
 
         let Incoming { filling, mut arrived, .. } = incoming;
-        on_disk(|| {
-            // only now, with every byte fenced: a file of another content at the name gives way
-            match dir.remove_file(name) {
-                Ok(()) => {}
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-                Err(other) => return Err(PartialError::Io(other)),
-            }
-            filling.partial.publish(name)
-        })?
-        .map_err(named)?;
+        // verified, then one rename: a file of another content at the name gives way only to these bytes
+        on_disk(|| filling.partial.replace(name))?.map_err(named)?;
         arrived.say();
         Ok(Fetched { bytes: identity.length, over_network: arrived.have - before })
     }

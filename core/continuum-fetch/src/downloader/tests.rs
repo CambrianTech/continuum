@@ -155,8 +155,10 @@ async fn a_whole_body_for_a_ranged_ask_is_refused() {
     assert_eq!((done.over_network, good.asked()), (FILE as u64 - CUT, hole));
 }
 
-// what this catches: bytes that are not the asked content given the file's name, and an older
-// revision at that name surviving a newer one's fetch (or being removed before the new one is whole).
+// regression for Fable's review of #6564 (aec2400c44): with every range fenced and the content wrong,
+// the older revision was unlinked before the sha256 was read, and the node kept neither.
+// what this catches: bytes that are not the asked content given the file's name, an older revision
+// at that name lost to bytes that failed their sha256, and one that outlives the verified new file.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_asked_content_gets_the_name_and_an_older_file_gives_way_to_it() {
     let (file, identity) = file_of(50_000);
@@ -170,7 +172,7 @@ async fn only_the_asked_content_gets_the_name_and_an_older_file_gives_way_to_it(
     let other = PartialIdentity { sha256: [7; 32], length: identity.length };
     let wrong = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity: other }, &NoopProgress).await;
     assert!(matches!(wrong, Err(DownloadError::Partial { source: PartialError::DigestMismatch, .. })), "{wrong:?}");
-    assert!(!named.exists(), "the name is not given to bytes of another content");
+    assert_eq!(std::fs::read(&named).expect("test: still there"), b"an older revision", "bytes of another content displace nothing");
 
     fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await.expect("test: the asked content");
     assert_eq!(std::fs::read(&named).expect("test: placed"), file);
