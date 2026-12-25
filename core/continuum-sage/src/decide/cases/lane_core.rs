@@ -37,8 +37,8 @@ pub struct Step {
 }
 
 /// The Core time the background class is owed, in seconds: while a turn of it needs the lead and acts are present, it
-/// earns an equal member's share of every moment the Core gave to others, and pays the measured time of each step it
-/// led. A step longer than was owed leaves it below zero, so its share holds over any window whatever the prices said.
+/// earns an equal member's share of every moment, whoever led it, and pays the measured time of each step it led
+/// (earning only while others led is `1 / (acts + 2)` of the Core, not `1 / (acts + 1)`: Codex on #6583 d0022f92). A step longer than was owed leaves it below zero, so its share holds over any window whatever the prices said.
 /// Nothing is banked: with no turn waiting, or no act to share the Core with, there is no debt.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Debt(f64);
@@ -46,11 +46,9 @@ struct Debt(f64);
 impl Debt {
     /// `passed`: Core time since the last decision, or since the head began to wait. `led`: a step of the class's took it.
     fn passes(&mut self, waiting: bool, acts: usize, passed: Duration, led: bool) {
-        self.0 = match (waiting && acts > 0, led) {
-            (false, _) => 0.0,
-            (true, true) => self.0 - passed.as_secs_f64(),
-            (true, false) => self.0 + passed.as_secs_f64() / (acts + 1) as f64,
-        };
+        let passed = passed.as_secs_f64();
+        let paid = if led { passed } else { 0.0 };
+        self.0 = if waiting && acts > 0 { self.0 + passed / (acts + 1) as f64 - paid } else { 0.0 };
     }
 
     /// What is owed now; nothing while the class is ahead of its share.
@@ -489,6 +487,34 @@ mod lesson_row_tests {
         }
         gaps.sort();
         Overload { finished, acts_tokens_a_second: tokens as f64 / now.as_secs_f64(), longest: gaps[gaps.len() - 1], p99: gaps[gaps.len() * 99 / 100] }
+    }
+
+    // what this catches (Codex on #6583 d0022f92): a share other than the one named. Over 10,000 steps of any length the
+    // class leads `1 / (acts + 1)` of the Core's time, its overruns are paid back, and a step that moved nothing (her
+    // bind waited for room) costs it nothing and keeps what it is owed.
+    #[test]
+    fn the_background_class_leads_an_equal_share_of_the_core() {
+        for acts in [1usize, 2, 4, 8] {
+            for (act_ms, dream_ms) in [(25u64, 250u64), (25, 2_300), (400, 100)] {
+                let (mut debt, mut led_for, mut total) = (Debt::default(), 0.0, 0.0);
+                for _ in 0..10_000 {
+                    let led = debt.owed() >= Duration::from_millis(100);
+                    let took = Duration::from_millis(if led { dream_ms } else { act_ms });
+                    debt.passes(true, acts, took, led);
+                    total += took.as_secs_f64();
+                    led_for += if led { took.as_secs_f64() } else { 0.0 };
+                }
+                let (share, named) = (led_for / total, 1.0 / (acts + 1) as f64);
+                assert!((share - named).abs() < 0.01, "{acts} acts, steps of {act_ms} and {dream_ms} ms: led {share:.3} of the Core, named {named:.3}");
+            }
+        }
+        let mut debt = Debt::default();
+        debt.passes(true, 1, Duration::from_secs(1), false);
+        let owed = debt.owed();
+        debt.passes(true, 1, Duration::ZERO, false); // the bind waited: nothing moved, nothing led
+        assert_eq!(debt.owed(), owed, "an attempt that moved nothing costs nothing");
+        debt.passes(false, 1, Duration::from_secs(9), false);
+        assert_eq!(debt.owed(), Duration::ZERO, "nothing is banked while no turn waits");
     }
 
     // what this catches: background turns waiting without limit behind acts (the M5, 2026-12-25 08:12-12:29Z: a dream
