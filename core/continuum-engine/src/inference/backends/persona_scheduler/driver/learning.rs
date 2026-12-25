@@ -97,6 +97,8 @@ pub(super) struct Learning {
     waiting: VecDeque<Job>,
     /// Seats told for a resident no turn of this hosting has come from. Her lessons bind the stream she is on
     /// (`learn_placed`), so each waits here, unmeasured and holding nothing, until her first turn is admitted.
+    /// Each was taken from the front of `waiting`, so `unplaced` then `waiting` is the order everything was told:
+    /// `placed` puts her seats back at the front, never behind what was told after them.
     unplaced: Vec<Measuring>,
     /// What the job being worked has prefilled and optimized so far: taken when it ends, for the lane.
     prefilled: Option<Prefilled>,
@@ -122,14 +124,19 @@ impl Learning {
         !self.waiting.is_empty()
     }
 
-    /// A turn of `owner`'s was admitted: the seats that waited for one are measured, in the order they were told.
+    /// A turn of `owner`'s was admitted: the seats that waited for one are measured next, in the order they were told
+    /// and ahead of everything that waits, which was all told after them. A Release or an Unmeasured told for a seat
+    /// while it waited is so worked after its measure (Codex on #6574 fdbd0f2e71: put behind them, the measure
+    /// registered a seat the trainer had already heard ended).
     pub(super) fn placed(&mut self, owner: PersonaId) {
         if self.unplaced.is_empty() {
             return;
         }
         let (hers, others): (Vec<Measuring>, Vec<Measuring>) = std::mem::take(&mut self.unplaced).into_iter().partition(|told| told.mind == owner);
         self.unplaced = others;
-        self.waiting.extend(hers.into_iter().map(Job::Measure));
+        for told in hers.into_iter().rev() {
+            self.waiting.push_front(Job::Measure(told));
+        }
     }
 
     /// The seat is told nothing more: one that waited for her first turn is forgotten, having held nothing.
@@ -676,6 +683,13 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
 mod tests {
     use super::*;
 
+    /// A seat told for the mind numbered `mind`, sized for one row.
+    fn told(mind: u128) -> Measuring {
+        let fresh = crate::inference::learning::FreshShadow { name: "waits".into(), rank: 4, alpha: 8.0, targets: Vec::new(), top_layers: 0, seed: 7 };
+        let rows = LessonRows::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::MIN).expect("test: one row");
+        Measuring { seat: SeatId(uuid::Uuid::new_v4()), mind: PersonaId(uuid::Uuid::from_u128(mind)), shadow: ShadowSource::Fresh(fresh), optimizer: Optimizer::adamw(1e-3), rows }
+    }
+
     // what this catches (Codex on 5e4c8c1429, 2026-12-08): an overshoot past the tile (a zero fit is infinite) floored
     // the probe to 0 rows, and the measure kept the whole 3,059-row tile instead of probing one row
     #[test]
@@ -705,11 +719,6 @@ mod tests {
     // never learn), measured for another mind's turn, or still told something after its release or the engine's end.
     #[test]
     fn a_seat_told_before_her_first_turn_is_measured_by_it_and_by_no_other_minds() {
-        let told = |mind: u128| {
-            let fresh = crate::inference::learning::FreshShadow { name: "waits".into(), rank: 4, alpha: 8.0, targets: Vec::new(), top_layers: 0, seed: 7 };
-            let rows = LessonRows::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::MIN).expect("test: one row");
-            Measuring { seat: SeatId(uuid::Uuid::new_v4()), mind: PersonaId(uuid::Uuid::from_u128(mind)), shadow: ShadowSource::Fresh(fresh), optimizer: Optimizer::adamw(1e-3), rows }
-        };
         let (aiko, benchy) = (PersonaId(uuid::Uuid::from_u128(1)), PersonaId(uuid::Uuid::from_u128(2)));
         let mut learning = Learning::default();
         let (first, second, theirs) = (told(1), told(1), told(2));
@@ -724,6 +733,32 @@ mod tests {
         assert!(learning.unplaced.iter().map(|told| told.seat).eq([their_seat]), "another mind's seat waits for her own turn");
         learning.placed(benchy);
         assert!(learning.unplaced.is_empty() && learning.waiting_jobs() == 2, "each mind's first turn measures her own");
+    }
+
+    // what this catches (regression for Codex's finding on #6574 fdbd0f2e71): her first turn put a seat that waited
+    // behind what was told for it meanwhile, so its Release (or Unmeasured) was worked first, said the seat ended,
+    // and the measure then registered a seat nobody would release. It goes back where it was told: ahead of both,
+    // the other waiting jobs after it in their order, and another mind's seat still waiting for her own turn.
+    #[test]
+    fn a_seat_that_waited_is_measured_before_what_was_told_for_it_meanwhile() {
+        let (hers, hers_too, theirs) = (told(1), told(1), told(2));
+        let (seat, other_seat, their_seat, ready_seat) = (hers.seat, hers_too.seat, theirs.seat, SeatId(uuid::Uuid::new_v4()));
+        let mut learning = Learning::default();
+        learning.unplaced.extend([hers, theirs, hers_too]);
+        learning.queue(Job::Told(Told::Release { seat }));
+        learning.queue(Job::Unmeasured { seat: other_seat, why: "unrendered".into() });
+        learning.queue(Job::Told(Told::Release { seat: ready_seat }));
+
+        learning.placed(PersonaId(uuid::Uuid::from_u128(1)));
+        let order = learning.waiting.iter().map(|job| match job {
+            Job::Measure(sized) => ("measure", sized.seat),
+            Job::Told(Told::Release { seat }) => ("release", *seat),
+            Job::Unmeasured { seat, .. } => ("unmeasured", *seat),
+            _ => panic!("only what this test queued waits"),
+        });
+        let as_told = [("measure", seat), ("measure", other_seat), ("release", seat), ("unmeasured", other_seat), ("release", ready_seat)];
+        assert!(order.eq(as_told), "each seat's measure comes before what was told for it while it waited, and nothing else moved");
+        assert!(learning.unplaced.iter().map(|told| told.seat).eq([their_seat]), "another mind's seat waits for her own turn");
     }
 
     // what this catches: a lesson she already holds whole learned from past her reply's start, so
