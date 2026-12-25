@@ -140,7 +140,7 @@ fn a_seat_without_a_lease_learns_at_the_tile_it_was_priced_at() {
     let price = Price { tile: rows(256), optimizer: Vec::new(), workspace: Vec::new() };
     let mut run = seated_as(&port, SeatState::Loaded { price, workspace, lesson_rows: rows(4_096) });
     let submission = Uuid::new_v4();
-    for (learned_so_far, held) in [(0, None), (1, Some(12_800)), (2, Some(u64::MAX))] {
+    for (learned_so_far, held) in [(0, None), (1, Some(12_800)), (2, Some(1 << 40))] {
         let step = run.learn(&port, Position { submission, learned: learned_so_far }, lesson(), held, guard().0).expect("test: seated");
         run.hear(&port, &Said::Step { seat: run.seat, step, outcome: learned(1, 0.5) });
     }

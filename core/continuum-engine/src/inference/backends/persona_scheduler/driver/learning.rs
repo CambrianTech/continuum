@@ -413,7 +413,10 @@ impl Driver<'_, '_> {
     fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<Fitted, continuum_persona_engine::residency::TierRefusal> {
         let most = self.engine.measure_shadow(mind, shadow, rows, rows.reply())?;
         let least = self.engine.measure_shadow(mind, shadow, rows, std::num::NonZeroU32::MIN)?;
-        let (tile, workspace) = (fit.tile(&least, &most), TileLine::workspace(&least, &most));
+        let (Some(tile), Some(workspace)) = (fit.tile(&least, &most), TileLine::workspace(&least, &most)) else {
+            use continuum_persona_engine::residency::{Native, TierRefusal};
+            return Err(TierRefusal { tier: "unified", mind, reason: "her seat's price overflows a byte count", native: Native::NotAsked });
+        };
         let widest = most.tile;
         let price = match tile {
             tile if tile == most.tile => most,

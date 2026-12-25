@@ -16,69 +16,60 @@ use super::{leased, Fit, MemoryRow, Price};
 use crate::resources::ResourceKind;
 
 /// The bytes a tile takes, from its least rows to its most.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileLine {
-    least: NonZeroU32,
-    most: NonZeroU32,
-    /// The bytes at the most rows, as priced.
-    want: u64,
-    /// The bytes at the least rows, and at each row past them, rounded up.
-    past_least: Linear<Bytes>,
+    /// The least rows a tile runs, and their bytes.
+    least: (NonZeroU32, u64),
+    /// The most rows, and theirs.
+    most: (NonZeroU32, u64),
 }
 
 impl TileLine {
     /// The line through a tile of `least` rows and one of `most`, each with its bytes.
-    pub fn new((least, floor): (NonZeroU32, u64), (most, want): (NonZeroU32, u64)) -> Self {
-        let per_unit = match NonZeroU64::new(u64::from(most.get().saturating_sub(least.get()))) {
-            Some(rows) => want.saturating_sub(floor).div_ceil(rows.get()),
-            None => 0, // one size: no row past it
-        };
-        Self { least, most, want, past_least: Linear { fixed: Bytes(floor), per_unit: Bytes(per_unit) } }
+    pub fn new(least: (NonZeroU32, u64), most: (NonZeroU32, u64)) -> Self {
+        Self { least, most }
     }
 
-    /// What the workspace of a tile leases of the device, between two prices.
-    pub fn workspace(least: &Price<MemoryRow>, most: &Price<MemoryRow>) -> Self {
-        let bytes = |price: &Price<MemoryRow>| counted(leased(&price.workspace, ResourceKind::Vram));
-        Self::new((least.tile, bytes(least)), (most.tile, bytes(most)))
+    /// What the workspace of a tile leases of the device, between two prices; none when a price's rows overflow a
+    /// byte count.
+    pub fn workspace(least: &Price<MemoryRow>, most: &Price<MemoryRow>) -> Option<Self> {
+        let bytes = |price: &Price<MemoryRow>| leased(&price.workspace, ResourceKind::Vram);
+        Some(Self::new((least.tile, bytes(least)?), (most.tile, bytes(most)?)))
     }
 
     /// The least a lease for it works with and the most it can use.
     pub fn span(self) -> RangeInclusive<u64> {
-        self.past_least.fixed.0.min(self.want)..=self.want
+        self.least.1.min(self.most.1)..=self.most.1
     }
 
     /// The widest tile within `held` bytes, never below its least.
     pub fn rows_within(self, held: u64) -> NonZeroU32 {
-        if held >= self.want {
-            return self.most;
+        let ((least, floor), (most, want)) = (self.least, self.most);
+        if held >= want {
+            return most;
         }
-        let Some(past) = NonZeroU64::new(u64::from(self.most.get().saturating_sub(self.least.get()))) else { return self.least };
-        match self.past_least.within(Bytes(held), 1.0, past) {
+        // the rows past the least, each at the line's slope rounded up: none past it when the tile has one size
+        let Some(past) = NonZeroU64::new(u64::from(most.get().saturating_sub(least.get()))) else { return least };
+        let line = Linear { fixed: Bytes(floor), per_unit: Bytes(want.saturating_sub(floor).div_ceil(past.get())) };
+        match line.within(Bytes(held), 1.0, past) {
             Fits::Whole(rows) | Fits::Part(rows) => match u32::try_from(rows.get()) {
-                Ok(rows) => self.least.saturating_add(rows),
-                Err(_) => self.most, // never past the rows between the ends, which a u32 counts
+                Ok(rows) => least.saturating_add(rows),
+                Err(_) => most, // never past the rows between the ends, which a u32 counts
             },
-            Fits::None => self.least,
+            Fits::None => least,
         }
-    }
-}
-
-/// A count of bytes past a `u64` is past every room there is.
-fn counted(bytes: Option<u64>) -> u64 {
-    match bytes {
-        Some(bytes) => bytes,
-        None => u64::MAX,
     }
 }
 
 impl Fit {
-    /// The widest tile whose optimizer and workspace this fit holds, of each kind, between two prices.
-    pub fn tile(self, least: &Price<MemoryRow>, most: &Price<MemoryRow>) -> NonZeroU32 {
+    /// The widest tile whose optimizer and workspace this fit holds, of each kind, between two prices; none when a
+    /// price's rows overflow a byte count.
+    pub fn tile(self, least: &Price<MemoryRow>, most: &Price<MemoryRow>) -> Option<NonZeroU32> {
         let within = |kind, held| {
-            let bytes = |price: &Price<MemoryRow>| counted(leased(price.optimizer.iter().chain(&price.workspace), kind));
-            TileLine::new((least.tile, bytes(least)), (most.tile, bytes(most))).rows_within(held)
+            let bytes = |price: &Price<MemoryRow>| leased(price.optimizer.iter().chain(&price.workspace), kind);
+            Some(TileLine::new((least.tile, bytes(least)?), (most.tile, bytes(most)?)).rows_within(held))
         };
-        within(ResourceKind::Vram, self.vram).min(within(ResourceKind::Ram, self.ram))
+        Some(within(ResourceKind::Vram, self.vram)?.min(within(ResourceKind::Ram, self.ram)?))
     }
 }
 
@@ -102,7 +93,7 @@ mod tests {
             assert_eq!(takes(line.rows_within(held).get()), held, "the widest tile within what is held, and no wider");
         }
         assert_eq!(line.rows_within(0), rows(1), "less than one row takes: one row");
-        assert_eq!(line.rows_within(u64::MAX), rows(100), "whatever is held, a tile is one step at most");
+        assert_eq!(line.rows_within(takes(100) * 9), rows(100), "whatever is held, a tile is one step at most");
         assert_eq!(line.span(), 51..=150);
         assert_eq!(TileLine::new((rows(1), 0), (rows(512), 0)).rows_within(0), rows(512), "a tile that takes nothing is not cut");
         assert_eq!(TileLine::new((rows(3), 7), (rows(3), 7)).rows_within(6), rows(3), "one size is that size");
@@ -119,7 +110,7 @@ mod tests {
             workspace: vec![row(MemoryRole::SharedComputeGrowth, false, device), row(MemoryRole::SharedComputeGrowth, true, host), row(MemoryRole::SharedComputeHeld, false, 9_000)],
         };
         let (least, most) = (price(1, 1, 1), price(101, 101, 101));
-        let tile = |vram, ram| Fit { vram, ram }.tile(&least, &most);
+        let tile = |vram, ram| Fit { vram, ram }.tile(&least, &most).expect("test: bytes a u64 counts"); // expect: the test's own precondition
         assert_eq!(tile(111, 101), rows(101), "all of both: her widest");
         assert_eq!(tile(61, 101), rows(51), "the device holds the optimizer and 51 rows; what serving holds is not hers to pay");
         assert_eq!(tile(111, 21), rows(21), "the host is the shorter");
