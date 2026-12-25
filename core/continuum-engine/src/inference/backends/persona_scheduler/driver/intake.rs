@@ -242,7 +242,7 @@ impl Driver<'_, '_> {
         // a resident hosted here: her turn, on whichever stream of hers, is aged from her eligibility, composing
         // included, at her folded need
         let owner = req.stream.resident().map(|stream| PersonaId(stream.owner()));
-        let hers = owner.and_then(|owner| Some((owner, self.hosted.admitted(owner, residents::Hers { answer, stream: id }, submitted, Instant::now(), &self.lane)?)));
+        let hers = owner.and_then(|owner| Some((owner, self.hosted.admitted(owner, residents::Hers { answer, stream: id, submitted }, Instant::now(), &self.lane)?)));
         let ready_since = match hers {
             Some((owner, eligible)) => {
                 req.urgency = eligible.need;

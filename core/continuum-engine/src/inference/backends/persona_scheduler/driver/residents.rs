@@ -33,11 +33,12 @@ enum Stage {
     Executable(VecDeque<Hers>),
 }
 
-/// One admitted turn of hers: its answer's number, and the stream of hers it continues.
+/// One admitted turn of hers: its answer's number, the stream of hers it continues, and when she asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Hers {
     pub(super) answer: AnswerSeq,
     pub(super) stream: PersonaId,
+    pub(super) submitted: Instant,
 }
 
 struct Entry {
@@ -141,10 +142,10 @@ impl Hosted {
         retuned
     }
 
-    /// `owner`'s turn `hers` is admitted, at `submitted`: hers from now until it ends, at her folded need, whichever
-    /// stream of hers it continues. The first of her queue takes her eligibility age (composing included) and is the
-    /// stream she is on; a later one waits in her queue from its submission. `None` for a mind not hosted here.
-    pub(super) fn admitted(&mut self, owner: PersonaId, hers: Hers, submitted: Instant, now: Instant, served: &impl Served<PersonaId>) -> Option<Eligible> {
+    /// `owner`'s turn `hers` is admitted: hers from now until it ends, at her folded need, whichever stream of hers
+    /// it continues. The first of her queue takes her eligibility age (composing included) and is the stream she is
+    /// on; a later one waits in her queue from its submission. `None` for a mind not hosted here.
+    pub(super) fn admitted(&mut self, owner: PersonaId, hers: Hers, now: Instant, served: &impl Served<PersonaId>) -> Option<Eligible> {
         let entry = self.entries.get_mut(&owner)?;
         let (since, changed) = match &mut entry.stage {
             Stage::Preparing => {
@@ -153,7 +154,7 @@ impl Hosted {
             }
             Stage::Executable(turns) => {
                 turns.push_back(hers);
-                (submitted, entry.waits_on(hers.stream))
+                (hers.submitted, entry.waits_on(hers.stream))
             }
         };
         let eligible = Eligible { since, need: entry.need };
@@ -271,7 +272,7 @@ mod tests {
 
     /// `owner`'s turn `answer` on `stream`, admitted at `at`.
     fn admit(hosted: &mut Hosted, owner: PersonaId, answer: AnswerSeq, stream: PersonaId, at: Instant) -> Option<Eligible> {
-        hosted.admitted(owner, Hers { answer, stream }, at, at, &Unstepped)
+        hosted.admitted(owner, Hers { answer, stream, submitted: at }, at, &Unstepped)
     }
 
     /// A Core that has stepped nobody: frame zero, every mind unmeasured.
@@ -359,8 +360,8 @@ mod tests {
         registry.say(BENCHY.0, Hosting::Hosted { need: Urgency::Want });
         let now = Instant::now();
         hosted.fold(now, &AikoStepped);
-        hosted.admitted(AIKO, Hers { answer: AnswerSeq(1), stream: AIKO_HERE }, now, now, &AikoStepped);
-        hosted.admitted(BENCHY, Hers { answer: AnswerSeq(2), stream: BENCHY_HERE }, now, now, &AikoStepped);
+        hosted.admitted(AIKO, Hers { answer: AnswerSeq(1), stream: AIKO_HERE, submitted: now }, now, &AikoStepped);
+        hosted.admitted(BENCHY, Hers { answer: AnswerSeq(2), stream: BENCHY_HERE, submitted: now }, now, &AikoStepped);
         let Some(latest) = bus.reader::<Horizon<PersonaId>>(HORIZON, Key::ONE).latest() else { panic!("test: the horizon was said") };
         assert_eq!(latest.value.now, Frame(40));
         let unserved = |id: PersonaId| latest.value.minds.iter().find(|upcoming| upcoming.mind == id).map(|upcoming| upcoming.unserved);
