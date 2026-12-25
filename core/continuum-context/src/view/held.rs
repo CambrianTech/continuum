@@ -57,34 +57,9 @@ impl<T: Block> View<T> {
         &self.epoch.events()[..self.sent_events.min(self.epoch.events().len())]
     }
 
-    /// The engine was handed a prompt built on `other`, another of her views, on the stream that holds this one. An
-    /// engine keeps a prompt up to the first token that differs, so it now holds of this view only the blocks the two
-    /// begin with alike, and nothing of a tail offered and never answered (judged afresh, as `withdraw_tail`).
-    /// Everything after them is laid down again at her next act here whatever her view does: it is no longer what a
-    /// window must keep ([`View::held_total`]), and a cut in it costs no re-prefill (`view/cache.rs`). Whether
-    /// anything it held was lost.
-    ///
-    /// Benchy and Atlas, the M5, 2026-12-24: four acts in a room whose view another room's had replaced (22:55:33Z to
-    /// 23:17:19Z) were planned as if the engine held 93,553 to 287,331 tokens of it; it shared 9,739 to 10,298. Each
-    /// window was held at the view's size, at 265 to 475 predicted seconds an act where the price's own peak was 25.
-    pub fn displaced_by(&mut self, other: &View<T>) -> bool {
-        let alike = self.sent_blocks().zip(other.epoch.render()).take_while(|(hers, theirs)| hers == theirs).count();
-        let held = alike.saturating_sub(self.epoch.head_len());
-        let displaced = held < self.sent_events || !self.offered.is_empty();
-        self.sent_events = self.sent_events.min(held);
-        self.offered.clear();
-        displaced
-    }
-
-    /// How many of this epoch's events the engine holds, of how many it has: the events her last sent prompt carried,
-    /// less what another of her views replaced on their stream ([`View::displaced_by`]).
+    /// How many of this epoch's events the engine holds, of how many it has: the events her last sent prompt carried.
     pub fn held_events(&self) -> (usize, usize) {
         (self.sent_events().len(), self.epoch.events().len())
-    }
-
-    /// Her prompt as the engine last received it: her head, then the events the last sent prompt carried.
-    fn sent_blocks(&self) -> impl Iterator<Item = &T> {
-        self.epoch.render().take(self.epoch.head_len() + self.sent_events().len())
     }
 
     /// What the items this epoch's start collapsed or summarized would add to the view at their

@@ -20,8 +20,9 @@ pub(super) enum Unread {
 }
 
 /// The stream a request continues: her mind room's for a turn there (her private thinking, PRIVACY-OF-THOUGHT §4-5),
-/// else her own; each is kept whole and switched by pointer (the M5, 2026-12-01: her two views on one stream rewrote
-/// ~130k tokens at each move). A request that does not name both her and the room is a one-off (`TurnStream::OneOff`): nothing of
+/// else the one of hers for the room it names, each room its own (`Stream::of`); each is kept whole and switched by
+/// pointer (the M5, 2026-12-01: her two views on one stream rewrote ~130k tokens at each move; 2026-12-25: two open
+/// rooms on one stream, 539,039 tokens over 16 moves). A request that does not name both her and the room is a one-off (`TurnStream::OneOff`): nothing of
 /// hers is continued, replaced or learned. So a prompt sent in her name with no room (`inference/llm/request`) runs
 /// beside her context, never over it. Decided here for every turn, whoever sent it.
 pub(super) fn turn_stream(persona_id: Option<&str>, room_id: Option<&str>, external: Option<ExternalKey>) -> Result<TurnStream, Unread> {
@@ -56,7 +57,7 @@ mod tests {
         assert_eq!(turn_stream(Some(persona), None, None), Ok(TurnStream::OneOff), "her name with no room: a one-off beside her context, never over it");
         let room = uuid::Uuid::from_u128(9);
         let mut text = [0u8; uuid::fmt::Hyphenated::LENGTH];
-        assert_eq!(turn_stream(Some(persona), Some(room.hyphenated().encode_lower(&mut text)), None), Ok(TurnStream::Resident(Stream::of(her, room))), "a room: her own stream");
+        assert_eq!(turn_stream(Some(persona), Some(room.hyphenated().encode_lower(&mut text)), None), Ok(TurnStream::Resident(Stream::of(her, room))), "a room: her stream for that room");
         assert!(turn_stream(Some(persona), Some(mind_room), None).is_ok_and(|stream| stream.resident().is_some_and(|stream| stream.is_private())), "her mind room: private");
     }
 

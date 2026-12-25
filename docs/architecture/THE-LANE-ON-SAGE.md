@@ -243,7 +243,11 @@ an own-time wake, an ambient-line gate) was on that park. The seam that replaces
 - **Her need enters admission, not a request.** Each resident hosted here is a lane candidate at all times, carrying
   her folded need (her parts' `Need`, MIND-PARTS §4) and her first-eligible time (aging is real only from it). Need
   changes are coalesced while one is outstanding; one arbiter, the lane, the only readiness path (Codex).
-- **The lane publishes its horizon** (`readiness::HORIZON`): the minds that may step soon, with their slack.
+- **The lane publishes its horizon** (`readiness::HORIZON`): the minds that may step soon, with their slack. A
+  resident is one candidate on many streams, one for each activity of hers (2026-12-25): her turn on whichever of
+  them is admitted and ended under her, and the horizon names every stream a turn of her hosting continued, her
+  slack on the one she is on and no bound on her others, each with its own frames unserved, so the pager keeps the
+  stream she is on warmest and lets her coldest go first (`driver/residents.rs`).
 - **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
   holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
   graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether

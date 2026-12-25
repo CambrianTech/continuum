@@ -253,6 +253,66 @@
         crate::inference::backends::persona_scheduler::engines_left().expect("test: the engine left cleanly"); // expect: the test's own precondition
     }
 
+    // what this catches (the M5, 2026-12-25 01:24-03:49Z: 16 moves between two rooms prefilled 539,039 tokens again,
+    // half of everything the Core prefilled): every open room of a mind continuing one stream, so the room she comes
+    // back to finds the other room's context where its own was and prefills all of it; or a room's stream reached by
+    // another mind in that room. IN-PROCESS-LEARNING.md's focus switch: warm a view, take a turn in another room,
+    // return.
+    //     cargo test -p continuum-engine --features llama/metal --lib a_mind_moving_between_two_rooms -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a small chat GGUF: CONTINUUM_TEST_MODEL, or ~/.continuum/models/validators/qwen35-0.8b.gguf; run explicitly"]
+    async fn a_mind_moving_between_two_rooms_resumes_each_rooms_own_context() {
+        use crate::inference::backends::persona_scheduler::TurnStream;
+        use continuum_base::mind_room::Stream;
+        let default = || dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"); // expect: the test's own precondition
+        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(default, std::path::PathBuf::from);
+        if !path.exists() {
+            eprintln!("SKIPPED: {} not present", path.display());
+            return;
+        }
+        // its own block directory, kept: see `an_external_session_keeps_its_context_between_calls_and_only_for_its_own_key`
+        let home = tempfile::tempdir().expect("test: a directory").keep(); // expect: the test's own precondition
+        let blocks = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("persona-blocks", home);
+        continuum_kernel::system_resources::disk_reporters::install_tracked_dirs(vec![blocks]).await.expect("test: this process registers its own block directory"); // expect: the test's own precondition
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
+        let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(4096).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
+        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
+        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
+        // her view of a room, kept as a checkpoint at its end, then what the act asks past it
+        let act = |who: uuid::Uuid, room: uuid::Uuid, view: &str, ask: &str| {
+            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler"); // expect: the test's own precondition
+            let text = format!("{view}{ask}");
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text: &text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            backend.submit_for_persona(allocation, TurnStream::Resident(Stream::of(who, room)), prompt, 8, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
+        };
+        const WORK: &str = "<|im_start|>system\nYou are a careful engineer reading a scheduler. The lane steps one mind at a time, a swap is a pointer on unified memory, and a mind's context only ever appends within an epoch. Answer in one short sentence and name the part you mean.<|im_end|>\n<|im_start|>user\nThe lane preempts at every step under a one second wait bound. The pager keeps the parked minds' most reused pages resident and lets the rest go a page at a time. Read both rules before you answer.<|im_end|>\n";
+        const TALK: &str = "<|im_start|>user\nNotes from the garden room: the river rose twice in spring, the mill wheel was turned by hand until the new sluice was cut, and the orchard was replanted with late apples after the frost took the early ones.<|im_end|>\n";
+        const ASK: &str = "<|im_start|>user\nSay what you just read in five words.<|im_end|>\n<|im_start|>assistant\n";
+        let (her, another) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (work, talk) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+
+        let first_work = answered(act(her, work, WORK, ASK), "her first act at work").await;
+        let first_talk = answered(act(her, talk, TALK, ASK), "her first act in the other room").await;
+        assert_eq!((first_work.facts.reused_tokens, first_talk.facts.reused_tokens), (0, 0), "each room of hers starts from nothing of the other's");
+        // back and forth: each return holds that room's view, and only what the act adds past it is prefilled
+        let more_work = format!("{WORK}<|im_start|>user\nOne more rule: a context is a queue, so its head never changes.<|im_end|>\n");
+        let back_at_work = answered(act(her, work, &more_work, ASK), "her return to work").await;
+        let more_talk = format!("{TALK}<|im_start|>user\nAnd the well was dug the year after.<|im_end|>\n");
+        let back_in_talk = answered(act(her, talk, &more_talk, ASK), "her return to the other room").await;
+        for (name, first, back) in [("work", &first_work, &back_at_work), ("the other room", &first_talk, &back_in_talk)] {
+            let fresh = back.facts.prompt_tokens - back.facts.reused_tokens;
+            eprintln!("{name}: first prompt {}; her return: prompt {} reused {} fresh {fresh}", first.facts.prompt_tokens, back.facts.prompt_tokens, back.facts.reused_tokens);
+            assert!(back.facts.reused_tokens * 2 > first.facts.prompt_tokens, "her return to {name} resumes the view that room held: {} reused of the {} her first act there sent", back.facts.reused_tokens, first.facts.prompt_tokens);
+            assert!(fresh < back.facts.reused_tokens, "and prefills only what the act adds: {fresh} fresh beside {} reused", back.facts.reused_tokens);
+        }
+        // another mind in the same room has her own stream there
+        let theirs = answered(act(another, work, &more_work, ASK), "another mind's act in the same room").await;
+        assert_eq!(theirs.facts.reused_tokens, 0, "a room's stream is one mind's: nothing of hers reaches another mind there");
+        drop(started);
+        drop(backend);
+        crate::inference::backends::persona_scheduler::engines_left().expect("test: the engine left cleanly"); // expect: the test's own precondition
+    }
+
     /// L2's validator (IN-PROCESS-LEARNING.md): a resident learns between her turns through the
     /// node's LearnPort, on the real engine, and every outcome is heard on learning/said.
     mod learn_port {
@@ -303,6 +363,14 @@
             Arc::unwrap_or_clone(tokio::time::timeout(std::time::Duration::from_secs(120), heard.recv()).await.expect("test: the engine says within 120 s").expect("test: the stream is open"))
         }
 
+        /// A mind hosted on this Core. A seated lesson binds the stream a hosted resident is on, so a mind that learns
+        /// here is hosted before her turns.
+        fn hosted() -> uuid::Uuid {
+            let mind = uuid::Uuid::new_v4();
+            crate::inference::resident_need::Residents::node().say(mind, crate::inference::resident_need::Hosting::Hosted { need: continuum_sage::component::Urgency::Want });
+            mind
+        }
+
         fn lesson() -> Lesson {
             Lesson {
                 // her framing is the system message her prompt carries: with none, the template adds its own default
@@ -333,7 +401,7 @@
             let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
 
-            let her = uuid::Uuid::new_v4();
+            let her = hosted();
             let turn = |text: &'static str| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
                 backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
@@ -451,9 +519,15 @@
             let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
             let port: &dyn LearnPort = &backend;
 
-            // a serving gene that changes answers: a shadow learned for a throwaway mind, saved
+            // a serving gene that changes answers: a shadow learned for a throwaway mind, saved. She has one turn first:
+            // a lesson binds the stream she is on, and a mind no turn has come from has none
             let gene_dir = std::env::temp_dir().join(format!("served-gene-{}", uuid::Uuid::new_v4()));
-            learned(port, &mut heard, Learns { mind: uuid::Uuid::new_v4(), steps: 3, into: Some(&gene_dir) }).await;
+            let throwaway = hosted();
+            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
+            let hello = TurnPrompt { text: super::PromptText::Whole { text: "<|im_start|>user\nHello.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(throwaway, uuid::Uuid::nil())), hello, 4, sampler, &[], Vec::new())
+                .expect("test: the throwaway mind's turn submits").collect().await.expect("test: the throwaway mind's turn answers"); // cold: awaits the fixture's one turn, no copy
+            learned(port, &mut heard, Learns { mind: throwaway, steps: 3, into: Some(&gene_dir) }).await;
             let served = backend
                 .wear_gene(&crate::inference::backends::persona_scheduler::Gene { id: "served".to_string(), path: gene_dir.join("adapter.gguf"), scale: 1.0 })
                 .expect("test: the gene loads");
@@ -467,7 +541,7 @@
                     let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
                     backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 16, sampler, &[], vec![served.clone()]).expect("test: the turn submits")
                 };
-                let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+                let (her, never) = (hosted(), uuid::Uuid::new_v4());
                 let ask = |history: &str, said: &str, question: &str| format!("{history}{said}<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n");
                 let first = format!("{view}<|im_start|>user\nAnswer in one word.<|im_end|>\n<|im_start|>assistant\n");
                 let a1 = turn(her, &first).collect().await.expect("test: her first turn answers");
