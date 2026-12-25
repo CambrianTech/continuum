@@ -566,6 +566,10 @@ exit $Code
     $fixtureArtifactSource = Join-Path $fixtureRepo 'core/continuum-cli-lifecycle/src/prebuilt_artifact.rs'
     New-Item -ItemType Directory -Path (Split-Path $fixtureArtifactSource) -Force | Out-Null
     Copy-Item -LiteralPath "$PSScriptRoot/../../../core/continuum-cli-lifecycle/src/prebuilt_artifact.rs" -Destination $fixtureArtifactSource
+    # the build-key inputs the script projects into lib/windows-prebuilt.ps1 (sync-windows-bootstrap.ps1 reads this
+    # file, #6283): without it the canonical projection is refused before either drift check runs
+    $fixtureInputs = Join-Path $fixtureRepo 'core/continuum-cli-lifecycle/build-inputs.txt'
+    Copy-Item -LiteralPath "$PSScriptRoot/../../../core/continuum-cli-lifecycle/build-inputs.txt" -Destination $fixtureInputs
     Copy-Item -LiteralPath "$PSScriptRoot/../sync-windows-bootstrap.ps1" -Destination $fixtureScripts
     $fixtureEntry = Join-Path $fixtureRepo 'install.ps1'
     Copy-Item -LiteralPath "$PSScriptRoot/../../../install.ps1" -Destination $fixtureEntry
