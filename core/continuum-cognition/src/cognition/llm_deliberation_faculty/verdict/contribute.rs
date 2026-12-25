@@ -372,6 +372,8 @@ impl LlmDeliberationFaculty {
             ) = &result
             {
                 self.view_withdrawn(activity);
+            } else {
+                self.view_reached_engine(activity); // the stream holds this prompt now, and her other views on it no longer
             }
             match result {
                 Err(crate::ai::inference_error::InferenceError::ContextExceeded {
