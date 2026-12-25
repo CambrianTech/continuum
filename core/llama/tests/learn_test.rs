@@ -13,10 +13,16 @@ use llama::{
     Pos, Reply, ReplyAdmission, Shadow, Slot, Walk,
 };
 
-/// The 0.5B the genome trains on; absent on a node without it, which skips (said, never passed).
+/// The model named in CONTINUUM_TEST_MODEL, else the 0.5B the genome trains on. The reply here learns from her last
+/// served token with no checkpoint to restore, so it needs an attention-only model: the validators' 0.8B hybrid
+/// refuses it ("the recurrent state of sequence 0 ends at 15, not at the served prefix 14"). The M5 holds no such
+/// model, so this test SKIPS there (2026-12-25: read as passing until its output was read). Absent, it skips
+/// (said, never passed).
 fn small_model() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var("HOME").ok()?).join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
-    path.exists().then_some(path)
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let named = std::env::var_os("CONTINUUM_TEST_MODEL").map(PathBuf::from);
+    let genome = home.join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
+    named.into_iter().chain(std::iter::once(genome)).find(|path| path.exists())
 }
 
 /// A lease that admits everything and counts what is held: the bytes native code charged.
@@ -47,10 +53,10 @@ impl ReplyAdmission for Open {
 #[test]
 fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
     let Some(path) = small_model() else {
-        eprintln!("SKIPPED: no qwen2.5-0.5b-instruct gguf under ~/.continuum/genome/models");
+        eprintln!("SKIPPED: no attention-only small model (CONTINUUM_TEST_MODEL, or the genome's 0.5B)");
         return;
     };
-    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Learns)).expect("test: the 0.5B loads");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Learns)).expect("test: the small model loads");
     let dir = ScratchDir::new();
     let shadow_path = dir.path().join("shadow.gguf");
     let targets = vec!["attn_q".to_string(), "attn_v".to_string()];
@@ -99,12 +105,13 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
     assert!(owns(&workspace_rows, &[llama::MemoryRole::SharedComputeRequired, llama::MemoryRole::SharedComputeHeld, llama::MemoryRole::SharedComputeGrowth, llama::MemoryRole::WalkHost]), "workspace rows only: {workspace_rows:?}");
     // what this catches: the lease charging what the buffer already holds (the 5090 2026-12-07: 5,772,129,664 asked,
     // none of the 3,275,841,792 held credited). Each buffer's growth is what it requires past what it holds.
-    let of = |rows: &[llama::MemoryRow], role| rows.iter().filter(|row| row.role == role).map(|row| row.bytes).sum::<u64>();
-    assert_eq!(
-        of(&workspace_rows, llama::MemoryRole::SharedComputeGrowth),
-        of(&workspace_rows, llama::MemoryRole::SharedComputeRequired).saturating_sub(of(&workspace_rows, llama::MemoryRole::SharedComputeHeld)),
-        "growth is required past held: {workspace_rows:?}"
-    );
+    // Per buffer, never summed across them: one buffer's slack is not another's room (the M5's Metal build on the
+    // 0.8B, 2026-12-25: the device held 15 MB past its need while the host buffer needed 11 MB more).
+    for grows in workspace_rows.iter().filter(|row| row.role == llama::MemoryRole::SharedComputeGrowth) {
+        let of = |role| workspace_rows.iter().filter(|row| row.role == role && row.buffer_type == grows.buffer_type && row.device == grows.device).map(|row| row.bytes).sum::<u64>();
+        let past_held = of(llama::MemoryRole::SharedComputeRequired).saturating_sub(of(llama::MemoryRole::SharedComputeHeld));
+        assert_eq!(grows.bytes, past_held, "growth is required past held, on {}: {workspace_rows:?}", grows.buffer_type);
+    }
     let required = |rows: &[llama::MemoryRow]| rows.iter().filter(|row| row.role == llama::MemoryRole::SharedComputeRequired).map(|row| row.bytes).sum::<u64>();
     let longer = learner.cost(&shadow, nonzero(512), nonzero(512), nonzero(768)).expect("test: a longer reply measures");
     eprintln!("required workspace: {} B for 64 rows, {} B for 512", required(&workspace_rows), required(&longer.workspace));
