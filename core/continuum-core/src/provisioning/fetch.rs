@@ -49,8 +49,10 @@ pub async fn fetch_and_place(
             download(spec, &archive, downloader, progress).await?;
             let (from, to, url) = (archive.clone(), dest.to_path_buf(), spec.url.clone());
             let extracted = tokio::task::spawn_blocking(move || extract_member_by_ext(&from, &want, &to, &url)).await;
-            // the archive is scratch whether or not its member was found: a failed removal leaves a
-            // file the next fetch of this artifact overwrites, and the extraction's answer stands
+            // the archive is scratch whether or not its member was found, and the extraction's answer
+            // stands. One that cannot be removed stays beside the artifact: the next fetch of this artifact
+            // meets it at its name (an unpinned one is taken as it is, a pinned one only if its sha256 is the
+            // one asked) and removes it then. What no fetch comes back for is the sweep's (card 30a423f7)
             let _ = tokio::fs::remove_file(&archive).await;
             extracted.map_err(|lost| FetchError::Zip { url: spec.url.clone(), msg: lost.to_string() })?
         }
