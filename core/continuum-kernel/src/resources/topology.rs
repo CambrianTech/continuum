@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use continuum_blocks::{Claim, ClaimRefused, MappedRegion, Placement, Region, RegionRefusal, Regions, TierKind};
+use continuum_blocks::{Claim, ClaimRefused, Hold, MappedRegion, Placement, Region, RegionRefusal, Regions, TierKind};
 
 use super::daemon::{LeaseGuard, ResourceDaemon};
 use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
@@ -161,6 +161,17 @@ impl Regions for Topology {
         // the refusal is typed and its one caller reports it (`live.media_channel.rejected`): no second line here
         let memory = self.daemon.acquire_guarded(&lease(kind, bytes as u64)).map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
         Ok(Region::opened(self.memory, mapping).claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: None, memory: Some(memory), bytes: bytes as u64 })))
+    }
+
+    /// Memory a device adapter allocates itself has no scratch to start on and nowhere to be demoted to: it is
+    /// leased on this node's memory axis before the adapter allocates, or refused with nothing held.
+    fn held(&self, bytes: usize) -> Result<Hold, RegionRefusal> {
+        if bytes == 0 {
+            return Err(RegionRefusal::Empty);
+        }
+        // typed, and its caller (the device adapter's admission) reports it once with what it was for
+        let memory = self.daemon.acquire_guarded(&lease(memory_kind(self.memory), bytes as u64)).map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
+        Ok(Hold::of(self.memory, bytes, memory))
     }
 }
 

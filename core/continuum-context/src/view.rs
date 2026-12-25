@@ -360,33 +360,13 @@ impl<T: Block> View<T> {
         Ok(start)
     }
 
-    /// Whether a start under the grants `allocate` answers would show her more than this epoch
-    /// holds: an item it already holds that the start would render at a higher level (whole, or
-    /// a summary of what it holds as a pointer). An epoch only appends, so after a squeezed start
-    /// her items stayed collapsed while the window had room for them (Aiko, the M5, 2026-10-29:
-    /// her last fifteen results as handles in a 42k-char prompt on a 55k-token window). This is
-    /// the turnover that gives them back.
-    /// Only a rise to a summary or whole earns it: a folded item that would rise only to its
-    /// pointer is not a restore, or every act that could afford one more pointer would turn the
-    /// view over and lose the prefix for a line the fold block already covers (Cormac).
-    /// An allocator that answers for a different number of sources is the same refusal a start
-    /// gives ([`GrantMismatch`]), never a quiet "nothing to restore" (Codex on #5564).
-    /// An item her collapsed log holds rises too: whole at the front of its source's items, its log
-    /// entry kept where it was (`view/log.rs`).
-    pub fn start_would_restore(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<bool, GrantMismatch> {
-        let arranged = log::arrange(cost, &self.motion, sources, &self.log);
-        let grants = allocate(&arranged.claims);
-        if grants.len() != arranged.claims.len() {
-            return Err(GrantMismatch { claims: arranged.claims.len(), grants: grants.len() });
-        }
-        Ok(arranged.sources.iter().zip(&arranged.items).zip(grants.iter().zip(&arranged.logged)).any(|((source, items), (grant, logged))| {
-            allot(&**source, items, grant.saturating_sub(*logged), cost).levels.iter().zip(items).any(|(level, item)| {
-                let id = key(source.name(), &item.key);
-                self.restores(&id, level)
-            })
-        }))
-    }
-
+    /// Whether a start that renders the item `id` at `level` shows her more of it than this epoch holds: whole, or a
+    /// summary of what it holds as a pointer. An epoch only appends, so after a squeezed start her items stay
+    /// collapsed while the window has room for them (Aiko, the M5, 2026-10-29: her last fifteen results as handles in
+    /// a 42k-char prompt on a 55k-token window); the start her view next takes gives each the most that fits, and
+    /// one she asks for again before then arrives whole at her tail. A view that fits is never started over to
+    /// restore (`Start::restored_items` counts what a start gave back). A folded item that rises only to its pointer
+    /// is not a restore: the fold block already covers that line (Cormac).
     fn restores(&self, id: &SourceId, level: &Level) -> bool {
         // A withheld item holds nothing: any rise past a pointer gives her back what the shed took.
         if self.withheld.contains(id) {
@@ -658,8 +638,8 @@ impl<T: Block> View<T> {
     /// item each holds now waits for a later start that funds it, as a folded item waits, instead
     /// of arriving whole at the next [`advance`](View::advance), which turned the epoch over at once
     /// and measured the backlog as one act's growth, so the start after it reserved nothing.
-    /// [`start_would_restore`](View::start_would_restore) counts a start that would show one as a
-    /// restore. Called right after the start that shed them; a later start re-decides each.
+    /// A start that shows one counts it restored (`Start::restored_items`). Called right after the start that shed
+    /// them; a later start re-decides each.
     pub fn withhold(&mut self, shed: &[&dyn Source<T>]) {
         for source in shed {
             let name = source.name();

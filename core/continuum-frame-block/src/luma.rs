@@ -110,21 +110,14 @@ pub struct LumaWriter {
 }
 
 impl LumaWriter {
-    /// Make the ring's file and map it. Every slot starts empty.
+    /// Make the ring's file and map it. The file is new: a name that exists is refused (`AlreadyExists`), because
+    /// a ring an earlier producer left may still be held by readers whose counts are in its hold words. A new
+    /// file reads as zeros, and zeros are the empty ring: every hold word free, no entry committed.
     pub fn create(new: NewLumaRing) -> Result<Self, LumaRingError> {
         let layout = LumaLayout::new(new.geometry, continuum_host::page::size()?)?;
-        let region = MappedRegion::create(&new.path, layout.len())?;
+        let region = MappedRegion::create_new(&new.path, layout.len())?;
         fits(&region, &layout)?;
         let ring = Ring { region, layout };
-        for slot in 0..new.geometry.slots.get() {
-            if let (Some(hold), Some(record)) = (ring.hold(slot), ring.record(slot)) {
-                hold.store(WRITING, Ordering::Release);
-                // SAFETY: the record's flags word is inside the mapping and aligned (`Ring::record`), and no
-                // reader exists yet: the file was made just above and is announced only after this returns.
-                unsafe { record.add(2).write(0) };
-                hold.store(0, Ordering::Release);
-            }
-        }
         Ok(Self { ring, path: new.path, source: new.source, generation: new.generation, next: 0, skipped_held: 0 })
     }
 
@@ -435,5 +428,42 @@ mod tests {
         let other_flag = LumaEntry { full_frame: !newer.entry.full_frame, ..newer.entry };
         assert!(reader.hold(LumaNote { entry: other_flag, ..newer }).is_none(), "every stated fact must match");
         assert_eq!(push(&mut writer, 3).map(|note| note.slot), Ok(0), "no refused hold left a count");
+    }
+
+    // what this catches: a held entry changed because its producer died, and a restarted producer taking over
+    // the ring the dead one left: making a ring over that file would call every slot free, the held ones too, so
+    // its writer would write under a reader, and that reader's drop would take the slot's count below zero (card
+    // 220b863c). The producer dies inside a slot, half an entry written and nothing committed: what is held
+    // reads as it was, entries committed before are still held anew, no note reads the slot it died in, a
+    // successor is refused the file, and the refusal leaves every count where it was.
+    #[test]
+    fn a_writer_that_dies_mid_entry_leaves_what_is_held_whole_and_its_ring_to_no_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut dying, reader) = ring(dir.path(), 3);
+        let (first, second) = (push(&mut dying, 1).unwrap(), push(&mut dying, 2).unwrap());
+        let held = reader.hold(first).unwrap();
+        let mut open = dying.open().unwrap();
+        let died_in = open.slot;
+        open.luma()[..8].fill(9);
+        std::mem::forget(open); // no drop ran: the slot's word is still the writer's mark
+        drop(dying);
+
+        assert_eq!(held.luma(), [1u8; 15], "what is held is as it was");
+        assert_eq!(reader.hold(second).map(|held| held.luma().to_vec()), Some(vec![2u8; 15]));
+        let zeros = LumaEntry { seq: CaptureSeq(0), captured_at: CaptureTime(0), full_frame: false };
+        for unfinished in [zeros, entry(3)] {
+            assert!(reader.hold(LumaNote { slot: died_in, entry: unfinished, ..first }).is_none());
+        }
+
+        let restarted = LumaWriter::create(NewLumaRing {
+            path: dir.path().join("luma"),
+            source: SourceId(7),
+            generation: Generation(3),
+            geometry: reader.layout().geometry(),
+        });
+        assert!(matches!(&restarted, Err(LumaRingError::File(refused)) if refused.kind() == io::ErrorKind::AlreadyExists));
+        assert_eq!(held.luma(), [1u8; 15]);
+        drop(held);
+        assert_eq!(reader.hold(first).map(|held| held.entry()), Some(entry(1)), "its count was left where it was");
     }
 }

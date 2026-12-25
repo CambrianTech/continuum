@@ -70,6 +70,10 @@ pub trait Regions: Send + Sync {
     /// memory is claimed here like any region's, for as long as the region lives; its bytes on the drive are
     /// its maker's. Refused with `NoRoom` when the node has no memory for it, and then nothing stays mapped.
     fn opened(&self, mapping: MappedRegion) -> Result<Region, RegionRefusal>;
+    /// A claim of `bytes` on this node's memory tier with no host bytes behind it, for memory a device adapter
+    /// allocates itself ([`crate::Hold`]). Asked before the allocation: `NoRoom` means nothing was allocated
+    /// and nothing is held. `Empty` for zero bytes.
+    fn held(&self, bytes: usize) -> Result<crate::Hold, RegionRefusal>;
 }
 
 // SAFETY: a region's memory is at one address and of one length from the day it is made until it drops
