@@ -194,6 +194,8 @@ pub enum PrHeadUnread {
     Json(#[from] serde_json::Error),
     #[error("gh pr view reported a head that is not a commit id: {0}")]
     Head(#[from] airc_work::model::GitObjectIdError),
+    #[error("gh pr view reported a merged pull request with no merge time")]
+    NoMergeTime,
 }
 
 /// The fields of `gh pr view --json` this read takes.

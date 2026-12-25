@@ -259,6 +259,20 @@ pub(super) mod tests {
         (id, row)
     }
 
+    // what this catches (card 1d43006d, the 5090 2026-12-25: 2.0-3.7 s to count one row between two lessons): a column a
+    // count reads that an index lacks. One missing sends every count back to the row, through its whole batch.
+    #[test]
+    fn a_count_reads_only_columns_its_indexes_hold() {
+        let schema = <Submission as crate::orm::OrmEntity>::collection_schema();
+        // what every query reads beside its projection (the store's own columns), and what a count filters on
+        let read: Vec<String> = CountColumns::names().into_iter().chain(["createdAt", "updatedAt", "version", "isPending"].map(String::from)).collect();
+        for name in ["idx_training_submission_bucket_counts", "idx_training_submission_pending_counts"] {
+            let index = schema.indexes.iter().find(|index| index.name == name).expect("test: declared");
+            let missing: Vec<&String> = read.iter().filter(|column| !index.fields.contains(*column)).collect();
+            assert!(missing.is_empty(), "{name} lacks {missing:?}");
+        }
+    }
+
     // what this catches: the learned cursor moving backwards, past its examples, or leaving a row
     // pending once every example is learned (or pending-free before then). Arrivals read it back.
     // what this catches (card d1e5675c, the 5090: decoding Kimi's 784 rows took 34.7 s and freeing them

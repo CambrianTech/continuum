@@ -93,6 +93,7 @@ pub struct RoomMembersResult {
 
 #[async_trait]
 impl ActionCommand for RoomMembers {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "room/members";
     // Meet the vocabulary they actually reach for (#328/#202) rather than making them
     // find ours. `who` is what a human types; the rest are the shapes seen in the wild.
@@ -239,6 +240,7 @@ pub struct RoomListResult {
 
 #[async_trait]
 impl ActionCommand for RoomList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "room/list";
     const ALIASES: &'static [&'static str] = &["rooms", "where_am_i"];
     const NATIVE: bool = true;
@@ -327,6 +329,7 @@ pub struct RoomJoinResult {
 
 #[async_trait]
 impl ActionCommand for RoomJoin {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "room/join";
     const ALIASES: &'static [&'static str] = &["join_room", "enter_room"];
     const NATIVE: bool = true;
@@ -411,6 +414,7 @@ pub struct RoomLeaveResult {
 
 #[async_trait]
 impl ActionCommand for RoomLeave {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "room/leave";
     const ALIASES: &'static [&'static str] = &["leave_room", "part_room"];
     const NATIVE: bool = true;

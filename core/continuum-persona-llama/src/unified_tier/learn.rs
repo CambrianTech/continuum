@@ -7,11 +7,12 @@
 //! context never references a freed adapter (Codex on L2). The shadow is attached alone: it learns
 //! against the base weights, never another mind's genes left applied.
 
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{Execute, Learns, Native, TierRefusal};
+use continuum_persona_engine::residency::{Execute, Learns, LessonRows, Native, Price, TierRefusal};
 use llama::{Demoted, Finished, Label, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
 
 use super::{refused, UnifiedTier, TIER};
@@ -28,7 +29,7 @@ pub struct LearnReply {
     pub labels: Vec<Label>,
     pub restore: Vec<i32>,
     /// The rows one tile of the reply learns at once: its workspace is one tile's (`LearnRun::tile`).
-    pub tile: std::num::NonZeroU32,
+    pub tile: NonZeroU32,
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
@@ -62,19 +63,13 @@ impl Learns for UnifiedTier<'_, '_> {
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
-    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
+    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, tile: NonZeroU32) -> Result<Price<MemoryRow>, TierRefusal> {
         self.settle()?;
-        // the walk's tile is one ubatch (the fork's opt_tiles_past_ubatch), or the reply when it is shorter
-        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
-        let mut learner = Learner::new(self.ctx);
-        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
-        Ok((measured.optimizer, measured.workspace))
-    }
-
-    fn measure_in_place(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
-        self.settle()?;
-        let measured = Learner::new(self.ctx).in_place_cost(shadow, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her in-place step", refusal))?;
-        Ok((measured.optimizer, measured.workspace))
+        // a unit of the walk is one step of the context, so its tile is one ubatch at most
+        let step = NonZeroU32::new(self.ctx.n_ubatch()).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
+        let tile = tile.min(step).min(rows.reply());
+        let measured = Learner::new(self.ctx).cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
+        Ok(Price { tile, optimizer: measured.optimizer, workspace: measured.workspace })
     }
 
     fn committed(&mut self, mind: MindId, shadow: &Shadow) -> Result<u64, TierRefusal> {
