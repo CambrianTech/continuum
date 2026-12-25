@@ -446,14 +446,15 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
 async fn her_acts_request_names_her_activitys_room_not_the_room_that_woke_her() {
     let (woke, activity) = (Uuid::new_v4(), Uuid::new_v4());
     let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
-    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter.clone()).with_context_window(32_768);
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", Arc::<ScriptedAdapter>::clone(&adapter)).with_context_window(32_768);
     let mut ws = Workspace::new("a teammate asks in another room while she works a card");
     ws.room_id = woke;
     ws.activity_room_id = activity;
     let Some(_) = faculty.contribute(&ws).await else { panic!("her act is generated") };
     let Ok(seen) = adapter.seen.lock() else { panic!("the requests the adapter saw") };
     let [request] = seen.as_slice() else { panic!("one generation, saw {}", seen.len()) };
-    assert_eq!(request.room_id, Some(activity.to_string()), "the stream her act continues is her activity's");
+    let mut named = [0u8; uuid::fmt::Hyphenated::LENGTH];
+    assert_eq!(request.room_id.as_deref(), Some(&*activity.hyphenated().encode_lower(&mut named)), "the stream her act continues is her activity's");
 }
 
 // what this catches: a native tool-use response (FinishReason::ToolUse with

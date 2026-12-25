@@ -719,9 +719,9 @@ mod tests {
 
         learning.forget_unplaced(second_seat);
         learning.placed(aiko);
-        let measured: Vec<SeatId> = learning.waiting.iter().map(|job| match job { Job::Measure(sized) => sized.seat, _ => panic!("only a measure waits") }).collect();
-        assert_eq!(measured, [first_seat], "her first turn measures her seat, and not the one released while it waited");
-        assert_eq!(learning.unplaced.iter().map(|told| told.seat).collect::<Vec<_>>(), [their_seat], "another mind's seat waits for her own turn");
+        let measured = learning.waiting.iter().map(|job| match job { Job::Measure(sized) => sized.seat, _ => panic!("only a measure waits") });
+        assert!(measured.eq([first_seat]), "her first turn measures her seat, and not the one released while it waited");
+        assert!(learning.unplaced.iter().map(|told| told.seat).eq([their_seat]), "another mind's seat waits for her own turn");
         learning.placed(benchy);
         assert!(learning.unplaced.is_empty() && learning.waiting_jobs() == 2, "each mind's first turn measures her own");
     }

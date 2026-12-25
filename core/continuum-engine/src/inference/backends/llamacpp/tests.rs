@@ -526,7 +526,7 @@
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
             let hello = TurnPrompt { text: super::PromptText::Whole { text: "<|im_start|>user\nHello.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
             backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(throwaway, uuid::Uuid::nil())), hello, 4, sampler, &[], Vec::new())
-                .expect("test: the throwaway mind's turn submits").collect().await.expect("test: the throwaway mind's turn answers");
+                .expect("test: the throwaway mind's turn submits").collect().await.expect("test: the throwaway mind's turn answers"); // cold: awaits the fixture's one turn, no copy
             learned(port, &mut heard, Learns { mind: throwaway, steps: 3, into: Some(&gene_dir) }).await;
             let served = backend
                 .wear_gene(&crate::inference::backends::persona_scheduler::Gene { id: "served".to_string(), path: gene_dir.join("adapter.gguf"), scale: 1.0 })

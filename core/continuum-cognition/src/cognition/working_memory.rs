@@ -440,12 +440,6 @@ pub struct VolatileSnapshot {
     /// no longer decodable (`derived::or_empty`), starts a new view at her first act there.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "derived::or_empty")]
     pub(crate) context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
-    /// The one view a checkpoint from before activities held. It is never bound to an activity:
-    /// nothing in it proves which activity owned it, and it can mix rooms, private speech included
-    /// (Codex on the Focus cut). It is read only to say it was dropped; each activity's view
-    /// starts cold, while her thoughts, acts and entries (her history) restore whole.
-    #[serde(default, skip_serializing, rename = "context_view", deserialize_with = "derived::or_none")]
-    pub(crate) legacy_view: Option<ContextView>,
     /// Each retained receipt's per-call dependencies ([`WorkingMemory`]'s `receipt_children`),
     /// so a restart keeps what a restored receipt points at reachable. Empty on snapshots
     /// written before this field.
