@@ -32,12 +32,20 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
   - A dream leads once its pay buys a step worth taking (`visit`, the rule that sizes every stay), ahead of any bound,
     with only the rows it has been paid. Ranked under the bounds it had no guarantee, because a crowd is always at its
     bound (the M5, 2026-12-25: a dream review waited 15,423 s while 573 turns finished).
-  - A learning job runs at the next step boundary once it is owed anything. While any mind waits (a turn admitted,
-    stepping or asleep for room, or a request arriving) it takes one unit of its lesson's walk a visit: the walk stays
-    open between visits and loses nothing, so holding the Core buys nothing (`walk::Beside::takes`). On a Core no mind
-    waits on, it takes units until a request arrives. Run to its end beside minds, one paid lesson held the Core 210 s
-    while a one-off admitted 17 minutes earlier waited for room (the M5, 2026-12-25 22:04Z). A decoding mind's next
-    token is on her turn, so any boundary between two steps is safe.
+  - A learning job runs at the next step boundary once it is owed anything. Beside turns (stepping, waiting, or
+    asleep for room) it takes one unit of its lesson's walk a visit: the walk stays open between visits and loses
+    nothing, so holding the Core buys nothing (`walk::Beside::takes`). A request not yet read is read before any unit:
+    it may be more urgent than anything admitted. On a Core nobody waits on, it takes units until a request arrives.
+    Run to its end beside minds, one paid lesson held the Core 210 s while a one-off admitted 17 minutes earlier waited
+    for room (the M5, 2026-12-25 22:04Z). A decoding mind's next token is on her turn, so any boundary between two
+    steps is safe.
+  - **Beside a turn more urgent than `Want`, no learning job waits**: a unit is seconds long and would land inside
+    her answer (a mind in a live call). Nothing is owed while she is on the Core and nothing is banked for afterwards
+    (`LaneCore::decide`).
+  - **An empty Core is nobody's debt.** When the last turn leaves, the lane closes its last decision with what it
+    measured and both accounts return to zero (`LaneCore::rest`); what runs until the next decision is charged to
+    nobody. Only a decision used to close the one before, and decisions need a turn: an hour of learning on an idle
+    Core was paid back over the next two hours of turns, and a dream's last step was charged the idle hour after it.
     The rule it replaces waited for a moment when nobody was generating, which batched minds never leave (the M5,
     2026-12-25: a seat's 53 ms load waited 17 minutes). Learning inside a mind's own work rides her own turn and is
     never charged to the seats' share.
