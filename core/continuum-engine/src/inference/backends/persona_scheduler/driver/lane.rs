@@ -183,21 +183,17 @@ impl Lanes {
         self.rows
     }
 
-    /// A learning job may run now (the background class is owed and the queue has room for one).
+    /// The learning jobs' share of the Core has paid for one: it runs before the next step.
     pub(super) fn learning_owed(&self) -> bool {
         self.core.learning_owed()
     }
 
-    /// The rows one decode of a learning job may take: the background class's share now, by rows.
+    /// The context rows a lesson's visit carries while turns wait.
     pub(super) fn learning_rows(&self) -> std::num::NonZeroU32 {
         self.core.learning_rows()
     }
 
-    pub(super) fn learned_in_work(&mut self, added: Duration) {
-        self.core.learned_in_work(added);
-    }
-
-    /// A learning job ran: the background class's service, its measured cost, and what the time went to.
+    /// A learning job ran, and what the time went to.
     pub(super) fn learned(&mut self, job: Learned) {
         self.core.learned(job);
     }

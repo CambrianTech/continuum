@@ -500,11 +500,13 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning between generations: with no turn, or when the lane owed the background class a step at its last
-        // choice and no generation is running. A running generation is never stepped around.
-        if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
+        // Learning runs between two steps: on a Core no turn can step (none is left, or every one waits for room), until a
+        // request arrives; beside turns, once its share of the Core has paid for it (`LaneCore::learning_owed`), and then
+        // to its end: cut short by whatever arrived, its work was lost and it started over at the next.
+        let idle = (turns.is_empty() || driver.arrival.asleep) && requests.is_empty();
+        if !holding && driver.learning.waiting() && (idle || driver.lane.learning_owed()) {
             busy.begin(Doing::Learning);
-            driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
+            driver.learn_next(&mut || !idle || requests.is_empty(), !idle);
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {

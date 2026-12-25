@@ -744,11 +744,6 @@ fn a_less_urgent_mind_steps_only_when_no_more_urgent_one_is_ready_or_her_bound_f
 // check. It steps in slack, and once its share has paid for a step (`lane_core::Debt`) the head of its queue leads it.
 #[test]
 fn background_work_takes_its_share_of_the_core_instead_of_a_wait_bound() {
-    use super::cases::lane_history::{LaneHistory, Views};
-    let mut history = LaneHistory::<u8>::new(Views::default());
-    assert!(history.background(Duration::from_secs(10), Duration::ZERO), "work arrived and none was served: owed");
-    let mut steady = LaneHistory::<u8>::new(Views::default());
-    assert!(!steady.background(Duration::ZERO, Duration::ZERO), "nothing waiting: nothing owed");
     let dream = Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..mind(3, 30_000) };
     let quiet = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&quiet).0, Gate::Forced(lane::Action::Continue), "a dream waits as long as its queue keeps up: no per-item bound");

@@ -130,10 +130,10 @@ impl Driver<'_, '_> {
             pace.served(rows, took);
             return;
         };
-        let added = pace.learned(rows, labelled.get().min(rows), took);
+        // what learning adds to a step of hers is her own turn's, held to her pace: never charged to the learning jobs' share,
+        // which a mind who learns as she serves would otherwise spend for good
+        pace.learned(rows, labelled.get().min(rows), took);
         let (shadow, said_before) = (Arc::clone(shadow), *said);
-        // learning's share of the Core is the lane's to keep (its background class): what this step added is charged there
-        self.lane.learned_in_work(added);
         match self.engine.shadow_committed(mind, &shadow) {
             Ok(steps) if steps > said_before => {
                 if let Some(InWork { now: Growth::Learning { said, .. } }) = self.shadows.get_mut(&owner) {
