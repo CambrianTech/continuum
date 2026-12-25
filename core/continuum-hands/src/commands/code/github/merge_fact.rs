@@ -20,7 +20,7 @@ use airc_lib::{ApprovedMerge, MergeRecorded, WorkCardId};
 
 use super::card_verdict::{linked_cards, verdict_at_head, Approval, CardBoards, LinkedReview};
 use super::merge_gate::{judge, refused, MergeRefusal};
-use super::pr_head::{read_at_head, PrAtHead};
+use super::pr_head::{read_at_head, PrAtHead, PrHeadUnread};
 use super::pr_merge::{GithubMergeMethod, GithubMergeReview, GithubPrMergeParams, GithubPrMergeResult};
 use super::pr_view::GithubPrState;
 use super::{run_gh_owned, GhRunError};
@@ -135,16 +135,16 @@ struct ReadBackRow {
 
 /// `viewed` (the read back's one row) as a [`ReadBack`], `None` when closed unmerged; a merged pull request with no
 /// merge time or a head that is not a commit is an incomplete answer.
-fn read_back_of(viewed: &str) -> Result<Option<ReadBack>, String> {
-    let row: ReadBackRow = serde_json::from_str(viewed).map_err(|error| error.to_string())?;
+fn read_back_of(viewed: &str) -> Result<Option<ReadBack>, PrHeadUnread> {
+    let row: ReadBackRow = serde_json::from_str(viewed)?;
     match (row.state, row.merged_at_ms) {
         (GithubPrState::Open, _) => Ok(Some(ReadBack::Open)),
         (GithubPrState::Closed, _) => Ok(None),
         (GithubPrState::Merged, Some(at_ms)) => {
-            let head = GitObjectId::new(row.head).map_err(|error| error.to_string())?;
+            let head = GitObjectId::new(row.head)?;
             Ok(Some(ReadBack::Merged { head, base: row.base, at_ms }))
         }
-        (GithubPrState::Merged, None) => Err("a merged pull request with no mergedAt".to_string()),
+        (GithubPrState::Merged, None) => Err(PrHeadUnread::NoMergeTime),
     }
 }
 
@@ -164,7 +164,7 @@ impl PullRequest for OnGithub<'_> {
         let mut args = self.request.address().gh_args(&["pr", "view"]);
         args.extend(["--json".to_string(), "state,headRefOid,baseRefName,mergedAt".to_string(), "--jq".to_string(), READ_BACK.to_string()]);
         let viewed = run_gh_owned(self.root, &args, None).await?;
-        read_back_of(&viewed).map_err(|note| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note })
+        read_back_of(&viewed).map_err(|unread| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note: unread.to_string() })
     }
 }
 
@@ -176,78 +176,78 @@ async fn linked_review(boards: &dyn CardBoards, ctx: &Ctx, pr: &PrAtHead) -> Res
     Ok(verdict_at_head(&linked_cards(&read, &repo, number), &pr.head))
 }
 
-/// The board's answer to recording `approval`'s card merged at `at_ms`.
-async fn record(boards: &dyn CardBoards, ctx: &Ctx, judged: &PrAtHead, approval: &Approval, at_ms: u64) -> GithubMergeCard {
-    let card = approval.card;
-    let Some(repo) = judged.repo() else {
-        return GithubMergeCard::Unrecorded { card, why: format!("the pull request's URL {} names no repository", judged.url) };
-    };
-    let merge = ApprovedMerge {
-        room: approval.room,
-        card_id: WorkCardId::from_uuid(card),
-        submission: approval.submission,
-        head: approval.head.clone(),
-        review: approval.review,
-        repo,
-        number: judged.number,
-        base: approval.base.clone(),
-        merged_at_ms: at_ms,
-    };
-    match boards.record_merged(ctx, &merge).await {
-        Ok(MergeRecorded::Published { .. }) => GithubMergeCard::Recorded { card },
-        Ok(MergeRecorded::AlreadyRecorded) => GithubMergeCard::AlreadyRecorded { card },
-        Err(unrecorded) => {
-            continuum_base::probe!(class = "code.github.merge_fact_unrecorded", card = %card, number = judged.number, why = %unrecorded, "a confirmed merge's fact did not reach its card");
-            GithubMergeCard::Unrecorded { card, why: unrecorded.to_string() }
-        }
-    }
-}
-
 /// Merge `request`'s pull request when the gate allows it, or record one already merged, then put the confirmed merge
 /// on the card that allowed it.
 pub async fn merge(pull: &dyn PullRequest, boards: &dyn CardBoards, ctx: &Ctx, request: &GithubPrMergeParams) -> Result<GithubPrMergeResult, CommandError> {
     let judged = pull.at_head().await?;
     let review = linked_review(boards, ctx, &judged).await.map_err(|cause| refused(cause, request))?;
-    land_and_record(pull, boards, ctx, request, judged, review).await
+    Merging { pull, boards, ctx, request }.land_and_record(judged, review).await
 }
 
-/// The merge of `judged`, which the boards judged as `review`, and its fact on the card.
-async fn land_and_record(
-    pull: &dyn PullRequest,
-    boards: &dyn CardBoards,
-    ctx: &Ctx,
-    request: &GithubPrMergeParams,
-    judged: PrAtHead,
-    review: LinkedReview,
-) -> Result<GithubPrMergeResult, CommandError> {
-    let method = request.method.unwrap_or_default(); // unwrap_or_default: no method named is a squash, the declared default
-    let landing = if judged.state == GithubPrState::Merged {
-        if let LinkedReview::Gap { card, gap } = review {
-            return Err(refused(MergeRefusal::Review { number: judged.number, card, gap }, request));
+/// One ask to merge: the pull request, the boards its fact goes to, and who asks.
+struct Merging<'a> {
+    pull: &'a dyn PullRequest,
+    boards: &'a dyn CardBoards,
+    ctx: &'a Ctx,
+    request: &'a GithubPrMergeParams,
+}
+
+impl Merging<'_> {
+    /// The board's answer to recording `approval`'s card merged at `at_ms`. Why it was refused is in her result.
+    async fn record(&self, judged: &PrAtHead, approval: &Approval, at_ms: u64) -> GithubMergeCard {
+        let card = approval.card;
+        let Some(repo) = judged.repo() else {
+            return GithubMergeCard::Unrecorded { card, why: format!("the pull request's URL {} names no repository", judged.url) };
+        };
+        let merge = ApprovedMerge {
+            room: approval.room,
+            card_id: WorkCardId::from_uuid(card),
+            submission: approval.submission,
+            head: approval.head.clone(),
+            review: approval.review,
+            repo,
+            number: judged.number,
+            base: approval.base.clone(),
+            merged_at_ms: at_ms,
+        };
+        match self.boards.record_merged(self.ctx, &merge).await {
+            Ok(MergeRecorded::Published { .. }) => GithubMergeCard::Recorded { card },
+            Ok(MergeRecorded::AlreadyRecorded) => GithubMergeCard::AlreadyRecorded { card },
+            Err(unrecorded) => GithubMergeCard::Unrecorded { card, why: unrecorded.to_string() },
         }
-        GithubMergeLanding::AlreadyMerged
-    } else {
-        judge(&judged, &review).map_err(|cause| refused(cause, request))?;
-        pull.land(&judged, method).await?;
-        GithubMergeLanding::Landed
-    };
-    let Some(back) = pull.read_back().await? else {
-        return Err(refused(MergeRefusal::NotOpen { number: judged.number, state: GithubPrState::Closed }, request));
-    };
-    let landing = if back == ReadBack::Open { GithubMergeLanding::Queued } else { landing };
-    let approvals = match review {
-        LinkedReview::Passed(approvals) => approvals,
-        LinkedReview::NotLinked | LinkedReview::Gap { .. } => Vec::new(),
-    };
-    let cards = futures::future::join_all(approvals.iter().map(|approval| async {
-        match settle(approval, &back) {
-            Settled::Record { at_ms } => record(boards, ctx, &judged, approval, at_ms).await,
-            Settled::Card(card) => card,
-        }
-    }))
-    .await;
-    let reviews = approvals.iter().map(|approval| GithubMergeReview { card: approval.card, reviewer: approval.reviewer }).collect();
-    Ok(GithubPrMergeResult { number: judged.number, url: judged.url, method, head: judged.head.to_string(), reviews, landing, cards })
+    }
+
+    /// The merge of `judged`, which the boards judged as `review`, and its fact on the card.
+    async fn land_and_record(&self, judged: PrAtHead, review: LinkedReview) -> Result<GithubPrMergeResult, CommandError> {
+        let method = self.request.method.unwrap_or_default(); // unwrap_or_default: no method named is a squash, the declared default
+        let landing = if judged.state == GithubPrState::Merged {
+            if let LinkedReview::Gap { card, gap } = review {
+                return Err(refused(MergeRefusal::Review { number: judged.number, card, gap }, self.request));
+            }
+            GithubMergeLanding::AlreadyMerged
+        } else {
+            judge(&judged, &review).map_err(|cause| refused(cause, self.request))?;
+            self.pull.land(&judged, method).await?;
+            GithubMergeLanding::Landed
+        };
+        let Some(back) = self.pull.read_back().await? else {
+            return Err(refused(MergeRefusal::NotOpen { number: judged.number, state: GithubPrState::Closed }, self.request));
+        };
+        let landing = if back == ReadBack::Open { GithubMergeLanding::Queued } else { landing };
+        let approvals = match review {
+            LinkedReview::Passed(approvals) => approvals,
+            LinkedReview::NotLinked | LinkedReview::Gap { .. } => Vec::new(),
+        };
+        let cards = futures::future::join_all(approvals.iter().map(|approval| async {
+            match settle(approval, &back) {
+                Settled::Record { at_ms } => self.record(&judged, approval, at_ms).await,
+                Settled::Card(card) => card,
+            }
+        }))
+        .await;
+        let reviews = approvals.iter().map(|approval| GithubMergeReview { card: approval.card, reviewer: approval.reviewer }).collect();
+        Ok(GithubPrMergeResult { number: judged.number, url: judged.url, method, head: judged.head.to_string(), reviews, landing, cards })
+    }
 }
 
 #[cfg(test)]

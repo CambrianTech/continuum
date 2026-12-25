@@ -48,7 +48,7 @@ async fn board_of(airc: &Airc, room: &Room) -> Result<Arc<BoardSnapshot>, AircEr
 }
 
 /// Every board of her subscribed rooms that reads, each with its room: every room at once.
-pub async fn her_boards(airc: &Airc) -> Result<Vec<(Room, Arc<BoardSnapshot>)>, AircError> {
+async fn her_boards(airc: &Airc) -> Result<Vec<(Room, Arc<BoardSnapshot>)>, AircError> {
     let rooms = subscribed_rooms(airc).await?;
     let read = futures::future::join_all(rooms.into_iter().map(|room| async move {
         let board = match node_boards() {

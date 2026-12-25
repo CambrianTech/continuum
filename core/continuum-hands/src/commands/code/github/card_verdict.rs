@@ -268,12 +268,12 @@ mod tests {
         Verdict { review: WorkReviewId::from_u128(u128::from(at_ms)), reviewer: peer(by), outcome, at_ms }
     }
 
-    fn approval(room: u128, card: u128, head: GitObjectId) -> Approval {
+    fn approval(room: u128, card: u128, head: &GitObjectId) -> Approval {
         Approval {
             room: RoomId::from_u128(room),
             card: peer(card),
             submission: SubmissionId::from_u128(SUBMISSION + card),
-            head,
+            head: head.clone(),
             base: main_branch(),
             review: WorkReviewId::from_u128(5),
             reviewer: peer(REVIEWER),
@@ -288,7 +288,7 @@ mod tests {
         let head = sha('c');
         assert_eq!(verdict_at_head(&[], &head), LinkedReview::NotLinked);
         let passed = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
-        assert_eq!(verdict_at_head(&[passed], &head), LinkedReview::Passed(vec![approval(7, 100, head.clone())]));
+        assert_eq!(verdict_at_head(&[passed], &head), LinkedReview::Passed(vec![approval(7, 100, &head)]));
 
         let gap = |linked: LinkedCard| match verdict_at_head(&[linked], &head) {
             LinkedReview::Gap { gap, .. } => gap,
@@ -308,7 +308,7 @@ mod tests {
             "a newer failing review stands over an older pass"
         );
         let twice = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5), review(REVIEWER, VerdictOutcome::Passed, 9)]);
-        let newest = Approval { review: WorkReviewId::from_u128(9), ..approval(7, 100, head.clone()) };
+        let newest = Approval { review: WorkReviewId::from_u128(9), ..approval(7, 100, &head) };
         assert_eq!(verdict_at_head(&[twice], &head), LinkedReview::Passed(vec![newest]), "the board records a merge on the approval that stands, the newest pass");
     }
 
@@ -320,7 +320,7 @@ mod tests {
         let passes = |room, card| card_in(room, card, Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
         assert_eq!(
             verdict_at_head(&[passes(7, 100), passes(8, 200)], &head),
-            LinkedReview::Passed(vec![approval(7, 100, head.clone()), approval(8, 200, head.clone())])
+            LinkedReview::Passed(vec![approval(7, 100, &head), approval(8, 200, &head)])
         );
         let unreviewed = card_in(8, 200, Some(head.clone()), Vec::new());
         assert_eq!(verdict_at_head(&[passes(7, 100), unreviewed], &head), LinkedReview::Gap { card: peer(200), gap: ReviewGap::NoIndependentReview });

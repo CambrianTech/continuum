@@ -1,3 +1,4 @@
+#![cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -128,7 +129,7 @@ impl CardBoards for Board {
 }
 
 async fn ask(github: &Github, board: &Board, review: LinkedReview) -> Result<GithubPrMergeResult, CommandError> {
-    land_and_record(github, board, &Ctx::default(), &request(), github.judged(), review).await
+    Merging { pull: github, boards: board, ctx: &Ctx::default(), request: &request() }.land_and_record(github.judged(), review).await
 }
 
 fn card() -> Uuid {
@@ -225,8 +226,9 @@ async fn every_card_that_approved_the_merge_is_recorded() {
 fn the_read_back_is_merged_only_with_its_head_and_time() {
     let head = "c".repeat(40);
     let row = |state: &str, at: &str| format!(r#"{{"state":"{state}","head":"{head}","base":"main","merged_at_ms":{at}}}"#);
-    assert_eq!(read_back_of(&row("MERGED", "1797818000000")), Ok(Some(merged(sha('c')))));
-    assert_eq!(read_back_of(&row("OPEN", "null")), Ok(Some(ReadBack::Open)));
-    assert_eq!(read_back_of(&row("CLOSED", "null")), Ok(None), "closed unmerged is no merge");
-    assert!(read_back_of(&row("MERGED", "null")).is_err());
+    let read = |state, at| read_back_of(&row(state, at)).expect("test: a readable row");
+    assert_eq!(read("MERGED", "1797818000000"), Some(merged(sha('c'))));
+    assert_eq!(read("OPEN", "null"), Some(ReadBack::Open));
+    assert_eq!(read("CLOSED", "null"), None, "closed unmerged is no merge");
+    assert!(matches!(read_back_of(&row("MERGED", "null")), Err(PrHeadUnread::NoMergeTime)));
 }
