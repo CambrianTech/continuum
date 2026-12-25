@@ -53,6 +53,8 @@ enum Phase {
 /// What the trainer does after the engine said something about this seat.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Heard {
+    /// Not measured yet: the engine measures it at her first turn. Nothing is held for it until then.
+    AwaitsHerTurn,
     /// Lease the shadow's `weights` off the engine thread, then [`SeatRun::load`] under it.
     LeaseWeights(Vec<MemoryRow>),
     /// Lease its `optimizer` and its `workspace` (sized for the lesson rows the seat keeps), then
@@ -280,6 +282,8 @@ impl<G: Send> SeatRun<G> {
 
     fn seat_said(&mut self, port: &dyn LearnPort, state: &SeatState) -> Heard {
         match state {
+            // told and not answered: the seat stays where it is, and its Measured is still to come
+            SeatState::AwaitsHerTurn => Heard::AwaitsHerTurn,
             SeatState::Measured { weights } => {
                 self.phase = Phase::Measured;
                 Heard::LeaseWeights(weights.clone())

@@ -311,8 +311,7 @@ impl Model {
         let step = "load_shadow";
         let native = c_path(path, step)?;
         let raw = unsafe { sys::llama_adapter_lora_init_placed(self.as_ptr(), native.as_ptr(), sys::llama_adapter_placement_LLAMA_ADAPTER_PLACEMENT_SHADOW) };
-        std::ptr::NonNull::new(raw)
-            .map(|ptr| LoraAdapter { ptr })
+        self.adapter(raw)
             .ok_or_else(|| LearnRefusal { step, message: format!("native code could not load the shadow at {}", path.display()) })
     }
 

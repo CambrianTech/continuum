@@ -26,6 +26,7 @@ crate::action_command! {
     pub struct PlasticityTopology;
     name: "plasticity/topology",
     access: Privileged,
+    effect: Observes,
     params: TopologyParams,
     output: HeadTopology,
     run(_this, _ctx, p) => {

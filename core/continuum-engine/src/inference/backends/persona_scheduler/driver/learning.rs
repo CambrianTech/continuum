@@ -125,6 +125,17 @@ impl Learning {
         !self.waiting.is_empty()
     }
 
+    /// `sized` waits for her first turn: what the trainer is told of it. It holds nothing here, so nothing is to be held
+    /// for it there.
+    #[must_use]
+    fn await_her_turn(&mut self, sized: Measuring) -> Said {
+        continuum_base::probe!(class = "learning.seat.awaits_her_turn", seat = %sized.seat.0, persona = %sized.mind.0, waiting = self.unplaced.len() as u64 + 1,
+            "a seat told before any turn of hers on this Core: it is measured when her first turn of this hosting is admitted");
+        let waits = Said::Seat { seat: sized.seat, state: SeatState::AwaitsHerTurn };
+        self.unplaced.push(sized);
+        waits
+    }
+
     /// A turn of `owner`'s was admitted: the seats that waited for one are measured next, in the order they were told
     /// and ahead of everything that waits. Whatever waits for one of those seats was told after its measure, so a
     /// Release or an Unmeasured told while it waited is worked after it (Codex on #6574 fdbd0f2e71: put behind them,
@@ -288,9 +299,7 @@ impl Driver<'_, '_> {
         if self.learning.seats.contains_key(&sized.seat) || self.hosted.on(sized.mind).is_some() {
             return self.measure(sized);
         }
-        continuum_base::probe!(class = "learning.seat.awaits_her_turn", seat = %sized.seat.0, persona = %sized.mind.0, waiting = self.learning.unplaced.len() as u64 + 1,
-            "a seat told before any turn of hers on this Core: it is measured when her first turn of this hosting is admitted");
-        self.learning.unplaced.push(sized);
+        say(self.learning.await_her_turn(sized));
     }
 
     fn measure(&mut self, sized: Measuring) {
@@ -738,6 +747,17 @@ mod tests {
         assert!(learning.unplaced.iter().map(|told| told.seat).eq([their_seat]), "another mind's seat waits for her own turn");
         learning.placed(benchy);
         assert!(learning.unplaced.is_empty() && learning.waiting_jobs() == 2, "each mind's first turn measures her own");
+    }
+
+    // what this catches (card 347f2b07): a seat waiting for her first turn that the trainer never hears of, so it keeps
+    // the memory it was granted for a mind who may never turn here.
+    #[test]
+    fn a_seat_that_waits_for_her_turn_says_so() {
+        let hers = told(1);
+        let seat = hers.seat;
+        let mut learning = Learning::default();
+        assert_eq!(learning.await_her_turn(hers), Said::Seat { seat, state: SeatState::AwaitsHerTurn });
+        assert!(!learning.waiting() && learning.unplaced.len() == 1, "she waits, and is no work for the lane");
     }
 
     // what this catches (regression for Codex's finding on #6574 fdbd0f2e71): her first turn put a seat that waited

@@ -25,6 +25,7 @@ pub(super) fn reject_placeholder_path(file_path: &str) -> Result<(), CommandErro
 
 #[async_trait]
 impl ActionCommand for CodeEdit {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/edit";
     const ALIASES: &'static [&'static str] =
         &["edit_file", "str_replace", "apply_patch", "replace_in_file"];
@@ -520,6 +521,7 @@ pub(super) fn shell_response(s: &crate::code::shell_session::ExecutionState, cwd
 
 #[async_trait]
 impl ActionCommand for CodeShell {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/shell";
     const ALIASES: &'static [&'static str] = &[
         "bash",
@@ -610,6 +612,7 @@ pub struct CodeShellPollParams {
 
 #[async_trait]
 impl ActionCommand for CodeShellPoll {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/shell-poll";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const NATIVE: bool = true;

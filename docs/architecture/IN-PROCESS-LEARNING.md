@@ -233,7 +233,9 @@ mind room learn is ideal"), and what she learns is hers in every activity.
   admitted turn continued), `place_of` decides there, and a lesson lived in another activity prefills on its own
   stream under the genes of the one she is on. A seat told before any turn of hers on this Core is not measured: it
   waits in the driver holding nothing (`measure_placed`, counted by `learning.seat.awaits_her_turn`), and her first
-  admitted turn measures it, so nothing is refused and nothing is told again. Open (card 08981f5c): `place_of` over
+  admitted turn measures it, so nothing is refused and nothing is told again. Her admitted turn alone says where she
+  is, whether or not a hosting was said for her: read from her hosting, which nothing in production says yet, every
+  seat on every node waited until its engine stopped (2026-12-25, card f95fb201). Open (card 08981f5c): `place_of` over
   every stream of hers, and the lesson carrying the stream and applied genes of the turn it was lived in.
 - *Provenance rides with what is learned.* Each committed step records the stream it came from and whether that
   stream was private. The record commits atomically with the kept pair, and follows everything derived from it:
