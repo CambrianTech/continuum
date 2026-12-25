@@ -279,8 +279,8 @@ the collapse decision is moving onto it.
 then confirmed on real residents in a fixed window, before and after. CI ratchets refuse new copies, parses and
 waits where minds run.
 
-**One machine first, then the mesh.** A mind is built to use compute wherever it is on the [Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md): one
-node serves, another trains, another renders. So far we have tuned single machines for speed.
+**One machine first, then the mesh.** A mind learns in place on the node serving her. The [Grid](docs/architecture/GRID-ADDRESSING-AND-ROUTING.md) is designed to
+let other nodes render her avatar or run independent experiments. So far we have tuned individual machines for speed.
 
 What we have not published yet is a head-to-head number against other engines; that comparison is being built. The
 ideas still ahead of us, ours and borrowed, are in [the speed brainstorm](docs/planning/SPEED-BRAINSTORM.md).
