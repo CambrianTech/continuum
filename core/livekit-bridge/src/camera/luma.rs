@@ -65,7 +65,7 @@ impl Camera {
         )
         .map_err(io::Error::other)?;
         let generation = block.generation();
-        let name = tempfile::tempdir_in(&self.dir)?;
+        let name = tempfile::tempdir_in(self.routes.dir())?;
         let writer = LumaWriter::create(NewLumaRing {
             path: name.path().join(generation.0.to_string()),
             source: SourceId(self.channel.into()),

@@ -219,11 +219,15 @@ pub enum BridgeEvent {
         reason: String,
     },
 
-    /// STT listener ready for a call.
-    ListenerReady { call_id: String },
+    /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
+    /// bridge already holds. `join` is which joining of a room this is.
+    ListenerReady { call_id: String, join: ListenerJoin },
 
-    /// LiveKit room closed/disconnected.
-    RoomDisconnected { call_id: String, reason: String },
+    /// A call's listener is out of its room: said once for every room joined, whatever ended it. The bridge
+    /// has forgotten that room by the time it says so, so a `StartListener` after this joins anew. `join` is
+    /// the room that ended, which is not the call's room now when its next one was joined first. `end` is
+    /// what the core acts on; `reason` is the SDK's name for it, for the log only.
+    RoomDisconnected { call_id: String, join: ListenerJoin, end: RoomEnd, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -247,6 +251,56 @@ pub enum BridgeEvent {
     ParticipantSnapshot { json: String },
 }
 
+/// A call, as the key of whatever is kept for each call. Its id still travels as text in every command and
+/// event here (`call_id: String`); what is kept for each call is keyed by this type, made once where that text
+/// is heard, never by the text itself. Card f0e16b3b carries it through the commands and events and gives it
+/// its 16 bytes (a call's id is its airc room's).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CallId(String);
+
+impl CallId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for CallId {
+    fn from(heard: &str) -> Self {
+        Self(heard.to_owned())
+    }
+}
+
+/// A call is found by the text it was made from, with nothing allocated to look.
+impl std::borrow::Borrow<str> for CallId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Which of a bridge's joins of a listener room this is, counted by that bridge since it started. The end of
+/// a call's room can be said after its next room is ready; the number tells that end from the end of the room
+/// the call has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ListenerJoin(pub u64);
+
+/// Why a room connection ended, as the one thing the core decides from it: whether what it wanted of that room
+/// is asked for again. The bridge reads the SDK's reason once and says which of these it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomEnd {
+    /// The connection failed and the SDK's own reconnection gave up, or the server said to come back: the room
+    /// is joined again while the call is wanted.
+    Lost,
+    /// The bridge closed it, on the core's `StopListener`.
+    Closed,
+    /// Another connection joined under this identity and holds it now: joining again would take it back from
+    /// a live holder, which would do the same.
+    Replaced,
+    /// The room, or this participant's place in it, was ended on the server.
+    Ended,
+}
+
 // =============================================================================
 // Bridge responses (for request/response commands)
 // =============================================================================
@@ -262,6 +316,24 @@ pub struct BridgeResponse {
     /// Command-specific response data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
+    /// Why a `StartListener` did not join, when it did not: what the core acts on. `error` is the same
+    /// refusal in words, for its log only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_refused: Option<JoinRefused>,
+}
+
+/// Why the bridge did not join a call's listener room. The bridge asks its server once for each `StartListener`
+/// and says which of these the answer was; whether and when the room is asked for again is the core's, which
+/// holds the calls that want one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinRefused {
+    /// No server answered, or the one that did could not serve. Asked again it may join; `after` is how long
+    /// the SDK itself waits on a silent server, so asking sooner than that asks one that had no time to answer.
+    Unavailable { after: std::time::Duration },
+    /// The server answered and refused this join, or it could not be asked as written (its address, its
+    /// token): the same request gets the same answer.
+    Rejected,
 }
 
 // =============================================================================
@@ -467,6 +539,16 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a `CallId` that hashes or compares differently from the text it was made from (a
+    // second field, a hand-written `Hash`), so a map of calls looked up by a command's `call_id` finds nothing
+    // and every call's room reads as never joined.
+    #[test]
+    fn a_call_is_found_by_the_text_it_was_made_from() {
+        let kept = std::collections::HashMap::from([(CallId::from("a call"), 1)]);
+        assert_eq!((kept.get("a call"), kept.get("another")), (Some(&1), None));
+        assert_eq!(CallId::from("a call").as_str(), "a call");
+    }
 
     #[test]
     fn test_frame_roundtrip_json_only() {

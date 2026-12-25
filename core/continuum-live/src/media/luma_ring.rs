@@ -11,8 +11,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use continuum_frame::{CaptureSeq, Generation, SourceId};
-use super::frame_block::{LumaHeld, LumaReader};
+use continuum_frame::CaptureSeq;
+use super::frame_block::{Close, LumaHeld, LumaReader, Opening};
 use continuum_frame_block::luma::LumaNote;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -30,6 +30,9 @@ pub struct OpenedRing {
     pub reader: LumaReader,
     /// About how many entries a second the bridge writes: with the ring's slots, the span it covers.
     pub per_second: u8,
+    /// The opening of the frame block the announcing track reads: that track's one identity. Its notes are the
+    /// only ones indexed here, and its close the only one that removes the ring.
+    pub opened_by: Opening,
 }
 
 /// Why a viewer was not shown a publication's recent luma.
@@ -117,22 +120,28 @@ impl LumaRings {
         self.rings.lock().insert(of, Recent { ring, notes: VecDeque::new(), edge: Arc::default() });
     }
 
-    /// A track that had `binding` of the publication's ring closed. Only that binding's ring is removed: a
-    /// track that closes after its replacement opened leaves the replacement's ring alone. Entries already
-    /// held stay mapped and valid.
-    pub fn close(&self, of: &Publication, binding: (SourceId, Generation)) {
+    /// The track of `opening` closed. Only a ring that track opened is removed: a track that closes after its
+    /// replacement opened the publication's ring leaves that ring alone and is answered [`Close::Stale`],
+    /// whatever binding the replacement announced. Entries already held stay mapped and valid.
+    pub fn close(&self, of: &Publication, opening: Opening) -> Close {
         let mut rings = self.rings.lock();
-        if rings.get(of).is_some_and(|recent| recent.ring.reader.binding() == binding) {
+        let close = opening.closes(rings.get(of).map(|recent| recent.ring.opened_by));
+        if close == Close::Ended {
             rings.remove(of);
         }
+        close
     }
 
-    /// The bridge wrote an entry. False when the note is not for the binding of the ring the publication has
-    /// here now (none, or a replacement's): the note is dropped and indexes nothing.
-    pub fn note(&self, of: &Publication, note: LumaNote) -> bool {
+    /// The track of `opening` was told of an entry the bridge wrote. False when the ring the publication has
+    /// here now is not one that track opened, or is of another binding than the note (none, or a
+    /// replacement's): the note is dropped and indexes nothing.
+    pub fn note(&self, of: &Publication, opening: Opening, note: LumaNote) -> bool {
         let edge = {
             let mut rings = self.rings.lock();
-            let Some(recent) = rings.get_mut(of).filter(|recent| recent.ring.reader.binding() == (note.source, note.generation)) else {
+            let Some(recent) = rings
+                .get_mut(of)
+                .filter(|recent| recent.ring.opened_by == opening && recent.ring.reader.binding() == (note.source, note.generation))
+            else {
                 return false;
             };
             let slots = usize::from(recent.ring.reader.layout().geometry().slots.get());
@@ -225,22 +234,28 @@ mod tests {
         let (path, source, generation) = (dir.path().join("luma"), SourceId(7), Generation(1));
         let mut writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).unwrap();
         let reader = open_luma(&PAGES, &AnnouncedLuma { path, source, generation, geometry }).unwrap();
+        // two tracks, each the opening of its own frame block
+        let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
+        let track = || crate::media::frame_block::camera(source, size, 1).unwrap().opening();
+        let (first, second) = (track(), track());
 
         let rings = LumaRings::default();
         let camera = || Publication { call: Uuid::from_u128(1), track: "camera".into() };
         let of = camera();
-        rings.open(camera(), OpenedRing { reader, per_second: 5 });
+        rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first });
         let edge = LumaEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
         let mut notes = Vec::new();
         for seq in 1..=3u64 {
             let entry = LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: false };
             let note = writer.push(entry, |luma| luma.fill(seq as u8)).unwrap();
-            assert!(rings.note(&of, note));
+            assert!(rings.note(&of, first, note));
             notes.push(note);
         }
         assert_eq!(edge.named(), 3);
-        // a note of another binding (an earlier one's, arriving late) indexes nothing and moves no edge
-        assert!(!rings.note(&of, LumaNote { generation: Generation(0), ..notes[2] }));
+        // a note of another binding (an earlier one's, arriving late) indexes nothing and moves no edge, and
+        // neither does one from a track that did not open this ring, though its binding is the same
+        assert!(!rings.note(&of, first, LumaNote { generation: Generation(0), ..notes[2] }));
+        assert!(!rings.note(&of, second, notes[2]));
         assert_eq!(edge.named(), 3);
 
         let all = |notes: &VecDeque<LumaNote>| notes.iter().rev().copied().collect::<Vec<_>>();
@@ -256,18 +271,21 @@ mod tests {
             let edge = edge.clone();
             async move { (edge.past(0).await, edge.past(3).await) }
         });
-        rings.open(camera(), OpenedRing { reader: reopened, per_second: 5 });
+        rings.open(camera(), OpenedRing { reader: reopened, per_second: 5, opened_by: second });
         assert_eq!(waiting.await.unwrap(), (Some(3), None));
         for note in &notes[1..] {
-            assert!(rings.note(&of, *note));
+            assert!(rings.note(&of, second, *note));
         }
 
         // regression for Codex's review of #6560 at cbf20690ab: an old track that closes after its replacement
-        // opened must not take the replacement's ring with it
-        rings.close(&of, (source, Generation(0)));
-        assert_eq!(rings.read(&of, all).map(|held| held.len()), Ok(2), "another binding's close removes nothing");
-        rings.close(&of, (source, generation));
+        // opened must not take the replacement's ring with it. The two rings here are of ONE binding (the same
+        // source and generation, as a reconnect can announce), which a close that named the binding could not
+        // tell apart; and the late close is answered as stale, never passed over in silence.
+        assert_eq!(rings.close(&of, first), Close::Stale);
+        assert_eq!(rings.read(&of, all).map(|held| held.len()), Ok(2), "another track's close removes nothing");
+        assert_eq!(rings.close(&of, second), Close::Ended);
         assert!(matches!(rings.read(&of, all), Err(LumaRefused::NoRing)));
-        assert!(!rings.note(&of, notes[2]));
+        assert!(!rings.note(&of, second, notes[2]));
+        assert_eq!(rings.close(&of, second), Close::Unshown);
     }
 }

@@ -238,6 +238,11 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // Written for months without a row (docs/architecture/SAVED-STATE.md, inventory 1a/1c).
         kept(continuum, "state"),
         TrackedDir::new("training-demand", continuum.join("genome/training-demand")),
+        // Camera frames as the bridge names them (card c59ab199): each camera binding's block and luma ring is a
+        // mapped file in its bridge's own directory, and its name is removed when the core answers that it mapped
+        // it. So the class holds names in flight and what a bridge that died left; weighed here so that
+        // remainder is never an unseen writer. Derived: a frame is never a copy worth a backup.
+        TrackedDir::derived("frame-blocks", continuum_base::home::frames_under(continuum)),
         // The deploy consumer's own checkout: a detached worktree the substrate creates
         // via `git worktree add --detach`, so the main tracked tree is never moved by deploys.
         // Every deploy builds from this worktree; the main checkout stays clean for agents.

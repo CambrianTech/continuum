@@ -1,8 +1,9 @@
 //! A bridge publishes a wake when a batch becomes nonempty. JPEGs stay in
 //! native memory. The worker detaches the batch before looking up any viewer.
 use super::VoiceState;
+use crate::media::frame_block::Close;
 use crate::media::perception_ingest::{
-    install_sink, FrameIngest, IngestFrame, InstallError, VideoUpdate,
+    install_sink, FrameIngest, IngestFrame, InstallError, TrackClosed, VideoUpdate,
 };
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
@@ -17,19 +18,39 @@ const READY: TopicName = TopicName("live/perception/ready");
 #[derive(Default)]
 struct Batch {
     latest: HashMap<(uuid::Uuid, Arc<str>), IngestFrame>,
-    closed: std::collections::HashSet<(uuid::Uuid, Arc<str>)>,
+    closed: Vec<Closed>,
     superseded: usize,
+}
+
+/// One track's close since the batch was last taken.
+struct Closed {
+    call: uuid::Uuid,
+    track: Arc<str>,
+    /// The opening the closed track read, and what its close did to the publication's luma ring.
+    of: TrackClosed,
+    /// What the close did to the frame queued here when it arrived.
+    queued: Close,
 }
 
 impl Batch {
     fn offer(&mut self, frame: IngestFrame) -> bool {
         let wake = self.latest.is_empty() && self.closed.is_empty();
         let key = (frame.call_id, frame.track_sid.clone());
-        if matches!(&frame.update, VideoUpdate::Closed) {
-            self.latest.remove(&key);
-            self.closed.insert(key);
-        } else if self.latest.insert(key, frame).is_some() {
-            self.superseded += 1;
+        match frame.update {
+            // Only a queued frame of the opening that closed is withdrawn: a replaced forwarder's close, or an
+            // old connection's, can arrive after its replacement's first frame.
+            VideoUpdate::Closed(of) => {
+                let queued = of.opening.closes(self.latest.get(&key).map(|held| held.update.opening()));
+                if queued == Close::Ended {
+                    self.latest.remove(&key);
+                }
+                self.closed.push(Closed { call: key.0, track: key.1, of, queued });
+            }
+            VideoUpdate::Planes(_) => {
+                if self.latest.insert(key, frame).is_some() {
+                    self.superseded += 1;
+                }
+            }
         }
         wake
     }
@@ -129,9 +150,23 @@ impl Component for Perception {
     async fn handle(&mut self, input: Self::Input, ctx: &mut Ctx<Self>) {
         let pending = input.value;
         let batch = std::mem::take(&mut *pending.frames.lock());
-        // A close invalidates queued frames. A later re-open in the same batch starts fresh.
-        for (call, track) in &batch.closed {
-            crate::media::perception_registry().close_track(*call, track);
+        // A close ends what each viewer still shows of the opening it names, and nothing of a later one. A
+        // re-open in the same batch starts fresh. A close that arrived after the publication's next opening was
+        // showing anywhere (its luma ring, the frame queued here, a viewer) is said here, once for the track.
+        for closed in &batch.closed {
+            let viewers = crate::media::perception_registry().close_track(closed.call, &closed.track, closed.of.opening);
+            if closed.of.luma.max(closed.queued).max(viewers) == Close::Stale {
+                continuum_base::probe!(
+                    class = "live.perception.close_stale",
+                    call_id = %closed.call,
+                    track_sid = &*closed.track,
+                    opening = u64::from(closed.of.opening),
+                    luma_ring = ?closed.of.luma,
+                    queued = ?closed.queued,
+                    viewers = ?viewers,
+                    "a track closed after the publication's next opening was showing; nothing of that one is ended"
+                );
+            }
         }
         let views = batch.latest.len();
         if views == 0 {
@@ -269,8 +304,9 @@ mod tests {
     // what this catches: closure wakes the worker and invalidates just that publication.
     fn closing_only_one_track_preserves_other_views_and_wakes_for_an_empty_batch() {
         let mut b = Batch::default();
+        let opening = CAMERA.with_borrow(|camera| camera.opening());
         let close = || IngestFrame {
-            update: VideoUpdate::Closed,
+            update: VideoUpdate::Closed(TrackClosed { opening, luma: Close::Unshown }),
             ..frame(uuid::Uuid::from_u128(1), "a", 2)
         };
         assert!(b.offer(frame(uuid::Uuid::from_u128(1), "a", 0)));
@@ -283,6 +319,31 @@ mod tests {
         assert!(!b.offer(frame(uuid::Uuid::from_u128(1), "a", 3)));
         assert_eq!(b.closed.len(), 1);
         assert_eq!(b.latest.len(), 1);
+    }
+
+    #[test]
+    // what this catches: a close that names no opening (regression for Fable's review of #6560, d09e2844). A
+    // replaced forwarder's close, or an old connection's, arrives after its replacement's first frame: that
+    // frame stays queued and the close is known as stale; the close of the opening that is queued withdraws
+    // it. The second camera is the same wire binding as the first, so only the opening tells them apart.
+    fn a_close_withdraws_only_a_queued_frame_of_the_opening_it_names() {
+        let call = uuid::Uuid::from_u128(1);
+        // each close is its own capture: the camera refuses a frame it has already given back
+        let close = |opening, n| IngestFrame {
+            update: VideoUpdate::Closed(TrackClosed { opening, luma: Close::Unshown }),
+            ..frame(call, "a", n)
+        };
+        let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
+        let replaced = crate::media::frame_block::camera(continuum_frame::SourceId(1), size, 1).unwrap().opening();
+        let shown = frame(call, "a", 1);
+        let now = shown.update.opening();
+        let mut b = Batch::default();
+        assert!(b.offer(shown));
+        assert!(!b.offer(close(replaced, 2)));
+        assert_eq!(b.latest.len(), 1, "the replacement's frame stays queued");
+        assert!(!b.offer(close(now, 3)));
+        assert!(b.latest.is_empty());
+        assert_eq!(b.closed.iter().map(|closed| closed.queued).collect::<Vec<_>>(), [Close::Stale, Close::Ended]);
     }
 
     #[test]

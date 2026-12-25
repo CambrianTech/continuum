@@ -15,9 +15,10 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit_api::access_token::{AccessToken, VideoGrants};
 
 use continuum_bridge_protocol::{
-    ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
+    JoinRefused, ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
 };
 
+use crate::join_refused::Refusal;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -221,7 +222,8 @@ type AgentKey = (String, String);
 pub struct AgentManager {
     pub(crate) cameras: crate::camera::Cameras,
     agents: RwLock<HashMap<AgentKey, Arc<Agent>>>,
-    listeners: RwLock<HashMap<String, Arc<Room>>>,
+    /// Each call's listener room. A room's own loop lets go of it when the room ends (`start_listener`).
+    listeners: Arc<crate::listeners::Listeners<Room>>,
     livekit_url: String,
     /// Channel to send CONTROL events back to core (JSON plane).
     audio_tx: mpsc::UnboundedSender<EventWithPayload>,
@@ -238,11 +240,12 @@ impl AgentManager {
         livekit_url: String,
         audio_tx: mpsc::UnboundedSender<EventWithPayload>,
         media_tx: mpsc::UnboundedSender<crate::publication::Outbound>,
+        cameras: crate::camera::Cameras,
     ) -> Self {
         Self {
-            cameras: Default::default(),
+            cameras,
             agents: RwLock::new(HashMap::new()),
-            listeners: RwLock::new(HashMap::new()),
+            listeners: Arc::default(),
             livekit_url,
             audio_tx,
             media_tx,
@@ -339,46 +342,52 @@ impl AgentManager {
 
     /// Start STT listener — subscribes to human audio tracks and streams
     /// raw PCM back to core via the audio_tx channel.
-    pub async fn start_listener(&self, call_id: &str) -> Result<(), String> {
-        {
-            let listeners = self.listeners.read().await;
-            if listeners.contains_key(call_id) {
-                info!(
-                    "🎤 STT listener already active for {}",
-                    &call_id[..8.min(call_id.len())]
-                );
-                return Ok(());
-            }
+    pub async fn start_listener(&self, call_id: &str) -> Result<(), Refusal> {
+        // The core holds a call's room from `ListenerReady` to its `RoomDisconnected`, so a room already held
+        // says it again: a core that asks for a room the bridge is in has lost one of the two.
+        let ready = |join| {
+            let _ = self.audio_tx.send(EventWithPayload {
+                event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
+                    call_id: call_id.to_string(),
+                    join,
+                },
+                binary: None,
+            });
+        };
+        if self.listeners.if_held(call_id, ready).await {
+            info!(
+                "🎤 STT listener already active for {}",
+                &call_id[..8.min(call_id.len())]
+            );
+            return Ok(());
         }
 
         let listener_id = format!("stt-{}", &call_id[..8.min(call_id.len())]);
         let metadata = ParticipantMetadata::new(ParticipantRole::SttListener);
-        let token = generate_token(&listener_id, "STT", call_id, true, &metadata)?;
+        // A token that could not be made: no server is asked, and asking again makes the same one.
+        let token = generate_token(&listener_id, "STT", call_id, true, &metadata)
+            .map_err(|why| Refusal { refused: JoinRefused::Rejected, why })?;
 
-        let (room, mut room_events) =
-            Room::connect(&self.livekit_url, &token, RoomOptions::default())
-                .await
-                .map_err(|e| format!("Failed to connect STT listener: {}", e))?;
+        // One try for one command. The core holds the calls that want a room and asks again on its own clock;
+        // the SDK's retries would be a second owner of that, back to back with no wait, while every other
+        // command waits behind this one.
+        let mut options = RoomOptions::default();
+        options.join_retries = 0;
+        let patience = options.connect_timeout;
+        let (room, mut room_events) = Room::connect(&self.livekit_url, &token, options)
+            .await
+            .map_err(|e| Refusal::of(&e, patience))?;
 
         info!(
             "🎤 STT listener connected to room '{}'",
             &call_id[..8.min(call_id.len())]
         );
 
-        self.listeners
-            .write()
-            .await
-            .insert(call_id.to_string(), Arc::new(room));
-
-        // Notify core that listener is ready
-        let _ = self.audio_tx.send(EventWithPayload {
-            event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
-                call_id: call_id.to_string(),
-            },
-            binary: None,
-        });
+        let serving = self.listeners.admit(call_id, room).await;
+        ready(serving.join);
 
         let audio_tx = self.audio_tx.clone();
+        let listeners = Arc::clone(&self.listeners);
         let call_id_owned = call_id.to_string();
         let mut forwarders = Forwarders {
             call_id: call_id.to_string(),
@@ -389,6 +398,8 @@ impl AgentManager {
 
         // The room's loop: a forwarder per subscribed track, and the participants and the room's end told to core.
         tokio::spawn(async move {
+            // The SDK's reason, when it gave one: its events also just end, once this side closed the room.
+            let mut reason = None;
             while let Some(event) = room_events.recv().await {
                 match event {
                     RoomEvent::TrackSubscribed {
@@ -398,6 +409,23 @@ impl AgentManager {
                     } => forwarders.start(track, &publication, &participant),
                     RoomEvent::TrackUnsubscribed { publication, .. } => {
                         forwarders.running.stop(&publication.sid());
+                    }
+                    // A camera turned off is a mute: the publication stays and its frames stop. Its forwarder
+                    // ends, so its channel closes and the core stops showing its last frame as now; a new one
+                    // starts when the camera is back.
+                    RoomEvent::TrackMuted {
+                        publication: TrackPublication::Remote(publication),
+                        ..
+                    } if publication.kind() == TrackKind::Video => {
+                        forwarders.running.stop(&publication.sid());
+                    }
+                    RoomEvent::TrackUnmuted {
+                        participant: Participant::Remote(participant),
+                        publication: TrackPublication::Remote(publication),
+                    } if publication.kind() == TrackKind::Video => {
+                        if let Some(track) = publication.track() {
+                            forwarders.start(track, &publication, &participant);
+                        }
                     }
                     RoomEvent::ParticipantConnected(p) => {
                         let meta = ParticipantMetadata::from_json(&p.metadata());
@@ -428,20 +456,27 @@ impl AgentManager {
                             binary: None,
                         });
                     }
-                    RoomEvent::Disconnected { reason } => {
-                        info!("🎤 STT listener disconnected: {:?}", reason);
-                        let _ = audio_tx.send(EventWithPayload {
-                            event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
-                                call_id: call_id_owned.clone(),
-                                reason: format!("{:?}", reason),
-                            },
-                            binary: None,
-                        });
+                    RoomEvent::Disconnected { reason: said } => {
+                        reason = Some(said);
                         break;
                     }
                     _ => {}
                 }
             }
+            // Every room joined says its end, once, whatever ended it: the core keeps a call's room until
+            // then. Let go before saying so: a StartListener the core sends on hearing it joins anew.
+            let (end, reason) = crate::room_end::ended(reason);
+            info!("🎤 STT listener out of its room: {reason}");
+            listeners.release(&call_id_owned, &serving.room).await;
+            let _ = audio_tx.send(EventWithPayload {
+                event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
+                    call_id: call_id_owned,
+                    join: serving.join,
+                    end,
+                    reason,
+                },
+                binary: None,
+            });
         });
 
         Ok(())
@@ -449,7 +484,7 @@ impl AgentManager {
 
     /// Stop STT listener for a call.
     pub async fn stop_listener(&self, call_id: &str) {
-        if let Some(room) = self.listeners.write().await.remove(call_id) {
+        if let Some(room) = self.listeners.take(call_id).await {
             info!(
                 "🎤 Stopping STT listener for {}",
                 &call_id[..8.min(call_id.len())]

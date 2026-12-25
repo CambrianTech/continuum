@@ -1326,7 +1326,9 @@ dropped block, its remake, and the worth it was ranked by.
 ## Other copies of us
 
 Built: each running core holds an OS file lock on its own lease file; the lock is the liveness truth, released by
-the OS however the process dies. Each core has its own live directory, so two never map the same file.
+the OS however the process dies. Each core has its own live directory, so two never map the same file. The bridge
+names camera frames under the same lease (`sockets/frames/<bridge>/`, `Cameras::join`): the names a bridge that died
+had announced and the core never answered go when the next bridge starts.
 
 Proposed:
 - each core publishes its holdings beside its lease, so every `Topology` divides the node's budget among live cores;

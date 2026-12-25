@@ -2,7 +2,7 @@
 //! given back through the same writer, reader and header a call uses.
 
 use continuum_host::mapped_region::{MappedRegion, Mapping};
-use crate::{header, Announced, BlockError, Lease, NewBlock, Plane, Reader, Refused, Release, Shot, Skipped, Writer};
+use crate::{header, Announced, BlockError, Lease, NewBlock, Opening, Plane, Reader, Refused, Release, Shot, Skipped, Writer};
 use continuum_frame::{
     ArrivalTime, CaptureSeq, CaptureTime, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated, Yuv,
 };
@@ -103,6 +103,12 @@ impl<M: Mapping> Camera<M> {
         let SourceId(channel) = written.desc.id.source;
         let sent = header::parse_frame(channel as u16, &wire)?;
         Ok(self.reader.admit(sent, ArrivalTime(seq))?)
+    }
+
+    /// The opening of this camera's block: what its track's close names. Every camera is generation 1, so two
+    /// of one source are two openings of one wire binding, as a reconnect makes them.
+    pub fn opening(&self) -> Opening {
+        self.reader.opening()
     }
 
     /// Frames the writer skipped because every slot was held.

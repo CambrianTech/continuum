@@ -427,7 +427,7 @@
         let views = buffer.look(uuid::Uuid::nil(), camera.room, LookScope::Source("alice".into()), LookFidelity::Full, &compute).await;
         assert_eq!(views.len(), 2);
         assert!(views.iter().all(|v| v.source == screen || v.source == camera));
-        buffer.close_track(screen.call, &screen.track);
+        buffer.remove(&screen);
         assert_eq!(buffer.current_percepts(camera.room, &compute)[0].source, camera);
         assert_eq!(buffer.current_percepts(other.room, &compute)[0].source, other);
     }
@@ -610,6 +610,28 @@
             let signature = frame.signature(&compute).await;
             assert!(signature.as_ref().as_ref().unwrap().iter().all(|sample| *sample == luma));
         }
+    }
+
+    // what this catches: a track close that ends whatever its publication shows (regression for Fable's review
+    // of #6560, d09e2844). A replaced forwarder's close, or an old connection's, arrives after its
+    // replacement's first frame: the ring that already shows the next opening stays and the close is answered
+    // as stale; the close of the opening shown ends that ring and no other track's. The two cameras are one
+    // wire binding (source 1, generation 1), so only the opening tells them apart.
+    #[test]
+    fn a_track_close_ends_only_a_ring_that_shows_the_opening_it_names() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let (mut replaced, mut now) = (camera(2), camera(2));
+        let track = source("alice");
+        let share = || VideoSource { track: "share".into(), ..source("alice") };
+        buffer.seed_frame_for_test(source("alice"), shot(&mut replaced, 1, 16));
+        buffer.seed_frame_for_test(share(), MediaFrame::from_planes(replaced.shoot(2, 16).unwrap(), track.call, "share"));
+        buffer.seed_frame_for_test(source("alice"), shot(&mut now, 1, 235));
+
+        assert_eq!(buffer.close_track(track.call, &track.track, replaced.opening()), Close::Stale);
+        assert_eq!(buffer.len(), 2, "the late close of the replaced opening ends nothing");
+        assert_eq!(buffer.close_track(track.call, &track.track, now.opening()), Close::Ended);
+        assert_eq!(buffer.rings.lock().keys().collect::<Vec<_>>(), [&share()], "only the closed track's ring went");
+        assert_eq!(buffer.close_track(track.call, &track.track, now.opening()), Close::Unshown);
     }
 
     // Normal ingest, with no async runtime. A native head must not launch

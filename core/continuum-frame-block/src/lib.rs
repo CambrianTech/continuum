@@ -32,10 +32,12 @@
 pub mod fixture;
 pub mod header;
 pub mod luma;
+mod opening;
 mod reader;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
+pub use opening::{Close, Opening};
 pub use reader::{Admission, Announced, Binding, Lease, Reader, Refused};
 pub use writer::{slot_bytes, Counts, NewBlock, Plane, Shot, Skipped, Writer};
 
@@ -354,6 +356,65 @@ mod tests {
         assert_eq!(given_back.len(), 2);
         assert!(writer.release(given_back[0]), "the refused frame's slot is free again");
         assert!(!writer.release(given_back[1]), "the foreign frame named no slot of this binding");
+    }
+
+    // what this catches: a header that cannot be read freeing the slot of a frame a lease still reads (Fable's
+    // review of #6560 at 3d478413a6): it names a held frame's id and slot with spans the block refuses, and its
+    // release reaches the producer while the lease reads on. The held frame is given back by its lease, once;
+    // and a frame given back by a refused header is not admitted by a later header over a slot the producer
+    // may have reused.
+    #[test]
+    fn a_refused_header_for_a_held_frame_frees_nothing_under_its_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let (reader, released) = reader(&writer);
+        let past_the_block = writer.mapped_len();
+        let outside = |frame: &BlockFrame| {
+            let mut spans = [PlaneSpan { offset: 0, stride: 0, rows: 0 }; 3];
+            spans.copy_from_slice(frame.spans());
+            spans[2].offset = past_the_block;
+            BlockFrame::new(frame.desc, frame.slot, &spans).unwrap()
+        };
+
+        let held = write(&mut writer, 1).unwrap();
+        let unreadable = outside(&held);
+        let lease = reader.admit(sent(&held), ArrivalTime(0)).unwrap();
+        assert!(matches!(reader.admit(sent(&unreadable), ArrivalTime(0)), Err(Refused::Planes(_))));
+        assert!(released.lock().unwrap().is_empty(), "nothing is given back under the lease");
+        assert!(as_written(1, &lease));
+        drop(lease);
+        assert_eq!(released.lock().unwrap().len(), 1, "the lease gives its frame back, once");
+        assert!(matches!(reader.admit(sent(&unreadable), ArrivalTime(0)), Err(Refused::Planes(_))));
+        assert_eq!(released.lock().unwrap().len(), 1, "and its unreadable header after that gives back nothing");
+
+        let unheld = write(&mut writer, 2).unwrap();
+        let unreadable = outside(&unheld);
+        assert!(matches!(reader.admit(sent(&unreadable), ArrivalTime(0)), Err(Refused::Planes(_))));
+        assert_eq!(released.lock().unwrap().len(), 2, "a frame nobody holds is given back by its refusal");
+        assert_eq!(reader.admit(sent(&unheld), ArrivalTime(0)).err(), Some(Refused::Repeated(unheld.desc.id)));
+        assert_eq!(released.lock().unwrap().len(), 2);
+    }
+
+    // what this catches: an opening read off the wire binding, which a reconnect can repeat, and a close that
+    // ends whatever the publication shows. Two readers of one announced block (the same file, source and
+    // generation, as a second connection maps it) are two openings, a clone is its reader's, and a lease is of
+    // the reader that admitted it; the first reader's close, arriving after the second showed a frame, is
+    // stale and ends nothing.
+    #[test]
+    fn a_second_reader_of_one_binding_is_another_opening_and_a_close_ends_only_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let (first, _) = reader(&writer);
+        let (second, _) = reader(&writer);
+        assert_ne!(first.opening(), second.opening());
+        assert_eq!(first.clone().opening(), first.opening());
+        let lease = second.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(1)).unwrap();
+        assert_eq!(lease.opening(), second.opening());
+        assert_eq!(first.opening().closes(Some(lease.opening())), Close::Stale);
+        assert_eq!(second.opening().closes(Some(lease.opening())), Close::Ended);
+        assert_eq!(second.opening().closes(None), Close::Unshown);
+        // over several holders, the close was late if it was stale for any of them
+        assert_eq!([Close::Ended, Close::Stale, Close::Unshown].into_iter().max(), Some(Close::Stale));
     }
 
     // what this catches: a frame written past its slot or read past its decoder's buffer. A frame larger than

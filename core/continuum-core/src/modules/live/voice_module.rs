@@ -38,7 +38,8 @@ impl ServiceModule for VoiceModule {
         self.state.resource_lifecycle.spawn_orphan_watchdog();
 
         // ServiceModule owns the text boundary. Keep failures typed until here.
-        super::perception::connect(&self.state).map_err(String::from)
+        super::perception::connect(&self.state).map_err(String::from)?;
+        super::rooms::connect(&self.state).map_err(String::from)
     }
 
     async fn handle_command(&self, command: &str, params: Value) -> Result<CommandResult, String> {

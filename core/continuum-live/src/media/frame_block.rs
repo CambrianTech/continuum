@@ -20,6 +20,8 @@ pub type Lease = continuum_frame_block::Lease<Region>;
 pub type LumaReader = continuum_frame_block::luma::LumaReader<Region>;
 /// One entry of such a ring, held.
 pub type LumaHeld = continuum_frame_block::luma::LumaHeld<Region>;
+/// Which opening of a publication's block a reader, a lease or a ring is of, and what the close of one ends.
+pub use continuum_frame_block::{Close, Opening};
 
 /// Where a holder of camera blocks gets its regions: the node's board in the core ([`node`]), a fixture's pages
 /// in a test. Asked at each announcement, so a block announced before the board exists is refused by name and

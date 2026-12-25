@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 use uuid::Uuid;
 
+use super::frame_block::{Close, Opening};
 use super::image_ops::DestSize;
 use super::perception_buffer::PerceptionBuffer;
 
@@ -65,12 +66,12 @@ impl PerceptionRegistry {
             .clone()
     }
 
-    /// A publication can end after its session has already left the roster.
-    pub fn close_track(&self, call: Uuid, track: &str) {
+    /// The track that read `opening` of a publication's block closed, which can be after its session has left
+    /// the roster. Each viewer's ring of the publication goes if it still shows that opening; the answer is the
+    /// greatest of the viewers' ([`Close`]): stale if any of them already shows the next opening.
+    pub fn close_track(&self, call: Uuid, track: &str, opening: Opening) -> Close {
         let buffers: Vec<_> = self.buffers.lock().values().cloned().collect();
-        for buffer in buffers {
-            buffer.close_track(call, track);
-        }
+        buffers.iter().map(|buffer| buffer.close_track(call, track, opening)).fold(Close::Unshown, Ord::max)
     }
 
     /// Peek the buffer without creating one — `None` if this persona has never had
