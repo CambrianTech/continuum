@@ -8,7 +8,7 @@ use continuum_blocks::{Region, RegionRefusal, Regions};
 
 use continuum_frame::{CaptureSeq, CaptureTime, Device, Edges, FrameId, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated, SurfaceDesc, Yuv};
 
-use super::{FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
+use super::{Channels, FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
 use crate::resample::Filter;
 use crate::{Cpu, Ran, Refused};
 
@@ -28,6 +28,9 @@ pub struct Case {
     pub to: [u32; 2],
     pub filter: Filter,
     pub norm: Norm,
+    /// How the fitted colours lie. The values are the same either way, so a planar case is held to the
+    /// interleaved one's.
+    pub channels: Channels,
     /// How the producer stored the picture: the turn that makes its surface upright. The picture is the same
     /// whatever the turn, so a turned packed case is held to the engine's result for the upright one.
     pub turn: Rotation,
@@ -47,17 +50,17 @@ const WEBCAM: Yuv = Yuv { matrix: Matrix::Bt601, range: Range::Full, siting: Sit
 const WIDE: Yuv = Yuv { matrix: Matrix::Bt2020, range: Range::Limited, siting: Siting::TopLeft, stated: Stated::CodecDefault };
 
 pub const CASES: [Case; 11] = [
-    Case { name: "a screen, shrunk", frame: [1280, 720], pixels: Pixels::Rgba8, crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: Some(0x2bb8_636f_67c5_79da) },
-    Case { name: "a small frame, grown", frame: [320, 240], pixels: Pixels::Bgra8, crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bicubic, norm: CLIP, turn: Rotation::R0, engine: Some(0xe33b_7ca5_512d_6c19) },
-    Case { name: "a region of a screen", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: Some(0x8472_dd3a_f1f4_7fb6) },
-    Case { name: "another filter", frame: [640, 480], pixels: Pixels::Rgba8, crop: [0, 0, 640, 480], to: [224, 224], filter: Filter::Bilinear, norm: CLIP, turn: Rotation::R0, engine: Some(0xb3cc_2faf_29b8_ec82) },
-    Case { name: "a thumbnail", frame: [1920, 1080], pixels: Pixels::Rgba8, crop: [0, 0, 1920, 1080], to: [28, 28], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: Some(0x3a87_041a_a70c_de58) },
-    Case { name: "a camera frame, shrunk", frame: [1280, 720], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R0, engine: None },
-    Case { name: "an odd part of an odd webcam frame", frame: [641, 481], pixels: Pixels::I420(WEBCAM), crop: [301, 77, 333, 211], to: [448, 284], filter: Filter::Bicubic, norm: CLIP, turn: Rotation::R0, engine: None },
-    Case { name: "a small video frame, grown", frame: [320, 240], pixels: Pixels::Nv12(WIDE), crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bilinear, norm: HALVES, turn: Rotation::R0, engine: None },
-    Case { name: "a region of a screen stored upside down", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R180, engine: Some(0x8472_dd3a_f1f4_7fb6) },
-    Case { name: "a phone's camera, held upright", frame: [720, 1280], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 720, 1280], to: [504, 896], filter: Filter::Bicubic, norm: HALVES, turn: Rotation::R90, engine: None },
-    Case { name: "an odd part of a webcam turned the other way", frame: [480, 640], pixels: Pixels::I420(WEBCAM), crop: [77, 301, 211, 333], to: [284, 448], filter: Filter::Bicubic, norm: CLIP, turn: Rotation::R270, engine: None },
+    Case { name: "a screen, shrunk", frame: [1280, 720], pixels: Pixels::Rgba8, crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R0, engine: Some(0x2bb8_636f_67c5_79da) },
+    Case { name: "a small frame, grown", frame: [320, 240], pixels: Pixels::Bgra8, crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bicubic, norm: CLIP, channels: Channels::Interleaved, turn: Rotation::R0, engine: Some(0xe33b_7ca5_512d_6c19) },
+    Case { name: "a region of a screen", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R0, engine: Some(0x8472_dd3a_f1f4_7fb6) },
+    Case { name: "another filter", frame: [640, 480], pixels: Pixels::Rgba8, crop: [0, 0, 640, 480], to: [224, 224], filter: Filter::Bilinear, norm: CLIP, channels: Channels::Interleaved, turn: Rotation::R0, engine: Some(0xb3cc_2faf_29b8_ec82) },
+    Case { name: "a thumbnail", frame: [1920, 1080], pixels: Pixels::Rgba8, crop: [0, 0, 1920, 1080], to: [28, 28], filter: Filter::Bicubic, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R0, engine: Some(0x3a87_041a_a70c_de58) },
+    Case { name: "a camera frame, shrunk", frame: [1280, 720], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 1280, 720], to: [896, 504], filter: Filter::Bicubic, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R0, engine: None },
+    Case { name: "an odd part of an odd webcam frame", frame: [641, 481], pixels: Pixels::I420(WEBCAM), crop: [301, 77, 333, 211], to: [448, 284], filter: Filter::Bicubic, norm: CLIP, channels: Channels::Interleaved, turn: Rotation::R0, engine: None },
+    Case { name: "a small video frame, grown", frame: [320, 240], pixels: Pixels::Nv12(WIDE), crop: [0, 0, 320, 240], to: [448, 336], filter: Filter::Bilinear, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R0, engine: None },
+    Case { name: "a region of a screen stored upside down", frame: [1280, 720], pixels: Pixels::Bgra8, crop: [301, 77, 613, 409], to: [448, 308], filter: Filter::Bicubic, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R180, engine: Some(0x8472_dd3a_f1f4_7fb6) },
+    Case { name: "a phone's camera, held upright", frame: [720, 1280], pixels: Pixels::Nv12(VIDEO), crop: [0, 0, 720, 1280], to: [504, 896], filter: Filter::Bicubic, norm: HALVES, channels: Channels::Interleaved, turn: Rotation::R90, engine: None },
+    Case { name: "an odd part of a webcam turned the other way", frame: [480, 640], pixels: Pixels::I420(WEBCAM), crop: [77, 301, 211, 333], to: [284, 448], filter: Filter::Bicubic, norm: CLIP, channels: Channels::Interleaved, turn: Rotation::R270, engine: None },
 ];
 
 /// The proof frame's sample `channel` at `at`: gradients, hard edges and fine detail, the same here and in the
@@ -182,7 +185,7 @@ impl Case {
 
     pub fn target(&self) -> Result<Target, Unproven> {
         let (width, height) = NonZeroU32::new(self.to[0]).zip(NonZeroU32::new(self.to[1])).ok_or(Unproven::Shape)?;
-        Ok(Target { width, height, filter: self.filter, norm: self.norm })
+        Ok(Target { width, height, channels: self.channels, filter: self.filter, norm: self.norm })
     }
 
     pub fn layout(&self) -> Result<(Framed, Target), Unproven> {

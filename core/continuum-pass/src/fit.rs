@@ -45,11 +45,43 @@ pub struct Norm {
     pub std: [f32; 3],
 }
 
-/// What a projector reads: its size, and how its reference processor resamples and normalizes.
+/// How a fitted frame's three colours lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channels {
+    /// Each pixel's red, green and blue side by side: height x width x 3.
+    Interleaved,
+    /// All of red, then all of green, then all of blue: 3 x height x width, what a projector that takes planes
+    /// reads. Written there by the kernel that makes each value; no pass moves them afterwards.
+    Planar,
+}
+
+/// Where a fitted pixel's colours go, in floats: red at `step` times the pixel's place in row order, green and
+/// blue each `plane` further on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+#[repr(C)]
+pub struct Lies {
+    pub step: u32,
+    pub plane: u32,
+}
+
+impl Channels {
+    fn lies(self, wide: u32, tall: u32) -> Result<Lies, FitRefused> {
+        // the last float's index must fit the 32 bits a device indexes by
+        let plane = wide.checked_mul(tall).filter(|plane| plane.checked_mul(3).is_some()).ok_or(FitRefused::TooLarge)?;
+        Ok(match self {
+            Self::Interleaved => Lies { step: 3, plane: 1 },
+            Self::Planar => Lies { step: 1, plane },
+        })
+    }
+}
+
+/// What a projector reads: its size, how its colours lie, and how its reference processor resamples and
+/// normalizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
     pub width: NonZeroU32,
     pub height: NonZeroU32,
+    pub channels: Channels,
     pub filter: Filter,
     pub norm: Norm,
 }
@@ -91,6 +123,8 @@ pub struct FitParams {
     pub shades: u32,
     /// The first working pixel this plane's rows are written from.
     pub into: u32,
+    /// Where [`Down`] puts a fitted pixel's colours.
+    pub fitted: Lies,
 }
 
 impl FitParams {
@@ -204,6 +238,7 @@ impl Fitting {
     pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
         let (part, turn) = (framed.covered(), framed.rotation);
         let (wide, tall) = (target.width.get(), target.height.get());
+        let fitted = target.channels.lies(wide, tall)?;
         let mut words = Words::default();
         // each plane's taps for the across pass, then for the down pass, and the working rows between them
         let taps = |words: &mut Words, (along, down): (Reading, Reading)| -> Result<(TapsAt, TapsAt, u64), FitRefused> {
@@ -216,7 +251,7 @@ impl Fitting {
             Layout::Packed { plane, order, pixel } => {
                 let colour = Reads { plane, turn, left: part.left, top: part.top, pixel, order, samples: part.width, rows: part.height };
                 let (across, down, rows) = taps(&mut words, whole)?;
-                let params = FitParams { tall, down, shades: words.shades(target.norm)?, ..colour.across(across, wide, 0)? };
+                let params = FitParams { tall, down, fitted, shades: words.shades(target.norm)?, ..colour.across(across, wide, 0)? };
                 (Steps::Packed(params), rows, colour.until())
             }
             Layout::Planar { luma, u, v, yuv } => {
@@ -246,6 +281,7 @@ impl Fitting {
                         v_channel: u32::from(v.is_none()),
                         matrix: words.place(planes::matrix(yuv))?,
                         shades: words.shades(target.norm)?,
+                        fitted,
                     },
                 };
                 let planes = [Some(&luma), Some(&u), v.as_ref()];
@@ -263,7 +299,7 @@ impl Fitting {
         Ok(Self { steps, tables, working, reads: bytes(reads)?, writes: bytes(u64::from(wide) * u64::from(tall) * 12)? })
     }
 
-    /// How many bytes a fitted frame is: `height` rows of `width` pixels of three floats.
+    /// How many bytes a fitted frame is: three floats for each of `height` x `width` pixels, however they lie.
     pub fn fitted_bytes(&self) -> usize {
         self.writes
     }
@@ -307,7 +343,7 @@ impl<D: Device> Fit<D> {
     /// # use std::num::NonZeroU32;
     /// # use continuum_blocks::{fixtures::Pages, Regions, TierKind};
     /// # use continuum_frame::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};
-    /// # use continuum_pass::fit::{FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
+    /// # use continuum_pass::fit::{Channels, FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
     /// # use continuum_pass::{resample::Filter, Cpu};
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let regions = Pages(TierKind::Unified);
@@ -326,7 +362,7 @@ impl<D: Device> Fit<D> {
     ///     pixel.copy_from_slice(&[51, 102, 204, 255]);
     /// }
     /// let rows = |side: u32| Ok::<_, &str>([Plane { offset: 0, stride: sized(side * 4)? }]);
-    /// let target = Target { width: sized(2)?, height: sized(2)?, filter: Filter::Bicubic, norm: Norm { mean: [0.0; 3], std: [1.0; 3] } };
+    /// let target = Target { width: sized(2)?, height: sized(2)?, channels: Channels::Interleaved, filter: Filter::Bicubic, norm: Norm { mean: [0.0; 3], std: [1.0; 3] } };
     ///
     /// let fit = Cpu.fit()?;
     /// let mut fitting = Fitting::new(&regions, Framed::of(&surface(4)?, &rows(4)?, continuum_frame::Region::WHOLE)?, target)?;
@@ -410,7 +446,7 @@ mod tests {
             frame
         });
         let framed = Framed::of(&proof::surface((width, height), pixels), &planes, continuum_frame::Region::WHOLE);
-        let target = Target { width: size(7, 5).0, height: size(7, 5).1, filter: Filter::Bicubic, norm: PLAIN };
+        let target = Target { width: size(7, 5).0, height: size(7, 5).1, channels: Channels::Interleaved, filter: Filter::Bicubic, norm: PLAIN };
         let (Ok(frame), Ok(framed)) = (made, framed) else { panic!("test: setup refused") };
         match fit_of(&Cpu, &PAGES, &Fittable { frame: &frame, framed, target }, 1) {
             Ok(fitted) => fitted.bits.chunks_exact(3).map(|pixel| [pixel[0], pixel[1], pixel[2]].map(f32::from_bits)).collect(),
@@ -424,7 +460,7 @@ mod tests {
     #[test]
     fn a_crop_at_its_own_size_is_its_samples() {
         for (pixels, turn) in [Pixels::Rgba8, Pixels::Bgra8].into_iter().flat_map(|pixels| TURNS.map(|turn| (pixels, turn))) {
-            let case = Case { name: "its own size", frame: [64, 32], pixels, crop: [5, 9, 16, 8], to: [16, 8], filter: Filter::Bicubic, norm: PLAIN, turn, engine: None };
+            let case = Case { name: "its own size", frame: [64, 32], pixels, crop: [5, 9, 16, 8], to: [16, 8], filter: Filter::Bicubic, norm: PLAIN, channels: Channels::Interleaved, turn, engine: None };
             let expected = (0..8u32).flat_map(|y| (0..16u32).flat_map(move |x| (0..3u32).map(move |c| (f32::from(proof::shade([x + 5, y + 9], c)) / 255.0).to_bits())));
             assert!(proven(&case).bits.into_iter().eq(expected), "{pixels:?} stored {turn:?}: the fitted crop is not the picture's own samples");
         }
@@ -446,7 +482,7 @@ mod tests {
         let Ok(frame) = made else { panic!("test: setup refused") };
         for (rotation, picture) in upright {
             let surface = SurfaceDesc { rotation, ..proof::surface(size(2, 2), Pixels::Rgba8) };
-            let target = Target { width: size(2, 2).0, height: size(2, 2).1, filter: Filter::Bicubic, norm: PLAIN };
+            let target = Target { width: size(2, 2).0, height: size(2, 2).1, channels: Channels::Interleaved, filter: Filter::Bicubic, norm: PLAIN };
             let framed = Framed::of(&surface, &[Plane { offset: 0, stride: size(8, 1).0 }], continuum_frame::Region::WHOLE).map_err(proof::Unproven::from);
             let Ok(fitted) = framed.and_then(|framed| fit_of(&Cpu, &PAGES, &Fittable { frame: &frame, framed, target }, 1)) else { panic!("test: {rotation:?}: not fitted") };
             let expected = picture.into_iter().flatten().map(f32::to_bits);
@@ -582,7 +618,7 @@ mod tests {
             let edge = |pixel: u16, extent: f32| f32::from(pixel) / extent;
             let part = continuum_frame::Region::new(Edges { left: edge(left, over[0]), top: edge(top, over[1]), right: edge(right, over[0]), bottom: edge(bottom, over[1]) });
             let (Some(target_width), Some(target_height)) = (NonZeroU32::new(wide as u32), NonZeroU32::new(tall as u32)) else { panic!("test: a zero size") }; // 15 or 20
-            let target = Target { width: target_width, height: target_height, filter: Filter::Bicubic, norm: PLAIN };
+            let target = Target { width: target_width, height: target_height, channels: Channels::Interleaved, filter: Filter::Bicubic, norm: PLAIN };
             let yuv = Yuv { matrix: Matrix::Bt601, range: Range::Full, siting, stated: Stated::Reported };
             let ramp = |at: [usize; 2]| 68.0 + 4.0 * at[axis] as f64;
             let made = PAGES.region(64 * 48 + 64 * 24).map(|mut frame| {
@@ -656,6 +692,25 @@ mod tests {
                 let Ok(made) = made else { panic!("test: {pixels:?} stored {turn:?}: {device} did not fit it") };
                 let differing = reference.bits.iter().zip(&made.bits).filter(|(a, b)| a != b).count();
                 assert_eq!((differing, made.bits.len()), (0, reference.bits.len()), "{pixels:?} stored {turn:?} on {device}: {differing} floats differ");
+            }
+        }
+    }
+
+    // what this catches: a kernel that puts a planar target's values anywhere but where a projector reading
+    // planes looks (Codex's direct projector target is 3 x height x width). The values are the interleaved fit's,
+    // so on every device, for packed colour, a turned camera frame and a frame with a plane each, float `c` of
+    // pixel `i` must be at `c * pixels + i`, bit for bit; a transposing pass would also pass this, and is ruled
+    // out by there being no kernel but the fit's own.
+    #[test]
+    fn a_planar_target_holds_the_interleaved_fits_values_plane_by_plane_on_every_device() {
+        for case in [&CASES[2], &CASES[6], &CASES[9]] {
+            let interleaved = proven(case).bits;
+            let pixels = interleaved.len() / 3;
+            let planes = Case { channels: Channels::Planar, ..*case };
+            for (device, made) in proof::on_every_device(&PAGES, &planes, 1) {
+                let Ok(made) = made else { panic!("test: {} as planes: {device} did not fit it", case.name) };
+                let misplaced = (0..interleaved.len()).filter(|at| made.bits.get((at % 3) * pixels + at / 3) != Some(&interleaved[*at])).count();
+                assert_eq!((misplaced, made.bits.len()), (0, interleaved.len()), "{} as planes on {device}: {misplaced} floats misplaced", case.name);
             }
         }
     }

@@ -50,18 +50,42 @@ impl Metal {
     }
 }
 
-/// The first buffer a compiled function does not treat as `binds` declares. Every argument of a kernel here is
-/// a buffer: its binds in order, then its parameters. Refused: a bind the function does not report, one it can
-/// write that the kernel only reads (the regions other submissions read meanwhile), one it cannot write that
-/// the kernel holds alone to write, parameters it can write, and any buffer past the parameters.
-fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<usize> {
+/// How a compiled function's reflection differs from what its kernel declares.
+enum Differs {
+    Buffer(usize),
+    NotABuffer(String),
+}
+
+/// What a reflected argument is, as Metal numbers it (`MTLArgumentType`): asked of the object itself, since
+/// the binding's enum for it is deprecated with no replacement there. `None` when the object would not say,
+/// which no caller treats as a buffer.
+fn kind(argument: &metal::ArgumentRef) -> Option<u64> {
+    use objc::Message;
+    // SAFETY: `type` is a property of every MTLArgument, takes no arguments and returns an NSUInteger.
+    unsafe { argument.send_message::<(), u64>(objc::runtime::Sel::register("type"), ()) }.ok()
+}
+
+const BUFFER: u64 = 0;
+/// Memory a thread group shares for one dispatch: declared by the function, bound by nobody.
+const THREADGROUP_MEMORY: u64 = 1;
+
+/// The first way a compiled function does not treat its arguments as `binds` declares. Every bound argument of
+/// a kernel here is a buffer: its binds in order, then its parameters. Refused: an argument that is not a
+/// buffer (a texture's index 0 is another table's, and would read as buffer 0), a bind the function does not
+/// report, one it can write that the kernel only reads (the regions other submissions read meanwhile), one it
+/// cannot write that the kernel holds alone to write, parameters it can write, and any buffer past the parameters.
+fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<Differs> {
     let arguments = says.arguments();
+    let all: Vec<_> = (0..arguments.count()).filter_map(|at| arguments.object_at(at)).collect();
+    if let Some(other) = all.iter().find(|argument| !matches!(kind(argument), Some(BUFFER | THREADGROUP_MEMORY))) {
+        return Some(Differs::NotABuffer(other.name().to_owned()));
+    }
     // a buffer's index in a function's argument table is under 31
-    let said: Vec<(usize, bool)> = (0..arguments.count()).filter_map(|at| arguments.object_at(at)).map(|argument| (argument.index() as usize, argument.access() == MTLArgumentAccess::ReadOnly)).collect();
+    let said: Vec<(usize, bool)> = all.iter().filter(|argument| kind(argument) == Some(BUFFER)).map(|argument| (argument.index() as usize, argument.access() == MTLArgumentAccess::ReadOnly)).collect();
     let reads = |buffer: usize| said.iter().find(|(index, _)| *index == buffer).map(|(_, reads)| *reads);
     let bind = binds.iter().enumerate().find_map(|(buffer, access)| (reads(buffer) != Some(*access == Access::Read)).then_some(buffer));
     let past = said.iter().find_map(|(buffer, reads)| (*buffer > binds.len() || (*buffer == binds.len() && !reads)).then_some(*buffer));
-    bind.or(past)
+    bind.or(past).map(Differs::Buffer)
 }
 
 impl Device for Metal {
@@ -76,7 +100,8 @@ impl Device for Metal {
         described.set_compute_function(Some(&function));
         let (compiled, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
         match differs(&says, K::BINDS) {
-            Some(buffer) => Err(Refused::BindsDiffer { kernel: K::NAME, buffer }),
+            Some(Differs::Buffer(buffer)) => Err(Refused::BindsDiffer { kernel: K::NAME, buffer }),
+            Some(Differs::NotABuffer(name)) => Err(Refused::NotABuffer { kernel: K::NAME, name }),
             None => Ok(compiled),
         }
     }
@@ -158,6 +183,8 @@ mod tests {
     kernel!(NeverWrites, "never_writes", Access::Write, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
     kernel!(WritesParams, "writes_params", Access::Read, "device const uchar *bytes [[buffer(0)]], device uint &p [[buffer(1)]]");
     kernel!(BindsPast, "binds_past", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]], device uchar *more [[buffer(2)]]");
+    kernel!(TakesTexture, "takes_texture", Access::Read, "texture2d<float> seen [[texture(0)]], device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(SharesAGroup, "shares_a_group", Access::Read, "threadgroup uint *scratch, device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
     kernel!(BindsElsewhere, "binds_elsewhere", Access::Read, "device const uchar *bytes [[buffer(1)]], constant uint &p [[buffer(2)]]");
 
     fn compiled<K: On<Metal>>() -> Result<(), Refused> {
@@ -179,5 +206,15 @@ mod tests {
         assert_eq!(compiled::<WritesParams>(), Err(Refused::BindsDiffer { kernel: "writes_params", buffer: 1 }));
         assert_eq!(compiled::<BindsPast>(), Err(Refused::BindsDiffer { kernel: "binds_past", buffer: 2 }));
         assert_eq!(compiled::<BindsElsewhere>(), Err(Refused::BindsDiffer { kernel: "binds_elsewhere", buffer: 0 }));
+    }
+
+    // what this catches: reflection read without asking what each argument is. A texture's index 0 belongs to the
+    // texture table, so it was taken for buffer 0 and the real buffer 0 never checked (card 987f9854); nothing is
+    // ever bound there, so such a source is refused by the argument's name. Thread-group memory is bound by nobody
+    // and stays allowed.
+    #[test]
+    fn an_argument_that_is_not_a_buffer_is_refused_by_name_and_group_memory_is_not_one() {
+        assert_eq!(compiled::<TakesTexture>(), Err(Refused::NotABuffer { kernel: "takes_texture", name: "seen".to_owned() }));
+        assert_eq!(compiled::<SharesAGroup>(), Ok(()));
     }
 }

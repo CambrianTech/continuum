@@ -4,6 +4,8 @@ using namespace metal;
 
 // Where one axis's taps are in the tables.
 struct TapsAt { uint reach, spans, weights; };
+// Where a fitted pixel's colours go, in floats: red at step times its place in row order, the others plane apart.
+struct Lies { uint step, plane; };
 
 // origin is the byte of the part's first stored sample; along and next are the bytes to the next sample along
 // the axis this pass resamples and to the next of its rows (a pixel and a stride, or the other way round for
@@ -14,6 +16,7 @@ struct Fit {
     uint wide, rows, tall;
     TapsAt across, down;
     uint shades, into;
+    Lies fitted;
 };
 
 struct Planes {
@@ -21,6 +24,7 @@ struct Planes {
     TapsAt luma, chroma;
     uint u_rows, v_rows, v_channel;
     uint matrix, shades;
+    Lies fitted;
 };
 
 // A fixed-point sum starts at one half (1 << 21), so the shift by 22 rounds.
@@ -55,10 +59,10 @@ kernel void fit_down(device const uchar4 *working [[buffer(0)]],
         sum += int3(working[uint(span[0] + tap) * p.wide + at.x].rgb) * taps[tap];
     }
     uint3 shade = uint3(settle(sum)) + uint3(0, 256, 512) + p.shades;
-    device float *stored = fitted + (at.y * p.wide + at.x) * 3;
+    device float *stored = fitted + (at.y * p.wide + at.x) * p.fitted.step;
     stored[0] = as_type<float>(tables[shade.r]);
-    stored[1] = as_type<float>(tables[shade.g]);
-    stored[2] = as_type<float>(tables[shade.b]);
+    stored[p.fitted.plane] = as_type<float>(tables[shade.g]);
+    stored[p.fitted.plane * 2] = as_type<float>(tables[shade.b]);
 }
 
 // One fitted sample's sum down a column of working rows, kept with 6 fraction bits (the sum starts at the half
@@ -83,10 +87,10 @@ kernel void fit_down_planes(device const uchar4 *working [[buffer(0)]],
     int u = fine(working + p.u_rows, tables, p.chroma, p.wide, at, 0);
     int v = fine(working + p.v_rows, tables, p.chroma, p.wide, at, p.v_channel);
     device const int *m = tables + p.matrix;
-    device float *stored = fitted + (at.y * p.wide + at.x) * 3;
+    device float *stored = fitted + (at.y * p.wide + at.x) * p.fitted.step;
     for (uint channel = 0; channel < 3; channel++, m += 4) {
         // the constant carries the half that rounds the shift by 13 + 6
         int shade = clamp((m[0] * y + m[1] * u + m[2] * v + m[3]) >> 19, 0, 255);
-        stored[channel] = as_type<float>(tables[p.shades + channel * 256 + uint(shade)]);
+        stored[channel * p.fitted.plane] = as_type<float>(tables[p.shades + channel * 256 + uint(shade)]);
     }
 }
