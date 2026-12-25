@@ -11,6 +11,22 @@
 //!
 //! This crate owns the header, the slot table and the lease. It has no decoder and no socket: the bridge hands it
 //! planes and carries its two messages.
+//!
+//! # What a holder may assume
+//!
+//! For as long as any clone of a [`Lease`] lives, of the one range of the block it holds ([`Lease::binding`]):
+//! - its bytes are the frame as the producer wrote it. No frame is written into a slot that is out (written and
+//!   not yet given back), so a consumer behind its producer costs only new frames, skipped and counted
+//!   ([`Counts::skipped_held`]). A frame is whole because its header exists: the producer makes the header after
+//!   the last byte and sends nothing for a frame it did not finish. The reader cannot tell a finished slot from
+//!   an unfinished one, so nothing else may make a header.
+//! - it stays mapped: past the track's close, the producer's death and the removal of the file's name.
+//! - no second producer writes the file. A block's file is new ([`Writer::create`] is refused a name that
+//!   exists), so a producer restarted after a crash cannot take over a block whose frames are still held:
+//!   whoever names blocks gives each one a name no file has.
+//!
+//! Nothing may be assumed of the rest of the block: the producer may be writing it, or may have died in it. A
+//! device binds the held range only.
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
@@ -30,6 +46,9 @@ mod tests {
         ArrivalTime, CaptureSeq, CaptureTime, Generation, Matrix, Pixels, PlaneSpan, PlanesError, Range, Rotation,
         Siting, SourceId, Stated, Yuv,
     };
+    use continuum_host::mapped_region::MappedRegion;
+    use std::collections::HashSet;
+    use std::io;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -102,6 +121,12 @@ mod tests {
         let mut wire = Vec::new();
         header::encode_frame_into(&mut wire, frame);
         header::parse_frame(3, &wire).unwrap()
+    }
+
+    /// Whether a lease reads frame `seq` as `write` placed it: every plane, the last row only its pixels long.
+    fn as_written(seq: u8, lease: &Lease) -> bool {
+        let wrote = planes(seq);
+        [lease.plane(0), lease.plane(1), lease.plane(2)] == [Some(&wrote[0][..30]), Some(&wrote[1][..7]), Some(&wrote[2][..7])]
     }
 
     // what this catches: the consumer reading anything but the producer's bytes, or the slot coming back while
@@ -355,5 +380,132 @@ mod tests {
         ));
         assert_eq!(writer.counts(), Counts::default());
         assert!(writer.write(&shot(1, &given)).is_ok());
+    }
+
+    // what this catches: a consumer behind its producer costing anything but the newest frames. Eight fixed
+    // schedules offer frames twice as often as a slot can come back: headers are admitted late and out of order,
+    // holds drop in any order, releases reach the producer in any order, and a header the producer's own queue
+    // dropped is given back by the producer. After every step each held frame reads as it was written; a frame is
+    // skipped only when every slot is out and written whenever one is not; no two frames out share a slot; no
+    // release is stale; and once the reader catches up the block takes a full set of frames again (a slot lost
+    // to the lag ends as a block that skips every frame: video frozen for the track's life).
+    #[test]
+    fn a_reader_behind_the_writer_costs_only_new_frames() {
+        const SLOTS: u8 = 3;
+        for seed in 1..=8u64 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut writer = writer(dir.path(), 1, SLOTS);
+            let (reader, released) = reader(&writer);
+            // xorshift64: one schedule per seed, the same on every host
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut pick = |below: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % below as u64) as usize
+            };
+            let mut on_the_socket: Vec<BlockFrame> = Vec::new();
+            let mut held: Vec<(u8, Lease)> = Vec::new();
+            let mut given_back: Vec<Release> = Vec::new();
+            // the slots of frames written and not yet given back to the producer
+            let mut out: HashSet<u8> = HashSet::new();
+            let mut offered = 0u8;
+            while offered < 63 {
+                match pick(8) {
+                    0..=3 => {
+                        offered += 1;
+                        match write(&mut writer, offered) {
+                            Ok(frame) => {
+                                assert!(out.insert(frame.slot.0), "seed {seed}: frame {offered} was written into a slot still out");
+                                on_the_socket.push(frame);
+                            }
+                            Err(skipped) => assert_eq!(
+                                (skipped, out.len()),
+                                (Skipped::Held, usize::from(SLOTS)),
+                                "seed {seed}: frame {offered} was skipped with a slot free"
+                            ),
+                        }
+                    }
+                    4 if !on_the_socket.is_empty() => {
+                        let late = pick(on_the_socket.len());
+                        let frame = on_the_socket.swap_remove(late);
+                        held.push((frame.desc.id.seq.0 as u8, reader.admit(sent(&frame), ArrivalTime(0)).unwrap()));
+                    }
+                    5 if !held.is_empty() => {
+                        let done = pick(held.len());
+                        drop(held.swap_remove(done));
+                        given_back.append(&mut released.lock().unwrap());
+                    }
+                    6 if !given_back.is_empty() => {
+                        let arrives = pick(given_back.len());
+                        let release = given_back.swap_remove(arrives);
+                        assert!(writer.release(release) && out.remove(&release.slot.0), "seed {seed}: {release:?}");
+                    }
+                    7 if !on_the_socket.is_empty() => {
+                        let dropped = pick(on_the_socket.len());
+                        let frame = on_the_socket.swap_remove(dropped);
+                        let own = Release { frame: frame.desc.id, slot: frame.slot };
+                        assert!(writer.release(own) && out.remove(&own.slot.0), "seed {seed}: {own:?}");
+                    }
+                    _ => {}
+                }
+                assert!(held.iter().all(|(seq, lease)| as_written(*seq, lease)), "seed {seed}: a held frame changed by offer {offered}");
+            }
+
+            // the reader catches up: every header admitted, every hold dropped, every release delivered
+            for frame in on_the_socket.drain(..) {
+                held.push((frame.desc.id.seq.0 as u8, reader.admit(sent(&frame), ArrivalTime(0)).unwrap()));
+            }
+            assert!(held.iter().all(|(seq, lease)| as_written(*seq, lease)), "seed {seed}: a header admitted last read another frame");
+            held.clear();
+            given_back.append(&mut released.lock().unwrap());
+            assert!(given_back.drain(..).all(|release| writer.release(release)), "seed {seed}");
+            let counts = writer.counts();
+            assert_eq!((counts.written + counts.skipped_held, counts.stale_releases), (u64::from(offered), 0), "seed {seed}");
+            assert!(counts.skipped_held > 0 && counts.written > u64::from(SLOTS), "seed {seed}: the reader never fell behind: {counts:?}");
+            assert!((64..64 + SLOTS).all(|seq| write(&mut writer, seq).is_ok()), "seed {seed}: a slot never came back");
+            assert_eq!(write(&mut writer, 70), Err(Skipped::Held), "seed {seed}");
+        }
+    }
+
+    // what this catches: a held frame changed because its producer died, and a restarted producer taking over the
+    // file the dead one left. Its table starts with every slot free while a reader still holds frames in them:
+    // before `create_new`, the successor's first frame replaced all 30 luma bytes under a held lease (card
+    // 220b863c). The producer dies half way through a frame, in the one slot nobody holds: no header names that
+    // frame (a header is made after the last byte), what is held reads as it was, and no successor is made over
+    // the file. Its name may be removed while its frames are held; a new file at the freed name shares nothing
+    // with them. (Windows may refuse to remove a mapped file: then the name stays, and stays refused.)
+    #[test]
+    fn a_writer_that_dies_mid_frame_leaves_what_is_held_whole_and_its_file_to_no_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dying = writer(dir.path(), 1, 3);
+        let (reader, released) = reader(&dying);
+        let held = [1u8, 2].map(|seq| (seq, reader.admit(sent(&write(&mut dying, seq).unwrap()), ArrivalTime(0)).unwrap()));
+        let whole = || held.iter().all(|(seq, lease)| as_written(*seq, lease));
+
+        let (path, len) = (dying.path().to_path_buf(), dying.mapped_len() as usize);
+        let slot_len = slot_bytes(pixels(), size(), &STRIDES).unwrap();
+        let mut its_view = MappedRegion::open(&path, len).unwrap();
+        its_view.as_mut_slice()[2 * slot_len as usize..][..slot_len as usize / 2].fill(3);
+        drop((its_view, dying)); // its mapping goes with its process; nothing retired the block
+        assert!(path.exists() && whole(), "the file stays, and what is held is as it was");
+
+        let restarted = || {
+            Writer::create(NewBlock { path: path.clone(), source: SourceId(3), generation: Generation(2), slot_len, slots: 3 })
+        };
+        assert_eq!(restarted().err().map(|refused| refused.kind()), Some(io::ErrorKind::AlreadyExists));
+        assert!(whole(), "the refusal wrote nothing");
+
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                assert!(whole(), "the name is gone and the frames are still held");
+                let mut successor = restarted().unwrap();
+                assert!(write(&mut successor, 9).is_ok() && whole(), "a new file at the freed name is not what the leases read");
+                successor.retire().unwrap();
+            }
+            Err(refused) => assert!(cfg!(windows) && whole(), "only Windows keeps a mapped file's name: {refused}"),
+        }
+        drop(held);
+        assert_eq!(released.lock().unwrap().len(), 2, "each frame is still given back, once");
     }
 }

@@ -93,7 +93,9 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Make the block's file and map it. The file is sparse: a slot costs memory and drive only once written.
+    /// Make the block's file and map it. The file is new: a name that exists is refused (`AlreadyExists`),
+    /// because a file an earlier producer left may still be mapped by a reader holding frames in the slots this
+    /// table starts out calling free. It is sparse: a slot costs memory and drive only once written.
     pub fn create(new: NewBlock) -> io::Result<Self> {
         let len = new
             .slot_len
@@ -107,7 +109,7 @@ impl Writer {
         let len = len
             .checked_next_multiple_of(continuum_host::page::size()?)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block longer than this address space"))?;
-        let region = MappedRegion::create(&new.path, len)?;
+        let region = MappedRegion::create_new(&new.path, len)?;
         Ok(Self {
             region,
             path: new.path,
