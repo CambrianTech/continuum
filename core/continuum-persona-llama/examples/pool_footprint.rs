@@ -3,7 +3,7 @@
 //! (the M5, 2026-12-10 16:11Z: the pool build took the host to 9% free where streams of the same cells left 38%),
 //! and a mind's own storage sized by the pool instead of by her window.
 //!
-//! cargo run --release --features metal,test-fixtures --example pool_footprint -- <model.gguf> <window> <windows> <minds> <ubatch> <f16|q8_0|q4_0> <minds a step>
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example pool_footprint -- <model.gguf> <window> <windows> <minds> <ubatch> <f16|q8_0|q4_0> <minds a step>
 
 use llama::{ContextParams, KvCacheType, FlashAttn, Held, KvLayout, Model, ModelParams, PersonaBlocks, WeightLoad};
 

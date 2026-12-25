@@ -17,9 +17,9 @@ uuid = { workspace = true } # a persona-keyed kind's typed key
 sha2 = { workspace = true } # the save receipt names the bytes it placed
 parking_lot = { workspace = true } # the process's copy of each key (`memory`): no poisoning, no unwrap on a lock
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [features]
 # The generic round trip every kind runs in its own tests (`round_trip::every_outcome`).
 test-fixtures = []
-
-[dev-dependencies]
-tempfile = { workspace = true }

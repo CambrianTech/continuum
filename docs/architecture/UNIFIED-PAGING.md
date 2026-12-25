@@ -52,6 +52,7 @@ Built (`core/continuum-blocks`, the fork's persona storage):
 | Her recurrent state the same way: a switch is a pointer on hybrids too (Qwen3.6-35B-A3B: 3.16 ms to 0.01 ms) | fork `llama-persona-recurrent-storage.cpp`, `llama-persona-view.cpp` |
 | An OS-locked lease per running core | `continuum-blocks/src/instances.rs` |
 | The OS calls for a writable file mapping, per OS | `continuum-host` (`mod.rs` logic, `unix.rs`/`windows.rs` calls) |
+| A form made on the device where the block lies: `Kernel`, `Device`, `Pass`; the Metal and CPU adapters; `fit` (a frame to a projector's input) | `core/continuum-pass` |
 
 Built 2026-12-14 (F1): the board's disk axis per volume (`ResourceKind::Disk(Volume)`), the flash tier's scratch on
 each volume in placement order. Proposed: rate-ranked volumes, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, a mind's
@@ -258,6 +259,109 @@ of it, test counts unchanged; (2) `Block` carries it and every placement change 
 becomes a block whose device view is a form, so binding, unbinding and stopping never rebuild or free it outside the
 controller; (4) graph slots and recorded encode streams become forms of the step's block, kept per mind across a
 switch.
+
+### A form is made by a pass, where the block lies (Joel, 2026-12-24)
+
+"Anything with more than a short array" is made by pointer on the fastest hardware the node has, and the way it is
+made is written once. A block's forms are made from one another by a **pass** (`core/continuum-pass`): a kernel
+compiled once per device and run over regions in place. Nothing is decoded, encoded, hashed or copied to make a form,
+and on unified memory what the kernel wrote is already where its next reader looks.
+
+```rust
+pub trait Kernel: Sealed { const NAME: &'static str; const BINDS: &'static [Access]; type Params: Pod; }  // apart from any device
+pub trait On<D: Device>: Kernel { const SOURCE: D::Source; }                                      // one line per device
+pub trait Device { type Source; type Compiled; fn compile<K: On<Self>>(&self) -> Result<Self::Compiled, Refused>; fn run(&self, scope: &mut Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
+pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a mut [&'a mut Region] }                 // read by many, or written alone
+```
+
+- The parent owns what every kernel needs: compiling once, binding regions in order, refusing a step that writes a
+  region others share or binds a written region twice, and running several steps as one submission so a form made in
+  two kernels costs one round trip to the device. A submission borrows its written regions alone until the device
+  has finished: two submissions over one output, a slice of a written region kept across the write, and a region
+  both shared and held are each a compile error (the `compile_fail` proofs on `Scope`, run by CI), while any number
+  of submissions read one source at once.
+- A device adapter holds only its calls. `metal.rs` views each region where it lies (`newBufferWithBytesNoCopy`);
+  `cpu.rs` runs a kernel as a function and is the reference every other adapter is checked against, bit for bit.
+  `metal.rs` is the unified adapter: one buffer and no transfer, so it refuses a device with memory of its own by
+  name (`Refused::NotUnified`, an Intel Mac's discrete GPU), where a view would be a copy the pager never saw. A
+  discrete device is one more adapter over the same parent (Codex): transfer in, run, transfer out.
+- A kernel is its parameters, what it binds, one `On` line beside each device's source, and the entry that proves
+  its regions. A device indexes its buffers by a kernel's parameters and takes its binds as given, so neither is a
+  caller's to supply. Kernels are declared only in this crate (`Kernel` is sealed) and a step is made only there:
+  `Fit::run` refuses a frame that holds fewer bytes than its fitting reads before it makes one, and nothing outside
+  the crate can make a step, from a compiled kernel or written out (the `compile_fail` proofs on `Step` and
+  `Kernel`, with the public fit run beside them; Codex on #6559). What a kernel says of its binds is checked on
+  each device when it compiles: the CPU hands a function shared slices for what it reads, and Metal compares what
+  the compiled function says of each buffer and refuses a source that could write a region its kernel only reads,
+  could not write one it holds to write, could write its parameters, or binds a buffer the kernel never declared
+  (`Refused::BindsDiffer`).
+
+First kernel, `fit`: a frame made ready for a vision projector. It reproduces the engine's own preprocessing (the
+fork's `mtmd-image.cpp`: Pillow's two fixed-point resampling passes, then `(sample / 255 - mean) / std` in rows of
+interleaved floats) so the device's result is the same bytes the engine would have made. A crop is an offset into the
+frame; the per-axis tables are a few kilobytes made once per layout.
+
+Measured on the M5, 2026-12-24 (worktree at canary 4ccee9945a plus this crate; fork 48986cbee):
+
+| Frame to fitted | Engine's own resize and normalize, CPU, best of 20 | `fit` on Metal, median of 50 |
+|---|---|---|
+| 1280x720 to 896x504, bicubic | 3.20 ms | 0.56 ms |
+| 320x240 to 448x336, bicubic | 0.60 ms | 0.29 ms |
+| 613x409 crop of 1280x720 to 448x308 | 0.87 ms | 0.36 ms |
+| 640x480 to 224x224, bilinear | 0.48 ms | 0.28 ms |
+| 1920x1080 to 28x28 | 1.24 ms | 1.00 ms |
+
+All five are the engine's bytes exactly (the hash of its floats, in `fit/proof.rs`), on both adapters. The Metal
+column is `cargo run --release -p continuum-pass --features test-fixtures,metal --bin pass-fit`, beside a serving core; each
+run views four regions, submits once and waits, so about a quarter of a millisecond of it is the submission and not
+the kernel, and a small frame gains little from the kernel alone. Timed by stage over the eight proof cases (M5,
+2026-12-24, 50 submissions each): the four region views take 20 to 23 us together, encoding 2 to 3 us, and commit
+plus the wait 280 to 650 us. The floor is the commit and the synchronous wait, so it falls by putting more work in
+one submission and by not waiting (a completion the pass publishes), not by keeping views. The CPU adapter is the reference, and it is what a node
+with no device adapter runs, so its sums are added in the order a CPU is fastest at: samples side by side are cut at
+a fixed width, and the pass down takes a whole working row by one weight, both forms the compiler takes many bytes of
+at a step (every sum is integer, so the order changes no bit). Measured on the M5, 2026-12-24 19:34Z, median of 50,
+three runs, no core serving: 4.2 to 4.4 ms on the first row and 1.2 ms on the last, where walking each pixel's own
+taps took 7.4 and 3.6 ms; every case of the proof set is 1.5 to 2.9 times faster, the camera cases 4.5 ms from 9.4. What the device path removes is everything before this stage:
+today a frame reaches the projector through a PNG encode, two base64 round trips, two hashes, a blob written and
+read, and a PNG decode, about 6.6 ms of CPU for a frame this size in a separate bench before the resize begins, and
+every hop a copy.
+
+Every layout of the frame contract (`continuum-frame`) is read as it lies. Video arrives as luma with half-size
+chroma (NV12, I420) and is never made an RGB image at its own size: each plane is resampled across where it lies
+(chroma has half the samples, so half the work), and one kernel resamples them down, applies the surface's own
+matrix (`Yuv::to_rgb`, in fixed point) and normalizes. Chroma is resampled from where its siting puts it, also for
+a part that starts on an odd pixel. The engine reads packed colour only, so there is no engine result to equal;
+the planar fit is held to two things instead (`fit.rs` tests): every device makes the CPU reference's bits, and the
+result stays close to making colour first at the frame's size and fitting that (measured on the M5, 2026-12-24,
+this branch: mean 0.32 to 0.49 of an 8-bit step, worst 3 to 4, from each side's 8-bit working rows).
+
+| Frame to fitted, Metal, median of 50 beside a serving core, two runs | Packed colour | NV12 |
+|---|---|---|
+| 1280x720 to 896x504, bicubic | 0.55 to 0.64 ms | 0.65 to 0.70 ms |
+| 320x240 to 448x336 | 0.29 ms (bicubic) | 0.32 to 0.34 ms (bilinear) |
+
+A turned surface is read turned, never copied upright. The contract's rotation is how the stored surface must be
+turned to be upright (clockwise: at `R90` the stored left edge is the upright top) and a part is fractions of the
+upright surface. Both become three numbers of the resampling kernel: the byte of the part's first stored sample,
+and the bytes to the next sample along the axis the first pass resamples and to the next of its rows (a pixel and a
+stride, or the other way round a quarter turn from upright). A kernel always walks forwards through the bytes: the
+taps are the upright picture's own, and an axis whose samples lie in the other order has its table reversed
+(`Taps::backwards`), which changes no bit of an integer sum. So the same picture stored each way fits to the same
+bits (and a turned packed surface to the engine's own bytes); chroma's half-size samples and its siting, which
+names a side of the stored surface, are flipped with the axis they lie on, and every siting stored every way comes
+out of every device as the reference's bits (`every_device_reads_turned_chroma_where_the_reference_does`). A turned frame costs what an upright one does: measured
+on the M5, 2026-12-24, median of 50 beside a serving core, three runs: 613x409 of a 1280x720 screen to 448x308
+in 0.35 ms upright and 0.39 ms stored upside down; a 1280x720 NV12 camera frame to 896x504 in 0.39 to 0.49 ms
+upright and 0.50 ms as a phone held upright stores it (a quarter turn).
+
+Not built: a frame arriving as a device surface (`Backing::Device`, so a camera's or a renderer's texture is the
+block with no copy in; the gain is the copy, since remaking a view per run measured 5 us); the frame's other forms (luminance, edges, flow, a low mip that
+finds what changed before any fit is made) as kernels on this parent; the fitted region handed to the engine's
+projector with no copy (the fork takes a bitmap today); the RGBA to NV12 kernel in
+`continuum-live/src/live/video/metal_gpu_convert.rs` moved onto this parent and out of its renderer plugin; a pass
+run as a `Component` on its own worker. `Device::run` returns when the device has finished, which is right inside a
+worker and wrong anywhere a mind's step could wait on it.
 
 ## Links and transfers
 
@@ -1244,6 +1348,8 @@ otherwise her tokens travel and she is prefilled there, named as a cold start.
   (`test-persona-blocks --test-core`); a stop and restore at 30k and 130k restores in under 10 ms.
 - The pager: a captured horizon trace replayed, misses and moved bytes counted; a law changes only if it beats the
   current one on the same trace.
+- A pass: every device adapter makes the same bits as the CPU reference for every shape a block arrives in, and the
+  reference makes the engine's own bytes (`cargo test -p continuum-pass --features metal`, 6 s; timed per device by `pass-fit`).
 - Live: misses and bytes moved per hour, and `busy_permille` (THE-LANE-ON-SAGE.md).
 
 ## What the engines teach (read 2026-12-07)

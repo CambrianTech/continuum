@@ -72,21 +72,12 @@ fn encoders() -> (Arc<Bytewise>, Arc<Lengthwise>, Encoders) {
 /// A birth for test block `id`, keeping its last four states.
 fn birth(id: u128, kind: Kind, encoders: &Encoders, cache: &Arc<dyn Watch>) -> Birth {
     let Some(keep) = std::num::NonZeroUsize::new(4) else { panic!("four is not zero") };
-    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, under: None, encoders: encoders.clone(), regions: Arc::new(Heap), cache: Arc::clone(cache), frame: 0, keep }
+    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, under: None, encoders: encoders.clone(), regions: Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram)), cache: Arc::clone(cache), frame: 0, keep }
 }
 
 /// A cache that keeps only what the blocks tell it, as the one every block of a test shares.
 fn heard() -> Arc<dyn Watch> {
     Arc::new(Heard::default())
-}
-
-/// Host memory for tests, a page per region at least.
-struct Heap;
-
-impl Regions for Heap {
-    fn region(&self, bytes: usize) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
-        continuum_blocks::Region::host(continuum_blocks::TierKind::Ram, bytes.next_multiple_of(4096), 4096)
-    }
 }
 
 /// The block a test birth made: a refused place fails the test with why.
