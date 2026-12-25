@@ -53,7 +53,8 @@ impl VisualProjector {
     }
 }
 mod chunks;
-pub use chunks::{FrameCost, FrameView, FrameWriter, MediaError, PreparedVisual, VisualPart, VisualProgress, VisualSpan, VisualWalk};
+pub(crate) use chunks::{retire, Rows};
+pub use chunks::{FrameCost, FrameView, FrameWriter, MediaError, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 use crate::sys;
 use crate::{Context, Model};
 use std::ffi::CString;
@@ -204,32 +205,8 @@ impl MtmdContext {
     /// caller asked for; the underlying mtmd code path is identical.
     fn eval_media(&self, lctx: &mut Context, media: Media<'_>, params: &MtmdEvalParams) -> Result<crate::Pos, String> {
         let Media { text, bytes: media_bytes, kind } = media;
-        // Step 1: load bitmap from raw bytes — the helper auto-detects
-        // image vs audio from magic bytes (per mtmd-helper.h: stb_image
-        // formats for images, miniaudio formats wav/mp3/flac for audio).
-        // Upstream 2026-07: gained `placeholder` (false = real media bytes) and returns a
-        // wrapper { bitmap, video_ctx }. video_ctx is only populated for VIDEO inputs —
-        // unsupported here (images/audio only), where it is null; the bitmap is ours to free.
-        let wrapper = unsafe {
-            sys::mtmd_helper_bitmap_init_from_buf(
-                self.ptr.as_ptr(),
-                media_bytes.as_ptr(),
-                media_bytes.len(),
-                false,
-                // Upstream's defaults: the options carry only video decoding, unused for images/audio.
-                sys::mtmd_helper_init_opt_default(),
-            )
-        };
-        let bitmap = NonNull::new(wrapper.bitmap).ok_or_else(|| {
-            format!(
-                "mtmd_helper_bitmap_init_from_buf failed — bytes not a valid {} format",
-                match kind {
-                    MediaKind::Image => "image (JPEG/PNG/BMP/etc)",
-                    MediaKind::Audio => "audio (WAV/MP3/FLAC)",
-                }
-            )
-        })?;
-
+        let bitmap = self.decode_bitmap(media_bytes)
+            .map_err(|error| format!("invalid {kind:?}: {error}"))?;
         self.with_chunks(bitmap, text, true, |chunks| {
             // Diagnostic: print chunk structure to stderr so we can compare
             // against brew's verbose output (which shows add_text / image

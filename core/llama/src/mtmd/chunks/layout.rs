@@ -9,6 +9,12 @@ pub(super) struct Offset {
     images: u32,
     finish: Pos,
 }
+struct Extent {
+    n: u32,
+    advance: usize,
+    image: bool,
+}
+
 impl Offset {
     pub(super) fn new(start: Pos, cost: super::FrameCost) -> Result<Self, MediaError> {
         Ok(Self {
@@ -25,14 +31,8 @@ impl Offset {
             Ok(())
         }
     }
-    fn span(
-        &self,
-        index: usize,
-        past: Pos,
-        n: u32,
-        advance: usize,
-        image: bool,
-    ) -> Result<VisualSpan, MediaError> {
+    fn span(&self, index: usize, past: Pos, extent: Extent) -> Result<VisualSpan, MediaError> {
+        let Extent { n, advance, image } = extent;
         if n == 0 {
             return Err(MediaError::InvalidRows);
         }
@@ -145,9 +145,11 @@ impl PreparedVisual {
         let mut span = offset.span(
             index,
             past,
-            u32::try_from(n).map_err(|_| MediaError::InvalidRows)?,
-            usize::try_from(advance).map_err(|_| MediaError::InvalidPositions)?,
-            image,
+            Extent {
+                n: u32::try_from(n).map_err(|_| MediaError::InvalidRows)?,
+                advance: usize::try_from(advance).map_err(|_| MediaError::InvalidPositions)?,
+                image,
+            },
         )?;
         offset.check(span.positions.end, last)?;
         let images = span.image_rows.as_ref().map_or(offset.images, |r| r.end);
@@ -166,7 +168,7 @@ impl PreparedVisual {
                         .get(index)
                         .and_then(Option::as_ref)
                         .ok_or(MediaError::MissingChunk)?
-                        .descriptor(),
+                        .view,
                 );
             }
             None
@@ -220,7 +222,9 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let span = offset.span(i, pos, n, advance, image).unwrap();
+            let span = offset
+                .span(i, pos, Extent { n, advance, image })
+                .expect("valid fixture span");
             if i == 3 {
                 assert_eq!(span.rows, 173..257);
                 assert_eq!(span.image_rows, Some(168..252));
@@ -239,19 +243,51 @@ mod tests {
             finish: Pos::at(5),
         };
         assert_eq!(
-            offset.span(0, Pos::ZERO, 2, 1, true),
+            offset.span(
+                0,
+                Pos::ZERO,
+                Extent {
+                    n: 2,
+                    advance: 1,
+                    image: true
+                }
+            ),
             Err(MediaError::InvalidRows)
         );
         assert_eq!(
-            offset.span(0, Pos::ZERO, 1, 2, false),
+            offset.span(
+                0,
+                Pos::ZERO,
+                Extent {
+                    n: 1,
+                    advance: 2,
+                    image: false
+                }
+            ),
             Err(MediaError::InvalidPositions)
         );
         assert_eq!(
-            offset.span(0, Pos::ZERO, 0, 1, true),
+            offset.span(
+                0,
+                Pos::ZERO,
+                Extent {
+                    n: 0,
+                    advance: 1,
+                    image: true
+                }
+            ),
             Err(MediaError::InvalidRows)
         );
         assert_eq!(
-            offset.span(0, Pos::try_from(i32::MAX as usize).unwrap(), 1, 1, true),
+            offset.span(
+                0,
+                Pos::try_from(i32::MAX as usize).expect("maximum position"),
+                Extent {
+                    n: 1,
+                    advance: 1,
+                    image: true
+                }
+            ),
             Err(MediaError::InvalidPositions)
         );
     }

@@ -12,10 +12,16 @@ pub struct FrameCost {
     pub positions: NonZeroU32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MediaError {
     #[error("projector cannot process images")]
     NoVision,
+    #[error("this projector needs a non-causal image batch")]
+    NonCausal,
+    #[error("device projection refused with status {0}")]
+    Project(i32),
+    #[error("previous device row reader has not completed")]
+    ReaderBusy,
     #[error("image dimensions exceed native RGB buffer range")]
     SizeRefused,
     #[error("input did not decode as a still image")]
@@ -34,12 +40,14 @@ pub enum MediaError {
     BindingChanged,
     #[error("invalid sequence or batch size")]
     InvalidBatch,
+    #[error("native visual batch refused: {0}")]
+    NativeBatch(#[source] crate::DecodeRefusal),
     #[error("invalid position advance")]
     InvalidPositions,
     #[error("mtmd_helper_eval_chunks returned {0}")]
     Evaluate(i32),
 }
-struct Bitmap(NonNull<sys::mtmd_bitmap>);
+pub(super) struct Bitmap(NonNull<sys::mtmd_bitmap>);
 impl Drop for Bitmap {
     fn drop(&mut self) {
         unsafe { sys::mtmd_bitmap_free(self.0.as_ptr()) }
@@ -48,8 +56,12 @@ impl Drop for Bitmap {
 
 struct Chunks(NonNull<sys::mtmd_input_chunks>);
 mod layout;
+mod project;
+mod slice;
 mod walk;
-pub use walk::{VisualProgress, VisualSpan, VisualWalk};
+pub use project::{ProjectedVisual, RowLayout};
+pub(crate) use project::{retire, Rows};
+pub use walk::{VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 // SAFETY: mtmd_input_chunks owns its vector, including text tokens and
 // unique image buffers. No bitmap, projector or thread-local allocator is
 // borrowed after tokenization. Only the owner may access or free the list.
@@ -85,11 +97,12 @@ impl super::VisualPreparer {
 
     /// Derive sizes and writers from the same ordered leases. Native chunks
     /// can contain extra text wrappers; only an image consumes a lease.
-    pub fn prepare_surfaces(
+    pub fn prepare_surfaces<'a>(
         &self,
-        parts: Vec<VisualPart<'_, Box<dyn FrameWriter>>>,
+        parts: impl Into<Vec<VisualPart<'a, Box<dyn FrameWriter>>>>,
         add_special: bool,
     ) -> Result<PreparedVisual, MediaError> {
+        let parts = parts.into();
         let chunks = self.project_parts(&parts, add_special, |frame| {
             Self::shape(frame.descriptor().size)
         })?;
@@ -102,7 +115,9 @@ impl super::VisualPreparer {
         let mut writers = Vec::new();
         let cost = chunks.measure(|index| {
             writers.resize_with(index + 1, || None);
-            writers[index] = Some(frames.next().ok_or(MediaError::MissingChunk)?);
+            writers[index] = Some(FrameSource::new(
+                frames.next().ok_or(MediaError::MissingChunk)?,
+            ));
             Ok(())
         })?;
         if frames.next().is_some() {
@@ -136,23 +151,11 @@ impl super::VisualPreparer {
         add_special: bool,
     ) -> Result<PreparedVisual, MediaError> {
         let chunks = self.project_parts(parts, add_special, |bytes| {
-            let raw = unsafe {
-                sys::mtmd_helper_bitmap_init_from_buf(
-                    self.0.ctx.ptr.as_ptr(),
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    false,
-                    sys::mtmd_helper_init_opt_default(),
-                )
-            };
-            let bitmap = NonNull::new(raw.bitmap).map(Bitmap);
-            if !raw.video_ctx.is_null() {
-                unsafe { sys::mtmd_helper_video_free(raw.video_ctx) };
+            let bitmap = self.0.ctx.decode_bitmap(bytes)?;
+            if unsafe { sys::mtmd_bitmap_is_audio(bitmap.0.as_ptr()) } {
                 return Err(MediaError::InvalidImage);
             }
-            bitmap
-                .filter(|b| !unsafe { sys::mtmd_bitmap_is_audio(b.0.as_ptr()) })
-                .ok_or(MediaError::InvalidImage)
+            Ok(bitmap)
         })?;
         let cost = chunks.cost()?;
         Ok(PreparedVisual {
@@ -229,15 +232,32 @@ impl super::VisualPreparer {
     }
 }
 impl MtmdContext {
+    pub(super) fn decode_bitmap(&self, bytes: &[u8]) -> Result<Bitmap, MediaError> {
+        let raw = unsafe {
+            sys::mtmd_helper_bitmap_init_from_buf(
+                self.ptr.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len(),
+                false,
+                sys::mtmd_helper_init_opt_default(),
+            )
+        };
+        let bitmap = NonNull::new(raw.bitmap).map(Bitmap);
+        if !raw.video_ctx.is_null() {
+            unsafe { sys::mtmd_helper_video_free(raw.video_ctx) };
+            return Err(MediaError::InvalidImage);
+        }
+        bitmap.ok_or(MediaError::InvalidImage)
+    }
+
     /// Takes ownership of the bitmap. Both allocations outlive consumption.
     pub(super) fn with_chunks<T>(
         &self,
-        bitmap: NonNull<sys::mtmd_bitmap>,
+        bitmap: Bitmap,
         text: &str,
         add_special: bool,
         consume: impl FnOnce(NonNull<sys::mtmd_input_chunks>) -> Result<T, MediaError>,
     ) -> Result<T, MediaError> {
-        let bitmap = Bitmap(bitmap);
         let chunks = Chunks(
             NonNull::new(unsafe { sys::mtmd_input_chunks_init() }).ok_or(MediaError::Allocation)?,
         );
@@ -296,13 +316,33 @@ pub unsafe trait FrameWriter: Send {
     ) -> bool;
 }
 
+/// Keep a stable observation identity when projection retires the GPU lease.
+/// Each source lends its writer to exactly one encoding operation.
+struct FrameSource {
+    view: FrameView,
+    writer: Option<Box<dyn FrameWriter>>,
+}
+
+impl FrameSource {
+    fn new(writer: Box<dyn FrameWriter>) -> Self {
+        Self {
+            view: writer.descriptor(),
+            writer: Some(writer),
+        }
+    }
+
+    fn take(&mut self) -> Option<Box<dyn FrameWriter>> {
+        self.writer.take()
+    }
+}
+
 /// Owned native input transferable to the lane. A rejected or cancelled prompt releases the remaining chunks.
 pub struct PreparedVisual {
     projector: std::sync::Arc<()>,
     chunks: Chunks,
     cost: FrameCost,
     next: usize,
-    writers: Vec<Option<Box<dyn FrameWriter>>>,
+    writers: Vec<Option<FrameSource>>,
 }
 impl PreparedVisual {
     pub fn cost(&self) -> FrameCost {

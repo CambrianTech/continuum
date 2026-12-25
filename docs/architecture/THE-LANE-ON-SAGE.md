@@ -33,11 +33,52 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
   falls out of what continuing and switching are each worth, at this step, on this machine. A five-seat pool (#6258)
   paged 4,191 times in 15 minutes; the whole-turn rule it replaced gave a wait p50 of 12.1 s and a max of 277 s.
 
+### Scheduling contract for concurrent activities
+
+A resident owns her need, service history and learned adapter. Each activity stream owns its ordered KV history.
+Offer the head of every runnable stream, including two rooms of the same resident. Charge the work to the resident
+once per actual service interval. Keep the stream identity for page movement, prefix reuse and generation order.
+An older operation on the same mutable history is a dependency. An unrelated room can still advance while that operation waits for pages.
+
+The driver consumes readiness events. A request waiting on a page, a previous mutation or a device completion
+names that dependency and stays off the runnable list until its owner signals a change. Keep unrelated work
+eligible while the placer prepares an arrival. Match the page answer to the initiating attempt. A closed response
+channel ends that request through the existing completion owner, even before its first step. Never withdraw an
+older request's arrival on behalf of a later one. A missed latency goal is evidence for repricing, never permission
+to discard a live request or submit it twice.
+
+The lane prices a step using current headroom, measured transfer and compute time, service already received,
+and the cost of leaving peers waiting. Check both byte capacity and binding capacity. If all streams are bound,
+prefer releasing an idle neighbour over displacing a running peer. Settle device writes before retirement and
+retain custody until copy-out succeeds. The selected turn leads a batch. Count only peers actually advanced.
+If the selected stream needs binding, preserve its decision through admission. Every outcome returns to its owner.
+
+A dream needs a first frame before it can ride a decode batch. Count queued work by live request and measure
+time to first progress separately from time between steps. When background debt grows under continuous foreground
+load, compare a useful first slice with the cost of delaying the next foreground step. Include setup, restoration,
+forward work, backward tiles and completion in that price. Learn on the loaded weights. Yield at a safe boundary
+with the same optimizer history and resume position. The mind decides what to learn. The lane decides when it fits.
+
+**Proof before rollout.** Replay two busy streams with idle neighbours, a full busy pool, one stream, overlapping
+rooms, a closed caller behind a live predecessor, and copy-out refusal. Require one terminal record per request,
+no lost state and progress for live background work. Report admission, first frame, first progress, gaps and
+completion by activity in matched 15-minute windows, including outstanding work at both boundaries. Check memory
+peaks, output quality and held-out learning after restart. Report cancellations separately from useful service.
+
+**What the December 19 traces establish.** On the M5 at `542554ce12`, 108 distinct one-off requests entered
+at Content priority in the 14:35–15:47 UTC trace. None had a recorded first frame. The 5090 at `99e22dbef3`
+did finish three dream reviews in the 15:24:25.981–15:39:25.981 UTC window. Two had waited 291 and 306 seconds
+from admission to first frame, before their respective 0.22 and 16.68 seconds of prefill. Their waits began
+before the window. Link admission, frame, progress and terminal events by request. The engine's `step_split`
+probe samples the first two solo steps after binding. Its silence cannot establish starvation.
+
 ## How the Core works
 
 The Core is modeled on a CPU core: minds are processes, and a mind's native state (KV rows, recurrent state) is her
 register file.
-- **One context, a stream for each bound mind**, each at her whole window (open question 1). The lane's pick leads
+- **One context, a stream for each bound mind**, each at her whole window (open question 1). How many are bound is
+  measured: the serving planner prices the next stream against current device and host capacity
+  (`WholeWindows::that_fit`), and a mind can own more streams than the Core binds at once. The lane's pick leads
   the step; every unbound mind's state stays in her own storage, as she left it.
 - **Who gives up a stream is one rule** (`persona_scheduler/driver/arrival.rs`, `leaver`), whether the mind coming in
   is short of bytes (the pager's hint) or of a stream: the bound mind whose next step is farthest leaves, read from
@@ -247,7 +288,9 @@ an own-time wake, an ambient-line gate) was on that park. The seam that replaces
   resident is one candidate on many streams, one for each activity of hers (2026-12-25): her turn on whichever of
   them is admitted and ended under her, and the horizon names every stream a turn of her hosting continued, her
   slack on the one she is on and no bound on her others, each with its own frames unserved, so the pager keeps the
-  stream she is on warmest and lets her coldest go first (`driver/residents.rs`).
+  stream she is on warmest and lets her coldest go first (`driver/residents.rs`). Not live yet: nothing in
+  production says a mind's hosting (`inference::resident_need`), so the horizon is empty and a turn is aged from its
+  submission at the request's own need. Where she is does not wait for it: her admitted turn says that.
 - **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
   holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
   graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether

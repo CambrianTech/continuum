@@ -7371,6 +7371,7 @@ dependencies = [
  "bindgen",
  "cc",
  "cmake",
+ "continuum-blocks",
  "continuum-frame",
  "parking_lot",
  "sha2",

@@ -38,6 +38,8 @@ pub enum MergeRefusal {
     MergeabilityUnknown { number: u64 },
     #[error("pull request #{number} links card {card}, and its review does not cover the head: {gap}")]
     Review { number: u64, card: Uuid, gap: ReviewGap },
+    #[error("pull request #{number} now targets {base}, and card {card}'s approved link targets {approved}: retarget it back, or relink the card and have it reviewed again")]
+    Retargeted { number: u64, card: Uuid, approved: String, base: String },
     #[error("pull request #{number} could not be checked against the board cards that may link it")]
     BoardsUnread {
         number: u64,
@@ -61,7 +63,7 @@ fn named(pr: &PrAtHead, state: GithubCheckState) -> Vec<String> {
 
 /// Whether `pr`, read at its head, merges now given what the boards say (`review`). Pure: every
 /// fact was read once, from the same view the merge will pin its head to.
-pub fn judge(pr: &PrAtHead, review: LinkedReview) -> Result<(), MergeRefusal> {
+pub fn judge(pr: &PrAtHead, review: &LinkedReview) -> Result<(), MergeRefusal> {
     let number = pr.number;
     if pr.state != GithubPrState::Open {
         return Err(MergeRefusal::NotOpen { number, state: pr.state });
@@ -85,8 +87,12 @@ pub fn judge(pr: &PrAtHead, review: LinkedReview) -> Result<(), MergeRefusal> {
         _ => {}
     }
     match review {
-        LinkedReview::Gap { card, gap } => Err(MergeRefusal::Review { number, card, gap }),
-        LinkedReview::NotLinked | LinkedReview::Passed { .. } => Ok(()),
+        LinkedReview::Gap { card, gap } => Err(MergeRefusal::Review { number, card: *card, gap: gap.clone() }),
+        LinkedReview::Passed(approvals) => match approvals.iter().find(|approval| approval.base.as_str() != pr.base) {
+            Some(approval) => Err(MergeRefusal::Retargeted { number, card: approval.card, approved: approval.base.as_str().to_owned(), base: base() }),
+            None => Ok(()),
+        },
+        LinkedReview::NotLinked => Ok(()),
     }
 }
 
@@ -107,7 +113,11 @@ pub fn refused(cause: MergeRefusal, request: &GithubPrMergeParams) -> CommandErr
     };
     let next = match &cause {
         MergeRefusal::NotOpen { .. } => Ok(NextMoves::None(NoMove::NothingMoreExists)),
-        MergeRefusal::Draft { .. } | MergeRefusal::Review { .. } | MergeRefusal::BoardsUnread { .. } | MergeRefusal::UnnamedRepository { .. } => {
+        MergeRefusal::Draft { .. }
+        | MergeRefusal::Review { .. }
+        | MergeRefusal::Retargeted { .. }
+        | MergeRefusal::BoardsUnread { .. }
+        | MergeRefusal::UnnamedRepository { .. } => {
             Ok(NextMoves::None(NoMove::AwaitsAnother))
         }
         MergeRefusal::ChecksFailing { .. } | MergeRefusal::ChecksPending { .. } => checks(),
@@ -157,11 +167,11 @@ mod tests {
     // PR passes; a PR with no CI at all is judged by the rest.
     #[test]
     fn the_gate_refuses_each_unsafe_merge_and_passes_a_green_one() {
-        assert!(judge(&green(), LinkedReview::NotLinked).is_ok());
-        assert!(judge(&green(), LinkedReview::Passed { card: Uuid::from_u128(1), reviewer: Uuid::from_u128(2) }).is_ok());
-        assert!(judge(&PrAtHead { checks: Vec::new(), ..green() }, LinkedReview::NotLinked).is_ok(), "no CI configured is not a red check");
+        assert!(judge(&green(), &LinkedReview::NotLinked).is_ok());
+        assert!(judge(&green(), &LinkedReview::Passed(Vec::new())).is_ok());
+        assert!(judge(&PrAtHead { checks: Vec::new(), ..green() }, &LinkedReview::NotLinked).is_ok(), "no CI configured is not a red check");
 
-        let refused = |pr: PrAtHead, review: LinkedReview| judge(&pr, review).expect_err("refused");
+        let refused = |pr: PrAtHead, review: LinkedReview| judge(&pr, &review).expect_err("refused");
         assert!(matches!(refused(PrAtHead { state: GithubPrState::Merged, ..green() }, LinkedReview::NotLinked), MergeRefusal::NotOpen { .. }));
         assert!(matches!(refused(PrAtHead { merge_state: MergeState::Draft, ..green() }, LinkedReview::NotLinked), MergeRefusal::Draft { .. }));
         let red = PrAtHead { checks: vec![check("build", GithubCheckState::Passed), check("test", GithubCheckState::Failed), check("lint", GithubCheckState::Pending)], ..green() };

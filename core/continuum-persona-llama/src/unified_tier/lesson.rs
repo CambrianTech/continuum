@@ -47,6 +47,9 @@ impl UnifiedTier<'_, '_> {
         if let Some((other, _)) = learning.next() {
             return Err(refused(other, "a second mind's lesson in one step: one shadow trains per step"));
         }
+        if self.learning.is_some() {
+            return Err(refused(mind, "a walk is open on this context: its shadow stays the one selected until it ends"));
+        }
         if !self.training.as_ref().is_some_and(|selected| Arc::ptr_eq(selected, &learns.shadow)) {
             self.settle()?;
             // the shadow selected before is not, whatever happens next: a refusal below must never leave its name over

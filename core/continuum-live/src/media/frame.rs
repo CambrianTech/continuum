@@ -21,6 +21,9 @@ use super::image_ops::{encode_png, scale_crop, scale_crop_image, CropRect, DestS
 use super::plane_ops;
 use super::frame_block::Lease;
 
+/// A shared full-resolution cache cell. The encoded source may already own its bytes.
+pub type FullImage = Arc<Result<(Arc<Vec<u8>>, String), String>>;
+
 /// The tier a describe reads from — ~480w (the perception buffer's ambient
 /// class): a VL vision tower downsamples to a fixed grid, so full-res input
 /// buys no fidelity, only multi-MB base64 in the request JSON (2026-08-23
@@ -147,14 +150,12 @@ impl MediaFrame {
 
     /// The frame at its own size as encoded image bytes with their mime: the source itself for an encoded
     /// frame (`mime` is the caller's), a PNG made once per frame for a call frame.
-    pub async fn full(&self, compute: &SharedCompute, mime: &str) -> Arc<Result<(Arc<Vec<u8>>, String), String>> {
-        let source = self.source.clone();
-        let mime = mime.to_string();
+    pub async fn full(&self, compute: &SharedCompute, mime: &str) -> FullImage {
         compute
             .get_or_compute(&self.content_hash, FULL_KEY, async move {
-                match source {
-                    Source::Encoded(bytes) => Ok((bytes, mime)),
-                    Source::Planes(lease) => cached(upright(&lease).and_then(|picture| encode_png(&picture)))
+                match &self.source {
+                    Source::Encoded(bytes) => Ok((Arc::clone(bytes), mime.to_owned())),
+                    Source::Planes(lease) => cached(upright(lease).and_then(|picture| encode_png(&picture)))
                         .map(|png| (Arc::new(png), "image/png".to_string())),
                     Source::Released => Err(RELEASED.to_string()),
                 }
@@ -195,17 +196,16 @@ impl MediaFrame {
         // failed hands the describer its source, so a corrupt image fails loudly
         // through the describer's own error; a call frame has no encoded source,
         // and its scaling error is the description's error.
-        let scaled = self.scaled(compute, None, DESCRIBE_TIER).await;
-        let image = match (&*scaled, &self.source) {
-            // scale_crop always encodes PNG, regardless of the source format.
-            (Ok(bytes), _) => Ok((Arc::new(bytes.clone()), "image/png".to_string())),
-            (Err(_), Source::Encoded(bytes)) => Ok((Arc::clone(bytes), mime.to_string())),
-            (Err(why), Source::Planes(_) | Source::Released) => Err(why.clone()),
-        };
         compute
-            .get_or_compute(&self.content_hash, DESCRIBE_KEY, async move {
-                let (source, mime) = image?;
-                describer.describe(&source, &mime).await
+            .get_or_compute(&self.content_hash, DESCRIBE_KEY, async {
+                // Only the initializer needs the thumbnail. Its cache cell
+                // owns the slice across the asynchronous describe call.
+                let scaled = self.scaled(compute, None, DESCRIBE_TIER).await;
+                match (&*scaled, &self.source) {
+                    (Ok(bytes), _) => describer.describe(bytes, "image/png").await,
+                    (Err(_), Source::Encoded(bytes)) => describer.describe(bytes, mime).await,
+                    (Err(why), Source::Planes(_) | Source::Released) => Err(why.clone()),
+                }
             })
             .await
             .unwrap_or_else(|| type_clash(DESCRIBE_KEY)) // unwrap_or: a cell cached as another type is reported as a typed Err
@@ -237,13 +237,12 @@ impl MediaFrame {
         dest: DestSize,
     ) -> Arc<Result<Vec<u8>, String>> {
         let key = derivative_key(crop, dest);
-        let source = self.source.clone();
         compute
             .get_or_compute(&self.content_hash, &key, async move {
-                match source {
-                    Source::Encoded(bytes) => cached(scale_crop(&bytes, crop, dest)),
+                match &self.source {
+                    Source::Encoded(bytes) => cached(scale_crop(bytes, crop, dest)),
                     Source::Planes(lease) => {
-                        cached(upright(&lease).and_then(|picture| scale_crop_image(picture, crop, dest)))
+                        cached(upright(lease).and_then(|picture| scale_crop_image(picture, crop, dest)))
                     }
                     Source::Released => Err(RELEASED.to_string()),
                 }
@@ -283,14 +282,13 @@ impl MediaFrame {
     /// gates the expensive describe (universal, any view). Cheap enough to warm alongside
     /// the thumbnail; the diff itself is inline ([`image_ops::luma_mean_abs_delta`]).
     pub async fn signature(&self, compute: &SharedCompute) -> Arc<Result<Vec<u8>, String>> {
-        let source = self.source.clone();
         compute
             .get_or_compute(&self.content_hash, SIGNATURE_KEY, async move {
                 use super::image_ops::{luma_signature, luma_signature_of, SIGNATURE_SIZE};
-                match source {
-                    Source::Encoded(bytes) => cached(luma_signature(&bytes, SIGNATURE_SIZE)),
+                match &self.source {
+                    Source::Encoded(bytes) => cached(luma_signature(bytes, SIGNATURE_SIZE)),
                     Source::Planes(lease) => cached(
-                        plane_ops::upright_luma(&lease)
+                        plane_ops::upright_luma(lease)
                             .map_err(ImageOpError::from)
                             .and_then(|luma| luma_signature_of(&luma, SIGNATURE_SIZE)),
                     ),
@@ -465,12 +463,14 @@ mod tests {
     /// A describer that counts how many times it actually ran — proves the
     /// description cell computes once and shares. Returns a fixed string keyed on
     /// byte length so different content yields different descriptions.
-    struct CountingDescriber {
+    struct CountingDescriber<'a> {
+        expected: Option<&'a [u8]>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
     }
     #[async_trait]
-    impl FrameDescriber for CountingDescriber {
+    impl FrameDescriber for CountingDescriber<'_> {
         async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
+            if let Some(expected) = self.expected { assert!(std::ptr::eq(source, expected)); }
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(image::guess_format(source).unwrap().to_mime_type(), mime,
                 "description request MIME must identify the bytes actually sent");
@@ -478,6 +478,24 @@ mod tests {
         }
     }
 
+    // what this catches: cloning a thumbnail on a cold description or rebuilding an
+    // evicted thumbnail before checking whether its description is already cached.
+    #[tokio::test]
+    async fn a_cached_description_never_rebuilds_or_copies_its_thumbnail() {
+        let cache = SharedCompute::new();
+        let frame = MediaFrame::from_bytes(png(30, 30));
+        let scaled = frame.scaled(&cache, None, DESCRIBE_TIER).await;
+        let reader = CountingDescriber {
+            calls: Arc::default(),
+            expected: Some(scaled.as_ref().as_deref().expect("test thumbnail")),
+        };
+        let first = frame.description(&cache, &reader, "image/png").await;
+        assert!(first.is_ok());
+        assert!(cache.invalidate(frame.content_hash(), &derivative_key(None, DESCRIBE_TIER)));
+        let second = frame.description(&cache, &reader, "image/png").await;
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(frame.scaled_if_ready(&cache, None, DESCRIBE_TIER).is_none());
+    }
     // what this catches: THE description compute-once property — the describer (a
     // potentially expensive vision call) runs at most ONCE per content hash; every
     // later request returns the SAME cached Arc. This is the "13 personas → one
@@ -488,6 +506,7 @@ mod tests {
         let compute = SharedCompute::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let describer = CountingDescriber {
+            expected: None,
             calls: Arc::clone(&calls),
         };
         // Regression #4592: a JPEG source becomes a PNG derivative. Reusing
@@ -545,6 +564,7 @@ mod tests {
             height: 16,
         };
         let describer = CountingDescriber {
+            expected: None,
             calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
 

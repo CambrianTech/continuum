@@ -145,7 +145,7 @@ mod tests {
                 seq: CaptureSeq(11),
             },
             captured_at: CaptureTime(17),
-            size: (NonZeroU32::new(32).unwrap(), NonZeroU32::new(24).unwrap()),
+            size: (NonZeroU32::new(32).expect("valid CUDA descriptor fixture"), NonZeroU32::new(24).expect("valid CUDA descriptor fixture")),
             rotation: Rotation::R0,
             device: Device(3),
             pixels,
@@ -181,7 +181,7 @@ mod tests {
                 sys::ggml_cuda_frame_layout_GGML_CUDA_FRAME_I420,
             ),
         ] {
-            let device = validate(surface(pixels), planes).unwrap();
+            let device = validate(surface(pixels), planes).expect("valid CUDA descriptor fixture");
             let v = fit_view(surface(pixels), device, planes, None);
             assert_eq!((v.layout, v.device, v.planes), (layout, 3, planes));
             assert_eq!((v.width, v.height), (32, 24));

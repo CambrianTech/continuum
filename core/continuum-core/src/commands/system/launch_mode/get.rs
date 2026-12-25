@@ -27,6 +27,7 @@ crate::action_command! {
     pub struct SystemLaunchModeGet;
     name: "system/launch-mode/get",
     access: AiSafe,
+    effect: Observes,
     params: crate::commands::system::SystemQuery,
     output: LaunchModeGetResult,
     run(_this, _ctx, _p) => {

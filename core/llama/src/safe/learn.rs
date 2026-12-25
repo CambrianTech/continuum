@@ -138,6 +138,10 @@ pub enum Finished {
     /// Not confirmed restored: the context is quarantined and keeps the admission (its bytes
     /// retained) until [`Learner::recover`] proves the optimizer and workspace released.
     Failed { refusal: LearnRefusal, seq: i32 },
+    /// Ended while her mind was saved out ([`LearnRun::finish`]): it applied nothing and restored nothing, and
+    /// the context's optimizer is free for its next reply. Her owner empties what she holds past her served prefix.
+    /// `uncertain` as for [`Finished::Uncertain`]: a graph was mid-update, so her shadow is not to be kept.
+    Away { admission: Box<dyn ReplyAdmission>, uncertain: bool },
 }
 
 /// What a verified recovery hands back.
@@ -346,7 +350,7 @@ impl<'c, 'm> Learner<'c, 'm> {
     }
 
     /// Select her shadow under this reply's admission and begin the reply.
-    pub fn begin<'l>(&'l mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun<'l, 'c, 'm>, Refused> {
+    pub fn begin(&mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun, Refused> {
         if let Some(refusal) = self.quarantine().or(self.accounting()) {
             return Err(Refused { refusal: refusal.clone(), admission });
         }
@@ -412,7 +416,7 @@ impl<'c, 'm> Learner<'c, 'm> {
             let refusal = self.refusal("learn_begin");
             return Err(Refused { refusal, admission: self.reclaim() });
         }
-        Ok(LearnRun { learner: self, result, seq: reply.seq, shadow: key, steps_before, state: RunState::Running, _buffers: (tokens, labels, restore) })
+        Ok(LearnRun { result, seq: reply.seq, shadow: key, steps_before, state: RunState::Running, _buffers: (tokens, labels, restore) })
     }
 
     /// Take the reply's admission back out of the holder (native state unchanged by the reply):
@@ -440,10 +444,12 @@ impl<'c, 'm> Learner<'c, 'm> {
     }
 }
 
-/// One reply in progress. Holds the context until it finishes.
-#[must_use = "a run is finished explicitly: dropping it drains, and an unconfirmed restoration quarantines the context"]
-pub struct LearnRun<'l, 'c, 'm> {
-    learner: &'l mut Learner<'c, 'm>,
+/// One reply in progress. It holds no borrow of the context, only its own buffers, and is lent the context for each
+/// step (as [`walk::Walking`] is): between two steps the context serves every other sequence, and her own may be
+/// parked and bound back (the fork's `WALK_LIVE_PARK`: the same update). While it lives the context's optimizer is the
+/// reply's, and its owner ends it with [`LearnRun::finish`] on the context it began on.
+#[must_use = "a run holds the context's optimizer and its reply's admission until its owner finishes it"]
+pub struct LearnRun {
     result: NonNull<sys::ggml_opt_result>,
     seq: i32,
     /// Her shadow, and its native step count when the reply began.
@@ -454,90 +460,109 @@ pub struct LearnRun<'l, 'c, 'm> {
     _buffers: (Vec<i32>, Vec<i32>, Vec<i32>),
 }
 
-impl LearnRun<'_, '_, '_> {
+impl LearnRun {
+    /// Her mind is bound to `seq` now: the sequence an uncertain end quarantines. The native reply follows her through
+    /// every save and bind by itself; this is only its name here.
+    pub fn bound_to(&mut self, seq: i32) {
+        self.seq = seq;
+    }
+
     /// Learn the reply through the exact walk in tiles of `rows` (the fork's `llama_opt_learn_tile`): each tile's
     /// forward, then the reverses last to first with gradients carried into the earlier tiles, one optimizer update,
     /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
     /// the first step.
-    pub fn tile(&mut self, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
-        if unsafe { sys::llama_opt_learn_tile(self.learner.ctx.as_ptr(), rows.get()) } {
+    pub fn tile(&mut self, learner: &mut Learner<'_, '_>, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
+        if unsafe { sys::llama_opt_learn_tile(learner.ctx.as_ptr(), rows.get()) } {
             Ok(())
         } else {
-            Err(self.learner.refusal("learn_tile"))
+            Err(learner.refusal("learn_tile"))
         }
     }
 
     /// One chunk: a gradient chunk or the stable restoration. After the run ended, its end again:
     /// native code is never stepped past a terminal status.
-    pub fn step(&mut self) -> Result<Progress, LearnRefusal> {
+    pub fn step(&mut self, learner: &mut Learner<'_, '_>) -> Result<Progress, LearnRefusal> {
         if let Some(ended) = self.state.ended() {
             return ended;
         }
-        let status = unsafe { sys::llama_opt_learn_step(self.learner.ctx.as_ptr()) };
-        self.reconciled();
-        self.observe(status, "learn_step")
+        let status = unsafe { sys::llama_opt_learn_step(learner.ctx.as_ptr()) };
+        self.reconciled(learner);
+        self.observe(learner, status, "learn_step")
     }
 
     /// After a native step: its graph build may have asked for optimizer buffers, so native code says
     /// what survived. If accounting is no longer trusted, no further gradient runs: the reply drains
     /// and only restores, and it can no longer finish as Learned.
-    fn reconciled(&mut self) {
-        self.learner.reconcile();
-        if self.learner.accounting().is_some() {
-            self.drain();
+    fn reconciled(&mut self, learner: &mut Learner<'_, '_>) {
+        learner.reconcile();
+        if learner.accounting().is_some() {
+            self.drain(learner);
         }
     }
 
     /// Stop admitting gradient chunks; later steps only restore the served tail. Steps already
-    /// committed stay committed. Call between steps; a repeat is harmless.
-    pub fn drain(&mut self) {
-        unsafe { sys::llama_opt_learn_drain(self.learner.ctx.as_ptr()) };
+    /// committed stay committed. A repeat is harmless. While her mind is saved out native code ends the
+    /// reply at the drain (the fork's `llama-context-learn-park.cpp`), so native code is asked whether it
+    /// survived: a run is never left Running over a reply that is gone.
+    pub fn drain(&mut self, learner: &mut Learner<'_, '_>) {
+        let ctx = learner.ctx.as_ptr();
+        unsafe { sys::llama_opt_learn_drain(ctx) };
+        if self.state.is_running() && !unsafe { sys::llama_opt_learn_open(ctx) } {
+            self.state = RunState::Away; // the native reply is gone: the result is this run's to free
+        }
     }
 
-    /// Run to the end: drain, then step until the restoration is confirmed or refused. A confirmed
-    /// restoration hands the admission back; anything else quarantines the context. Consuming `self`
-    /// makes a second finish unrepresentable.
-    pub fn finish(mut self) -> Finished {
-        match self.run_out() {
+    /// End it wherever its mind is: drain, then step until the restoration is confirmed or refused. A
+    /// confirmed restoration hands the admission back; an unconfirmed one quarantines the context. Saved
+    /// out, it ended at the drain ([`Finished::Away`]): there is no sequence to restore, so nothing is.
+    /// Consuming `self` makes a second finish unrepresentable.
+    pub fn finish(mut self, learner: &mut Learner<'_, '_>) -> Finished {
+        if self.state.is_running() {
+            self.drain(learner);
+        }
+        if matches!(self.state, RunState::Away) {
+            learner.reconcile();
+            let quarantined = unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
+            return Finished::Away { uncertain: quarantined || learner.accounting().is_some(), admission: learner.reclaim() };
+        }
+        match self.run_out(learner) {
             Ok(()) => {
-                let ctx = self.learner.ctx.as_ptr();
+                let ctx = learner.ctx.as_ptr();
                 let after = unsafe { sys::llama_opt_shadow_steps(ctx, self.shadow.0.as_ptr()) };
                 // Her shadow's effects are uncertain if native code says so, or if what it owns no
                 // longer matches what was admitted: either way the reply is never reported Learned.
                 let quarantined = unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
-                let uncertain = quarantined || self.learner.accounting().is_some();
+                let uncertain = quarantined || learner.accounting().is_some();
                 let committed = committed_steps(self.steps_before, after);
                 let loss = self.loss();
-                restored(self.learner.reclaim(), committed, uncertain, loss)
+                restored(learner.reclaim(), committed, uncertain, loss)
             }
             Err(refusal) => {
-                self.learner.quarantine_after(&refusal, self.seq);
+                learner.quarantine_after(&refusal, self.seq);
                 Finished::Failed { refusal, seq: self.seq }
             }
         }
     }
 
-    fn run_out(&mut self) -> Result<(), LearnRefusal> {
-        if self.state.is_running() {
-            self.drain();
-        }
+    fn run_out(&mut self, learner: &mut Learner<'_, '_>) -> Result<(), LearnRefusal> {
         loop {
-            match self.step()? {
+            match self.step(learner)? {
                 Progress::Done => return Ok(()),
                 Progress::More => {}
             }
         }
     }
 
-    fn observe(&mut self, status: sys::llama_opt_learn_status, step: &'static str) -> Result<Progress, LearnRefusal> {
+    fn observe(&mut self, learner: &mut Learner<'_, '_>, status: sys::llama_opt_learn_status, step: &'static str) -> Result<Progress, LearnRefusal> {
         let native = if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_MORE {
             Status::More
         } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_DONE {
             Status::Done
+        } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_AWAY {
+            Status::Away
         } else {
             Status::Failed
         };
-        let learner = &mut *self.learner;
         self.state.observe(native, || learner.refusal(step))
     }
 
@@ -548,17 +573,12 @@ impl LearnRun<'_, '_, '_> {
     }
 }
 
-impl Drop for LearnRun<'_, '_, '_> {
+impl Drop for LearnRun {
     fn drop(&mut self) {
-        // finish() already reclaimed or quarantined; an unfinished run is run out here.
-        let unfinished = self.learner.ctx.learn_callbacks.as_ref().is_some_and(|holder| holder.admission.is_some());
-        if unfinished {
-            match self.run_out() {
-                Ok(()) => drop(self.learner.reclaim()),
-                Err(refusal) => self.learner.quarantine_after(&refusal, self.seq),
-            }
+        // native code reads the result until the reply ends; an unended run's result outlives it rather than dangle
+        if !self.state.is_running() {
+            unsafe { sys::ggml_opt_result_free(self.result.as_ptr()) };
         }
-        unsafe { sys::ggml_opt_result_free(self.result.as_ptr()) };
     }
 }
 
@@ -568,6 +588,8 @@ enum Status {
     More,
     Done,
     Failed,
+    /// Her mind is saved out: nothing ran and the reply is still open.
+    Away,
 }
 
 /// A run's state. A failure is terminal and kept apart from a confirmed restoration, so neither a
@@ -577,6 +599,8 @@ enum RunState {
     Running,
     Restored,
     Failed(LearnRefusal),
+    /// Ended while her mind was saved out.
+    Away,
 }
 
 impl RunState {
@@ -590,6 +614,7 @@ impl RunState {
             Self::Running => None,
             Self::Restored => Some(Ok(Progress::Done)),
             Self::Failed(refusal) => Some(Err(refusal.clone())),
+            Self::Away => Some(Err(LearnRefusal { step: "learn_step", message: "the reply ended while its mind was saved out".into() })),
         }
     }
 
@@ -605,6 +630,8 @@ impl RunState {
                 *self = Self::Failed(refusal.clone());
                 Err(refusal)
             }
+            // refused, and still running: the reply is open for her return
+            Status::Away => Err(refusal()),
         }
     }
 }

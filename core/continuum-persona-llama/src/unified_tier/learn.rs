@@ -1,18 +1,20 @@
 //! The tier's learning in place (IN-PROCESS-LEARNING.md, L2): the bound mind learns a reply into a
-//! shadow on her own stream, through the llama crate's [`Learner`]. Between chunks it asks the caller
-//! whether to go on; a no drains the reply, which restores her served tail and keeps what committed.
+//! shadow on her own stream, through the llama crate's [`Learner`]. A reply is begun, then worked a unit at a
+//! time: between two units it stays open on the tier, which serves every other mind, and she may be moved out and
+//! bound back. A drain makes its remaining units only restore her served tail and keeps what committed.
 //!
 //! Native code trains (and measures) only a shadow attached at a non-zero scale (`opt_untrainable`).
 //! Attaching and detaching are the caller's: it holds the shadow until a detach is confirmed, so the
 //! context never references a freed adapter (Codex on L2). The shadow is attached alone: it learns
 //! against the base weights, never another mind's genes left applied.
 
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{Execute, Learns, Native, TierRefusal};
-use llama::{Demoted, Finished, Label, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
+use continuum_persona_engine::residency::{Execute, Learns, LessonRows, Native, Price, TierRefusal, Unit};
+use llama::{Demoted, Finished, Label, LearnRun, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
 
 use super::{refused, UnifiedTier, TIER};
 
@@ -28,7 +30,7 @@ pub struct LearnReply {
     pub labels: Vec<Label>,
     pub restore: Vec<i32>,
     /// The rows one tile of the reply learns at once: its workspace is one tile's (`LearnRun::tile`).
-    pub tile: std::num::NonZeroU32,
+    pub tile: NonZeroU32,
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
@@ -62,19 +64,13 @@ impl Learns for UnifiedTier<'_, '_> {
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
-    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
+    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, tile: NonZeroU32) -> Result<Price<MemoryRow>, TierRefusal> {
         self.settle()?;
-        // the walk's tile is one ubatch (the fork's opt_tiles_past_ubatch), or the reply when it is shorter
-        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
-        let mut learner = Learner::new(self.ctx);
-        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
-        Ok((measured.optimizer, measured.workspace))
-    }
-
-    fn measure_in_place(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
-        self.settle()?;
-        let measured = Learner::new(self.ctx).in_place_cost(shadow, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her in-place step", refusal))?;
-        Ok((measured.optimizer, measured.workspace))
+        // a unit of the walk is one step of the context, so its tile is one ubatch at most
+        let step = NonZeroU32::new(self.ctx.n_ubatch()).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
+        let tile = tile.min(step).min(rows.reply());
+        let measured = Learner::new(self.ctx).cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
+        Ok(Price { tile, optimizer: measured.optimizer, workspace: measured.workspace })
     }
 
     fn committed(&mut self, mind: MindId, shadow: &Shadow) -> Result<u64, TierRefusal> {
@@ -105,8 +101,11 @@ impl Learns for UnifiedTier<'_, '_> {
         Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
 
-    fn learn(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> Result<Finished, (TierRefusal, Box<dyn ReplyAdmission>)> {
+    fn learn_begin(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>) -> Result<(), (TierRefusal, Box<dyn ReplyAdmission>)> {
         let mind = reply.mind;
+        if self.learning.is_some() {
+            return Err((refused(mind, "a reply is already open on this context"), admission));
+        }
         let Some(stream) = self.stream_of(mind) else {
             return Err((refused(mind, "not bound"), admission));
         };
@@ -117,21 +116,53 @@ impl Learns for UnifiedTier<'_, '_> {
         let mut learner = Learner::new(self.ctx);
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
-        if let Err(untiled) = run.tile(reply.tile) {
+        if let Err(untiled) = run.tile(&mut learner, reply.tile) {
             continuum_base::probe!(class = "learning.reply.untiled", mind = ?mind, tile = reply.tile.get(), refusal = %untiled,
                 "native code refused the reply's tiles: it drains and restores, nothing learned");
-            run.drain();
+            run.drain(&mut learner);
         }
-        loop {
-            if !go_on() {
-                run.drain();
-            }
-            match run.step() {
-                Ok(Progress::More) => {}
-                // Done, or a refusal: finish says which, and quarantines an unconfirmed restoration.
-                Ok(Progress::Done) | Err(_) => break,
-            }
-        }
-        Ok(run.finish())
+        self.learning = Some(Open { mind, run });
+        Ok(())
     }
+
+    fn learn_unit(&mut self, mind: MindId) -> Result<Unit<Finished>, TierRefusal> {
+        if self.learning.as_ref().map(|open| open.mind) != Some(mind) {
+            return Err(refused(mind, "no reply of hers is open on this context"));
+        }
+        let Some(stream) = self.stream_of(mind) else {
+            return Err(refused(mind, "not bound"));
+        };
+        self.settle()?;
+        let Some(mut open) = self.learning.take() else {
+            return Err(refused(mind, "no reply of hers is open on this context"));
+        };
+        // Parked between two units she may be bound back to any stream; the fork's reply followed her there at her
+        // bind (llama-context-learn-park.cpp), and the run names it for whatever its end leaves uncertain.
+        open.run.bound_to(stream.seq());
+        let mut learner = Learner::new(self.ctx);
+        match open.run.step(&mut learner) {
+            Ok(Progress::More) => {
+                let (decoded, trained) = learner.last_unit();
+                self.learning = Some(open);
+                Ok(Unit::More { decoded, trained })
+            }
+            // Done, or a refusal: finish says which, and quarantines an unconfirmed restoration.
+            Ok(Progress::Done) | Err(_) => Ok(Unit::Finished(open.run.finish(&mut learner))),
+        }
+    }
+
+    fn learn_cancel(&mut self) -> Option<Finished> {
+        let open = self.learning.take()?;
+        Some(open.run.finish(&mut Learner::new(self.ctx)))
+    }
+
+    fn learning(&self) -> Option<MindId> {
+        self.learning.as_ref().map(|open| open.mind)
+    }
+}
+
+/// A reply open on the tier's context between two of its units: whose it is, and its run, lent the context per unit.
+pub(super) struct Open {
+    mind: MindId,
+    run: LearnRun,
 }

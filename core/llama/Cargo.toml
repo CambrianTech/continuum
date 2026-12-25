@@ -11,6 +11,7 @@ name = "bench"
 path = "src/bin/bench.rs"
 
 [dependencies]
+continuum-blocks = { workspace = true }
 continuum-frame = { workspace = true }
 thiserror.workspace = true
 parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")

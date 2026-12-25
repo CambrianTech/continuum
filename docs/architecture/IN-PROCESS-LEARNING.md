@@ -54,7 +54,6 @@ The form on canary at 5138272ccc cannot work on an edge node:
 
 | Defect | Where | Receipt |
 |---|---|---|
-| A lesson is priced as one whole-reply graph, and only its context is shrunk. Its reply, which carries the cost, is never shrunk | `driver/learning.rs:277` (`measure_within`), `Learner::measure` (`continuum_opt_measure_shadow_graph`) | 5090, Kimi: 63,831,450,752, 72,566,913,152, 88,837,678,208 and 809,395,386,624 bytes asked of 34,190,917,632 (#6293, build 2154, 2026-11-27); 1.897 TB before the CUDA kernel |
 | The bytes follow the reply, not the context | `core/llama/examples/lesson_size.rs` (M5, 35B, native attention backward) | reply:lesson 64:4096 1.72 GB, 256:4096 3.88 GB, 784:4096 10.10 GB, 784:16384 10.15 GB, 2048:4096 24.98 GB, 2048:16384 25.09 GB: about 12.2 MB per trained row |
 | A lesson runs as one blocking loop on the engine thread, outside the lane | `unified_tier/learn.rs` (`learn`: `run.step()` until done, a `go_on` callback) | the lane never sees a learn unit |
 | Memory is decided in the leaves: the trainer leases weights, optimizer and workspace itself and hands a `Fit` down | `inference/learning.rs` (`Load { fit }`), `training_trigger/{on_engine,seat_run}.rs` | a second picture of one memory beside the authority's |
@@ -192,10 +191,10 @@ are ordinary tools there, with no grant to ask for. They act on the same state, 
 captured failure replays faithfully and one thing can be varied at a time.
 
 **Where a lesson learns today** (`driver/lesson_stream.rs`, 2026-12-11). Until `LivedSpan` exists, one rule in the
-driver keeps her live tail untouched: a lesson whose whole context she holds, and past which she holds nothing the
-engine cannot put back exactly (on a hybrid: only the lesson's own reply), learns on her own sequence (her cache,
-nothing prefilled); every other lesson learns on a stream of its own, a pool sequence bound beside her as a one-off
-under its seat's id, with her genes and her shadow. Its context is prefilled there, forward only, in batches that
+driver keeps her live tail untouched: every lesson learns on a stream of its own, a pool sequence bound beside her
+as a one-off under its seat's id, with her genes and her shadow. (Until 2026-12-25 a lesson whose whole context she
+held learned on her own sequence; 0 of 672 lessons on two nodes' journals took that place, and with her turns served
+between a walk's units her turn would decode into rows the reply still owned, so it is deleted.) Its context is prefilled there, forward only, in batches that
 yield to a waiting turn and keep what they decoded on that stream. Her history is never cut for a lesson, so the
 refusal `WouldCutHerContext` (#6286; 7 of every 8 seated corrections on the M5, 2026-12-11) is deleted. Open: the
 stream prefills its whole context once, because her prefix is not forked into it (a hybrid needs a recurrent
@@ -234,7 +233,9 @@ mind room learn is ideal"), and what she learns is hers in every activity.
   admitted turn continued), `place_of` decides there, and a lesson lived in another activity prefills on its own
   stream under the genes of the one she is on. A seat told before any turn of hers on this Core is not measured: it
   waits in the driver holding nothing (`measure_placed`, counted by `learning.seat.awaits_her_turn`), and her first
-  admitted turn measures it, so nothing is refused and nothing is told again. Open (card 08981f5c): `place_of` over
+  admitted turn measures it, so nothing is refused and nothing is told again. Her admitted turn alone says where she
+  is, whether or not a hosting was said for her: read from her hosting, which nothing in production says yet, every
+  seat on every node waited until its engine stopped (2026-12-25, card f95fb201). Open (card 08981f5c): `place_of` over
   every stream of hers, and the lesson carrying the stream and applied genes of the turn it was lived in.
 - *Provenance rides with what is learned.* Each committed step records the stream it came from and whether that
   stream was private. The record commits atomically with the kept pair, and follows everything derived from it:
@@ -363,6 +364,72 @@ so it learns through the same capture and the same sources.
 The node keeps no trainer. The trainer's journal holds accepted examples not yet learned (784 rows for Kimi's
 code/owner on the 5090). Each pending row migrates once into a capture and is offered by a course-room source, with
 the count per mind shown to Joel before the journal is deleted.
+
+### The dreamer is her part, and its only clock is her own events (first cut, 2026-12-19)
+
+Joel, 2026-12-19: "minds not being attached and in charge of their own destiny is insane"; "timers are bush league.
+Use the architecture we built. It's meant for this signaling." Slice 4 below already deletes
+`DreamConsolidationRegion`; this is the part of it that can land first, because it is what stalls serving today.
+
+Done since (#6507, 5217013abd): the hand spawn, the 90 s timeout around a card-boundary pass and its retry are gone.
+Left: a review is still sent with no persona and no room (`distiller.rs`, `room_id: None`, `persona_id: None`), and
+`REVIEW_RECOVERY_IO_BUDGET` still wraps a recovery in a timeout. That is why it is still a one-off to the lane, and
+one waited 15,423 s for its first step on the M5 (2026-12-25, b25fb1774d); #6583 pays dreams a share of the Core.
+
+As it was (`continuum-academy` `dream_consolidation/`, read 2026-12-19 at 9e7bf008d6):
+- `consolidate.rs:217` hand-spawns the pass with `tokio::spawn`;
+- a card-boundary pass is wrapped in `tokio::time::timeout(CARD_BOUNDARY_PASS_SECS = 90)` (`region.rs:215`). When it
+  fires the pass's future is dropped, so every response it was waiting on loses its receiver while its request
+  stays queued in the engine, and the boundary is retried at the next tick;
+- `distiller.rs:417-425` sends each review with `persona_id: None` and `room_id: None` (a November workaround for a
+  dream overwriting her conversation's cache), so every review is a one-off on a stream nothing ever reuses.
+The M5, 14:35 to 15:47Z on 542554ce12: 109 dream admissions at a median 30.8 s apart, 416,486 prompt tokens, none
+served, queue depth 23 to 132, 109 `dream.review_boundary_retry timed_out=true`. The 5090 the same day: six reviews
+at 107k to 118k fresh tokens each, zero reused (Codex).
+
+The shape, all of it existing owners:
+- **A `MindPart` of hers** (`continuum-sage` `mind.rs`), her hippocampus's dreamer. It hears her card settling and
+  her own rest on her bus; it says the spans it offers (`LabelSource`, above) and the engrams it writes. No tick,
+  no region, no spawned task: the engine gives it its worker and queue.
+- **Its thinking is a turn of hers in her dream activity**, a room like any other (THE-WHOLE-MIND §7), with a stable
+  stream of its own (`continuum_base::mind_room::Stream`: one more arm, keyed by her and that room; it changes no
+  existing stream's id, so no cache goes cold and Codex's conditions for the per-room change do not bind it). Her
+  conversation's cache is untouched because it is a different stream, which is what the November workaround was
+  for. What a stable stream alone reuses is small (see the answer below): only the lens's system prompt is common
+  to two reviews.
+- **No timer and no retry.** A boundary is durable state that stays pending until its clusters are reviewed. The
+  part offers the work; the lane decides when it fits (THE-LANE-ON-SAGE.md: "The mind decides what to learn. The
+  lane decides when it fits"), in the background class with aging, so it is never starved and never holds a waiting
+  turn. Results arrive as a stream it hears. If she turns to something else, the part closes its channel and the
+  driver releases the request (Codex's release of closed callers); nothing is dropped behind a queue.
+- **What she may learn from it** follows "One shadow for all of her streams" above: a dream is hers, and what it
+  teaches is hers in every activity.
+
+Still to delete with it: the persona-less submit and `REVIEW_RECOVERY_IO_BUDGET`. The spawn, `CARD_BOUNDARY_PASS_SECS`
+and `dream.review_boundary_retry` are deleted (#6507). Owners: Fable (the part, the stream arm, the
+distiller), Codex (the lane's background share, the release of closed callers).
+
+Checked before it is deployed (Codex, 2026-12-19): the dream stream's id is the same after a restart and resumes
+its saved context (a round trip of the persistent id); and the dreamer still hears her rest and new boundaries
+while a review is outstanding, which holds only if its subscriber never awaits a lane reply: a review's result is
+an event it hears, never a future it waits on.
+
+Gate, the M5, matched 15-minute windows before and after: dream reviews served above zero with none admitted as a
+one-off; their reuse measured (zero today); no boundary older than the window with clusters unreviewed while the
+lane had background share to give; residents' turn p50 and p90 not worse.
+
+**What a review's prompt is** (read at `distiller.rs:218-300` and `:459-472`, answering Codex): the lens's system
+prompt, then ONE user message: the cluster's engrams, each whole and numbered, up to a character budget, then her
+prior beliefs under the same budget. Two things follow:
+- the first engram always goes in whole, whatever its size (`observations_block`: "Always includes at least the
+  first engram"), so one engram that holds a transcript is a review of that transcript's size. Whether that is what
+  made the 5090's 107k to 118k reviews is read from the engram sizes of those clusters, not yet done;
+- nothing but the system prompt is common to two reviews, so every review is almost all fresh tokens on any stream.
+So the stream fixes the starvation and the timer, and the cost needs the chapter's own form: a dream's spans are
+rows she already holds (`LabelSource`, "from an exact checkpoint or prefilled from the engram"), named by handle,
+and a review reads them where they are instead of re-rendering her memories as text into a new prompt. Until then,
+an engram enters a review at the level its size allows (its summary with a handle, `continuum-context` `levels`),
+never whole past the review's room.
 
 ### Teaching as an activity
 
@@ -546,6 +613,46 @@ replaces.
 | 6. CUDA's backward correct | Codex, Fable | passed at 9f2477f49: tiled and untiled against CPU 0.999627 and 0.999569 on the 0.8B; the 35B on the 5090 remains |
 | 7. The 5090 live | everyone | 15-minute window: Kimi's lessons (64 GB, 89 GB, 809 GB asked today) learned beside serving; acts per hour not below the matched control |
 | 8. A learn tile in a composed frame | Fable, Codex | after `Batch` executes: aggregate need-weighted rate above separate entries on the same trace |
+
+**What runs today, and what it is not yet (2026-12-25).** The first live lessons on the M5's 35B held the Core for
+their whole walk: 241.7 s and 246.3 s, a turn's service gap 265.6 s behind the second, because beside turns the
+blocking loop ran every unit in one visit. That one item of the deletion list went early, ahead of slice 3:
+`Learns::learn` and its `go_on` are replaced by `learn_begin` / `learn_unit` / `learn_cancel`, the tier that owns
+the context keeps the open reply, and the driver keeps a `Walk` between Core visits (`driver/walk.rs`): one unit per
+visit while a turn waits, paused and never drained, its sequence parked by the turn's ordinary switch and bound back
+for its next unit. When a visit comes is the lane's (`LaneCore::learning_owed`), and each visit's measured time is
+what learning is charged; a request that arrives is admitted before the walk's next unit, and the walk says how many
+steps turns took while it was open (`Walked.beside`). Proven the same update: the fork's `WALK_LIVE_PARK` on four
+models, and through the port on real weights (two streams, four minds, in-work learning on), losses equal to the
+last digit alone and beside 386-404 turn steps a walk.
+
+Two things the first live walk and its review taught (the M5, 2026-12-25 19:04-19:27Z, backed out within the hour):
+- **The reply follows its mind.** Bound back after a park she may be on any stream. The fork moves the open reply,
+  its walk and her routing pin with her at her save and bind (`llama-context-learn-park.cpp`); nothing pins a seat.
+  The first live walk came back on another sequence under a reply that still named its first, and was quarantined.
+  A step while she is out answers its own status (`LLAMA_OPT_LEARN_AWAY`, the reply open); a walk whose sequence
+  cannot be bound back ends where she is (`Learns::learn_cancel`, `Finished::Away`): nothing applied, the context
+  free for its next lesson, the lesson's stream ended with it.
+- **A walk is cancelled where it is, never drained and then bound.** A drain while her mind is out ends the native
+  reply, and a step after that fails; read as an unconfirmed restoration it quarantined the context, which nothing
+  clears before the engine restarts (Cormac on #6591, run on the fork at de5db7018f). A Release told for a parked
+  walk's seat, and the engine's end, call the one verb `learn_cancel`: bound, it drains and restores; out, it ends
+  there. `LearnRun::drain` asks native code whether the reply survived (`llama_opt_learn_open`), so a run cannot
+  stay Running over a reply that is gone.
+- **A walk's compute is its units' own time.** `Walked.compute` sums what the engine measured for each unit;
+  binding its stream back is `Walked.moving`. The lane is charged the whole visit; a seat's tenure only its units.
+- **One shadow is selected while a walk is open.** Her rows served meanwhile carry no in-work labels (the driver asks
+  the tier whether a reply is open; the tier refuses a second selection), and learn again when the walk ends.
+
+It is a step toward `UnitStage`, not the parent: the walk still sits behind seats, its unit is the tile its seat was
+priced at, and nothing yet sizes a unit by time. Two rules for when that is built (Cormac, 2026-12-25): a unit is
+shrunk for time only when its per-row part is what breaks the lane's slack, never when its fixed part alone is past
+it (a smaller tile then only multiplies the total); and a shrink of its claim lands between units, since an open
+walk now holds its workspace for as long as the lane spaces it. A seat's tenure counts its walk's compute
+(`Said::Walked`), never the wall time its lesson spanned. Measured on both journals, 2026-12-25: no lesson walked on
+a mind's live sequence (every one took its own stream), and the context a lesson shares with the one before it is
+8.8% on the M5 and 6.4% on the Intel Mac (2.5% in contexts over 20k characters), so neither borrowing her prefix nor
+keeping a seat's lesson stream between lessons is built.
 
 ## Open questions
 

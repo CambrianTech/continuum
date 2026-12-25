@@ -11,6 +11,7 @@ crate::action_command! {
     pub struct DatasetInfo { service: Arc<DatasetService> }
     name: "dataset/info",
     access: AiSafe,
+    effect: Observes,
     params: DatasetInfoParams,
     output: DatasetManifest,
     run(this, _ctx, p) => {

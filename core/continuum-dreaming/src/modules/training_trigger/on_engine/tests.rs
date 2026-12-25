@@ -30,7 +30,7 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
 
 mod whole_loop {
     use super::*;
-    use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, SeatState, StepOutcome, Unavailable};
+    use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, StepOutcome, TileLine, Unavailable};
     use std::num::{NonZeroU32, NonZeroU64};
 
     /// An engine that keeps every command it is told, in order, and takes it.
@@ -116,7 +116,7 @@ mod whole_loop {
         let say = |state_: SeatState| Said::Seat { seat, state: state_ };
         state.on_said(&port, say(SeatState::Measured { weights: rows(MemoryRole::Weights) })).await;
         assert_eq!(kept.kinds().last(), Some(&"load"), "its weights leased, it loads");
-        state.on_said(&port, say(SeatState::Loaded { optimizer: rows(MemoryRole::OptimizerStatic), workspace: rows(MemoryRole::SharedComputeGrowth), reply_rows: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511), reply: NonZeroU32::MIN.saturating_add(511) })).await;
+        state.on_said(&port, say(SeatState::Loaded { price: Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: rows(MemoryRole::OptimizerStatic), workspace: rows(MemoryRole::SharedComputeGrowth) }, workspace: TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN.saturating_add(511), 1 << 20)), lesson_rows: NonZeroU32::MIN.saturating_add(511) })).await;
         assert_eq!(kept.kinds().last(), Some(&"seat"), "its optimizer and workspace leased, it seats");
         state.on_said(&port, say(SeatState::Seated { optimizer: OptimizerStart::Cold })).await;
         for lesson in 0..2 {
@@ -139,7 +139,7 @@ mod whole_loop {
 
 mod held_off {
     use super::*;
-    use crate::inference::learning::{Learning, MemoryRole, MemoryRow, SeatState, Unavailable};
+    use crate::inference::learning::{Learning, MemoryRole, MemoryRow, Price, SeatState, TileLine, Unavailable};
     use crate::inference::serving_lifecycle::Admission;
 
     #[derive(Default)]
@@ -288,7 +288,7 @@ mod held_off {
             matches!(kept.0.lock().last(), Some(Learning::Load { fit, .. }) if fit.vram == (1 << 30) - (300 << 20)),
             "its weights fit: it loads, told the room beside them"
         );
-        let loaded = SeatState::Loaded { optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN, reply: NonZeroU32::MIN };
+        let loaded = SeatState::Loaded { price: Price { tile: NonZeroU32::MIN, optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20) }, workspace: TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN, 0)), lesson_rows: NonZeroU32::MIN };
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
         assert!(matches!(kept.0.lock().last(), Some(Learning::Seat(_))), "201 MiB past 124 MiB free at one row: she seats, never released to wait");
     }
@@ -345,7 +345,7 @@ mod held_off {
         state.seat_bucket(&port, &keys[0]).await.expect("test: her bucket seats");
         let seat = kept.measured();
         state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights: vram(MemoryRole::Weights, 300 << 20) } }).await;
-        let loaded = SeatState::Loaded { optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20), reply_rows: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511), reply: NonZeroU32::MIN.saturating_add(511) };
+        let loaded = SeatState::Loaded { price: Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20) }, workspace: TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN.saturating_add(511), 1 << 20)), lesson_rows: NonZeroU32::MIN.saturating_add(511) };
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
         // her optimizer and workspace are leased: Kimi's ask does not fit beside them, and she waits
         refused(&state, &keys[1], &kept, kimi).await;
@@ -457,5 +457,33 @@ mod held_off {
         assert_eq!(kept.told(), told, "nothing left to learn: nothing is measured");
         assert!(!state.seated_on_engine(&key));
         assert_eq!(free_vram(&state), Some(1 << 30), "the granted reserve went back: the whole 1 GiB is free");
+    }
+
+    // what this catches (card 347f2b07, read on #6574 fdbd0f2e71): a bucket granted its whole-seat ask and seated again
+    // for a mind with no turn on this Core yet. Her Measure waits on her, and the grant stayed pinned in her reserve,
+    // used by nobody, for as long as she rested. It goes back when the engine says she is waited for; the seat stays,
+    // and her Measured leases as a first seating does.
+    #[tokio::test]
+    async fn a_seat_that_awaits_her_first_turn_holds_no_reserve() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let free_vram = |state: &Arc<TrainingTriggerState>| state.authority.resources.board().kinds.iter().find(|k| k.kind == crate::resources::ResourceKind::Vram).map(|k| k.available_bytes);
+        let occupied = occupy(&state);
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        refused(&state, &key, &kept, 512 << 20).await;
+        drop(occupied); // the release grants her whole-seat ask
+        state.on_free(&port, "qwen").await;
+        let seat = kept.measured();
+        assert_eq!(free_vram(&state), Some(512 << 20), "seated again on her grant: 512 MiB is reserved for her");
+
+        state.on_said(&port, Said::Seat { seat, state: SeatState::AwaitsHerTurn }).await;
+        assert_eq!(free_vram(&state), Some(1 << 30), "she has not turned here: nothing is held for her");
+        assert!(state.seated_on_engine(&key), "the seat stays, waiting on her");
+        assert_eq!(kept.measured(), seat, "nothing more is told until she turns");
+
+        let weights = vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role: MemoryRole::Weights, bytes: 512 << 20, host: false }];
+        state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights } }).await;
+        assert!(matches!(kept.0.lock().last(), Some(Learning::Load { .. })), "her first turn measured her: her weights are leased and loaded");
+        assert_eq!(free_vram(&state), Some(512 << 20), "leased as a first seating leases");
     }
 }
