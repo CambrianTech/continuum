@@ -11,7 +11,7 @@ use continuum_host::confine::open_root;
 use super::*;
 
 /// A local host for one file. It records every range it was asked for, can go away after
-/// sending `cut` bytes of a body (0: never), and can answer a ranged ask with the whole file.
+/// sending `cut` bytes of a body (0: never), and answers as its [`Answers`] says.
 /// It goes away only once the fetcher has said those bytes arrived ([`Seen`]), so what a cut
 /// fetch holds is exact and no test waits on a clock.
 #[derive(Clone)]
@@ -20,7 +20,24 @@ struct Host {
     asked: Arc<Mutex<Vec<Option<String>>>>,
     cut: Arc<AtomicU64>,
     arrived: Arc<tokio::sync::Notify>,
-    ignores_ranges: bool,
+    answers: Answers,
+}
+
+/// How a host answers an ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answers {
+    /// What it was asked: the range of a ranged ask, the whole file otherwise.
+    Asked,
+    /// The whole file whatever was asked: a host that ignores `Range`.
+    Whole,
+    /// The asked range stopped one byte short, and said so.
+    AShorterRange,
+    /// The asked range, said to be of a file one byte longer.
+    AnotherFile,
+    /// Its first three bytes as a 206 nobody asked for.
+    APart,
+    /// 204 and no body.
+    NoContent,
 }
 
 /// The size the tests' files have, and where a cut falls: one progress report in.
@@ -42,17 +59,21 @@ async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
     let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok());
     host.asked.lock().expect("test: the asks").push(range.map(str::to_owned));
     let span = range
-        .filter(|_| !host.ignores_ranges)
+        .filter(|_| host.answers != Answers::Whole)
         .and_then(|value| value.strip_prefix("bytes="))
         .and_then(|span| span.split_once('-'))
         .and_then(|(start, end)| Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()? + 1)));
-    let (status, start, end) = match span {
-        Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end),
-        None => (StatusCode::OK, 0, host.file.len()),
+    let (status, start, end) = match (host.answers, span) {
+        (Answers::NoContent, _) => return Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).expect("test: a response"),
+        (Answers::APart, _) => (StatusCode::PARTIAL_CONTENT, 0, 3),
+        (Answers::AShorterRange, Some((start, end))) => (StatusCode::PARTIAL_CONTENT, start, end - 1),
+        (_, Some((start, end))) => (StatusCode::PARTIAL_CONTENT, start, end),
+        (_, None) => (StatusCode::OK, 0, host.file.len()),
     };
+    let total = host.file.len() + usize::from(host.answers == Answers::AnotherFile);
     let mut response = Response::builder().status(status).header(header::CONTENT_LENGTH, end - start);
     if status == StatusCode::PARTIAL_CONTENT {
-        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{}", end - 1, host.file.len()));
+        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", end - 1));
     }
     let cut = host.cut.load(Ordering::Relaxed) as usize;
     let body = if cut > 0 && cut < end - start {
@@ -77,8 +98,8 @@ async fn serve(State(host): State<Host>, headers: HeaderMap) -> Response {
 }
 
 impl Host {
-    async fn of(file: &[u8], ignores_ranges: bool) -> (Self, String) {
-        let host = Host { file: Arc::new(file.to_vec()), asked: Arc::default(), cut: Arc::default(), arrived: Arc::default(), ignores_ranges };
+    async fn of(file: &[u8], answers: Answers) -> (Self, String) {
+        let host = Host { file: Arc::new(file.to_vec()), asked: Arc::default(), cut: Arc::default(), arrived: Arc::default(), answers };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: a port");
         let url = format!("http://{}/file", listener.local_addr().expect("test: its address"));
         let served = host.clone();
@@ -110,7 +131,7 @@ fn file_of(len: usize) -> (Vec<u8>, PartialIdentity) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_fetch_asks_next_time_only_for_what_is_missing() {
     let (file, identity) = file_of(FILE);
-    let (host, url) = Host::of(&file, false).await;
+    let (host, url) = Host::of(&file, Answers::Asked).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let ask = || Whole { url: &url, dir: &dir, name: Path::new("model.gguf"), identity };
@@ -130,27 +151,31 @@ async fn a_cut_fetch_asks_next_time_only_for_what_is_missing() {
     assert_eq!((again.over_network, host.asked().len()), (0, 2), "a file already there asks the host nothing");
 }
 
-// what this catches: a host that answers a ranged ask with the whole file from byte 0, appended
-// at the hole's offset. The answer is refused before a byte of it is written, and what the first
-// life fenced is still there for a host that does answer ranges.
+// what this catches: a host that answers a ranged ask with the whole file from byte 0 (appended
+// at the hole's offset), with a range that stops short, or with that range of a file of another
+// length (the last two: Codex's review of #6564 at 76e65fbe6b). Each answer is refused before a
+// byte of it is written, and what the first life fenced is still there, the hole still whole,
+// for a host that answers what it is asked.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_whole_body_for_a_ranged_ask_is_refused() {
+async fn an_answer_that_is_not_the_asked_range_is_refused() {
     let (file, identity) = file_of(FILE);
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let fetcher = Downloader::default();
     let hole = vec![Some(format!("bytes={CUT}-{}", FILE - 1))];
 
-    let (first, url) = Host::of(&file, false).await;
+    let (first, url) = Host::of(&file, Answers::Asked).await;
     let cut = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &first.seen(0)).await;
     assert!(cut.is_err(), "{cut:?}");
 
-    let (deaf, url) = Host::of(&file, true).await;
-    let refused = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await;
-    assert!(matches!(refused, Err(DownloadError::RangeIgnored { start: CUT, status: 200, .. })), "{refused:?}");
-    assert_eq!(deaf.asked(), hole);
+    for (answers, status) in [(Answers::Whole, 200), (Answers::AShorterRange, 206), (Answers::AnotherFile, 206)] {
+        let (other, url) = Host::of(&file, answers).await;
+        let refused = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await;
+        assert!(matches!(refused, Err(DownloadError::RangeIgnored { start: CUT, status: said, .. }) if said == status), "{answers:?}: {refused:?}");
+        assert_eq!(other.asked(), hole, "{answers:?}");
+    }
 
-    let (good, url) = Host::of(&file, false).await;
+    let (good, url) = Host::of(&file, Answers::Asked).await;
     let done = fetcher.whole(Whole { url: &url, dir: &dir, name: Path::new("m"), identity }, &NoopProgress).await.expect("test: finishes");
     assert_eq!((done.over_network, good.asked()), (FILE as u64 - CUT, hole));
 }
@@ -162,7 +187,7 @@ async fn a_whole_body_for_a_ranged_ask_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_asked_content_gets_the_name_and_an_older_file_gives_way_to_it() {
     let (file, identity) = file_of(50_000);
-    let (_host, url) = Host::of(&file, false).await;
+    let (_host, url) = Host::of(&file, Answers::Asked).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dir = open_root(home.path()).expect("test: held");
     let fetcher = Downloader::default();
@@ -193,7 +218,7 @@ async fn a_one_thread_runtime_is_refused_by_name() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unpinned_file_lands_whole_or_not_at_all() {
     let (file, _) = file_of(FILE);
-    let (host, url) = Host::of(&file, false).await;
+    let (host, url) = Host::of(&file, Answers::Asked).await;
     let home = tempfile::tempdir().expect("test: a dir");
     let dest = home.path().join("avatars/one.vrm");
     let fetcher = Downloader::default();
@@ -208,6 +233,30 @@ async fn an_unpinned_file_lands_whole_or_not_at_all() {
     assert_eq!(std::fs::read(&dest).expect("test: placed"), file);
     assert_eq!(fetcher.unpinned(&url, &dest, &NoopProgress).await.expect("test: there"), FILE as u64);
     assert_eq!(host.asked().len(), 2, "a file already there asks the host nothing");
+}
+
+// regression for Codex's review of #6564 (76e65fbe6b): an unpinned ask took any 2xx, so a 206
+// carrying three of a file's six bytes was placed at the name, and every later call found "the
+// file" there and asked the host nothing.
+// what this catches: a part of a body, or no content, given the name of a whole file.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_whole_body_gets_an_unpinned_name() {
+    let (file, _) = file_of(6);
+    let home = tempfile::tempdir().expect("test: a dir");
+    let dest = home.path().join("avatars/one.vrm");
+    let fetcher = Downloader::default();
+
+    for (answers, status) in [(Answers::APart, 206), (Answers::NoContent, 204)] {
+        let (host, url) = Host::of(&file, answers).await;
+        let refused = fetcher.unpinned(&url, &dest, &NoopProgress).await;
+        assert!(matches!(refused, Err(DownloadError::NotWhole { status: said, .. }) if said == status), "{answers:?}: {refused:?}");
+        assert_eq!(host.asked(), vec![None], "{answers:?}: it was asked for the whole body");
+        assert!(!home.path().join("avatars").exists(), "{answers:?}: a refused answer stages nothing");
+    }
+
+    let (_host, url) = Host::of(&file, Answers::Asked).await;
+    assert_eq!(fetcher.unpinned(&url, &dest, &NoopProgress).await.expect("test: a whole body lands"), 6);
+    assert_eq!(std::fs::read(&dest).expect("test: placed"), file);
 }
 
 // what this catches: FENCE_EVERY chosen without knowing what a fence costs. Prints what the disk

@@ -63,10 +63,16 @@ pub enum DownloadError {
         #[source]
         source: PartialError,
     },
-    /// Asked for bytes `start..end`, the host answered with something else (a whole body, or
-    /// another range). Appending it would corrupt the file, so nothing of it is written.
+    /// Asked for bytes `start..end`, the host answered with something else (a whole body, another
+    /// range, or that range of a file of another length). Writing it would corrupt the file, so
+    /// nothing of it is written.
     #[error("{url} was asked for bytes {start}..{end} and answered {status} with another range or none")]
     RangeIgnored { url: reqwest::Url, start: u64, end: u64, status: u16 },
+    /// Asked for a whole body with no digest to check it by, the host answered with something
+    /// that is not one (a part of it, or no content). Nothing is staged: placed at the name, it
+    /// would pass for the file from then on.
+    #[error("{url} was asked for its whole body and answered {status}")]
+    NotWhole { url: reqwest::Url, status: u16 },
     /// The body ended before the range did. What arrived is kept; the next fetch asks for the rest.
     #[error("{url} ended {missing} bytes short of what was asked for")]
     Short { url: reqwest::Url, missing: u64 },
@@ -194,7 +200,7 @@ impl Incoming<'_> {
             request = request.header(reqwest::header::RANGE, format!("bytes={}-{}", range.start, range.end - 1));
         }
         let response = request.send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
-        answers(&response, &range, whole)?;
+        answers(&response, &range, self.length)?;
 
         let mut at = range.start;
         let mut body = response.bytes_stream();
@@ -267,7 +273,8 @@ impl Downloader {
 
     /// Bring a file the host publishes no digest for to `dest`. A file already there is left
     /// alone (nothing says it is not the one). Otherwise one body into a staging file beside it,
-    /// placed over `dest` when the body ended; a body that fails leaves nothing.
+    /// placed over `dest` when the body ended; a body that fails leaves nothing. Only a 200 is a
+    /// whole body: any other answer is refused before anything is staged.
     pub async fn unpinned(&self, url: &str, dest: &Path, progress: &dyn ProgressSink) -> Result<u64, DownloadError> {
         let io_at = |source: io::Error| DownloadError::Io { path: dest.to_path_buf(), source };
         let url: reqwest::Url = url.parse().map_err(DownloadError::NotAUrl)?;
@@ -279,6 +286,9 @@ impl Downloader {
             return Err(io_at(io::Error::new(io::ErrorKind::InvalidInput, "a destination needs a directory and a name")));
         };
         let response = self.client.get(url.as_str()).send().await.and_then(reqwest::Response::error_for_status).map_err(http)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(DownloadError::NotWhole { url, status: response.status().as_u16() });
+        }
         let mut arrived = Arrived { have: 0, reported: 0, total: response.content_length(), sink: progress };
         let mut staging = on_disk(|| Staging::new(&continuum_host::confine::open_root(parent)?))?.map_err(io_at)?;
 
@@ -297,21 +307,30 @@ impl Downloader {
     }
 }
 
-/// Whether the host answered the question asked: a ranged ask is answered 206 with that range's
-/// start, a whole ask by a whole body.
-fn answers(response: &reqwest::Response, range: &Range<u64>, whole: bool) -> Result<(), DownloadError> {
+/// What a `Content-Range: bytes first-last/total` says its body is: that range, of a file of that
+/// length when the host states one (`*`: it does not). `None` when the header is absent or says
+/// anything else.
+fn carried(response: &reqwest::Response) -> Option<(Range<u64>, Option<u64>)> {
+    let span = response.headers().get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?.strip_prefix("bytes ")?;
+    let (range, total) = span.split_once('/')?;
+    let (first, last) = range.split_once('-')?;
+    let total = match total {
+        "*" => None,
+        stated => Some(stated.parse::<u64>().ok()?),
+    };
+    Some((first.parse::<u64>().ok()?..last.parse::<u64>().ok()?.checked_add(1)?, total))
+}
+
+/// Whether the host answered the question asked about a file of `length` bytes. A whole ask is
+/// answered 200 by the whole body. Any ask may be answered 206 by exactly the asked range of a
+/// file of that length: another start or end would land at the wrong offsets or leave the range
+/// short, and another length is another file, known here before its bytes are taken.
+fn answers(response: &reqwest::Response, range: &Range<u64>, length: u64) -> Result<(), DownloadError> {
     let status = response.status();
-    let starts_here = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("bytes "))
-        .and_then(|span| span.split_once('-'))
-        .and_then(|(start, _)| start.parse::<u64>().ok())
-        == Some(range.start);
-    match (whole, status) {
-        (true, reqwest::StatusCode::OK) => Ok(()),
-        (_, reqwest::StatusCode::PARTIAL_CONTENT) if starts_here => Ok(()),
+    let asked = || carried(response).is_some_and(|(span, total)| span == *range && total.is_none_or(|total| total == length));
+    match status {
+        reqwest::StatusCode::OK if *range == (0..length) => Ok(()),
+        reqwest::StatusCode::PARTIAL_CONTENT if asked() => Ok(()),
         _ => Err(DownloadError::RangeIgnored { url: response.url().clone(), start: range.start, end: range.end, status: status.as_u16() }),
     }
 }
