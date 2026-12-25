@@ -89,6 +89,11 @@ impl Driver<'_, '_> {
     /// whichever of them is on the Core.
     pub(super) fn in_work_learns(&mut self, stream: PersonaId, owner: PersonaId) -> Option<continuum_persona_llama::Learns> {
         let policy = Arc::clone(self.in_work.as_ref()?);
+        // One shadow trains on the context at a time (the fork selects one), and a walk paused between its units keeps
+        // the one it trains selected: her rows served meanwhile carry no labels, and learn again once the walk ends.
+        if self.engine.learning().is_some() {
+            return None;
+        }
         let allowed = self.lane.slack_beside(stream); // a learning step holds the Core: it fits every other mind's slack
         self.engine.active_mut().filter(|her| her.id() == stream)?;
         let ungrown = match self.shadows.entry(owner).or_default().now {

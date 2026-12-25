@@ -1,8 +1,8 @@
 //! Where a lesson learns (IN-PROCESS-LEARNING.md, "The walk cannot touch her live tail").
 //!
-//! A lesson whose whole context she holds learns on her own sequence: her cache, nothing prefilled.
-//! Every other lesson learns on a stream of its own, a pool sequence bound beside as a one-off under
-//! its seat's id, with her genes and her shadow. Its context is prefilled there, forward only, and what
+//! Every lesson learns on a stream of its own, a pool sequence bound beside as a one-off under its
+//! seat's id, with her genes and her shadow: her turns are served between its units (`walk`), so her
+//! own sequence is never the reply's. Its context is prefilled there, forward only, and what
 //! a yielded prefill decoded stays on that stream for the lesson told again. Her sequence and her
 //! history are never cut for a lesson: before this a lesson of another context was refused
 //! (`WouldCutHerContext`, #6286), which was 7 of every 8 seated corrections on the M5 (2026-12-11).
@@ -21,13 +21,12 @@ use super::{Driver, Tenure};
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::SeatId;
 
-/// Where a lesson's rows run.
+/// What a lesson's context shares with what she holds: `shared` of its `context` tokens are among her `held`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Place {
-    /// On her own sequence: she holds the lesson's whole context.
-    HerCache,
-    /// On the lesson's own stream: `shared` of its `context` tokens are among the `held` she holds.
-    ItsOwnStream { shared: usize, context: usize, held: usize },
+pub(super) struct Shared {
+    pub(super) shared: usize,
+    pub(super) context: usize,
+    pub(super) held: usize,
 }
 
 /// How many of the tokens a lesson stream holds are kept for `rendered` under `basis`: all of them when
@@ -42,22 +41,15 @@ fn kept_of(held: &[i32], held_under: &super::basis::Basis, rendered: &Rendered, 
     }
 }
 
-/// The place of a lesson for a mind holding `held`: her cache only when it holds the lesson's context
-/// whole (to the token before her reply) and what she holds past it comes back exactly. `restores_tail`
-/// says the engine puts her tail back itself (an attention-only model: the native restore). Where it
-/// cannot (a hybrid: her recurrent state has no rewind but a replay, so her history is cut at the
-/// context), her cache is the place only when that tail is the lesson's own reply, which her next turn
-/// prefills back token for token; a newer act of hers past the lesson is never cut for it (Astra,
-/// 2026-12-11). A partial prefix is never her cache: it would cut what she holds past it.
-pub(super) fn place_of(held: &[i32], rendered: &Rendered, restores_tail: bool) -> Result<Place, &'static str> {
+/// What a lesson's context (to the token before her reply) shares with the `held` tokens of her own sequence. Every
+/// lesson learns on its seat's stream, so this is only said; it is what a prefix fork would save (the open item in
+/// IN-PROCESS-LEARNING.md, "Where a lesson learns today").
+pub(super) fn shared_of(held: &[i32], rendered: &Rendered) -> Result<Shared, &'static str> {
     let context = rendered.reply_from.checked_sub(1).ok_or("the lesson has no context before its reply")?;
-    let common = common_prefix(held, &rendered.tokens);
-    let shared = common.min(context);
-    let tail_comes_back = restores_tail || common == held.len();
-    Ok(if shared == context && tail_comes_back { Place::HerCache } else { Place::ItsOwnStream { shared, context, held: held.len() } })
+    Ok(Shared { shared: common_prefix(held, &rendered.tokens).min(context), context, held: held.len() })
 }
 
-/// The stream a seat's lessons learn on when not on her cache: one per seat, named by the seat.
+/// The stream a seat's lessons learn on: one per seat, named by the seat.
 pub(super) fn lesson_stream(seat: SeatId) -> PersonaId {
     PersonaId(seat.0)
 }
@@ -159,25 +151,21 @@ mod tests {
         assert_eq!(slice_end(0, 7_842, 2_048, None), 2_048, "no turn waits: the whole batch");
     }
 
-    // what this catches: a lesson of another context learned on her sequence (the M5, 2026-11-27 04:28Z:
-    // Aiko's 226,638 held tokens cut for an academy lesson sharing 1), a lesson of a partial prefix cutting
-    // what she holds past it, her own latest act sent to a stream and prefilled again, and a hybrid mind's
-    // newer act cut for a lesson of an older one.
+    // what this catches: what a lesson shares with her sequence misread (the M5, 2026-11-27 04:28Z: Aiko's 226,638
+    // held tokens against an academy lesson sharing 1), counted past its context into its reply, or a lesson with
+    // no context before its reply taken as one; and a kept lesson stream resumed for rows that are not its context.
     #[test]
-    fn a_lesson_learns_on_her_cache_only_when_she_holds_its_whole_context() {
+    fn a_lesson_says_what_it_shares_with_her_and_keeps_only_its_own_stream_rows() {
         let context: Vec<i32> = (0..1_000).collect();
         let act: Vec<i32> = context.iter().copied().chain(5_000..5_200).collect();
         let latest = Rendered { tokens: act.clone(), reply_from: context.len() };
-        for restores_tail in [false, true] {
-            assert_eq!(place_of(&act, &latest, restores_tail), Ok(Place::HerCache), "her latest act, context and reply held");
-            assert_eq!(place_of(&context, &latest, restores_tail), Ok(Place::HerCache), "her context held, her reply not yet");
-            let history: Vec<i32> = (0..226_638).collect();
-            let academy = Rendered { tokens: std::iter::once(0).chain(900_000..902_836).collect(), reply_from: 2_537 };
-            assert_eq!(place_of(&history, &academy, restores_tail), Ok(Place::ItsOwnStream { shared: 1, context: 2_536, held: 226_638 }));
-            let partial = Rendered { tokens: (0..600).chain(8_000..8_300).collect(), reply_from: 800 };
-            assert_eq!(place_of(&act, &partial, restores_tail), Ok(Place::ItsOwnStream { shared: 600, context: 799, held: 1_200 }), "a partial prefix never cuts her");
-            assert!(place_of(&act, &Rendered { tokens: vec![1], reply_from: 0 }, restores_tail).is_err(), "no context before its reply");
-        }
+        assert_eq!(shared_of(&act, &latest), Ok(Shared { shared: 999, context: 999, held: 1_200 }), "never counted into its reply");
+        let history: Vec<i32> = (0..226_638).collect();
+        let academy = Rendered { tokens: std::iter::once(0).chain(900_000..902_836).collect(), reply_from: 2_537 };
+        assert_eq!(shared_of(&history, &academy), Ok(Shared { shared: 1, context: 2_536, held: 226_638 }));
+        let partial = Rendered { tokens: (0..600).chain(8_000..8_300).collect(), reply_from: 800 };
+        assert_eq!(shared_of(&act, &partial), Ok(Shared { shared: 600, context: 799, held: 1_200 }));
+        assert!(shared_of(&act, &Rendered { tokens: vec![1], reply_from: 0 }).is_err(), "no context before its reply");
         // what this catches (Astra, 2026-12-11): a yielded stream resumed for another lesson of the seat, or
         // for the same lesson after her genes changed, learning against rows that are not its context.
         let basis = |genes: &str| super::super::basis::Basis::resumed(genes.to_string(), Vec::new());
@@ -186,9 +174,5 @@ mod tests {
         assert_eq!(kept_of(&partly, &basis("a@1"), &latest, &basis("a@2"), 999), 0, "her genes changed since it yielded");
         assert_eq!(kept_of(&partly, &basis("a@1"), &Rendered { tokens: (50..1_200).collect(), reply_from: 1_000 }, &basis("a@1"), 999), 0, "another lesson of the seat");
         assert_eq!(kept_of(&[], &basis(""), &latest, &basis("a@1"), 999), 0, "a fresh stream");
-        // a newer act of hers past the lesson: her cache only where the engine restores that tail itself
-        let newer: Vec<i32> = act.iter().copied().chain(7_000..7_400).collect();
-        assert_eq!(place_of(&newer, &latest, true), Ok(Place::HerCache));
-        assert_eq!(place_of(&newer, &latest, false), Ok(Place::ItsOwnStream { shared: 999, context: 999, held: 1_600 }), "a hybrid's history would be cut at the context");
     }
 }

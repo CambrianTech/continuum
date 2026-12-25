@@ -104,8 +104,31 @@ pub trait Learns: Execute {
     /// (and still retained) while native code holds it.
     fn release(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<Self::Lease, TierRefusal>;
 
-    /// Learn `reply` into `shadow` as the mind it names, asking `go_on` between chunks. Refused before any
-    /// native state changed, with the admission handed back, when she is not bound here or the reply
-    /// cannot begin.
-    fn learn(&mut self, shadow: &Self::Shadow, reply: &Self::Reply, admission: Self::Admission, go_on: &mut dyn FnMut() -> bool) -> Result<Self::Learned, (TierRefusal, Self::Admission)>;
+    /// Begin learning `reply` into `shadow` as the mind it names: the reply is open on this tier until a
+    /// [`Self::learn_unit`] finishes it. Refused before any native state changed, with the admission handed back,
+    /// when she is not bound here, a reply is already open, or the reply cannot begin.
+    fn learn_begin(&mut self, shadow: &Self::Shadow, reply: &Self::Reply, admission: Self::Admission) -> Result<(), (TierRefusal, Self::Admission)>;
+
+    /// One unit of `mind`'s open reply, she bound here: a tile's forward, a tile's reverse, or the restoration of
+    /// her served tail. [`Unit::More`] leaves it open: until the next unit the tier serves every other mind, and she
+    /// may be moved out and bound back (IN-PROCESS-LEARNING.md, "The objects": a unit is what the Core is held for).
+    /// Refused, the reply still open, when none is hers or she is not bound.
+    fn learn_unit(&mut self, mind: MindId) -> Result<Unit<Self::Learned>, TierRefusal>;
+
+    /// End the open reply now, wherever its mind is: bound, no further gradient is admitted and her served tail is
+    /// restored, what committed staying committed; saved out, it ends there with nothing applied and nothing
+    /// restored. Either way the context learns its next reply. `None` when no reply is open.
+    fn learn_cancel(&mut self) -> Option<Self::Learned>;
+
+    /// The mind whose reply is open here, if one is.
+    fn learning(&self) -> Option<MindId>;
+}
+
+/// What one unit of an open reply did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit<Learned> {
+    /// The reply stays open: the rows this unit decoded (a forward, a replay) and trained (a reverse).
+    More { decoded: u32, trained: u32 },
+    /// The reply ended, and how.
+    Finished(Learned),
 }
