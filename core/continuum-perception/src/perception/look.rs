@@ -272,7 +272,7 @@ impl ActionCommand for LookCommand {
         let Some(room) = ctx.context_id else {
             return Ok(LookResult::cannot("A live look needs the current room."));
         };
-        let images = buffer.look(room, scope, fidelity, &compute).await;
+        let images = buffer.look(persona_id, room, scope, fidelity, &compute).await;
 
         // A NAMED participant that yields nothing is an honest miss — teach who is
         // actually present (fail loud, never a fabricated look).
@@ -281,6 +281,7 @@ impl ActionCommand for LookCommand {
                 let present: Vec<String> = buffer
                     .current_percepts(room, &compute)
                     .into_iter()
+                    .filter(|pc| pc.observation.as_ref().is_none_or(|view| view.visible_to(persona_id)))
                     .map(|pc| pc.source.participant.to_string())
                     .collect();
                 let hint = if present.is_empty() {

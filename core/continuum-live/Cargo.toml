@@ -7,6 +7,7 @@ repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
 continuum-kernel = { workspace = true }
+continuum-blocks = { workspace = true } # Region: what holds a camera block's mapping, with its claim
 continuum-engine = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
@@ -14,6 +15,9 @@ serde_json.workspace = true
 ron = { workspace = true }     # RON scene descriptions (Bevy-idiomatic on-disk format)
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-frame = { workspace = true }
+continuum-host = { workspace = true } # helper_stream: the bridge socket's one OS difference
+continuum-frame-block = { workspace = true }
 schemars = { workspace = true }
 thiserror.workspace = true
 inventory = { workspace = true }
@@ -82,6 +86,8 @@ continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every t
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }                   # Temp directories for code module tests
 futures = { workspace = true }
+continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # a real camera block for tests that hold a frame
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # Pages: a region source for tests that map a block
 
 [features]
 default = []
@@ -90,7 +96,7 @@ avatar-3d = ["dep:bevy", "dep:wgpu", "dep:wgpu-hal"]
 livekit-webrtc = ["dep:livekit"]
 metal = ["continuum-engine/metal"]
 pocket-tts = ["dep:pocket-tts"]
-test-fixtures = ["continuum-engine/test-fixtures"]
+test-fixtures = ["continuum-engine/test-fixtures", "continuum-frame-block/test-fixtures"]
 
 [lints.rust]
 # objc 0.2's msg_send! macro (metal_gpu_convert) uses the deprecated cargo-clippy
