@@ -226,6 +226,11 @@ impl Driver<'_, '_> {
         // The whole batch less the rows riding with her: a waiter's bound never shrinks her chunk (the M5, 2026-12-16:
         // chunks sized to the waiters' slack ran 64 tokens, half of each step off the GPU, prefill at 75 tok/s)
         let most = self.batch_tokens().saturating_sub(room).max(1);
+        // a background turn leading while acts wait takes the rows her class is owed (the lane's debt), never the batch
+        let most = match self.lane.prefill_rows() {
+            Some(rows) => most.min(rows.get() as usize), // u32 to usize: lossless on every target this runs on
+            None => most,
+        };
         let end = pos.saturating_add(most).min(limit);
         // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
         // only row is the one she samples from has nothing to learn.

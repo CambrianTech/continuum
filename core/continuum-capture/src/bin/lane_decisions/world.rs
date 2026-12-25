@@ -576,7 +576,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
             }
             let (tokens, prefill, took) = if prompt_left > 0 && width == 1 {
-                let tokens = most.get().min(prompt_left).max(1);
+                let limit = step.rows.map_or(most.get(), |rows| most.get().min(rows.get().into())); // map_or: no limit is the whole batch
+                let tokens = limit.min(prompt_left).max(1);
                 let took = chunk_of(mind, tokens, at).mul_f64(drift) + if switched { costs.switch } else { Duration::ZERO };
                 prompt_left -= tokens;
                 let from = at;

@@ -25,7 +25,12 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
 - **Minds outnumber the Core.** A node serves a society (three to six residents is normal) on one engine; the
   steady state is many minds and one Core, so sharing it is the design, never an exception.
 - **No ready mind waits past her bound.** `Urgency::act_bound`: one second for `Want` and `Urgent`. `Content` work
-  (learning, dreaming) has no per-item bound; its guarantee is its queue kept in check.
+  has no per-item bound, and is never starved. Learning jobs are guaranteed their queue kept in check. A background turn
+  (a dream) is guaranteed an equal member's share of the Core while acts wait: every moment the Core gives to others
+  pays it `1 / (acts + 1)` of that time, and once that buys a step worth taking (`visit`, the rule that sizes every
+  stay) the first admitted leads one, ahead of any bound, with only the rows it has been paid. It is charged the time
+  its step really took. Ranked under the bounds it had no guarantee, because a crowd is always at its bound (the M5,
+  2026-12-25: a dream review waited 15,423 s while 573 turns finished).
 - **Quality never yields to latency.** The served model serves every class; a slower class waits its turn, never a
   smaller model.
 - **Callers carry no policy.** `ai/inference/*` names what to run, never slots, batching, quality or paging.
