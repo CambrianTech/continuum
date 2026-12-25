@@ -380,11 +380,11 @@ fn renders_is_true_only_for_what_her_view_shows() -> Result<(), GrantMismatch> {
 }
 
 
-// what this catches: a squeezed start keeping her collapsed for the rest of the epoch. The view
-// only appends, so items a tight start collapsed stayed handles while the window had room (Aiko,
-// the M5, 2026-10-29: her last fifteen results as handles in a 42k-char prompt on a 55k-token
-// window). A start under grants with room restores them; under the same grants it does not, so a
-// fitting view is never turned over for nothing.
+// what this catches: a squeezed start keeping her collapsed for good. The view only appends, so
+// items a tight start collapsed stay handles while the window has room (Aiko, the M5, 2026-10-29:
+// her last fifteen results as handles in a 42k-char prompt on a 55k-token window). The start her
+// view next takes gives them back where there is room and receipts each; under the same grants it
+// restores nothing.
 #[test]
 fn a_start_with_room_restores_what_a_squeezed_start_collapsed() -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 1);
@@ -393,13 +393,12 @@ fn a_start_with_room_restores_what_a_squeezed_start_collapsed() -> Result<(), Gr
     let pointer = |item: &Item<String>| item.pointer.as_ref().map_or(0, String::len);
     let floor: usize = actions.items().iter().map(pointer).sum();
     let squeezed = floor + 10;
-    let (view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
+    let (mut view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
     assert!(!view.renders("actions", "#1"), "the squeezed start collapsed the big item");
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?, "room for it: a start gives it back");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![squeezed])?, "the same grants: nothing to restore");
-    // what this catches: an allocator answering for the wrong number of sources read as "nothing
-    // to restore" (Codex on #5564). It is the start's own typed refusal.
-    assert_eq!(view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![]), Err(GrantMismatch { claims: 1, grants: 0 }));
+    let same = view.turn_over(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
+    assert_eq!(same.restored_items, 0, "the same grants: nothing to restore");
+    let roomy = view.turn_over(&crate::cost::Chars, vec![], &[&actions], all_full)?;
+    assert_eq!((roomy.restored_items, view.renders("actions", "#1")), (1, true), "room for it: a start gives it back");
     Ok(())
 }
 
@@ -591,9 +590,8 @@ fn a_source_without_a_fold_floors_at_the_sum_of_its_pointers() -> Result<(), Gra
 }
 
 // what this catches: a squeezed start keeping her results folded while a later window has room
-// for them whole, and the opposite churn (Cormac): a start that would raise folded items only to
-// their pointers is not a restore, or every act that affords one more pointer turns the view over
-// and loses the prefix for a line the fold block already covers.
+// for them whole, and a start's receipt counting folded items raised only to their pointers as
+// restored content (Cormac): the fold block already covered those lines.
 #[test]
 fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Result<(), GrantMismatch> {
     let actions = Folding::new(20, 100_000);
@@ -603,8 +601,9 @@ fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Resul
     let pointers = actions.pointers();
     let (pointed, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
     assert_eq!(fold_blocks(&pointed), 0, "precondition: the pointer grant raises every item to its pointer");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![pointers])?, "pointers only: no turnover");
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?, "room for them whole: a start gives them back");
+    let (mut folded, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![floor])?;
+    let whole = folded.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], all_full)?;
+    assert!(whole.restored_items > 0, "room for them whole: a start gives them back");
     let raised = view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
     assert_eq!((raised.restored_items, raised.restored_chars), (0, 0), "pointers are not restored content");
     Ok(())
@@ -626,7 +625,6 @@ fn an_act_appends_one_result_and_neither_turns_over_nor_grows_the_floor() -> Res
     assert!(rendered(&view).starts_with(&before), "the act rewrote the prefix");
     assert_eq!(fold_blocks(&view), 1, "the fold block is not re-rendered mid-epoch");
     assert_eq!(claims(&crate::cost::Chars, &[&actions])[0].floor, floor, "one more act, the same one-block floor");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![grant])?, "the same grant restores nothing");
     Ok(())
 }
 
@@ -661,8 +659,8 @@ fn the_receipt_names_each_shown_occurrence_and_its_level_in_prompt_order() -> Re
 
 mod repeats;
 
-// Atlas 2026-11-06: a large wall append preceded a fitting-view restore. This
-// exercises the real View owner, not the cognition turnover predicate alone.
+// Atlas 2026-11-06: a large wall append, then a start with room. The start recovers the
+// collapsed result once and receipts it; the changed wall is not restored content.
 #[test]
 fn wall_append_preserves_prefix_until_restore_recovers_collapsed_content() -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 1);
@@ -680,15 +678,12 @@ fn wall_append_preserves_prefix_until_restore_recovers_collapsed_content() -> Re
     view.advance(&sources);
     let appended = rendered(&view);
     assert!(appended.starts_with(&before), "the wall advance must preserve the held prefix");
-    assert!(view.start_would_restore(&crate::cost::Chars, &sources, all_full)?);
-    assert_eq!(rendered(&view), appended, "the restore probe cannot mutate the view");
     let restored = view.turn_over(&crate::cost::Chars, vec!["identity".into()], &sources, all_full)?;
     assert_eq!(restored.restored_items, 1, "the changed wall is not restored content");
     assert_eq!(restored.restored_chars, 9_000);
     assert!(view.renders("actions", "old-result"), "restore must actually recover the old result");
     assert!(view.renders("room-wall", "wall"));
     assert!(!rendered(&view).starts_with(&appended), "restoring content changes the prior prefix");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &sources, all_full)?, "unchanged full grants must not restore twice");
     let repeated = view.turn_over(&crate::cost::Chars, vec!["identity".into()], &sources, all_full)?;
     assert_eq!(repeated.restored_items, 0);
     assert_eq!(repeated.restored_chars, 0);

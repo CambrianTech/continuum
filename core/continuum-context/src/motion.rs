@@ -227,12 +227,6 @@ impl Motion {
     }
 
     /// Her measured re-requests by age.
-    /// Her measured epoch life in acts: her last closed epoch, or this one if it already ran longer.
-    /// `None` before any act was counted: nothing measured how long an epoch she starts will live.
-    pub fn epoch_life(&self) -> Option<u64> {
-        Some(self.last_epoch_acts.max(self.rereads.epoch_acts())).filter(|acts| *acts > 0)
-    }
-
     pub fn rereads(&self) -> &crate::rereads::Rereads {
         &self.rereads
     }
