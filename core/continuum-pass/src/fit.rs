@@ -343,7 +343,7 @@ impl<D: Device> Fit<D> {
     /// # use std::num::NonZeroU32;
     /// # use continuum_blocks::{fixtures::Pages, Regions, TierKind};
     /// # use continuum_frame::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};
-    /// # use continuum_pass::fit::{FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
+    /// # use continuum_pass::fit::{Channels, FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
     /// # use continuum_pass::{resample::Filter, Cpu};
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let regions = Pages(TierKind::Unified);
