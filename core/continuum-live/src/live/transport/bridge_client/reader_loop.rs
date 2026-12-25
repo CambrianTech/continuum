@@ -710,7 +710,10 @@ mod tests {
         let (connection, _sent) = Connection::unconnected();
         let said = Arc::new(AtomicU64::new(0));
         let count = Arc::clone(&said);
-        connection.changed.hear(move || drop(count.fetch_add(1, Ordering::Relaxed))).unwrap();
+        let counted = move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        };
+        connection.changed.hear(counted).unwrap();
         let mut tracks = reading(Arc::clone(&connection));
         let mut hear = |event| handle_bridge_event(event, None, &mut HashMap::new(), &mut tracks);
         let wanted: std::collections::HashSet<String> = ["call".to_string()].into();

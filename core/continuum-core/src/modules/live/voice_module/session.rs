@@ -93,7 +93,9 @@ impl VoiceModule {
         self.state
             .voice_service
             .register_session(call_id, room_id, participants)
-            .inspect_err(|_| drop(self.state.active_sessions.lock().remove(call_id)))?;
+            .inspect_err(|_| {
+                self.state.active_sessions.lock().remove(call_id);
+            })?;
 
         // Track session for resource lifecycle (idle timeout unloading)
         self.state.resource_lifecycle.on_session_start();
