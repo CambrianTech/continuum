@@ -532,15 +532,20 @@ impl LlmDeliberationFaculty {
     /// Her prompt for `activity` reached the engine (answered, or failed where it may have been prefilled). One
     /// stream holds one prompt, so her other views on the stream this turn continues (`mind_room::Stream::of`: every
     /// room of hers but her mind room, until each room has its own) are held only as far as they begin like this one
-    /// ([`continuum_context::view::View::displaced_by`]); each is kept as it now stands, so a restart resumes it as
-    /// the engine left it.
+    /// ([`continuum_context::view::View::displaced_by`]). Her kept copies are displaced where they are, the ones a
+    /// restart restored and no act has resumed among them, so a checkpoint and a later resume hold each view as the
+    /// engine left it.
     pub(in super::super) fn view_reached_engine(&self, activity: continuum_persona_engine::protocol::ActivityId) {
         let stream = |activity: continuum_persona_engine::protocol::ActivityId| continuum_base::mind_room::Stream::of(self.persona_id, activity.0).id();
-        let reached = stream(activity);
+        let on = stream(activity);
         let memory = self.working_memory.as_deref();
-        self.views.displace(activity, |other| stream(other) == reached, |other, view| {
+        self.views.displace(activity, |other| stream(other) == on, |reached| {
             if let Some(memory) = memory {
-                memory.keep_view(other, Some(view));
+                memory.change_views(|other, kept| {
+                    if other != activity && stream(other) == on {
+                        kept.displaced_by(reached);
+                    }
+                });
             }
         })
     }

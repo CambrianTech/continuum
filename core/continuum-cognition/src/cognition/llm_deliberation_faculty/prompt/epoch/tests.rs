@@ -138,28 +138,38 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
 
 // what this catches: her views of two rooms on one engine stream each saying the engine held it (the M5, 2026-12-24:
 // Benchy's window was planned around 228,690 tokens of a room's view the engine had replaced with another room's). A
-// prompt reaching the stream displaces only the views that share it, once, and never the view it was built on.
+// prompt reaching her stream displaces her other views on it, live and as kept (the copy a restart restored and no
+// act has resumed among them), never her mind room's, which has its own stream, and never the view it was built on.
 #[test]
 fn a_prompt_reaching_her_stream_displaces_her_other_views_on_it() {
-    let memory = WorkingMemory::new(8);
-    let (here, there) = (continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)), continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(2)));
-    let views = super::super::Views::default();
-    for (activity, first_turn, recall) in [(here, 0, "RECALL: the repro lives in tests/"), (there, 40, "RECALL: main.rs calls the parser")] {
+    use continuum_persona_engine::protocol::ActivityId;
+    let persona = uuid::Uuid::from_u128(7);
+    let memory = std::sync::Arc::new(WorkingMemory::new(8));
+    let adapter = std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new());
+    let faculty = LlmDeliberationFaculty::new(persona, "Aris", "You are Aris.", adapter).with_working_memory(std::sync::Arc::clone(&memory));
+    let room = |n: u128| ActivityId(uuid::Uuid::from_u128(n));
+    let (here, there, unresumed, mind) = (room(1), room(2), room(3), ActivityId(continuum_base::mind_room::mind_room_id(persona)));
+    let sent = |activity: ActivityId, first_turn: usize| {
         let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil(), activity);
-        let room = streams(first_turn, recall);
+        let room = streams(first_turn, "RECALL: the repro lives in tests/");
         let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &ordered(&room, &memory_streams, false), whole).expect("test: one grant per source");
         view.sent();
-        views.with_mut(activity, |held| *held = Some(view));
-    }
-    let lost = |shares: bool| {
-        let mut lost = Vec::new();
-        views.displace(here, |_| shares, |activity, _| lost.push(activity));
-        lost
+        view
     };
-    assert_eq!(lost(false), vec![], "a view on another stream is still held");
-    assert_eq!(lost(true), vec![there], "the view sharing its stream is held only as far as the two begin alike");
-    assert_eq!(lost(true), vec![], "displaced once: served again, nothing more is lost");
-    assert!(views.with(here, |view| view.is_some_and(|view| view.held_events().0 > 0)), "the view it was built on is held");
+    for (activity, first_turn) in [(here, 0), (there, 40), (mind, 80)] {
+        let view = sent(activity, first_turn);
+        memory.keep_view(activity, Some(&view));
+        faculty.views.with_mut(activity, |held| *held = Some(view));
+    }
+    memory.keep_view(unresumed, Some(&sent(unresumed, 120)));
+    let live = |activity: ActivityId| faculty.views.with(activity, |view| view.map(|view| view.held_events()));
+    let kept = |activity: ActivityId| memory.take_view(activity).map(|view| view.held_events());
+    let (all_here, all_there, all_mind) = (live(here), live(there), live(mind));
+    faculty.view_reached_engine(here);
+    assert_eq!((live(here), live(mind)), (all_here, all_mind), "the view it was built on is held whole, and her mind room is its own stream");
+    assert!(live(there).zip(all_there).is_some_and(|(now, was)| now.0 < was.0 && now.1 == was.1), "her other room's view is held only as far as the two begin alike");
+    assert_eq!((kept(there), kept(mind)), (live(there), all_mind), "each kept copy says what its live view says");
+    assert!(kept(unresumed).is_some_and(|(held, events)| held < events), "a view no act has resumed since a restart is displaced where it is kept");
 }
 
 // what this catches: a growing section rendered at the head of her view. Within an epoch the
