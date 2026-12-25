@@ -105,9 +105,6 @@ impl Driver<'_, '_> {
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
         let served = preserve::ServedModel { model: self.model_id.clone() }; // cold: once, at a stop
-        if let Err(why) = store.keep_rooms(&manifest) {
-            retained.push((Uuid::nil(), format!("the rooms this stop's streams served were not saved, so its blocks stay keyed as they are: {why}"))); // cold: once, at a stop
-        }
         match store.publish(&served, &manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
@@ -242,10 +239,15 @@ impl Driver<'_, '_> {
         // (the M5 2026-12-07 07:21Z: 79.6 s) said wait_ms 0 when it was timed from the drain
         let submitted = req.submitted;
         if tenure == Tenure::OneOff { self.live_one_offs.insert(id); }
-        // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
-        let ready_since = match self.hosted.admitted(id, answer, submitted) {
-            Some(eligible) => {
+        // a resident hosted here: her turn, on whichever stream of hers, is aged from her eligibility, composing
+        // included, at her folded need
+        let owner = req.stream.resident().map(|stream| PersonaId(stream.owner()));
+        let hers = owner.and_then(|owner| Some((owner, self.hosted.admitted(owner, residents::Hers { answer, stream: id }, submitted, Instant::now(), &self.lane)?)));
+        let ready_since = match hers {
+            Some((owner, eligible)) => {
                 req.urgency = eligible.need;
+                // she is on a stream now: a seat told before any turn of hers is measured (`measure_placed`)
+                self.learning.placed(owner);
                 eligible.since
             }
             None => submitted,

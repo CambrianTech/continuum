@@ -15,7 +15,7 @@ use arc_swap::ArcSwap;
 use parking_lot::Mutex;
 
 use crate::ai::types::ActiveAdapterRequest;
-use crate::genome::composer::Composed;
+use crate::genome::composer::{Composed, Phenotype};
 
 /// The shared slot: the cycle proposes into it and pages genes in for exams; the faculty reads what
 /// a request carries and adopts the proposal at her view's start.
@@ -36,6 +36,19 @@ pub struct GenomeSlot {
     applied: ArcSwap<Vec<ActiveAdapterRequest>>,
     /// The composer's set, waiting for her view's start; its guard orders every write.
     pending: Mutex<Option<Vec<ActiveAdapterRequest>>>,
+    /// What her turn site asked of her genes, waiting for the tick that resolves her turn's activity.
+    asked: Mutex<Option<Asked>>,
+}
+
+/// What a turn asks of her genes. Each activity of hers continues its own stream (`mind_room::Stream::of`) whose
+/// blocks were computed under their own genes, and which one her turn continues is known only once her tick
+/// resolves the activity, so the ask waits in the slot for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// Chosen by the line her mind is on.
+    By(String),
+    /// Nothing said to choose by: they stay as the blocks her turn continues hold them.
+    Kept,
 }
 
 type PendingGuard<'a> = parking_lot::MutexGuard<'a, Option<Vec<ActiveAdapterRequest>>>;
@@ -54,6 +67,26 @@ impl GenomeSlot {
     /// What her next generation request carries.
     pub fn applied(&self) -> Arc<Vec<ActiveAdapterRequest>> {
         self.applied.load_full()
+    }
+
+    /// Her next turn's genes are `asked`, at the tick that knows her turn's stream.
+    pub fn ask(&self, asked: Asked) {
+        *self.asked.lock() = Some(asked);
+    }
+
+    /// What her turn site asked, taken once.
+    pub fn asked(&self) -> Option<Asked> {
+        self.asked.lock().take()
+    }
+
+    /// A turn with no line to choose by continues blocks that hold `held`: its request carries them, whichever
+    /// activity her last request was for, and a proposal that waits keeps waiting for her view's start. Holding no
+    /// blocks there (`None`) she has nothing to keep, and her request carries what it carried.
+    pub fn keep(&self, held: Option<Phenotype>) {
+        let Some(held) = held else { return };
+        let mut guard = self.pending.lock();
+        let waits = guard.take();
+        self.publish(&mut guard, Arc::new(held.genes), waits);
     }
 
     /// The composer's choice for this turn (see the module docs).

@@ -439,6 +439,23 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
     }
 }
 
+// what this catches: her act's request naming the room whose stimulus woke her while her view is her activity's
+// (the M5, 2026-12-25 01:24-04:20Z: 34 of 184 acts). The engine keeps a stream for each room of hers
+// (`mind_room::Stream::of`), so that request continued a stream her view was never on and re-read her whole prompt.
+#[tokio::test]
+async fn her_acts_request_names_her_activitys_room_not_the_room_that_woke_her() {
+    let (woke, activity) = (Uuid::new_v4(), Uuid::new_v4());
+    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter.clone()).with_context_window(32_768);
+    let mut ws = Workspace::new("a teammate asks in another room while she works a card");
+    ws.room_id = woke;
+    ws.activity_room_id = activity;
+    let Some(_) = faculty.contribute(&ws).await else { panic!("her act is generated") };
+    let Ok(seen) = adapter.seen.lock() else { panic!("the requests the adapter saw") };
+    let [request] = seen.as_slice() else { panic!("one generation, saw {}", seen.len()) };
+    assert_eq!(request.room_id, Some(activity.to_string()), "the stream her act continues is her activity's");
+}
+
 // what this catches: a native tool-use response (FinishReason::ToolUse with
 // calls) becomes a `Decision::Act` carrying those exact calls — NOT executed
 // here, NOT re-generated. Single shot: exactly one model call. Regression here

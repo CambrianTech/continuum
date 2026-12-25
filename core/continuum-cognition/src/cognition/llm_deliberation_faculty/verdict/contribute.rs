@@ -294,7 +294,11 @@ impl LlmDeliberationFaculty {
                             stops.extend(super::super::super::deliberation_budget::reserved_marker_stop_sequences());
                             (!stops.is_empty()).then_some(stops)
                         },
-                        Some(ws.room_id),
+                        // The stream her act continues is her activity's (`mind_room::Stream::of`): her view is kept
+                        // by activity, so the engine holds each activity's prompt whole. The wake room named a stream
+                        // her view was not on whenever she worked a card of another room (the M5, 2026-12-25
+                        // 01:24-04:20Z: 34 of 184 acts).
+                        Some(ws.activity_room_id),
                         kind,
                     );
 
@@ -372,8 +376,6 @@ impl LlmDeliberationFaculty {
             ) = &result
             {
                 self.view_withdrawn(activity);
-            } else {
-                self.view_reached_engine(activity); // the stream holds this prompt now, and her other views on it no longer
             }
             match result {
                 Err(crate::ai::inference_error::InferenceError::ContextExceeded {

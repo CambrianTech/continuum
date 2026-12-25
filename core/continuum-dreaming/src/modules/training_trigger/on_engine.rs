@@ -87,8 +87,8 @@ struct EngineSeat {
     /// (the 5090, 2026-12-08 03:04-03:19Z: every completion Sahar's, Kimi's 36,176,000-byte optimizer
     /// waiting, while 3 of Sahar's 7 optimizer leases would have covered it).
     learned: u32,
-    /// When its Measure was told, and when it was seated: what seating it cost, measured.
-    measured_at: tokio::time::Instant,
+    /// When its Measure was answered (a wait for her first turn is not a cost) and when it was seated: what seating cost.
+    measured_at: Option<tokio::time::Instant>,
     seated_at: Option<tokio::time::Instant>,
     /// When its newest Checkpoint was told: the checkpoint's cost is measured on its Saved.
     checkpoint_told_at: Option<tokio::time::Instant>,
@@ -562,7 +562,7 @@ impl TrainingTriggerState {
             names: VecDeque::new(),
             finishing: false,
             learned: 0,
-            measured_at: tokio::time::Instant::now(),
+            measured_at: None,
             seated_at: None,
             checkpoint_told_at: None,
             seated_rows: Vec::new(),
@@ -640,6 +640,7 @@ impl TrainingTriggerState {
                 let fit = fit_beside(&free_now(&self.authority), &rows);
                 self.with_seat(seat, |held| {
                     held.weights = rows; // seating it again leases them again
+                    held.measured_at.get_or_insert_with(tokio::time::Instant::now);
                     held.run.load(port.as_ref(), weights, fit)
                 });
                 Ok(())
@@ -732,10 +733,10 @@ impl TrainingTriggerState {
         let free = free_now(&self.authority);
         let checkpoint_cost = *self.on_engine.checkpoint_cost.lock();
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
-            if let (Some(seated_at), false, true) = (held.seated_at, held.finishing, held.learned > 0) {
+            if let (Some(measured_at), Some(seated_at), false, true) = (held.measured_at, held.seated_at, held.finishing, held.learned > 0) {
                 // the tenure: learning since seated covers what seating it cost, plus the newest measured
                 // checkpoint (none measured yet on this trainer: seating alone), so no lesson pays a whole seat
-                let seating = seated_at.saturating_duration_since(held.measured_at);
+                let seating = seated_at.saturating_duration_since(measured_at);
                 let tenure = match checkpoint_cost {
                     Some(checkpoint) => seating.saturating_add(checkpoint),
                     None => seating,

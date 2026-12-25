@@ -12,6 +12,10 @@ pub const MIND_ROOM_NAMESPACE: Uuid = Uuid::from_bytes([
     0x6d, 0x69, 0x6e, 0x64, 0x2d, 0x72, 0x6f, 0x6f, 0x6d, 0x2d, 0x6f, 0x66, 0x2d, 0x68, 0x65, 0x72,
 ]);
 
+/// The namespace the id of her stream in an open room is made in. Fixed forever: changing it would move every
+/// stream a mind holds, and each activity of hers would start once from nothing.
+const ROOM_STREAM_NAMESPACE: Uuid = Uuid::from_bytes(*b"stream-of-a-room");
+
 /// Her mind room's id: the same on every boot and every node she lives on, and different for every
 /// citizen.
 pub fn mind_room_id(persona: Uuid) -> Uuid {
@@ -33,21 +37,30 @@ pub struct Stream {
     owner: Uuid,
     id: Uuid,
     private: bool,
-    room: Uuid,
 }
 
 impl Stream {
-    /// The stream of `persona`'s a turn in `room` continues: her mind room's for a turn there, her own otherwise.
-    /// The engine keeps each stream's context whole and switches between them by pointer, so moving between
-    /// thinking privately and acting in a room never prefills either again. A stream is continued only by a turn
-    /// that names its room: a request made in her name with no room (a utility prompt, a command sent for her) is
-    /// not her thinking, has no stream, and so can neither replace the context she holds nor be learned as hers.
+    /// The stream of `persona`'s a turn in `room` continues: one for each room she works in, her mind room's among
+    /// them (her private thinking). The engine keeps each stream's context whole and switches between them by
+    /// pointer, so moving between two activities, or between thinking privately and acting, prefills neither again
+    /// (the M5, 2026-12-25 01:24-03:49Z, one stream for all her open rooms: 16 moves between two rooms laid 539,039
+    /// tokens down again, half of what the Core prefilled, and each cut her view to 24k-37k tokens from 103k-148k).
+    /// A stream is continued only by a turn that names its room: a request made in her name with no room (a utility
+    /// prompt, a command sent for her) is not her thinking, has no stream, and so can neither replace the context
+    /// she holds nor be learned as hers.
     pub fn of(persona: Uuid, room: Uuid) -> Self {
-        if is_private_room(persona, room) {
-            Self { owner: persona, id: room, private: true, room }
+        let private = is_private_room(persona, room);
+        // Her mind room's id is hers alone already. An open room is everyone's, so her stream there is named by both.
+        let id = if private {
+            room
         } else {
-            Self { owner: persona, id: persona, private: false, room }
-        }
+            let mut hers_there = [0u8; 32];
+            let (hers, there) = hers_there.split_at_mut(16);
+            hers.copy_from_slice(persona.as_bytes());
+            there.copy_from_slice(room.as_bytes());
+            Uuid::new_v5(&ROOM_STREAM_NAMESPACE, &hers_there)
+        };
+        Self { owner: persona, id, private }
     }
 
     /// Whose stream it is: who she is for learning, fairness and resources, whichever stream of hers runs.
@@ -58,12 +71,6 @@ impl Stream {
     /// What the engine keys this stream's context, held view and preserved files by.
     pub fn id(&self) -> Uuid {
         self.id
-    }
-
-    /// The room this turn runs in: what the stream's context serves once the turn changes it. Her mind room for her
-    /// private stream.
-    pub fn room(&self) -> Uuid {
-        self.room
     }
 
     /// Her private thinking: what it holds, and what she learns from it, is hers alone.
@@ -89,17 +96,23 @@ mod tests {
         assert!(!is_private_room(kimi, Uuid::new_v4()), "an ordinary room is open");
     }
 
-    // what this catches: her private thinking and her acting sharing one stream in the engine (each
-    // move between them rewrote ~130k tokens on the M5, 2026-12-01), someone else's room taken for a
-    // private one, or a private stream that no longer says so.
+    // what this catches: two of her activities sharing one stream in the engine (each move between two rooms laid
+    // the other's context down again: 539,039 tokens in 16 moves on the M5, 2026-12-25; between her private thinking
+    // and her acting, ~130k a move on 2026-12-01), a stream id that moves between boots (her context would start from
+    // nothing), two minds in one room sharing a stream, or a private stream that no longer says so.
     #[test]
-    fn a_turn_in_her_mind_room_continues_her_private_stream_and_any_other_her_own() {
-        let kimi = Uuid::new_v4();
+    fn each_room_of_hers_is_a_stream_of_its_own_and_only_her_mind_room_is_private() {
+        let (kimi, saoirse) = (Uuid::new_v4(), Uuid::new_v4());
         let private = Stream::of(kimi, mind_room_id(kimi));
-        assert_eq!((private.id(), private.owner(), private.is_private(), private.room()), (mind_room_id(kimi), kimi, true, mind_room_id(kimi)), "private, and still hers");
-        for room in [Uuid::new_v4(), mind_room_id(Uuid::new_v4())] {
+        assert_eq!((private.id(), private.owner(), private.is_private()), (mind_room_id(kimi), kimi, true), "private, and still hers");
+        let (here, there) = (Uuid::new_v4(), mind_room_id(saoirse));
+        for room in [here, there] {
             let hers = Stream::of(kimi, room);
-            assert_eq!((hers.id(), hers.owner(), hers.is_private(), hers.room()), (kimi, kimi, false, room), "a room and another's mind room are her own stream, which says the room");
+            assert_eq!((hers.owner(), hers.is_private()), (kimi, false), "a room and another's mind room are open streams of hers");
+            assert_eq!(hers.id(), Stream::of(kimi, room).id(), "the same on every boot");
+            assert!(![kimi, room, private.id()].contains(&hers.id()), "named by her and the room together, never by either alone");
+            assert_ne!(hers.id(), Stream::of(saoirse, room).id(), "two minds in one room each have their own");
         }
+        assert_ne!(Stream::of(kimi, here).id(), Stream::of(kimi, there).id(), "each room of hers has its own");
     }
 }

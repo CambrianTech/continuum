@@ -285,15 +285,6 @@ impl WorkingMemory {
         self.held_tools.lock().clone()
     }
 
-    /// Change her kept views where they are: each as its last act left it, or as a restart restored it and no act
-    /// has resumed it yet. What the next checkpoint holds, and what an act resuming one takes.
-    pub(crate) fn change_views(&self, mut change: impl FnMut(continuum_persona_engine::protocol::ActivityId, &mut ContextView)) {
-        self.touch();
-        for (activity, view) in self.views.lock().iter_mut() {
-            change(*activity, view);
-        }
-    }
-
     /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
     pub fn take_view(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Option<ContextView> {
         self.touch();
