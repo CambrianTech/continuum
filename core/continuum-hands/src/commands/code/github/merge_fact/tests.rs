@@ -60,11 +60,13 @@ struct Github {
     back: Mutex<Option<ReadBack>>,
     on_land: ReadBack,
     lands: AtomicU32,
+    /// GitHub refuses the next read back, as its budget or the network can after a merge landed.
+    refuse_read: AtomicBool,
 }
 
 impl Github {
     fn new(judged: PrAtHead, on_land: ReadBack) -> Self {
-        Self { head: Mutex::new(judged), back: Mutex::new(Some(ReadBack::Open)), on_land, lands: AtomicU32::new(0) }
+        Self { head: Mutex::new(judged), back: Mutex::new(Some(ReadBack::Open)), on_land, lands: AtomicU32::new(0), refuse_read: AtomicBool::new(false) }
     }
 
     /// A queued merge lands, as GitHub would after the call that asked for it returned.
@@ -94,6 +96,9 @@ impl PullRequest for Github {
     }
 
     async fn read_back(&self) -> Result<Option<ReadBack>, GhRunError> {
+        if self.refuse_read.swap(false, Ordering::SeqCst) {
+            return Err(GhRunError::Throttled { args: "pr view".into(), reason: "the shared budget".into(), retry_after_secs: 9 });
+        }
         Ok(self.back.lock().expect("test: back").clone())
     }
 }
@@ -144,13 +149,29 @@ async fn a_merge_reaches_its_card_once_and_asking_again_records_it_without_mergi
     let github = Github::new(open_at(sha('c')), merged(sha('c')));
     let board = Board { refuse_next: AtomicBool::new(true), ..Board::default() };
     let first = ask(&github, &board, passed()).await.expect("test: the merge lands");
-    assert_eq!(first.landing, GithubMergeLanding::Landed);
+    assert_eq!(first.landing, GithubMergeLanding::Landed { method: GithubMergeMethod::Squash });
     assert!(matches!(first.cards.as_slice(), [GithubMergeCard::Unrecorded { card: c, .. }] if *c == card()), "a refused write is said, never swallowed: {:?}", first.cards);
 
     let second = ask(&github, &board, passed()).await.expect("test: the repair");
     assert_eq!((second.landing, second.cards), (GithubMergeLanding::AlreadyMerged, vec![GithubMergeCard::Recorded { card: card() }]));
     let third = ask(&github, &board, passed()).await.expect("test: a third ask");
     assert_eq!(third.cards, vec![GithubMergeCard::AlreadyRecorded { card: card() }]);
+    assert_eq!((github.lands.load(Ordering::SeqCst), board.publishes.load(Ordering::SeqCst)), (1, 1), "one merge, one fact");
+}
+
+// what this catches (Fable's review of #6498): the merge landed and the read after it refused, answered as a failed
+// merge. She is told GitHub took it and why it was not read; asking again records it, and nothing merges twice.
+#[tokio::test]
+async fn a_merge_that_cannot_be_read_back_is_unconfirmed_never_failed() {
+    let github = Github { refuse_read: AtomicBool::new(true), ..Github::new(open_at(sha('c')), merged(sha('c'))) };
+    let board = Board::default();
+    let first = ask(&github, &board, passed()).await.expect("test: the merge was taken");
+    assert!(matches!(&first.landing, GithubMergeLanding::Unconfirmed { method: GithubMergeMethod::Squash, why } if why.contains("retry in 9 s")), "{:?}", first.landing);
+    assert_eq!(first.cards, vec![GithubMergeCard::Pending { card: card() }]);
+    assert_eq!(board.publishes.load(Ordering::SeqCst), 0, "nothing is recorded on a guess");
+
+    let second = ask(&github, &board, passed()).await.expect("test: asked again");
+    assert_eq!((second.landing, second.cards), (GithubMergeLanding::AlreadyMerged, vec![GithubMergeCard::Recorded { card: card() }]));
     assert_eq!((github.lands.load(Ordering::SeqCst), board.publishes.load(Ordering::SeqCst)), (1, 1), "one merge, one fact");
 }
 
@@ -161,7 +182,7 @@ async fn a_queued_merge_is_recorded_only_once_it_lands() {
     let github = Github::new(open_at(sha('c')), ReadBack::Open);
     let board = Board::default();
     let queued = ask(&github, &board, passed()).await.expect("test: the merge is queued");
-    assert_eq!((queued.landing, queued.cards), (GithubMergeLanding::Queued, vec![GithubMergeCard::Pending { card: card() }]));
+    assert_eq!((queued.landing, queued.cards), (GithubMergeLanding::Queued { method: GithubMergeMethod::Squash }, vec![GithubMergeCard::Pending { card: card() }]));
     assert_eq!(board.publishes.load(Ordering::SeqCst), 0);
 
     github.lands_later(merged(sha('c')));

@@ -35,16 +35,19 @@ pub enum ReadBack {
 }
 
 /// What happened to the pull request on GitHub.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubMergeLanding.ts")]
 pub enum GithubMergeLanding {
     /// Merged by this call.
-    Landed,
-    /// Merged before this call; nothing was merged again.
+    Landed { method: GithubMergeMethod },
+    /// Merged before this call; nothing was merged again. How it landed is not this call's to say.
     AlreadyMerged,
     /// GitHub took the merge and has not landed it (a merge queue or auto-merge); asking again once it lands records it.
-    Queued,
+    Queued { method: GithubMergeMethod },
+    /// GitHub took the merge and it could not be read back, so nothing is recorded yet. It is not a failed merge:
+    /// asking again reads it and records it, and never merges it twice.
+    Unconfirmed { method: GithubMergeMethod, why: String },
 }
 
 /// What a card that allowed the merge holds of it on its board.
@@ -52,7 +55,7 @@ pub enum GithubMergeLanding {
 #[serde(tag = "state", rename_all = "snake_case")]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubMergeCard.ts")]
 pub enum GithubMergeCard {
-    /// The merge has not landed, so the card is not recorded yet.
+    /// The merge has not landed, or could not be read back, so the card is not recorded yet.
     Pending {
         #[ts(type = "string")]
         card: Uuid,
@@ -219,24 +222,36 @@ impl Merging<'_> {
 
     /// The merge of `judged`, which the boards judged as `review`, and its fact on the card.
     async fn land_and_record(&self, judged: PrAtHead, review: LinkedReview) -> Result<GithubPrMergeResult, CommandError> {
-        let method = self.request.method.unwrap_or_default(); // unwrap_or_default: no method named is a squash, the declared default
-        let landing = if judged.state == GithubPrState::Merged {
+        let landed_by = if judged.state == GithubPrState::Merged {
             if let LinkedReview::Gap { card, gap } = review {
                 return Err(refused(MergeRefusal::Review { number: judged.number, card, gap }, self.request));
             }
-            GithubMergeLanding::AlreadyMerged
+            None
         } else {
             judge(&judged, &review).map_err(|cause| refused(cause, self.request))?;
+            let method = self.request.method.unwrap_or_default(); // unwrap_or_default: no method named is a squash, the declared default
             self.pull.land(&judged, method).await?;
-            GithubMergeLanding::Landed
+            Some(method)
         };
-        let Some(back) = self.pull.read_back().await? else {
-            return Err(refused(MergeRefusal::NotOpen { number: judged.number, state: GithubPrState::Closed }, self.request));
-        };
-        let landing = if back == ReadBack::Open { GithubMergeLanding::Queued } else { landing };
         let approvals = match review {
             LinkedReview::Passed(approvals) => approvals,
             LinkedReview::NotLinked | LinkedReview::Gap { .. } => Vec::new(),
+        };
+        let read = match (landed_by, self.pull.read_back().await) {
+            // GitHub took this call's merge: a read refused after it is said as that, never as a merge that failed
+            (Some(method), Err(unread)) => {
+                let cards = approvals.iter().map(|approval| GithubMergeCard::Pending { card: approval.card }).collect();
+                return Ok(answer(judged, &approvals, GithubMergeLanding::Unconfirmed { method, why: unread.to_string() }, cards));
+            }
+            (_, read) => read?,
+        };
+        let Some(back) = read else {
+            return Err(refused(MergeRefusal::NotOpen { number: judged.number, state: GithubPrState::Closed }, self.request));
+        };
+        let landing = match (landed_by, &back) {
+            (Some(method), ReadBack::Open) => GithubMergeLanding::Queued { method },
+            (Some(method), ReadBack::Merged { .. }) => GithubMergeLanding::Landed { method },
+            (None, _) => GithubMergeLanding::AlreadyMerged,
         };
         let cards = futures::future::join_all(approvals.iter().map(|approval| async {
             match settle(approval, &back) {
@@ -245,9 +260,14 @@ impl Merging<'_> {
             }
         }))
         .await;
-        let reviews = approvals.iter().map(|approval| GithubMergeReview { card: approval.card, reviewer: approval.reviewer }).collect();
-        Ok(GithubPrMergeResult { number: judged.number, url: judged.url, method, head: judged.head.to_string(), reviews, landing, cards })
+        Ok(answer(judged, &approvals, landing, cards))
     }
+}
+
+/// What she is told of the merge of `judged`, which `approvals` allowed.
+fn answer(judged: PrAtHead, approvals: &[Approval], landing: GithubMergeLanding, cards: Vec<GithubMergeCard>) -> GithubPrMergeResult {
+    let reviews = approvals.iter().map(|approval| GithubMergeReview { card: approval.card, reviewer: approval.reviewer }).collect();
+    GithubPrMergeResult { number: judged.number, url: judged.url, head: judged.head.to_string(), reviews, landing, cards }
 }
 
 #[cfg(test)]

@@ -78,7 +78,6 @@ pub struct GithubPrMergeResult {
     #[ts(type = "number")]
     pub number: u64,
     pub url: String,
-    pub method: GithubMergeMethod,
     /// The head commit that landed: the one its checks and its review covered.
     pub head: String,
     /// Each linked card's passing review; empty when no card links the pull request.
