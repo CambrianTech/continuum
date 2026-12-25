@@ -251,6 +251,32 @@ pub enum BridgeEvent {
     ParticipantSnapshot { json: String },
 }
 
+/// A call, as the key of whatever is kept for each call. Its id still travels as text in every command and
+/// event here (`call_id: String`); what is kept for each call is keyed by this type, made once where that text
+/// is heard, never by the text itself. Card f0e16b3b carries it through the commands and events and gives it
+/// its 16 bytes (a call's id is its airc room's).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CallId(String);
+
+impl CallId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for CallId {
+    fn from(heard: &str) -> Self {
+        Self(heard.to_owned())
+    }
+}
+
+/// A call is found by the text it was made from, with nothing allocated to look.
+impl std::borrow::Borrow<str> for CallId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Which of a bridge's joins of a listener room this is, counted by that bridge since it started. The end of
 /// a call's room can be said after its next room is ready; the number tells that end from the end of the room
 /// the call has now.
@@ -513,6 +539,16 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a `CallId` that hashes or compares differently from the text it was made from (a
+    // second field, a hand-written `Hash`), so a map of calls looked up by a command's `call_id` finds nothing
+    // and every call's room reads as never joined.
+    #[test]
+    fn a_call_is_found_by_the_text_it_was_made_from() {
+        let kept = std::collections::HashMap::from([(CallId::from("a call"), 1)]);
+        assert_eq!((kept.get("a call"), kept.get("another")), (Some(&1), None));
+        assert_eq!(CallId::from("a call").as_str(), "a call");
+    }
 
     #[test]
     fn test_frame_roundtrip_json_only() {

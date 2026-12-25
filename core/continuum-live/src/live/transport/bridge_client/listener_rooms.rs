@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use continuum_bridge_protocol::{ListenerJoin, RoomEnd};
+use continuum_bridge_protocol::{CallId, ListenerJoin, RoomEnd};
 
 /// What a bridge last said of a call's listener room. A call with no entry is one it is not in and may be asked
 /// to join.
@@ -24,14 +24,15 @@ enum Said {
     Over,
 }
 
-/// What one connection's bridge has said of each call's listener room.
+/// What one connection's bridge has said of each call's listener room. A call's id is made here, from the text
+/// the bridge's events and the sessions name it by: this is where that text is heard.
 #[derive(Default)]
-pub(super) struct Heard(HashMap<String, Said>);
+pub(super) struct Heard(HashMap<CallId, Said>);
 
 impl Heard {
     /// The bridge said it is in `call`'s room, by `join`.
     pub(super) fn ready(&mut self, call: &str, join: ListenerJoin) {
-        self.0.insert(call.to_string(), Said::In(join));
+        self.0.insert(CallId::from(call), Said::In(join));
     }
 
     /// The bridge said the room it joined for `call` as `join` ended. Whether that is the room the call was
@@ -45,7 +46,7 @@ impl Heard {
                 self.0.remove(call);
             }
             RoomEnd::Replaced | RoomEnd::Ended => {
-                self.0.insert(call.to_string(), Said::Over);
+                self.0.insert(CallId::from(call), Said::Over);
             }
         }
         true
@@ -63,9 +64,9 @@ impl Heard {
     /// joining each wanted call's room it has said nothing of. Each kind in the calls' order, so two passes
     /// over the same facts ask for the same thing first.
     pub(super) fn owed(&self, wanted: &HashSet<String>) -> Vec<Step> {
-        let mut leave: Vec<&String> =
-            self.0.iter().filter(|(call, said)| matches!(said, Said::In(_)) && !wanted.contains(*call)).map(|(call, _)| call).collect();
-        let mut join: Vec<&String> = wanted.iter().filter(|call| !self.0.contains_key(*call)).collect();
+        let held = self.0.iter().filter(|(call, said)| matches!(said, Said::In(_)) && !wanted.contains(call.as_str()));
+        let mut leave: Vec<&str> = held.map(|(call, _)| call.as_str()).collect();
+        let mut join: Vec<&str> = wanted.iter().map(String::as_str).filter(|call| !self.0.contains_key(*call)).collect();
         leave.sort_unstable();
         join.sort_unstable();
         let leave = leave.into_iter().map(|call| Step::Leave(call.to_owned()));
