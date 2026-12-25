@@ -86,6 +86,18 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         Ok(())
     }
 
+    /// What elastic holdings hold past their floors on `at`'s accounts: on `at` itself, and on each place drawing on
+    /// it. Each runs on its floor, so this much is the law's to ask back: a floor outranks it (`room.rs`, "Floors
+    /// first").
+    pub(super) fn past_floors(&self, at: P) -> u64 {
+        self.law
+            .elastic
+            .iter()
+            .filter(|declared| declared.place == at || self.pool_of(declared.place) == Some(at))
+            .filter_map(|declared| Some(held_on(&self.claims, declared.id, declared.place)?.units().saturating_sub(declared.floor.units())))
+            .fold(0u64, u64::saturating_add)
+    }
+
     /// Give waiting claim `id` a priority: from now on its shortfall may ask lower holdings to shrink.
     /// Refused for a claim that is not waiting.
     pub fn prioritize(&mut self, id: ClaimId, priority: u8) -> Result<(), Refusal> {

@@ -8,6 +8,10 @@
 //! - **Floors.** An owner may be guaranteed an amount of a place (a live call's VRAM). Another owner's
 //!   room is net of what that floor still lacks; the floor's owner may fill it. A floor is a guarantee
 //!   like capacity, enforced here, never traded by the law (Fable, on the mapping).
+//! - **Floors first.** A budget can fall under what is already charged (memory outside the ledger became
+//!   resident). Within what its floor still lacks, an owner is then granted from what elastic holdings keep
+//!   past their own floors: they run on their floors, and that room is the law's to ask back
+//!   (SHARED-RESOURCES.md, "Fit": floors first, then wants). Past its floor it has the room anyone has.
 
 use super::super::claim::{Need, Owner};
 use super::super::quantity::Quantity;
@@ -78,17 +82,21 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// room grows by what is freed on it, never past its capacity, and other owners' floors still bind
     /// (the kernel authority's replace-myself budget, moved here).
     pub fn room_if(&self, owner: Owner, place: P, freed: &[(P, Q)]) -> Option<Q> {
-        let on = |at: P| -> Option<u64> {
+        // a place's room with `spare` more counted free on it
+        let on = |at: P, spare: u64| -> Option<u64> {
             let accounts = self.accounts(at)?;
             let given = freed.iter().filter(|(on, _)| *on == at).map(|(_, amount)| amount.units()).fold(0u64, u64::saturating_add);
             // what is given back raises the budget before what is held is taken from it: a place already
             // over its budget repays that first
             let claimed = accounts.held.units().saturating_add(accounts.prepared.units());
-            Some(accounts.budget.units().saturating_add(given).saturating_sub(claimed).min(accounts.capacity.units()))
+            Some(accounts.budget.units().saturating_add(given).saturating_add(spare).saturating_sub(claimed).min(accounts.capacity.units()))
         };
-        let free = match self.pool_of(place) {
-            Some(pool) => on(place)?.min(on(pool)?),
-            None => on(place)?,
+        // the place's room, bounded by its pool's, each with what `spare` counts free on it
+        let within = |spare: &dyn Fn(P) -> u64| -> Option<u64> {
+            match self.pool_of(place) {
+                Some(pool) => Some(on(place, spare(place))?.min(on(pool, spare(pool))?)),
+                None => on(place, spare(place)),
+            }
         };
         let root = self.root(place);
         let owed = self
@@ -97,7 +105,20 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             .filter(|floor| floor.owner != owner && self.root(floor.place) == root)
             .map(|floor| floor.amount.units().saturating_sub(self.holding_of(floor.owner, floor.place).units()))
             .fold(0u64, u64::saturating_add);
-        Some(Q::of(free.saturating_sub(owed)))
+        let room = within(&|_| 0)?.saturating_sub(owed);
+        // floors first: what the owner's own floor here still lacks (one floor an owner and place)
+        let lacks = self
+            .floors
+            .iter()
+            .filter(|floor| floor.owner == owner && floor.place == place)
+            .map(|floor| floor.amount.units().saturating_sub(self.holding_of(owner, place).units()))
+            .fold(0u64, u64::max);
+        if lacks <= room {
+            return Some(Q::of(room));
+        }
+        // short of its floor: what elastic holdings keep past theirs is room for it, never past what it lacks
+        let reach = within(&|at| self.past_floors(at))?.saturating_sub(owed);
+        Some(Q::of(room.max(lacks.min(reach))))
     }
 
     /// What `owner`'s `needs` lack now, as one ask: each place against its own room, and each physical
