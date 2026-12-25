@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -77,24 +78,22 @@ extern "C" int continuum_adapter_measure(llama_model *model, const char *path, c
     return continuum_guarded(*thrown, [&] { return llama_adapter_lora_measure(model, path, adapter_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
-// Whether every weight of the adapter at `path` is a finite number: done when they all are, refused when one is not, when
-// a tensor is not F32 (what llama_adapter_lora_save writes) or when the file cannot be read. Returns a continuum_outcome.
+// Whether every weight of the adapter at `path` is a finite number: done when they all are, refused when one is not. A
+// file that cannot be read, or a tensor that is not F32 (what llama_adapter_lora_save writes), answers nothing about its
+// weights: it throws, so it fails with its own cause and never reads as "not finite". Returns a continuum_outcome.
 extern "C" int continuum_adapter_file_finite(const char *path, continuum_thrown *thrown) noexcept {
     return continuum_guarded(*thrown, [&] {
         ggml_context *tensors = nullptr;
         const gguf_context_ptr file(gguf_init_from_file(path, {/*.no_alloc =*/false, /*.ctx =*/&tensors}));
         const ggml_context_ptr held(tensors);
         if (!file || !held) {
-            throw std::runtime_error("the adapter file could not be read"); // no path: reasons reach shared probes
+            throw std::runtime_error("the adapter file could not be read");
         }
         for (int64_t i = 0; i < gguf_get_n_tensors(file.get()); ++i) {
             const char *name = gguf_get_tensor_name(file.get(), i);
             const ggml_tensor *tensor = ggml_get_tensor(held.get(), name);
-            if (tensor == nullptr) {
-                throw std::runtime_error(std::string("the adapter file names a tensor it does not hold: ") + name);
-            }
-            if (tensor->type != GGML_TYPE_F32) {
-                throw std::runtime_error(std::string("the adapter's tensor is not F32: ") + name);
+            if (tensor == nullptr || tensor->type != GGML_TYPE_F32) {
+                throw std::runtime_error(std::string("the adapter file's tensor is missing or not F32: ") + name);
             }
             const auto *weights = static_cast<const float *>(tensor->data);
             for (int64_t at = 0; at < ggml_nelements(tensor); ++at) {
@@ -121,16 +120,20 @@ extern "C" int continuum_opt_in_place_cost(llama_context *ctx, llama_opt_params 
 }
 
 // Write `shadow`'s optimizer state to `path`, bound to `binding` (the generation's identity the caller
-// also records in its manifest). Returns a continuum_outcome (refused: the reason is llama_opt_failure's).
-// The file is closed whatever happens, and checked closed when it was written.
+// also records in its manifest). Returns a continuum_outcome (refused: the reason is llama_opt_failure's, so a file
+// that would not open or close, which that never names, throws). The file is closed whatever happens.
 extern "C" int continuum_opt_shadow_state_write_path(llama_context *ctx, const llama_adapter_lora *shadow,
         const continuum_shadow_file *file, continuum_thrown *thrown) noexcept {
     return continuum_guarded(*thrown, [&] {
         std::unique_ptr<FILE, int (*)(FILE *)> out(std::fopen(file->path, "wb"), &std::fclose);
         if (!out) {
-            return false;
+            throw std::runtime_error("the optimizer state file could not be opened for writing");
         }
         const bool written = llama_opt_shadow_state_write(ctx, shadow, out.get(), file->binding);
-        return std::fclose(out.release()) == 0 && written; // closed and checked on every path that returns
+        const bool closed = std::fclose(out.release()) == 0; // closed on every path that returns
+        if (written && !closed) {
+            throw std::runtime_error("the optimizer state was written but its file did not close: its bytes may not be on disk");
+        }
+        return written; // a failed write's own cause is this call's, whatever the close did
     });
 }
