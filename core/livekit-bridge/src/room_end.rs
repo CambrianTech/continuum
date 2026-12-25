@@ -28,6 +28,16 @@ pub(crate) fn room_end(reason: DisconnectReason) -> RoomEnd {
     }
 }
 
+/// How a room's loop ended, as said to the core: with the SDK's reason, or with none. The SDK ends a room's
+/// events with no `Disconnected` when this side closes it: `close` hands the room's task its last event and
+/// its stop together, then drops every listener (livekit 0.7.36 room/mod.rs:1043-1064, room_task's select).
+pub(crate) fn ended(reason: Option<DisconnectReason>) -> (RoomEnd, String) {
+    match reason {
+        Some(reason) => (room_end(reason), format!("{reason:?}")),
+        None => (RoomEnd::Closed, "its events ended".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,5 +52,13 @@ mod tests {
         assert_eq!(room_end(DisconnectReason::DuplicateIdentity), RoomEnd::Replaced);
         assert_eq!(room_end(DisconnectReason::ClientInitiated), RoomEnd::Closed);
         assert_eq!(room_end(DisconnectReason::RoomDeleted), RoomEnd::Ended);
+    }
+
+    // what this catches: a room this side closed whose events ended without the SDK's `Disconnected` read as
+    // anything but closed (lost: the core joins again a room it asked to leave).
+    #[test]
+    fn a_room_whose_events_ended_with_no_reason_was_closed_here() {
+        assert_eq!(ended(None).0, RoomEnd::Closed);
+        assert_eq!(ended(Some(DisconnectReason::UnknownReason)), (RoomEnd::Lost, "UnknownReason".to_string()));
     }
 }

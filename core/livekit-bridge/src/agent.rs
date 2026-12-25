@@ -344,20 +344,20 @@ impl AgentManager {
     pub async fn start_listener(&self, call_id: &str) -> Result<(), Refusal> {
         // The core holds a call's room from `ListenerReady` to its `RoomDisconnected`, so a room already held
         // says it again: a core that asks for a room the bridge is in has lost one of the two.
-        let ready = || {
+        let ready = |join| {
             let _ = self.audio_tx.send(EventWithPayload {
                 event: continuum_bridge_protocol::BridgeEvent::ListenerReady {
                     call_id: call_id.to_string(),
+                    join,
                 },
                 binary: None,
             });
         };
-        if self.listeners.holds(call_id).await {
+        if self.listeners.if_held(call_id, ready).await {
             info!(
                 "🎤 STT listener already active for {}",
                 &call_id[..8.min(call_id.len())]
             );
-            ready();
             return Ok(());
         }
 
@@ -383,7 +383,7 @@ impl AgentManager {
         );
 
         let serving = self.listeners.admit(call_id, room).await;
-        ready();
+        ready(serving.join);
 
         let audio_tx = self.audio_tx.clone();
         let listeners = Arc::clone(&self.listeners);
@@ -397,6 +397,8 @@ impl AgentManager {
 
         // The room's loop: a forwarder per subscribed track, and the participants and the room's end told to core.
         tokio::spawn(async move {
+            // The SDK's reason, when it gave one: its events also just end, once this side closed the room.
+            let mut reason = None;
             while let Some(event) = room_events.recv().await {
                 match event {
                     RoomEvent::TrackSubscribed {
@@ -453,23 +455,27 @@ impl AgentManager {
                             binary: None,
                         });
                     }
-                    RoomEvent::Disconnected { reason } => {
-                        info!("🎤 STT listener disconnected: {:?}", reason);
-                        // Let go before saying so: a StartListener the core sends on hearing it joins anew.
-                        listeners.release(&call_id_owned, &serving).await;
-                        let _ = audio_tx.send(EventWithPayload {
-                            event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
-                                call_id: call_id_owned.clone(),
-                                end: crate::room_end::room_end(reason),
-                                reason: format!("{:?}", reason),
-                            },
-                            binary: None,
-                        });
+                    RoomEvent::Disconnected { reason: said } => {
+                        reason = Some(said);
                         break;
                     }
                     _ => {}
                 }
             }
+            // Every room joined says its end, once, whatever ended it: the core keeps a call's room until
+            // then. Let go before saying so: a StartListener the core sends on hearing it joins anew.
+            let (end, reason) = crate::room_end::ended(reason);
+            info!("🎤 STT listener out of its room: {reason}");
+            listeners.release(&call_id_owned, &serving.room).await;
+            let _ = audio_tx.send(EventWithPayload {
+                event: continuum_bridge_protocol::BridgeEvent::RoomDisconnected {
+                    call_id: call_id_owned,
+                    join: serving.join,
+                    end,
+                    reason,
+                },
+                binary: None,
+            });
         });
 
         Ok(())

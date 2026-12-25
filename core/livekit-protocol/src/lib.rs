@@ -219,13 +219,15 @@ pub enum BridgeEvent {
         reason: String,
     },
 
-    /// STT listener ready for a call.
-    ListenerReady { call_id: String },
+    /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
+    /// bridge already holds. `join` is which joining of a room this is.
+    ListenerReady { call_id: String, join: ListenerJoin },
 
-    /// A call's listener is out of its room. The bridge has forgotten that room by the time it says so, so a
-    /// `StartListener` after this joins anew. `end` is what the core acts on; `reason` is the SDK's name for
-    /// it, for the log only.
-    RoomDisconnected { call_id: String, end: RoomEnd, reason: String },
+    /// A call's listener is out of its room: said once for every room joined, whatever ended it. The bridge
+    /// has forgotten that room by the time it says so, so a `StartListener` after this joins anew. `join` is
+    /// the room that ended, which is not the call's room now when its next one was joined first. `end` is
+    /// what the core acts on; `reason` is the SDK's name for it, for the log only.
+    RoomDisconnected { call_id: String, join: ListenerJoin, end: RoomEnd, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -248,6 +250,13 @@ pub enum BridgeEvent {
     /// Participant snapshot response.
     ParticipantSnapshot { json: String },
 }
+
+/// Which of a bridge's joins of a listener room this is, counted by that bridge since it started. The end of
+/// a call's room can be said after its next room is ready; the number tells that end from the end of the room
+/// the call has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ListenerJoin(pub u64);
 
 /// Why a room connection ended, as the one thing the core decides from it: whether what it wanted of that room
 /// is asked for again. The bridge reads the SDK's reason once and says which of these it is.

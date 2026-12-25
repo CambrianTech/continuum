@@ -555,7 +555,7 @@ fn handle_bridge_event(
             let key = format!("{}:{}", call_id, identity);
             processors.remove(&key);
         }
-        BridgeEvent::ListenerReady { call_id } => {
+        BridgeEvent::ListenerReady { call_id, .. } => {
             clog_info!(
                 "🎤 Bridge: STT listener ready for call {}",
                 continuum_base::shown_text::shown_text(&call_id)
@@ -565,6 +565,7 @@ fn handle_bridge_event(
             call_id,
             end,
             reason,
+            ..
         } => {
             clog_warn!(
                 "🌉 Bridge: room {:?} for call {}: {}",
